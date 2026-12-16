@@ -301,8 +301,14 @@ pub const SettingsSheet = struct {
     /// slider moves), every frame the mix section is drawn. Answers whether
     /// any strip is sounding, so the pane keeps redrawing while it does.
     fn refreshLevels(self: *SettingsSheet, session: *Session, allocator: Allocator) bool {
-        const list = session.ops().getBuses(allocator) catch return false;
-        defer Session.freeBuses(allocator, list);
+        // The list on the stack: a heap list every frame is what made the
+        // open General page allocate on every frame it drew. The most strips
+        // there are, with their names, fit with room to spare; a bigger mix
+        // would still read, from the heap.
+        var buffer: [4096]u8 = undefined;
+        var scratch: std.heap.BufferFirstAllocator = .init(&buffer, allocator);
+        const list = session.ops().getBuses(scratch.allocator()) catch return false;
+        defer Session.freeBuses(scratch.allocator(), list);
         var sounding = false;
         for (self.buses[0..self.bus_count]) |*bus| {
             for (list) |row| {
@@ -1389,6 +1395,8 @@ test {
     _ = @import("settings_compact_tests.zig");
     // The sheets follow project.json while open (hot reload, ops, undo).
     _ = @import("settings_follow_tests.zig");
+    // Scrolling a page: the wheel stays the sheet's, and a frame allocates nothing.
+    _ = @import("settings_scroll_tests.zig");
     _ = @import("snap_settings_page.zig");
     _ = @import("signing_settings_page.zig");
     _ = @import("permissions_settings_page.zig");
