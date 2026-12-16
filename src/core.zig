@@ -538,6 +538,26 @@ test {
     // A game's network request in the agent's run asks the person
     // (`allow_game_network`, docs/NETWORKING.md). Named so a filter finds them.
     _ = @import("mcp/allow_game_network_tool_tests.zig");
+    // Files whose `test {}` block was reached only through a declaration no
+    // test block names, so a filter found none of their tests, and CI's
+    // shards are lists of filters (`tools/graph plan` refuses to split the
+    // tier while one is left).
+    _ = @import("components/player_slot.zig");
+    _ = @import("ecs/sparse_index.zig");
+    _ = @import("editor/recent.zig");
+    _ = @import("gpu/hud.zig");
+    _ = @import("history/git.zig");
+    _ = @import("history/instance_merge.zig");
+    _ = @import("mcp/jsonrpc.zig");
+    _ = @import("mcp/lane_session_tools.zig");
+    _ = @import("mcp/server.zig");
+    _ = @import("mcp/tools.zig");
+    _ = @import("ops/agent_model_ops.zig");
+    _ = @import("ops/gpu_times.zig");
+    _ = @import("procgen/noise.zig");
+    _ = @import("procgen/terrain.zig");
+    _ = @import("project/procgen_check.zig");
+    _ = @import("scene/mesh/mesh.zig");
     _ = nav;
     _ = cloth;
 }
