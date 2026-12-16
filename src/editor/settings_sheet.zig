@@ -1397,6 +1397,8 @@ test {
     _ = @import("settings_follow_tests.zig");
     // Scrolling a page: the wheel stays the sheet's, and a frame allocates nothing.
     _ = @import("settings_scroll_tests.zig");
+    // Every sheet sits on a frosted scrim that fades with it.
+    _ = @import("settings_scrim_tests.zig");
     _ = @import("snap_settings_page.zig");
     _ = @import("signing_settings_page.zig");
     _ = @import("permissions_settings_page.zig");

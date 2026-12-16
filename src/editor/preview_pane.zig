@@ -1372,6 +1372,12 @@ pub const PreviewPane = struct {
         // on its way out sinks and fades, inert: opening one closes the
         // others (`closeSheets`), so the two cross-fade on the same area.
         const area = sheets.bounds;
+        // **A frosted scrim under whichever sheet is up**: the picture it
+        // covers, blurred from the capture the glass panels already sample,
+        // under a dim, fading with the sheet — and the dim alone under
+        // reduced transparency, whose scene has no capture. Every frame, so
+        // it fades out after the sheet has gone; it never takes the pointer.
+        _ = ds.scrim(@src()).rect(area).scene(scene).open(self.sheetOpen()).tag(preview_sheets.scrim_tag).draw();
         if (motion.present("shortcuts", self.show_shortcuts, .sheet)) |p| {
             const fade = ds.appear(p);
             defer fade.end();
@@ -1578,6 +1584,9 @@ pub const PreviewPane = struct {
         // tool bar's Merge chip).
         if (views.takeMergeAsk()) |name| self.openMergeSheet(name);
         merge_sheet_mod.MergeSheet.releasePointer(&held);
+        // On a scrim like every sheet: the dim alone, as the grid has no
+        // capture to frost (each lane is its own picture).
+        _ = ds.scrim(@src()).rect(whole).open(self.merge_sheet.isOpen()).draw();
         // It fades and rises in like every sheet; it keeps its own open state
         // and draws nothing once closed, so its way out is not animated.
         const merge_phase = if (motion.present("merge", self.merge_sheet.isOpen(), .sheet)) |p| p.phase else 1;
@@ -1874,6 +1883,7 @@ pub const PreviewPane = struct {
     // The sheets the preview opens: `preview_sheets.zig`.
     pub const openAssets = preview_sheets.openAssets;
     pub const closeSheets = preview_sheets.closeSheets;
+    pub const sheetOpen = preview_sheets.sheetOpen;
     pub const openInput = preview_sheets.openInput;
     pub const openSettings = preview_sheets.openSettings;
     pub const openPermissions = preview_sheets.openPermissions;

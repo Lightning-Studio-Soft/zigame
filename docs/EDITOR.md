@@ -208,10 +208,14 @@ in docs/PRIVACY.md.
 | `/publish` | build, sign and upload |
 | `/settings` | preferences, permissions and the project's settings |
 
+A sheet sits on a scrim over the picture: what it covers is blurred under a dim (over the lane grid,
+the dim alone), fading in and out with the sheet. A click there still reaches the picture behind.
+
 ## Accessibility
 
 The whole editor works from the keyboard: `Tab` moves between controls and `F6` between panels.
-Settings has an interface size from 80 to 200 % and a high-contrast theme.
+Settings has an interface size from 80 to 200 % and a high-contrast theme. **Reduced transparency**
+(General) makes the glass panels solid and the scrim under a sheet a plain dim.
 
 ## Motion
 
