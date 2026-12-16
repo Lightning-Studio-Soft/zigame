@@ -3,7 +3,7 @@
 //! check such as `pos + 12 + len > bytes.len` with `len` read from a hostile
 //! PNG as `0xFFFFFFF4` wraps to a small number there, passes, and the slice
 //! after it walks past the file (docs/TESTING.md -> "Fuzzing"). The same
-//! question asked as a subtraction from what is left cannot wrap.
+//! question asked as a subtraction from what is left cannot wrap, at any width.
 const std = @import("std");
 
 /// Whether `length` bytes starting at `start` end inside `total` bytes —
