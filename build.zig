@@ -27,7 +27,9 @@ pub fn build(b: *std.Build) void {
     // A probe is a probe only if it compiles one test: a root over the editor
     // pulls in the whole suite (1,500 tests, eight minutes), and the filter has
     // to be on the COMPILE line because the test runner has no runtime one.
-    const test_filter = b.option([]const u8, "test-filter", "Only build and run tests whose name contains this (both `test` and `test:all`)");
+    // Given more than once, a test runs when its name contains any of the words
+    // (CI runs a shard of the core tier as one list: docs/TESTING.md -> "CI").
+    const test_filters: []const []const u8 = b.option([]const []const u8, "test-filter", "Only build and run tests whose name contains this; give it again for more words (`test`, `test:core`, `test:all`)") orelse &.{};
     // The Tracy profiler (docs/TESTING.md): compiles its client from a
     // Tracy checkout (`-Dtracy-src`, never vendored, never fetched) into the
     // `zigame` executable and turns `src/util/trace.zig`'s zones on. Off, the
@@ -545,7 +547,7 @@ pub fn build(b: *std.Build) void {
     core_deps.addTo(test_mod);
     const unit_tests = b.addTest(.{
         .root_module = test_mod,
-        .filters = if (test_filter) |needle| &.{needle} else &.{},
+        .filters = test_filters,
     });
     const run_unit_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run unit tests");
@@ -554,11 +556,11 @@ pub fn build(b: *std.Build) void {
     // ─── Release tools ───────────────────
     // Plain Zig over the standard library — no engine module, no C — so they
     // build in seconds, and their tests join the fast `zig build test`.
-    releaseTools(b, target, optimize, test_filter, test_step, core_deps.docs_bundle);
-    perfCheck(b, target, optimize, test_filter, test_step, zigame_artifact, fixtures_artifact);
+    releaseTools(b, target, optimize, test_filters, test_step, core_deps.docs_bundle);
+    perfCheck(b, target, optimize, test_filters, test_step, zigame_artifact, fixtures_artifact);
     // ─── The server build: `zigame-server` (docs/NETWORKING.md -> "The container")
-    serverBuild(b, target, optimize, core_deps, enable_gpu, test_filter, test_step);
-    luaPatchTests(b, test_filter, test_step);
+    serverBuild(b, target, optimize, core_deps, enable_gpu, test_filters, test_step);
+    luaPatchTests(b, test_filters, test_step);
     // ─── tools/graph: the code lookup agents run (docs/TESTING.md -> "Finding code: tools/graph")
     // The pinned compiler's own parser over the tree and no engine module;
     // always ReleaseFast (about 40 s to build, then 0.3 s to index the tree).
@@ -574,13 +576,20 @@ pub fn build(b: *std.Build) void {
         const graph_repo = b.addOptions();
         graph_repo.addOptionPath("build_zig", b.path("build.zig"));
         graph_tests_mod.addOptions("graph_repo", graph_repo);
-        const graph_tests = b.addTest(.{ .name = "graph_tests", .root_module = graph_tests_mod, .filters = if (test_filter) |needle| &.{needle} else &.{} });
+        const graph_tests = b.addTest(.{ .name = "graph_tests", .root_module = graph_tests_mod, .filters = test_filters });
         const run_graph_tests = b.addRunArtifact(graph_tests);
         // It reads the tree, which no cached result can vouch for.
         run_graph_tests.has_side_effects = true;
         test_step.dependOn(&run_graph_tests.step);
         if (b.top_level_steps.get("test:tools")) |tools| tools.step.dependOn(&run_graph_tests.step);
     }
+
+    // `test` is the core tier's own binary and the rest: CI runs the binary in shards
+    // (`test:core` with a list of `-Dtest-filter` words) and the rest once (docs/TESTING.md
+    // -> "CI"). Everything `test` depends on is wired by now.
+    b.step("test:core", "Run the core tier's own test binary (src/core.zig) only: what CI splits into shards").dependOn(&run_unit_tests.step);
+    const rest_step = b.step("test:rest", "Run everything `test` runs but the core tier's own binary: the release tools, perf-check's and the server's tests");
+    for (test_step.dependencies.items) |dep| if (dep != &run_unit_tests.step) rest_step.dependOn(dep);
 
     // ─── Fuzzing (docs/TESTING.md -> "Fuzzing") ─────────────────────────────
     // Only the fuzz tests (`src/fuzz/`): every parser of a stranger's file in
@@ -634,7 +643,7 @@ pub fn build(b: *std.Build) void {
         // tests it filtered out — so under a filter that question has no honest
         // answer and the test skips with the needle in the reason.
         const test_meta = b.addOptions();
-        test_meta.addOption(?[]const u8, "filter", test_filter);
+        test_meta.addOption(?[]const u8, "filter", if (test_filters.len == 0) null else std.mem.join(b.allocator, " ", test_filters) catch @panic("OOM"));
         full_test_mod.addOptions("test_build", test_meta);
         // The browser's `wgpu` module (docs/WEB.md -> "The WebGPU bridge") as a SEPARATE
         // module, so `web/wgpu_tests.zig` can hold it against the native translation. Never
@@ -648,7 +657,7 @@ pub fn build(b: *std.Build) void {
         full_test_mod.addOptions("lane_paths", lane_paths);
         const full_tests = b.addTest(.{
             .root_module = full_test_mod,
-            .filters = if (test_filter) |needle| &.{needle} else &.{},
+            .filters = test_filters,
         });
         const run_full_tests = b.addRunArtifact(full_tests);
         const full_test_step = b.step("test:all", "Run all tests (requires GPU deps)");
@@ -970,11 +979,11 @@ fn swapLuaSources(b: *std.Build, zlua_dep: *std.Build.Dependency, module: *std.B
 }
 
 /// `apply_patch.zig`'s own tests, in `test` and `test:tools`.
-fn luaPatchTests(b: *std.Build, test_filter: ?[]const u8, test_step: *std.Build.Step) void {
+fn luaPatchTests(b: *std.Build, test_filters: []const []const u8, test_step: *std.Build.Step) void {
     const tests = b.addTest(.{
         .name = "lua_patch_tool_tests",
         .root_module = b.createModule(.{ .root_source_file = b.path("vendor/lua/apply_patch.zig"), .target = b.graph.host }),
-        .filters = if (test_filter) |needle| &.{needle} else &.{},
+        .filters = test_filters,
     });
     const run = b.addRunArtifact(tests);
     test_step.dependOn(&run.step);
@@ -1385,11 +1394,11 @@ fn releaseTools(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
-    test_filter: ?[]const u8,
+    test_filters: []const []const u8,
     test_step: *std.Build.Step,
     bundle: *std.Build.Module,
 ) void {
-    const filters: []const []const u8 = if (test_filter) |needle| &.{needle} else &.{};
+    const filters: []const []const u8 = test_filters;
 
     // ─── The changelog ───────────────────────────────────────────────────────
     const changelog_exe = b.addExecutable(.{
@@ -1460,7 +1469,7 @@ fn serverBuild(
     optimize: std.builtin.OptimizeMode,
     core_deps: CoreDeps,
     enable_gpu: bool,
-    test_filter: ?[]const u8,
+    test_filters: []const []const u8,
     test_step: *std.Build.Step,
 ) void {
     const server_mod = b.createModule(.{
@@ -1492,9 +1501,9 @@ fn serverBuild(
 
     // The core tier builds it too, and reads it, when the run is not filtered:
     // a path from `serve` into graphics code fails `zig build test` itself.
-    if (test_filter == null and readable) test_step.dependOn(&check_run.step);
+    if (test_filters.len == 0 and readable) test_step.dependOn(&check_run.step);
 
-    const filters: []const []const u8 = if (test_filter) |needle| &.{needle} else &.{};
+    const filters: []const []const u8 = test_filters;
     // Its dispatch's tests compile against the server's own module, so they
     // too build with no GPU module at all. Only they: the engine's own tests,
     // reached through `serve`, already run in the other test binaries.
@@ -1525,12 +1534,12 @@ fn perfCheck(
     b: *std.Build,
     target: std.Build.ResolvedTarget,
     optimize: std.builtin.OptimizeMode,
-    test_filter: ?[]const u8,
+    test_filters: []const []const u8,
     test_step: *std.Build.Step,
     zigame_exe: ?*std.Build.Step.Compile,
     fixtures_exe: ?*std.Build.Step.Compile,
 ) void {
-    const filters: []const []const u8 = if (test_filter) |needle| &.{needle} else &.{};
+    const filters: []const []const u8 = test_filters;
     const step = b.step("perf-check", "Bench every scenario against its checked-in baseline in tests/perf/ (needs -Doptimize=ReleaseFast; -- --write --reason R re-records; docs/TESTING.md)");
     if (optimize != .fast) {
         step.dependOn(&b.addFail("perf-check measures a ReleaseFast zigame against baselines recorded in ReleaseFast: run `tools/zig build perf-check -Doptimize=ReleaseFast`").step);

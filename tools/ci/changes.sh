@@ -5,9 +5,12 @@
 #   tools/ci/changes.sh --unlisted < paths   # print the paths no rule names (tools/ci/changes_test.sh)
 #
 # Prints one `<check>=true|false` line per check, for $GITHUB_OUTPUT:
-#   full   everything, on both runners: the core tier, the macOS and wasm compiles, fuzzing, the
-#          binary, the play tests, the determinism and bench gates
-#   core   `zig build test` on the Linux runner
+#   full   all a pull request can run: the whole core tier on both runners; on Linux the binary,
+#          the play tests, the determinism check and every fuzz target. The merge queue, main and
+#          the nightly run add the macOS compile, the long fuzz, the benches and Windows' binary.
+#   src    the core tier's test files that import a changed file (tools/ci/plan.sh), on both
+#          runners; the binary, the play tests and the fuzz targets that import one, on Linux
+#   core   the whole core tier on the Linux runner
 #   docs   the changelog's check and the docs site, on the Linux runner
 #   tools  `zig build test:tools` on the Linux runner
 #   web    `zig build web-check` on the Linux runner
@@ -28,7 +31,8 @@ rules='
 ^tools/perf_check/                                    core
 ^tools/                                               tools
 ^src/([^/]+/)?CLAUDE\.md$                             tools
-^(src|game|vendor|tests|assets)/                      full
+^src/                                                 src docs web
+^(game|vendor|tests|assets)/                          full
 ^(build\.zig|build\.zig\.zon|\.zigversion|\.gitattributes)$   full
 ^docs/[^/]+\.md$                                      docs tools core
 ^docs/                                                docs tools
@@ -42,7 +46,7 @@ rules='
 ^Taskfile\.yml$                                       -
 '
 
-checks="full core docs tools web"
+checks="full core src docs tools web"
 
 unlisted_only=0
 case "${1:-}" in

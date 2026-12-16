@@ -2020,6 +2020,10 @@ const`s. The rule for a new file is the one that was always there, taken one ste
 further: a `_tests.zig` is pulled in by its sibling's `test {}` block, and **that sibling
 must itself be reached from a root's `test {}` block**, not merely from code a test runs.
 
+CI holds every file to it, because it runs the core tier as lists of filters ("CI" below):
+`tools/graph plan` names any test file a filter cannot find, with the chain that reaches it,
+and the plan fails until `core.zig`'s test block names the file that reaches it.
+
 ## The web build's digest check
 
 The browser build (docs/WEB.md) is only the same game if it reaches the same state:
@@ -2296,51 +2300,70 @@ nixpkgs through `nix shell` (`tools/linux/nested_session.sh`).
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every pull request and every push to `main`. A pull request
-runs only what its change needs: the `changes` job reads the paths it changes against its base,
-and `tools/ci/changes.sh` says which checks they need. The first rule a path matches wins:
+`.github/workflows/ci.yml` runs on every pull request, in the merge queue, on every push to
+`main` and every night. A pull request runs only what its change can affect; the merge queue
+runs everything on what `main` will be, so a pull request lands only when all of it passes.
 
-| A pull request that changes | runs, on the Linux runner unless it says both |
+**What a change needs.** The `changes` job reads the paths a pull request changes against its
+base, and `tools/ci/changes.sh` says which checks they need. The first rule a path matches wins:
+
+| A pull request that changes | runs |
 | --- | --- |
-| `src/`, `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, `tools/ci/`, `.github/workflows/` | everything, on both runners |
-| `docs/*.md` | the docs checks and `zig build test` (the engine embeds these docs, and its tests read them) |
+| `src/` | the core tier's test files that import a changed file, on both runners; on Linux the binary, the play tests, the fuzz targets that import one, the docs checks and `zig build web-check` |
+| `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, `tools/ci/`, `.github/workflows/`, `.github/actions/` | the whole core tier on both runners, and on Linux all of the above with every fuzz target |
+| `docs/*.md` | the docs checks and the whole core tier on Linux (the engine embeds these docs, and its tests read them) |
 | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, the rest of `docs/`, `.github/*.md` | the docs checks |
-| `THIRD_PARTY_NOTICES.md`, `LICENSE`, `tools/perf_check/` | `zig build test` |
-| `web/` | `zig build web-check` and `zig build test` |
+| `THIRD_PARTY_NOTICES.md`, `LICENSE`, `tools/perf_check/` | the whole core tier on Linux |
+| `web/` | `zig build web-check` and the whole core tier on Linux |
 | `tools/web/` | `zig build web-check` |
 | the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | `zig build test:tools` |
 | `CLAUDE.md`, `.claude/`, `.gitignore`, `flake.*`, `Taskfile.yml`, the rest of `.github/` | nothing |
 
 The docs checks are `zig build test:tools`, `zig build changelog -- check` and `zig build
 docs-site`. Several paths add up. A path no rule names runs everything, and `bash
-tools/ci/changes_test.sh` fails until a rule names it; run it after you change the table. A
-push to `main` and a run by hand run everything. A runner with nothing to run passes in
-seconds, so `ubuntu-latest` and `windows-latest`, the two checks `main` requires, report on
-every pull request. A new push to a pull request cancels its running CI; a run on `main` is
-never cancelled.
+tools/ci/changes_test.sh` fails until a rule names it; run it after you change the table.
 
-Everything is, on Ubuntu and Windows: `zig fmt --check`, `zig build test`
-(which includes the fuzz corpus at its defaults), then `zigame new` + **`zigame test`** for all
-four templates, a determinism check that replays the platformer twice and diffs the per-frame
-digests, and a bench step that gates the counts and the report's shape while printing three
-timed samples (above), then the same for the scale scene (`zig build fixtures --
---scale`, 10,502 entities: the entity count and `--compare`'s allocation verdict gate, the
-frame, open and load times are printed — "Targets" above). The Ubuntu job also runs **`zig
-build fuzz`** longer and from a fresh seed each run (the run number, printed so a finding
-reproduces); the coverage-guided `--fuzz` ("Fuzzing" above) is not run in CI, since over
-every target it runs past 20 minutes on the runner. The
-Linux runner has no GPU adapter, so the pixel and
-golden assertions skip there with a reason — the same behaviour a developer gets on a
-machine without one — and `CI` being set turns frame budgets into measurements.
+**Which tests, in shards.** `tools/graph plan` lists the core tier's test files that import a
+changed file at any depth, and splits them into shards of about the same number of tests,
+each a list of `-Dtest-filter` words; `tools/ci/plan.sh` turns that into each runner's matrix
+(`bash tools/ci/plan_test.sh` tests it). Each shard is one job, `zig build test:core` with
+its words, and one more job runs `zig build test:rest` (the release tools', perf-check's and
+the server's tests). The files most of the engine imports reach most of the tests, so a
+change to one runs most of the tier, in up to five shards a runner. A path under `src/` that
+is not Zig (a shader, a template) can be read by any test, so it runs every test file. A test
+file no filter can find would be in no shard, so the plan fails on one by name ("A test file
+a filter cannot find" above).
 
-**A compile error fails once.** The packages are fetched in a step of their own, and every
-`zig build` goes through `tools/ci/retry.sh`, which runs it again only when its output names a
-failed fetch (a dropped connection, a mirror's 502); a compile error or a failing test fails at
-once, and so does a `zig build test` that runs past its limit, after printing every process
-still alive (`bash tools/ci/retry_test.sh` tests it). On Windows, Defender's real-time scanning
-is off for the job. Runs on `main` save two caches that every run restores: the packages with
-Zig's global cache, and the build cache `.zig-cache/` (started again from empty on `main` once
-it passes 4 GB).
+**What else runs where.** One more Linux job runs `zig fmt --check`, the docs checks, `zig
+build web-check`, `zig build test:tools` when no `rest` job ran, and for a change to `src/` or
+everything, the binary with **`zigame test`** for every template and example, the Phase 13
+gate and a determinism check that replays the platformer twice and diffs the per-frame digests
+(`tools/ci/harness.sh`). The `fuzz` job runs **`zig build fuzz`** from a fresh seed each run
+(the run number, printed so a finding reproduces): 1,000 variants of each target that imports
+a changed file (`tools/ci/fuzz.sh`). The merge queue, `main` and the nightly run add the macOS
+compile check, 5,000 variants of every target and then the coverage-guided `--fuzz` for a
+fixed budget ("Fuzzing" above), the benches (`tools/ci/bench.sh`: the counts and the
+report's shape gate, three timed samples are printed, then the same for the scale scene,
+`zig build fixtures -- --scale`, 10,502 entities: "Targets" above), and the Windows binary
+with its play tests, gate, determinism check and benches. The runners have no GPU adapter,
+so the pixel and golden assertions skip there with a reason — the same behaviour a developer
+gets on a machine without one — and `CI` being set turns frame budgets into measurements.
+
+**The two checks `main` requires**, `ubuntu-latest` and `windows-latest`, are one job each that
+passes when every job of its runner passed or had nothing to do, and fails when `changes` did
+not finish or any of them failed. They report on every pull request and every merge-queue run.
+A new push to a pull request cancels its running CI; no other run is ever cancelled.
+
+**A compile error fails once.** Every job fetches the packages in a step of its own
+(`.github/actions/zig-setup`), and every `zig build` goes through `tools/ci/retry.sh`, which
+runs it again only when its output names a failed fetch (a dropped connection, a mirror's
+502); a compile error or a failing test fails at once, and so does a build that runs past its
+limit, after printing every process still alive (`bash tools/ci/retry_test.sh` tests it). On
+Windows, Defender's real-time scanning is off for the job. Runs on a branch (a push to `main`,
+the nightly run, a run by hand) save the caches, which every run of that branch restores, and
+every pull request into it (`.github/actions/zig-save`): the packages with Zig's global
+cache, and a build cache `.zig-cache/` per kind of job (the core shards, `rest`, the checks,
+fuzzing), started again from empty by a run that saves it past 4 GB.
 
 **No CI step discards a stream.** An early version piped the replay runs through
 `2>/dev/null`; a Linux-only panic then showed up as a bare `exit 1` with no message
@@ -2348,8 +2371,7 @@ anywhere, and cost a whole cycle to diagnose. Every run now writes `runN.out`/`r
 prints **both** when it fails. If you add a step here, keep that: the point of CI is the
 message, not the exit code.
 
-The steps write `ci-projects/`, `runN.*`, `bench-*` and `scale-*` at the repo root.
-
+The steps write `ci-projects/`, `runN.*`, `bench-*`, `scale-*` and `fuzz-*` at the repo root.
 
 ### Running the Linux job locally (Docker)
 
