@@ -147,6 +147,8 @@ pub const Mailbox = struct {
         make_music: struct { allocator: Allocator, request: api.MakeMusicRequest, result: api.Error!api.MadeAudio = undefined },
         aim: struct { request: api.AimRequest, result: api.Error!api.Aimed = undefined },
         place: struct { allocator: Allocator, request: api.PlaceRequest, result: api.Error!api.Placed = undefined },
+        get_entities: struct { allocator: Allocator, request: api.GetEntitiesRequest, result: api.Error!api.EntitiesRead = undefined },
+        edit_entities: struct { allocator: Allocator, request: api.EditEntitiesRequest, result: api.Error!api.EditedEntities = undefined },
         make_texture: struct { allocator: Allocator, request: api.MakeTextureRequest, result: api.Error!api.MadeTexture = undefined },
         lane_new: struct { allocator: Allocator, request: api.LaneNewRequest, result: api.Error!api.LaneAnswer = undefined },
         lane_ls: struct { allocator: Allocator, result: api.Error!api.LaneList = undefined },
@@ -531,6 +533,8 @@ pub const Mailbox = struct {
             .make_music => |*call| call.result = self.direct.makeMusic(call.allocator, call.request),
             .aim => |*call| call.result = self.direct.aim(call.request),
             .place => |*call| call.result = self.direct.place(call.allocator, call.request),
+            .get_entities => |*call| call.result = self.direct.getEntities(call.allocator, call.request),
+            .edit_entities => |*call| call.result = self.direct.editEntities(call.allocator, call.request),
             .make_texture => |*call| call.result = self.direct.makeTexture(call.allocator, call.request),
             .lane_new => |*call| call.result = self.direct.laneNew(call.allocator, call.request),
             .lane_ls => |*call| call.result = self.direct.laneLs(call.allocator),
@@ -729,6 +733,8 @@ pub const Mailbox = struct {
         .makeMusic = proxyMakeMusic,
         .aim = proxyAim,
         .place = proxyPlace,
+        .getEntities = proxyGetEntities,
+        .editEntities = proxyEditEntities,
         .makeTexture = proxyMakeTexture,
         .laneNew = proxyLaneNew,
         .laneLs = proxyLaneLs,
@@ -1295,6 +1301,18 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .place = .{ .allocator = allocator, .request = place } } };
         from(ctx).submit(&request);
         return request.call.place.result;
+    }
+
+    fn proxyGetEntities(ctx: *anyopaque, allocator: Allocator, get: api.GetEntitiesRequest) api.Error!api.EntitiesRead {
+        var request = Request{ .call = .{ .get_entities = .{ .allocator = allocator, .request = get } } };
+        from(ctx).submit(&request);
+        return request.call.get_entities.result;
+    }
+
+    fn proxyEditEntities(ctx: *anyopaque, allocator: Allocator, edit: api.EditEntitiesRequest) api.Error!api.EditedEntities {
+        var request = Request{ .call = .{ .edit_entities = .{ .allocator = allocator, .request = edit } } };
+        from(ctx).submit(&request);
+        return request.call.edit_entities.result;
     }
 
     fn proxyMakeTexture(ctx: *anyopaque, allocator: Allocator, make: api.MakeTextureRequest) api.Error!api.MadeTexture {

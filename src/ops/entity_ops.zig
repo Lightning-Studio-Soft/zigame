@@ -124,8 +124,13 @@ pub fn opSpawn(ctx: *anyopaque, request: api.SpawnRequest) api.Error!Entity {
     while (names.next()) |entry| {
         if (self.registry.getMetaByName(entry.key_ptr.*) == null) return fail("spawn: unknown component", entry.key_ptr.*, error.InvalidComponent);
     }
+    return spawnParsed(self, request.name, object, request.parent);
+}
 
-    const entity = self.world.createNamedEntity(request.name) catch return error.OutOfMemory;
+/// `spawn` once the request is parsed and its component names are known
+/// (`opSpawn`, and an `edit_entities` row, `entity_batch_ops.zig`).
+pub fn spawnParsed(self: *Session, name: []const u8, object: std.json.ObjectMap, parent: ?Entity) api.Error!Entity {
+    const entity = self.world.createNamedEntity(name) catch return error.OutOfMemory;
     errdefer self.world.destroyEntity(entity);
     var iter = object.iterator();
     while (iter.next()) |entry| {
@@ -134,8 +139,8 @@ pub fn opSpawn(ctx: *anyopaque, request: api.SpawnRequest) api.Error!Entity {
         var diag = serialization.Diag{};
         serialization.applyComponentJsonRegistryDiag(&self.registry, meta, ptr, entry.value_ptr.*, &diag) catch |err| return Session.mapLoadError(err, &diag);
     }
-    if (request.parent) |parent| {
-        self.world.setParent(entity, parent) catch |err| switch (err) {
+    if (parent) |under| {
+        self.world.setParent(entity, under) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return fail("spawn: parent", @errorName(err), error.InvalidField),
         };
@@ -144,7 +149,7 @@ pub fn opSpawn(ctx: *anyopaque, request: api.SpawnRequest) api.Error!Entity {
     // named wins (docs/RENDERING.md -> "Art styles").
     art_style_ops.styleNew(self, entity, object);
     self.recordEvent(.spawn, entity, "{}");
-    log.info("spawned {d} \"{s}\"", .{ entity, request.name });
+    log.info("spawned {d} \"{s}\"", .{ entity, name });
     return entity;
 }
 
@@ -161,11 +166,18 @@ fn setComponentIn(self: *Session, world: *World, request: api.SetComponentReques
     const meta = self.registry.getMetaByName(request.component) orelse return fail("set_component: unknown component", request.component, error.InvalidComponent);
     var parsed = try self.parseObject(request.fields_json);
     defer parsed.deinit();
-    const ptr = world.ensureComponentByMeta(request.entity, meta) catch return error.OutOfMemory;
+    return setComponentValue(self, world, request.entity, meta, parsed.value);
+}
+
+/// `set_component` with its fields already parsed: the component added with
+/// its defaults when missing, then the fields applied (all or none). The
+/// single tool and an `edit_entities` row both end here.
+pub fn setComponentValue(self: *Session, world: *World, entity: Entity, meta: *const world_mod.ComponentMeta, fields: std.json.Value) api.Error!void {
+    const ptr = world.ensureComponentByMeta(entity, meta) catch return error.OutOfMemory;
     var diag = serialization.Diag{};
     // Through the REGISTRY: a `Script` also takes the fields its own file
     // declares (docs/SCRIPTING.md), validated against their declared range.
-    serialization.applyComponentJsonRegistryDiag(&self.registry, meta, ptr, parsed.value, &diag) catch |err| return Session.mapLoadError(err, &diag);
+    serialization.applyComponentJsonRegistryDiag(&self.registry, meta, ptr, fields, &diag) catch |err| return Session.mapLoadError(err, &diag);
 }
 
 /// The `removeComponent` op: `Session.ops()` calls it through the vtable.
@@ -174,7 +186,9 @@ pub fn opRemoveComponent(ctx: *anyopaque, entity: Entity, component: []const u8)
     return removeComponentIn(self, &self.world, entity, component);
 }
 
-fn removeComponentIn(self: *Session, world: *World, entity: Entity, component: []const u8) api.Error!void {
+/// `remove_component` against `world`: the single tool, the play snapshot
+/// and an `edit_entities` row.
+pub fn removeComponentIn(self: *Session, world: *World, entity: Entity, component: []const u8) api.Error!void {
     if (!world.isAlive(entity)) return error.NotFound;
     const meta = self.registry.getMetaByName(component) orelse return fail("remove_component: unknown component", component, error.InvalidComponent);
     if (!world.hasComponentByMeta(entity, meta)) return error.NotFound;
@@ -183,7 +197,11 @@ fn removeComponentIn(self: *Session, world: *World, entity: Entity, component: [
 
 /// The `rename` op: `Session.ops()` calls it through the vtable.
 pub fn opRename(ctx: *anyopaque, entity: Entity, name: []const u8) api.Error!void {
-    const self = from(ctx);
+    return renameIn(from(ctx), entity, name);
+}
+
+/// `rename` on the live world: the single tool and an `edit_entities` row.
+pub fn renameIn(self: *Session, entity: Entity, name: []const u8) api.Error!void {
     if (!self.world.isAlive(entity)) return error.NotFound;
     self.world.setName(entity, name) catch return error.OutOfMemory;
     log.info("renamed {d} to \"{s}\"", .{ entity, self.world.getName(entity) orelse "" });
@@ -249,7 +267,12 @@ fn editSnapshot(self: *Session, entity: Entity, edit: SnapshotEdit) api.Error!vo
 
 /// The `destroy` op: `Session.ops()` calls it through the vtable.
 pub fn opDestroy(ctx: *anyopaque, entity: Entity) api.Error!void {
-    const self = from(ctx);
+    return destroyIn(from(ctx), entity);
+}
+
+/// `destroy` on the live world, children first: the single tool and an
+/// `edit_entities` row.
+pub fn destroyIn(self: *Session, entity: Entity) api.Error!void {
     if (!self.world.isAlive(entity)) return error.NotFound;
     // Recorded BEFORE the destroy, because the name is part of the row and
     // the entity is what carries it.

@@ -35,6 +35,7 @@ const api_publish = @import("api/publish.zig");
 const api_packages = @import("api/packages.zig");
 const api_asset_render = @import("api/asset_render.zig");
 const api_authoring = @import("api/authoring.zig");
+const api_entity_batch = @import("api/entity_batch.zig");
 const tool_table = @import("api/tool_table.zig");
 
 pub const Entity = @import("../ecs/sparse_set.zig").Entity;
@@ -122,6 +123,13 @@ pub const MadeAudio = api_media.MadeAudio;
 pub const AimRequest = api_authoring.AimRequest;
 pub const Aimed = api_authoring.Aimed;
 pub const PlaceRequest = api_authoring.PlaceRequest;
+// Many entities in one call (`api/entity_batch.zig`).
+pub const GetEntitiesRequest = api_entity_batch.GetEntitiesRequest;
+pub const EntityFields = api_entity_batch.EntityFields;
+pub const EntitiesRead = api_entity_batch.EntitiesRead;
+pub const EditEntitiesRequest = api_entity_batch.EditEntitiesRequest;
+pub const EditedEntities = api_entity_batch.EditedEntities;
+pub const max_edit_rows = api_entity_batch.max_edit_rows;
 pub const Placed = api_authoring.Placed;
 pub const MakeTextureRequest = api_authoring.MakeTextureRequest;
 pub const MadeTexture = api_authoring.MadeTexture;
@@ -707,6 +715,20 @@ fn aimUnsupported(ctx: *anyopaque, request: AimRequest) Error!Aimed {
     return error.NotSupported;
 }
 
+fn getEntitiesUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: GetEntitiesRequest) Error!EntitiesRead {
+    _ = ctx;
+    _ = allocator;
+    _ = request;
+    return error.NotSupported;
+}
+
+fn editEntitiesUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: EditEntitiesRequest) Error!EditedEntities {
+    _ = ctx;
+    _ = allocator;
+    _ = request;
+    return error.NotSupported;
+}
+
 fn placeUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed {
     _ = ctx;
     _ = allocator;
@@ -1119,6 +1141,11 @@ pub const Ops = struct {
         aim: *const fn (ctx: *anyopaque, request: AimRequest) Error!Aimed = aimUnsupported,
         /// A table of entities and prefab instances into a scene, one checkpoint (`place_ops.zig`).
         place: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed = placeUnsupported,
+        // ─── Many entities in one call (`entity_batch_ops.zig`) ─────────
+        /// Many entities with their components' fields (`get_entities`).
+        getEntities: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: GetEntitiesRequest) Error!EntitiesRead = getEntitiesUnsupported,
+        /// A list of edits, all or nothing (`edit_entities`).
+        editEntities: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: EditEntitiesRequest) Error!EditedEntities = editEntitiesUnsupported,
         /// A small PNG for a particle or a decal, credited as made (`texture_ops.zig`).
         makeTexture: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: MakeTextureRequest) Error!MadeTexture = makeTextureUnsupported,
         // ─── Lanes (`lane_ops.zig`) ─────────────────
@@ -2052,6 +2079,16 @@ pub const Ops = struct {
     /// "Placing many at once"). Free with `deinit`.
     pub fn place(self: Ops, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed {
         return self.vtable.place(self.ctx, allocator, request);
+    }
+    /// Read many entities with their components' fields in one call
+    /// (docs/PROJECT_FORMAT.md → "Many entities in one call"). Free with `deinit`.
+    pub fn getEntities(self: Ops, allocator: std.mem.Allocator, request: GetEntitiesRequest) Error!EntitiesRead {
+        return self.vtable.getEntities(self.ctx, allocator, request);
+    }
+    /// Apply a list of entity edits all or nothing: a refused row is named in
+    /// `refused` and nothing changes. Free with `deinit`.
+    pub fn editEntities(self: Ops, allocator: std.mem.Allocator, request: EditEntitiesRequest) Error!EditedEntities {
+        return self.vtable.editEntities(self.ctx, allocator, request);
     }
     /// Make a small PNG for a particle or a decal (docs/ASSETS.md → "Made assets"). Free
     /// with `deinit`.

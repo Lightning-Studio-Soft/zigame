@@ -62,6 +62,7 @@ const tripo_background = @import("tripo_background.zig");
 const sound_design_ops = @import("sound_design_ops.zig");
 const aim_ops = @import("aim_ops.zig");
 const place_ops = @import("place_ops.zig");
+const entity_batch_ops = @import("entity_batch_ops.zig");
 const texture_ops = @import("texture_ops.zig");
 const sound_recipe = @import("../sound_design/recipe.zig");
 const credits_mod = @import("../assets/credits.zig");
@@ -1587,6 +1588,7 @@ pub const Session = struct {
         table.setComponent = entity_ops.opAgentSetComponent;
         table.removeComponent = entity_ops.opAgentRemoveComponent;
         table.rename = entity_ops.opAgentRename;
+        table.editEntities = entity_batch_ops.opAgentEditEntities;
         table.runLua = run_lua_ops.opAgentRun;
         break :blk table;
     };
@@ -1675,6 +1677,8 @@ pub const Session = struct {
         // The authoring doors run 6 lacked (docs/GAME_QUALITY.md).
         .aim = aim_ops.opAim,
         .place = place_ops.opPlace,
+        .getEntities = entity_batch_ops.opGetEntities,
+        .editEntities = entity_batch_ops.opEditEntities,
         .makeTexture = texture_ops.opMakeTexture,
         .laneNew = lane_ops.opLaneNew,
         .laneLs = lane_ops.opLaneLs,
@@ -2263,6 +2267,7 @@ test {
     // The authoring doors run 6 lacked: each file names its tests.
     _ = @import("aim_ops.zig");
     _ = @import("place_ops.zig");
+    _ = @import("entity_batch_ops.zig");
     _ = @import("texture_ops.zig");
     // Rumble: every door writes a `rumble` trace row, and the host's device is
     // a seam a test stands in for (docs/PROJECT_FORMAT.md -> "Rumble").
