@@ -94,19 +94,26 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
         @memset(closure, false);
         var queue: std.ArrayList(u32) = .empty;
         for (changed.items) |path| {
-            // Only the core module's own Zig is followed: build.zig hands it other
-            // files as modules (the fuzz corpus, the docs) and embeds files that are
-            // not Zig, and neither is an `@import` of a path.
-            const followed = std.mem.startsWith(u8, path, tier.dir) and path.len > tier.dir.len and path[tier.dir.len] == '/' and std.mem.endsWith(u8, path, ".zig");
-            const found = if (followed) ctx.index.find(path) else null;
-            const fi = found orelse {
-                everything_reason = try std.fmt.allocPrint(ctx.arena, "{s} is not Zig source under {s}/ that the graph follows", .{ path, tier.dir });
+            // The core module's own Zig is followed through its imports. A file under
+            // src/ that is not Zig is followed through the Zig files that embed it; one
+            // nothing embeds (a C source build.zig compiles, a note) and anything else
+            // build.zig hands the module (the fuzz corpus, the docs) plans everything.
+            const under = isUnder(path, tier.dir);
+            const seeds: []const u32 = if (!under)
+                &.{}
+            else if (std.mem.endsWith(u8, path, ".zig"))
+                if (ctx.index.find(path)) |fi| try ctx.arena.dupe(u32, &.{fi}) else &.{}
+            else
+                try embeddersOf(ctx, tier.dir, path);
+            if (seeds.len == 0) {
+                const embeddable = under and !std.mem.endsWith(u8, path, ".zig");
+                everything_reason = try std.fmt.allocPrint(ctx.arena, "{s} is not Zig source under {s}/ that the graph follows{s}", .{ path, tier.dir, if (embeddable) ", nor a file one embeds" else "" });
                 break;
-            };
-            if (!closure[fi]) {
+            }
+            for (seeds) |fi| if (!closure[fi]) {
                 closure[fi] = true;
                 try queue.append(ctx.arena, fi);
-            }
+            };
         }
         if (everything_reason == null) {
             const importers = try reverseEdges(ctx);
@@ -118,6 +125,11 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
                     try queue.append(ctx.arena, from);
                 }
             }
+            // A test that reads the source tree when it runs (a scan of every file
+            // under src/) can fail on any change, imported or not.
+            for (test_files.items) |tf| if (readsTree(ctx, tier.dir, ctx.index.files[tf.file].path)) {
+                closure[tf.file] = true;
+            };
         }
     }
     const everything = everything_reason != null;
@@ -307,4 +319,46 @@ fn reverseEdges(ctx: cli.Context) ![]std.ArrayList(u32) {
         }
     }
     return edges;
+}
+
+/// The Zig files under `dir`/ whose `@embedFile` names `path` (repository-relative,
+/// a file under `dir`/ that is not Zig). An embed's path is relative to its file.
+fn embeddersOf(ctx: cli.Context, dir: []const u8, path: []const u8) ![]const u32 {
+    var found: std.ArrayList(u32) = .empty;
+    for (ctx.index.files, 0..) |file, fi| {
+        if (!isUnder(file.path, dir) or !std.mem.endsWith(u8, file.path, ".zig")) continue;
+        const text = ctx.source(file.path) orelse continue;
+        const from = std.fs.path.dirnamePosix(file.path) orelse "";
+        const opener = "@embedFile(\"";
+        var rest: []const u8 = text;
+        while (std.mem.indexOf(u8, rest, opener)) |at| {
+            rest = rest[at + opener.len ..];
+            const end = std.mem.indexOfScalar(u8, rest, '"') orelse break;
+            const resolved = try std.fs.path.resolvePosix(ctx.arena, &.{ from, rest[0..end] });
+            if (std.mem.eql(u8, resolved, path)) {
+                try found.append(ctx.arena, @intCast(fi));
+                break;
+            }
+        }
+    }
+    return found.items;
+}
+
+/// Whether the file names `dir` or a path under it in a string: a test that
+/// opens the source tree when it runs (`openDir(io, "src", …)`), which an
+/// import graph cannot see.
+fn readsTree(ctx: cli.Context, dir: []const u8, path: []const u8) bool {
+    const text = ctx.source(path) orelse return false;
+    var rest: []const u8 = text;
+    while (std.mem.indexOfScalar(u8, rest, '"')) |at| {
+        rest = rest[at + 1 ..];
+        if (!std.mem.startsWith(u8, rest, dir)) continue;
+        const after = rest[dir.len..];
+        if (after.len > 0 and (after[0] == '"' or after[0] == '/')) return true;
+    }
+    return false;
+}
+
+fn isUnder(path: []const u8, dir: []const u8) bool {
+    return std.mem.startsWith(u8, path, dir) and path.len > dir.len and path[dir.len] == '/';
 }
