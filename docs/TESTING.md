@@ -2296,7 +2296,30 @@ nixpkgs through `nix shell` (`tools/linux/nested_session.sh`).
 
 ## CI
 
-`.github/workflows/ci.yml` runs, on Ubuntu and Windows: `zig fmt --check`, `zig build test`
+`.github/workflows/ci.yml` runs on every pull request and every push to `main`. A pull request
+runs only what its change needs: the `changes` job reads the paths it changes against its base,
+and `tools/ci/changes.sh` says which checks they need. The first rule a path matches wins:
+
+| A pull request that changes | runs, on the Linux runner unless it says both |
+| --- | --- |
+| `src/`, `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, `tools/ci/`, `.github/workflows/` | everything, on both runners |
+| `docs/*.md` | the docs checks and `zig build test` (the engine embeds these docs, and its tests read them) |
+| `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, the rest of `docs/`, `.github/*.md` | the docs checks |
+| `THIRD_PARTY_NOTICES.md`, `LICENSE`, `tools/perf_check/` | `zig build test` |
+| `web/` | `zig build web-check` and `zig build test` |
+| `tools/web/` | `zig build web-check` |
+| the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | `zig build test:tools` |
+| `CLAUDE.md`, `.claude/`, `.gitignore`, `flake.*`, `Taskfile.yml`, the rest of `.github/` | nothing |
+
+The docs checks are `zig build test:tools`, `zig build changelog -- check` and `zig build
+docs-site`. Several paths add up. A path no rule names runs everything, and `bash
+tools/ci/changes_test.sh` fails until a rule names it; run it after you change the table. A
+push to `main` and a run by hand run everything. A runner with nothing to run passes in
+seconds, so `ubuntu-latest` and `windows-latest`, the two checks `main` requires, report on
+every pull request. A new push to a pull request cancels its running CI; a run on `main` is
+never cancelled.
+
+Everything is, on Ubuntu and Windows: `zig fmt --check`, `zig build test`
 (which includes the fuzz corpus at its defaults), then `zigame new` + **`zigame test`** for all
 four templates, a determinism check that replays the platformer twice and diffs the per-frame
 digests, and a bench step that gates the counts and the report's shape while printing three
@@ -2308,6 +2331,13 @@ reproduces), then the coverage-guided `--fuzz` for a fixed budget ("Fuzzing" abo
 Linux runner has no GPU adapter, so the pixel and
 golden assertions skip there with a reason — the same behaviour a developer gets on a
 machine without one — and `CI` being set turns frame budgets into measurements.
+
+**A compile error fails once.** The packages are fetched in a step of their own, and every
+`zig build` goes through `tools/ci/retry.sh`, which runs it again only when its output names a
+failed fetch (a dropped connection, a mirror's 502) or it hung past its limit; a compile error
+or a failing test fails at once (`bash tools/ci/retry_test.sh` tests it). Runs on `main` save
+two caches that every run restores: the packages with Zig's global cache, and the build cache
+`.zig-cache/` (started again from empty on `main` once it passes 4 GB).
 
 **No CI step discards a stream.** An early version piped the replay runs through
 `2>/dev/null`; a Linux-only panic then showed up as a bare `exit 1` with no message
