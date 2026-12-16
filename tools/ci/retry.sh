@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# Run a command, and try it again only when a package fetch failed or it hung (docs/TESTING.md -> "CI").
+# Run a command, and run it again only when a package fetch failed (docs/TESTING.md -> "CI").
 #
 #   tools/ci/retry.sh [--hang-after SECONDS] <command> [args...]
 #
 # Package fetches go over https and git+https to GitHub, Codeberg and tarball mirrors, and now and
 # then one drops or a mirror answers 502. When the output names one of the failures Zig's fetch
-# prints, the command waits 20 s, then 90 s, and runs again: three runs in all. With --hang-after, a
-# run that goes past it (`zig build test` went silent twice on a Windows runner, and never locally)
-# has every zig, build-runner and test process still alive printed with its command line, stopped,
-# and is run again. Anything else, a compile error or a failing test, fails at once with the
-# command's own exit code: running it again would spend the same minutes on the same error.
+# prints, the command waits 20 s, then 90 s, and runs again: three runs in all. Anything else, a
+# compile error or a failing test, fails at once with the command's own exit code: running it
+# again would spend the same minutes on the same error.
+#
+# With --hang-after, a run that goes past it (`zig build test` went silent twice on a Windows
+# runner, and never locally) has every zig, build-runner and test process still alive printed with
+# its command line (whether the compiler or a test binary is stuck, and which), and fails with 124.
+# It is not run again: on Windows that would be another hour; re-run the job by hand instead.
 set -uo pipefail
 
 hang_after=""
@@ -61,13 +64,13 @@ for wait in ${ZIGAME_CI_RETRY_WAITS:-20 90} last; do
     [ "$code" = 0 ] && exit 0
 
     if [ -n "$timeout_cmd" ] && [ "$code" = 124 ]; then
-        why="it did not finish in ${hang_after}s"
-        echo "::warning::$*: $why; still running:"
+        echo "::error::$*: it did not finish in ${hang_after}s; still running:"
         show_and_stop
+        exit 124
     elif grep -qE "$network" "$log"; then
         why="a package fetch failed ($(grep -m1 -oE "$network" "$log"))"
     else
-        echo "$*: exit $code, not a network failure or a hang, so it is not run again"
+        echo "$*: exit $code, not a network failure, so it is not run again"
         exit "$code"
     fi
     if [ "$wait" = last ]; then

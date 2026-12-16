@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tests for tools/ci/retry.sh: CI tries a command again only when a package fetch failed or it hung.
+# Tests for tools/ci/retry.sh: CI runs a command again only when a package fetch failed.
 #
 #   bash tools/ci/retry_test.sh
 set -uo pipefail
@@ -58,8 +58,8 @@ echo "$runs" > "$COUNT"
 [ "$runs" -le "$1" ] && sleep 30
 echo done
 EOF
-    expect "a run that hangs is stopped and tried again" 0 2 --hang-after 1 bash "$scratch/hang.sh" 1
-    expect "a run that hangs every time stops after three" 124 3 --hang-after 1 bash "$scratch/hang.sh" 9
+    expect "a run that hangs is stopped and fails at once with 124" 124 1 --hang-after 1 bash "$scratch/hang.sh" 9
+    expect "a run that finishes inside --hang-after passes" 0 1 --hang-after 20 bash "$scratch/hang.sh" 0
 else
     echo "skip: no timeout command here, so the hang tests do not run"
 fi

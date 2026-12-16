@@ -2334,8 +2334,10 @@ machine without one — and `CI` being set turns frame budgets into measurements
 
 **A compile error fails once.** The packages are fetched in a step of their own, and every
 `zig build` goes through `tools/ci/retry.sh`, which runs it again only when its output names a
-failed fetch (a dropped connection, a mirror's 502) or it hung past its limit; a compile error
-or a failing test fails at once (`bash tools/ci/retry_test.sh` tests it). Runs on `main` save
+failed fetch (a dropped connection, a mirror's 502); a compile error or a failing test fails at
+once, and so does a `zig build test` that runs past its limit, after printing every process
+still alive (`bash tools/ci/retry_test.sh` tests it). On Windows, Defender's real-time scanning
+is off for the job. Runs on `main` save
 two caches that every run restores: the packages with Zig's global cache, and the build cache
 `.zig-cache/` (started again from empty on `main` once it passes 4 GB).
 
