@@ -1,0 +1,10 @@
+{"type":"thread.started","thread_id":"01a280b8-41d3-7211-8124-6d4ee4739dfb"}
+{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Under-development features enabled: code_mode. Under-development features are incomplete and may behave unpredictably. To suppress this warning, set `suppress_unstable_features_warning = true` in D:\\codex-home\\config.toml.","severity":"warning"}}
+{"type":"item.completed","item":{"id":"item_1","type":"error","message":"Model metadata for `fake-model` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.","severity":"warning"}}
+{"type":"turn.started"}
+{"type":"item.started","item":{"id":"item_2","type":"tool_call","tool":"exec"}}
+{"type":"item.started","item":{"id":"item_3","type":"mcp_tool_call","server":"zigame","tool":"list_entities","arguments":{},"result":null,"error":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_3","type":"mcp_tool_call","server":"zigame","tool":"list_entities","arguments":{},"result":{"content":[{"type":"text","text":"[{\"id\":1,\"name\":\"Main Camera\",\"components\":[\"Transform\",\"Camera\"]}]"}],"structured_content":null},"error":null,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"tool_call","tool":"exec"}}
+{"type":"item.completed","item":{"id":"item_4","type":"agent_message","text":"done"}}
+{"type":"turn.completed","usage":{"input_tokens":200,"cached_input_tokens":0,"cache_write_input_tokens":0,"output_tokens":20,"reasoning_output_tokens":6}}

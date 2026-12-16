@@ -16,6 +16,12 @@
 //   destroy     the model calls `destroy`, which the allowlist pre-approves (no card)
 //   lua         the model calls `run_lua`: not pre-approved, so an approval card
 //   fetch       the model calls `fetch_asset`, which needs the person (marked destructive)
+//   stream      a reasoning summary and a reply sent in pieces, 150-300 ms apart
+//   collab      (with --multi-agent) two sub-agents at once: one lists the entities, both
+//               answer; the main agent waits for both, sends the first a follow-up,
+//               waits again and answers
+//   codemode    (with --code-mode) the model runs a script through code mode's `exec`
+//               tool, which calls `list_entities`
 //   serve       only run the stand-in model (and MCP server) and print their URLs,
 //               for `zig build agent-probe -- approve --provider codex --fake-model
 //               <url>` (run with CODEX_HOME=<the printed codex_home>); `--script
@@ -32,8 +38,13 @@
 //                      `approve`), trusted through `codex app-server`'s hooks/list
 //   --reply allow|deny what the stand-in `approve` tool answers (default allow)
 //   --delay-ms N       how long `approve` waits before answering (a slow click)
+//   --multi-agent      turn on Codex's sub-agent tools (spawn_agent, wait_agent, send_input…)
+//   --code-mode        turn on code mode (the model's tool calls go through a script)
+//   --app-server       drive `codex app-server` (JSON-RPC: initialize, thread/start,
+//                      turn/start) instead of `codex exec --json`
 //
-// Output in --out: stdout.jsonl (the capture), stderr.txt, requests.log,
+// Output in --out: stdout.jsonl (the capture), stdout-times.txt (when each line
+// came, ms from the start: whether a reply streamed), stderr.txt, requests.log,
 // model-request-<n>.json, mcp-calls.jsonl, argv.json, project/ (the cwd).
 import http from 'node:http';
 import fs from 'node:fs';
@@ -146,8 +157,117 @@ const scenarios = {
     index === 0
       ? [{ type: 'function_call', call_id: 'call_fetch_1', name: 'fetch_asset', namespace: 'mcp__zigame', arguments: { url: 'https://example.invalid/a.png' } }]
       : [{ type: 'message', text: 'done' }],
-  serve: (index) => (scenarios[option('script', 'plain')] ?? scenarios.plain)(index),
+  // A reply that streams in: a reasoning summary in pieces, then the answer
+  // phrase by phrase, `pace` ms apart, so a host that streams shows it growing.
+  stream: () => [
+    { type: 'reasoning', summary: ['**Looking at the scene**\n\nOne camera, no cubes.'], deltas: ['**Looking at the scene**', '\n\nOne camera,', ' no cubes.'], pace: 150 },
+    {
+      type: 'message',
+      text: 'The scene has one camera and no cubes yet.',
+      deltas: ['The scene ', 'has one ', 'camera and ', 'no cubes ', 'yet.'],
+      pace: 300,
+    },
+  ],
+  // The main agent spawns two sub-agents at once (`--multi-agent`), waits for
+  // both, sends the first a follow-up, waits for it again and answers. The
+  // first sub-agent lists the entities before it answers; the second answers
+  // slowly, so both work at the same time. Each thread is told apart by its
+  // prompt (`SUBAGENT-A:` / `SUBAGENT-B:`), and its step by the tool outputs
+  // its request carries.
+  collab: (index, request) => {
+    const who = subAgentOf(request);
+    if (who === 'A') {
+      if (lastUserText(request).includes('SUBAGENT-FOLLOWUP')) return [{ type: 'message', text: 'And one light.', deltas: ['And ', 'one light.'], pace: 200 }];
+      if (outputsAfterLastUser(request).length === 0) {
+        return [{ type: 'function_call', call_id: 'call_sub_list_1', name: 'list_entities', namespace: 'mcp__zigame', arguments: {} }];
+      }
+      return [{ type: 'message', text: 'Two cubes.', deltas: ['Two ', 'cubes.'], pace: 200 }];
+    }
+    if (who === 'B') return [{ type: 'message', text: 'One light.', deltas: ['One ', 'light.'], pace: 600 }];
+    const outputs = toolOutputs(request);
+    const output = (id) => outputs.find((entry) => entry.call_id === id)?.output;
+    if (output('call_spawn_a') === undefined) {
+      return [
+        { type: 'function_call', call_id: 'call_spawn_a', name: 'spawn_agent', namespace: 'multi_agent_v1', arguments: { message: 'SUBAGENT-A: count the cubes in the scene.' } },
+        { type: 'function_call', call_id: 'call_spawn_b', name: 'spawn_agent', namespace: 'multi_agent_v1', arguments: { message: 'SUBAGENT-B: count the lights in the scene.' } },
+      ];
+    }
+    const first = agentIdIn(output('call_spawn_a'));
+    const second = agentIdIn(output('call_spawn_b'));
+    // `wait_agent` may come back when either one finishes: wait again for the other.
+    const waits = outputs.filter((entry) => entry.call_id.startsWith('call_wait_first'));
+    const finished = new Set(waits.flatMap((entry) => completedIn(entry.output)));
+    const pending = [first, second].filter((id) => !finished.has(id));
+    if (output('call_send_1') === undefined && pending.length > 0 && waits.length < 4) {
+      log(`SPAWNED ${first} ${second}; waiting for ${pending.join(' ')}`);
+      return [{ type: 'function_call', call_id: `call_wait_first_${waits.length}`, name: 'wait_agent', namespace: 'multi_agent_v1', arguments: { targets: pending, timeout_ms: 30000 } }];
+    }
+    if (output('call_send_1') === undefined) {
+      return [{ type: 'function_call', call_id: 'call_send_1', name: 'send_input', namespace: 'multi_agent_v1', arguments: { target: first, message: 'SUBAGENT-FOLLOWUP: and how many lights?' } }];
+    }
+    if (output('call_wait_again') === undefined) {
+      return [{ type: 'function_call', call_id: 'call_wait_again', name: 'wait_agent', namespace: 'multi_agent_v1', arguments: { targets: [first], timeout_ms: 30000 } }];
+    }
+    return [{ type: 'message', text: 'The sub-agents counted two cubes and one light.' }];
+  },
+  // Code mode (`--code-mode`): the model runs JavaScript through the custom
+  // `exec` tool, which calls a zigame tool from inside the script.
+  codemode: (index) =>
+    index === 0
+      ? [{ type: 'custom_tool_call', call_id: 'call_exec_1', name: 'exec', input: 'const entities = await tools.mcp__zigame__list_entities({});\ntext(JSON.stringify(entities));\n' }]
+      : [{ type: 'message', text: 'done' }],
+  serve: (index, request) => (scenarios[option('script', 'plain')] ?? scenarios.plain)(index, request),
 };
+
+/// Which `collab` sub-agent a model request comes from (`A`, `B`), or null for
+/// the main agent: the thread's first user message is the sub-agent's prompt.
+function subAgentOf(request) {
+  const first = userTexts(request).find((text) => text.includes('SUBAGENT-A:') || text.includes('SUBAGENT-B:') || text.includes('Run the '));
+  if (!first) return null;
+  if (first.includes('SUBAGENT-A:')) return 'A';
+  if (first.includes('SUBAGENT-B:')) return 'B';
+  return null;
+}
+/// The texts of a request's user messages, oldest first.
+function userTexts(request) {
+  return (request.input ?? [])
+    .filter((item) => item.type === 'message' && item.role === 'user')
+    .map((item) => JSON.stringify(item.content ?? ''));
+}
+const lastUserText = (request) => userTexts(request).at(-1) ?? '';
+/// The tool outputs a request carries back to the model, oldest first.
+function toolOutputs(request) {
+  return (request.input ?? []).filter((item) => item.type === 'function_call_output' || item.type === 'custom_tool_call_output');
+}
+/// The tool outputs after the request's last user message: the step a thread is on since it was last spoken to.
+function outputsAfterLastUser(request) {
+  const input = request.input ?? [];
+  let last = -1;
+  input.forEach((item, at) => {
+    if (item.type === 'message' && item.role === 'user') last = at;
+  });
+  return input.slice(last + 1).filter((item) => item.type === 'function_call_output' || item.type === 'custom_tool_call_output');
+}
+/// The agent id in `spawn_agent`'s output (`{"agent_id":…}`, or text naming the id).
+function agentIdIn(output) {
+  const text = typeof output === 'string' ? output : JSON.stringify(output ?? '');
+  try {
+    const parsed = JSON.parse(text);
+    return parsed.agent_id ?? parsed.id ?? parsed.target ?? text;
+  } catch {
+    return text.match(/[0-9a-f]{8}-[0-9a-f-]{27}/)?.[0] ?? text;
+  }
+}
+/// The agents `wait_agent`'s output reports finished (`{"status":{"<id>":{"completed":…}}}`).
+function completedIn(output) {
+  try {
+    const parsed = JSON.parse(typeof output === 'string' ? output : JSON.stringify(output ?? ''));
+    return Object.entries(parsed.status ?? {}).filter(([, state]) => state && typeof state === 'object' && 'completed' in state).map(([id]) => id);
+  } catch {
+    return [];
+  }
+}
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const script = scenarios[scenarioName];
 if (!script) {
   console.error(`usage: node tools/agent/codex_fake_model.mjs <${Object.keys(scenarios).join('|')}> [options]`);
@@ -168,7 +288,7 @@ let modelRequests = 0;
 const modelServer = http.createServer((req, res) => {
   let body = '';
   req.on('data', (chunk) => (body += chunk));
-  req.on('end', () => {
+  req.on('end', async () => {
     log(`MODEL ${req.method} ${req.url} ${body.length} bytes`);
     if (req.method !== 'POST' || !req.url.includes('responses')) {
       res.writeHead(404, { 'content-type': 'application/json' });
@@ -177,32 +297,45 @@ const modelServer = http.createServer((req, res) => {
     }
     const index = modelRequests++;
     fs.writeFileSync(path.join(outDir, `model-request-${index}.json`), body);
-    const outputs = script(index) ?? [{ type: 'message', text: 'done' }];
+    let request = {};
+    try {
+      request = JSON.parse(body);
+    } catch {}
+    const outputs = script(index, request) ?? [{ type: 'message', text: 'done' }];
     res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
     const send = (type, data) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...data })}\n\n`);
     const responseId = `resp_${index}`;
     send('response.created', { response: { id: responseId } });
-    outputs.forEach((output, position) => {
+    for (const [position, output] of outputs.entries()) {
       const id = `${output.type}_${index}_${position}`;
       let item;
       if (output.type === 'message') {
         item = { type: 'message', role: 'assistant', id, content: [{ type: 'output_text', text: output.text }] };
         send('response.output_item.added', { output_index: position, item: { ...item, content: [] } });
-        for (const piece of output.deltas ?? [output.text]) send('response.output_text.delta', { item_id: id, output_index: position, content_index: 0, delta: piece });
+        for (const piece of output.deltas ?? [output.text]) {
+          if (output.pace) await sleep(output.pace);
+          send('response.output_text.delta', { item_id: id, output_index: position, content_index: 0, delta: piece });
+        }
       } else if (output.type === 'reasoning') {
         item = { type: 'reasoning', id, summary: output.summary.map((text) => ({ type: 'summary_text', text })), content: null, encrypted_content: null };
         send('response.output_item.added', { output_index: position, item: { ...item, summary: [] } });
-        output.summary.forEach((text, summaryIndex) => {
+        for (const [summaryIndex, text] of output.summary.entries()) {
           send('response.reasoning_summary_part.added', { item_id: id, output_index: position, summary_index: summaryIndex, part: { type: 'summary_text', text: '' } });
-          send('response.reasoning_summary_text.delta', { item_id: id, output_index: position, summary_index: summaryIndex, delta: text });
-        });
+          for (const piece of output.deltas ?? [text]) {
+            if (output.pace) await sleep(output.pace);
+            send('response.reasoning_summary_text.delta', { item_id: id, output_index: position, summary_index: summaryIndex, delta: piece });
+          }
+        }
+      } else if (output.type === 'custom_tool_call') {
+        item = { type: 'custom_tool_call', id, call_id: output.call_id, name: output.name, input: output.input };
+        send('response.output_item.added', { output_index: position, item });
       } else {
         item = { type: 'function_call', id, call_id: output.call_id, name: output.name, arguments: JSON.stringify(output.arguments) };
         if (output.namespace) item.namespace = output.namespace;
         send('response.output_item.added', { output_index: position, item });
       }
       send('response.output_item.done', { output_index: position, item });
-    });
+    }
     send('response.completed', {
       response: {
         id: responseId,
@@ -291,8 +424,9 @@ const providerArgs = [
   'features.plugins=false',
   'features.apps=false',
   'features.goals=false',
-  'features.multi_agent=false',
+  `features.multi_agent=${flag('multi-agent')}`,
   'tools.update_plan.enabled=true',
+  ...(flag('code-mode') ? ['features.code_mode=true'] : []),
 ].flatMap((entry) => ['-c', entry]);
 
 // ─── the adapter's PermissionRequest hook (src/agent/codex_hook.zig) ──────
@@ -329,6 +463,19 @@ async function hookTrust() {
   return `hooks.state={ ${quoted(found.key)} = { trusted_hash = ${quoted(found.currentHash)} } }`;
 }
 
+/// Every stdout line of `child`, also with the milliseconds since `start`
+/// (`stdout-times.txt`), so a capture shows whether text arrived in pieces.
+function captureStdout(child, start) {
+  const times = fs.createWriteStream(path.join(outDir, 'stdout-times.txt'));
+  const lines = readline.createInterface({ input: child.stdout });
+  const all = fs.createWriteStream(path.join(outDir, 'stdout.jsonl'));
+  lines.on('line', (line) => {
+    all.write(line + '\n');
+    times.write(`${Date.now() - start} ${line.slice(0, 300)}\n`);
+  });
+  return lines;
+}
+
 async function runCodex() {
   const extra = [];
   if (flag('allowlist')) extra.push('-c', "mcp_servers.zigame.tools={spawn.approval_mode='approve',list_entities.approval_mode='approve'}");
@@ -344,10 +491,63 @@ async function runCodex() {
     '-',
   ];
   fs.writeFileSync(path.join(outDir, 'argv.json'), JSON.stringify([codexExe, ...args], null, 1));
+  const start = Date.now();
   const child = spawn(codexExe, args, { cwd: project, env: { ...process.env, CODEX_HOME: codexHome }, stdio: ['pipe', 'pipe', 'pipe'] });
-  child.stdout.pipe(fs.createWriteStream(path.join(outDir, 'stdout.jsonl')));
+  captureStdout(child, start);
   child.stderr.pipe(fs.createWriteStream(path.join(outDir, 'stderr.txt')));
   child.stdin.end(`Run the ${scenarioName} scenario.\n`);
+  await finish(child);
+}
+
+/// `--app-server`: the same turn through `codex app-server` (JSON-RPC on
+/// stdio): `initialize`, `thread/start`, `turn/start`, then every
+/// notification until the main thread's `turn/completed`. A request the server
+/// makes (an approval) is declined and logged.
+async function runAppServer() {
+  const extra = [];
+  if (flag('allowlist')) extra.push('-c', 'mcp_servers.zigame.tools={spawn = {approval_mode = "approve"}, list_entities = {approval_mode = "approve"}}');
+  if (flag('hook')) extra.push('-c', hookConfig, '-c', await hookTrust());
+  const args = ['app-server', '-c', `mcp_servers.zigame.url="${mcpUrl}"`, ...providerArgs, ...extra];
+  fs.writeFileSync(path.join(outDir, 'argv.json'), JSON.stringify([codexExe, ...args], null, 1));
+  const start = Date.now();
+  const child = spawn(codexExe, args, { cwd: project, env: { ...process.env, CODEX_HOME: codexHome }, stdio: ['pipe', 'pipe', 'pipe'] });
+  child.stderr.pipe(fs.createWriteStream(path.join(outDir, 'stderr.txt')));
+  const write = (message) => child.stdin.write(JSON.stringify({ jsonrpc: '2.0', ...message }) + '\n');
+  let threadId = null;
+  captureStdout(child, start).on('line', (line) => {
+    let message;
+    try {
+      message = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (message.id === 2 && message.result?.thread?.id) {
+      threadId = message.result.thread.id;
+      write({ id: 3, method: 'turn/start', params: { threadId, input: [{ type: 'text', text: `Run the ${scenarioName} scenario.` }] } });
+    } else if (message.method && message.id !== undefined) {
+      log(`SERVER REQUEST ${message.method} ${JSON.stringify(message.params).slice(0, 400)}`);
+      write({ id: message.id, result: { decision: 'decline' } });
+    } else if (message.method === 'turn/completed' && message.params?.threadId === threadId) {
+      child.stdin.end();
+    }
+  });
+  write({ id: 1, method: 'initialize', params: { clientInfo: { name: 'zigame', title: 'zigame', version: '0.0.1' } } });
+  write({ method: 'initialized' });
+  write({
+    id: 2,
+    method: 'thread/start',
+    params: {
+      cwd: project,
+      model: option('model', 'fake-model'),
+      sandbox: 'workspace-write',
+      // `--approve-for-me`'s policy: the hook (or the reviewer) answers.
+      ...(flag('approve-for-me') ? { approvalPolicy: 'on-request', approvalsReviewer: 'auto_review' } : { approvalPolicy: 'never' }),
+    },
+  });
+  await finish(child);
+}
+
+async function finish(child) {
   const timer = setTimeout(() => {
     log('TIMEOUT: killing codex');
     child.kill();
@@ -363,6 +563,8 @@ async function runCodex() {
 if (scenarioName === 'serve') {
   console.log(JSON.stringify({ model_url: modelUrl, mcp_url: mcpUrl, codex_home: codexHome, provider_args: providerArgs }));
   console.log('serving; Ctrl+C to stop');
+} else if (flag('app-server')) {
+  await runAppServer();
 } else {
   await runCodex();
 }
