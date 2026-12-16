@@ -186,7 +186,7 @@ controls are not yet tried on a real phone.
 - **Shipping:** [packaging](docs/PACKAGING.md) · [web](docs/WEB.md) · [privacy](docs/PRIVACY.md) ·
   [changelog](CHANGELOG.md)
 - **Working on zigame:** [contributing](CONTRIBUTING.md) · [architecture](docs/ARCHITECTURE.md) ·
-  the design system, [dvui-ds](https://github.com/Lightning-Studio-Soft/dvui-ds)
+  [what CI runs](docs/TESTING.md#ci) · the design system, [dvui-ds](https://github.com/Lightning-Studio-Soft/dvui-ds)
 
 ## Licence
 
