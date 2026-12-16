@@ -298,3 +298,41 @@ test "an HDRI that lands on the frame the style buffer grows draws without a GPU
 test "an HDRI that lands after its Environment was deleted draws without a GPU error" {
     try landWith(.environment_removed);
 }
+
+// The same class, without a sky: the spot shadow array is made the first
+// time a spot casts, inside the frame's render — after the frame has already
+// built each reflection probe's group 0 around the 1 × 1 placeholder it
+// replaces. Destroying the placeholder there left every draw inside a
+// captured probe naming a destroyed texture, and the submit was fatal.
+test "a spot light that starts casting inside a captured reflection probe draws without a GPU error" {
+    const device = try headless.sharedDevice();
+    var world = try sceneWorld();
+    defer world.deinit();
+    const probe = try world.createNamedEntity("Probe");
+    try world.setComponent(probe, Transform, Transform.ident.translate(math.vec3(0, 0, -3)));
+    try world.setComponent(probe, components.ReflectionProbe, .{ .size = .{ 6, 6, 6, 0 }, .resolution = 32 });
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    var target = try world_renderer.ColorTarget.create(device.device, size, size);
+    defer target.deinit();
+    try renderer.render(&world, camera.camera(), &target, 0);
+    try renderer.render(&world, camera.camera(), &target, 0);
+    try std.testing.expectEqual(@as(u32, 1), renderer.probe_captures_total);
+
+    const scope = compute.ErrorScope.push(device.device, device.instance);
+    var popped = false;
+    defer if (!popped) {
+        _ = scope.pop();
+    };
+    const spot = try world.createNamedEntity("Spot");
+    try world.setComponent(spot, Transform, Transform.ident.translate(math.vec3(0, 2, -3)).withRotation(math.vec3_right, math.toRadians(-90)));
+    try world.setComponent(spot, components.LightComponent, .{ .kind = .spot, .intensity = 3, .range = 6, .cast_shadows = true });
+    try renderer.render(&world, camera.camera(), &target, 0);
+    try renderer.render(&world, camera.camera(), &target, 0);
+    const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
+    defer allocator.free(pixels);
+    popped = true;
+    try std.testing.expectEqual(@as(usize, 0), scope.pop());
+    // The probe was not captured again: its groups were the ones at risk.
+    try std.testing.expectEqual(@as(u32, 1), renderer.probe_captures_total);
+}

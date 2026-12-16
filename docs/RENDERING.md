@@ -3706,6 +3706,10 @@ fails, that test only (`gpu_errors_tests.zig`).
   editor died in wgpu-native (a Rust panic, `0xc0000409`). Maps change only inside
   `EnvironmentMaps.prepare`, whose answer is bound on the next line, and the maps it replaces
   live until the next `prepare` (`gpu/environment_land_tests.zig`).
+  A bind group the frame already built keeps its textures alive by itself, so a texture it may
+  name is released, never destroyed (`wgpuTextureDestroy` frees it under the group and the submit
+  is fatal): the spot shadow placeholder, replaced inside the render after the reflection probes'
+  groups were built around it, was destroyed and took the process down the frame a spot first cast.
 - ⚠ **`std.math.clamp` launders a NaN into the upper bound.** It is `@max(lower, @min(val,
   upper))` and `@max`/`@min` return the non-NaN operand, so `clamp(NaN, 0, 1)` is **1**: a
   NaN `bloom` was full bloom, a NaN `vignette` a black frame edge. Test for finiteness
