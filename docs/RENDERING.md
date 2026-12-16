@@ -3610,8 +3610,10 @@ dropped: `submit.submitEncoder` does not hand that command buffer to `wgpuQueueS
 wgpu-native treats as fatal for an invalid buffer, callback or not. The next frame records afresh
 and draws, so a frame that fails every time shows the last good picture and the editor stays
 usable (undo the change that broke it) rather than stopping the preview. A lost device is said
-plainly ("save your work and restart") and nothing is submitted after it. With crash reports on,
-the first few messages are also written beside them as `gpu-error-<UTC time>.txt` (docs/PRIVACY.md).
+plainly ("save your work and restart") and nothing is submitted after it; a device destroyed or
+released on purpose (the reasons `Destroyed` and `CallbackCancelled`, as when the editor drops a
+headless one) is not a loss and changes nothing. With crash reports on, the first few messages are
+also written beside them as `gpu-error-<UTC time>.txt` (docs/PRIVACY.md).
 
 What the callback cannot catch, and must be fixed where it is: a panic inside wgpu-native that is
 not a reported error (a released handle used again, `Storage::get` "is no longer alive"; see
