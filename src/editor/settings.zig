@@ -79,7 +79,8 @@ pub const Settings = struct {
     /// a card left unanswered is "off"), whether the daily check is on (off
     /// unless the person said yes; Settings → General → Privacy), and what
     /// the last check read: when, the newest version, its page, and the
-    /// version whose line was dismissed. Nothing installs itself. A test
+    /// version whose line was dismissed, and **Install updates automatically**
+    /// (off unless the person turns it on). A test
     /// build's editor starts with it answered "off", so an editor a test opens
     /// shows the question only when the test asks for it (`update_notice_tests`
     /// hands its chat a state of its own).

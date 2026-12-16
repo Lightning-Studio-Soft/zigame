@@ -5,6 +5,7 @@
 const std = @import("std");
 const ops_mod = @import("ops.zig");
 const engine_update_ops = @import("engine_update_ops.zig");
+const api = @import("api.zig");
 const engine_release = @import("../package/engine_release.zig");
 const release_tests = @import("../package/engine_release_tests.zig");
 
@@ -97,4 +98,66 @@ test "check_engine_update in a host without the editor's settings says it cannot
     defer allocator.free(answer);
     try expectEqual(@as(usize, 0), github.calls);
     try std.testing.expectEqualStrings(engine_update_ops.unavailable_json, answer);
+}
+
+/// An installer that records what it was asked, as the editor's would start it.
+const FakeUpdater = struct {
+    applied: usize = 0,
+    rolled_back: usize = 0,
+
+    fn updater(self: *FakeUpdater) engine_update_ops.Updater {
+        return .{ .context = self, .vtable = &vtable };
+    }
+
+    const vtable: engine_update_ops.Updater.VTable = .{ .apply = apply, .rollback = rollback };
+
+    fn apply(context: *anyopaque, gpa: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        const self: *FakeUpdater = @ptrCast(@alignCast(context));
+        self.applied += 1;
+        return gpa.dupe(u8, "{\"started\":true}");
+    }
+
+    fn rollback(context: *anyopaque, gpa: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        const self: *FakeUpdater = @ptrCast(@alignCast(context));
+        self.rolled_back += 1;
+        return gpa.dupe(u8, "{\"started\":false}");
+    }
+};
+
+test "apply_engine_update and rollback_engine_update ask the editor's installer, and a host without one says so" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.session.ops();
+    // No editor: nothing starts, and the person's own command is named.
+    {
+        const answer = try ops.applyEngineUpdate(allocator);
+        defer allocator.free(answer);
+        try std.testing.expectEqualStrings(engine_update_ops.no_updater_json, answer);
+        const back = try ops.rollbackEngineUpdate(allocator);
+        defer allocator.free(back);
+        try std.testing.expectEqualStrings(engine_update_ops.no_updater_json, back);
+    }
+    var fake: FakeUpdater = .{};
+    fixture.session.engine_update_host = .{ .updater = fake.updater() };
+    const applied = try ops.applyEngineUpdate(allocator);
+    defer allocator.free(applied);
+    try std.testing.expectEqualStrings("{\"started\":true}", applied);
+    const back = try ops.rollbackEngineUpdate(allocator);
+    defer allocator.free(back);
+    try std.testing.expectEqualStrings("{\"started\":false}", back);
+    try expectEqual(@as(usize, 1), fake.applied);
+    try expectEqual(@as(usize, 1), fake.rolled_back);
+}
+
+test "the agent's update and go-back tools ask the person on the approval card first" {
+    for ([_][]const u8{ "apply_engine_update", "rollback_engine_update" }) |name| {
+        var found = false;
+        for (api.tools) |tool| {
+            if (!std.mem.eql(u8, tool.name, name)) continue;
+            found = true;
+            try expect(tool.requires_user_interaction);
+            try expect(tool.mutates);
+        }
+        try expect(found);
+    }
 }

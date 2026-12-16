@@ -1089,6 +1089,8 @@ nothing and each opens the editor's welcome sheet; each carries `LICENSE` and
 | `zigame-linux-x86_64.tar.gz` | the same `zigame/` folder, `zigame` executable |
 | `zigame-linux-x86_64.AppImage` | `zigame.AppDir`: `AppRun` (execs `usr/bin/zigame`), `zigame.desktop`, `zigame.png`, the licences in `usr/share/doc/zigame/` |
 | `zigame-windows-x86_64.msi` | the zip's three files and `zigame-install.json`, installed per user ("The MSI", below) |
+| `zigame-macos-aarch64.app.tar.gz` | the signed, notarized `zigame.app`, for zigame's own updates ("zigame updates itself") |
+| `zigame-update.json` | the signed list of the downloads above that an update trusts |
 
 A Linux copy leaves out the engine's debug information as a packaged game's does ("Debug
 information"); a Mach-O or PE has none inside. Each carries the editor's icon (below).
@@ -1131,13 +1133,72 @@ Tools' git. macOS also passes `-psn_0_<n>` to an app it opens for the first time
 Gatekeeper's question; `zigame` drops it rather than refuse it as an unknown command (which
 closed the app, or a packaged game, before its window).
 
+### zigame updates itself
+
+A downloaded zigame puts a newer release in place itself, without a reinstall
+(`src/package/update_engine*.zig`, the editor's side in `src/editor/update_notice.zig`). Nothing
+downloads until the person asks: **Update and restart** on the line that says a newer version is
+out (and beside **Check for updates**' answer in Settings → General → Privacy), `zigame update
+apply`, or the agent's `apply_engine_update`, which asks on the approval card first. **Install
+updates automatically** in the same Settings section (off by default, and only with the daily
+check on) downloads a newer version in the background; it goes in the next time zigame starts.
+
+**What it trusts.** Every release carries `zigame-update.json`, a list in the games' manifest
+format (below, "The manifest") with `"product": "zigame"`, the version, and one target per kind
+of install, each with its URL, size and SHA-256, signed with zigame's release key (Ed25519). The
+public half is built into the program (`src/package/update_release_key.zig`); a build without
+one (a build from source) never updates itself. The list's signature is checked before anything
+in it is read, and a list without `"product": "zigame"` (a game's) is refused. The download must
+be `https://`, exactly the listed size (longer or shorter is refused while it arrives), and match
+the digest; the program inside must be one for this machine (its executable format, or the
+`.msi`'s); on macOS the app must pass `codesign --verify --strict --deep`, Gatekeeper (`spctl
+--assess --type execute`) and carry the running app's Team ID. Anything else leaves nothing
+behind and the installed version untouched. `runtimes.json` stays the runtimes' pin and is not
+what an update trusts.
+
+**Which copies update themselves**, found from the running program's path:
+
+| Install | Recognised by | Download (`zigame-update.json` target) | Kept in |
+| --- | --- | --- | --- |
+| The Windows zip, unpacked | `zigame.exe` with `LICENSE` and `THIRD_PARTY_NOTICES.md` beside it | `zigame-windows-x86_64.zip` (`windows-x86_64-zip`) | `<folder>\.zigame-update\` |
+| The MSI | the same, with `zigame-install.json` saying `"kind": "msi"` | `zigame-windows-x86_64.msi` (`windows-x86_64-msi`) | `%LOCALAPPDATA%\zigame\update\` |
+| macOS | `<name>.app/Contents/MacOS/zigame` | `zigame-macos-aarch64.app.tar.gz`, the signed and notarized app (`macos-aarch64-app`) | `.zigame-update/` beside the app |
+| The AppImage | `$APPIMAGE`, run from its own mount (`$APPDIR`) | `zigame-linux-x86_64.AppImage` (`linux-x86_64-appimage`) | `.zigame-update/` beside it |
+| The Linux tarball, unpacked | `zigame` with the two licences beside it | `zigame-linux-x86_64.tar.gz` (`linux-x86_64-tar`) | `<folder>/.zigame-update/` |
+
+Any other copy (a package manager's, a build from source, a bare runtime) and a folder the person
+cannot write say so in Settings and keep **Download**, which opens the release page; so does a
+copy the release has no download for. zigame 1.0.0 has no updater: a 1.0.0 install moves to the
+first version with one by hand, once.
+
+**When it goes in: never while zigame runs.** Each editor of an install holds `in-use.lock`
+shared. The swap needs it alone, so it happens only before the window opens (a staged version
+waits for the next start) or right after **Update and restart** closed the editor, which then
+starts the new program with the same arguments; a second editor of the same install still open
+holds it off (the button says to close it first). `zigame update apply` swaps at once when no
+editor of the install is open. The swap moves each entry of the install (the program, the
+licences; the whole `.app`, the AppImage file) aside into `outgoing/` and the new one into its
+place, under a journal (`swap.json`): a crash part way is put back at the next start, or finished
+when every new entry was already in. A running program is renamed through `rename_running.zig`.
+
+**Going back.** The version an update replaced is kept in `previous/` (`previous.json` records
+its version and digest), so Settings shows **Go back to <version>**, and `zigame update rollback`
+and the agent's `rollback_engine_update` do the same: nothing downloads. A version that does not
+last `trial_seconds` (15 s) after its start, twice in a row, is gone back from by itself at the
+third start; the line over the chat says so once, and that version is not downloaded again
+(`trial.json`, `went_back.json`).
+
+**Projects keep their engine.** Updating the editor changes no project: `project.json`'s
+`engine`, the runtimes a project packages with, and the runtimes pinned for older versions stay
+as they are.
+
 ### The MSI
 
 `zigame-windows-x86_64.msi` installs zigame for one person, with no administrator prompt, into
 `%LOCALAPPDATA%\Programs\zigame` (`zigame.exe`, the licences, `zigame-install.json`), adds
 **zigame** to the Start menu and to Settings → Apps (uninstall it there). A newer MSI replaces an
 older one in place (a major upgrade on one UpgradeCode), as does the same version again or an
-older one. It is not signed: SmartScreen warns on the first run (More info → Run
+older one (Go back). It is not signed: SmartScreen warns on the first run (More info → Run
 anyway), as for the zip.
 
 It is built on Linux with wixl (msitools) from the release's Windows zip:
@@ -1146,6 +1207,24 @@ and read back with `tools/release/check_msi.sh <msi> <version>`: per user, the f
 files, the Start-menu entry, and the upgrade rows. `tools/release/msi_test.sh` runs both on a
 stand-in zip, and checks that an installer for every user fails the check (it skips without
 msitools).
+
+An MSI install updates through Windows Installer, not by moving files: a file swap would leave
+Settings → Apps naming the old version, and a repair would put the old files back. The editor
+(or `zigame update apply`) copies itself to `%LOCALAPPDATA%\zigame\update\zigame-update-helper.exe`
+and starts it as `update finish-msi <install folder> [start]`; the helper waits until every
+editor of the install has closed and no process runs the installed program, runs `msiexec /i
+<the downloaded .msi> /qn /norestart /l*v msiexec.log` by its full path, keeps the installed
+`.msi` for Go back, records the answer in `msi_result.json`, and starts zigame again. An
+uninstall leaves `%LOCALAPPDATA%\zigame\update\` (the kept `.msi`s); delete it by hand.
+
+### Signing a release's list
+
+The release key is made once, by its owner, outside any repository: `zigame update new-key
+<secret-key-file>` writes the secret half (never over an existing file, readable by its owner
+alone) and prints the public half for `src/package/update_release_key.zig`. Each release then
+runs `zigame update sign <downloads-dir> <version> <secret-key-file>` over the folder of its
+downloads and attaches the `zigame-update.json` it writes. A kind whose download is not in the
+folder is left out of the list, and those installs keep the Download link.
 
 ## Platform tools
 

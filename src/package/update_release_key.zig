@@ -1,0 +1,12 @@
+//! **The key zigame's own updates are signed with**: the public half, base64
+//! (`manifest_sign.publicText`), built into every zigame (docs/PACKAGING.md →
+//! "zigame updates itself").
+//!
+//! `zigame update apply` installs a release only when its `zigame-update.json`
+//! verifies against this key. Empty means this build has no key: it never
+//! updates itself, and its newer-version line offers the download page only.
+//! The secret half is made once with `zigame runtimes new-key <file>`, kept
+//! off every repository, and used at release time by `zigame runtimes
+//! sign-update`. Changing this value orphans every copy built with the old
+//! one: they can no longer update themselves.
+pub const public_key: []const u8 = "";

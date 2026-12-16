@@ -672,6 +672,9 @@ pub const commands = [_]Command{
     .{ .name = "test_signing", .tool = "test_signing", .usage = "/test_signing", .help = "Sign a scratch program with this machine's setup and verify it.", .checkpoint = .never },
     // The editor's own version check: reads editor.json, never the project.
     .{ .name = "check_engine_update", .tool = "check_engine_update", .usage = "/check_engine_update", .help = "Whether a newer zigame is out (the daily check's setting and last result).", .checkpoint = .never },
+    // zigame's own install, never the project: nothing to checkpoint.
+    .{ .name = "apply_engine_update", .tool = "apply_engine_update", .usage = "/apply_engine_update", .help = "Update zigame and restart into the new version (asks first).", .checkpoint = .never },
+    .{ .name = "rollback_engine_update", .tool = "rollback_engine_update", .usage = "/rollback_engine_update", .help = "Go back to the zigame version the last update replaced (asks first).", .checkpoint = .never },
 
     // ─── Publishing ────────────────────────────────────────────────────────
     .{ .name = "get_publish_settings", .tool = "get_publish_settings", .usage = "/get_publish_settings" },

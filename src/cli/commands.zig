@@ -270,6 +270,7 @@ fn runDocs(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
 /// typed it, whatever the daily setting. What it read goes into the person's
 /// own `editor.json`, never a project. Nothing installs.
 fn runUpdate(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    if (invocation.update_action.? != .check) return @import("update_commands.zig").run(init, invocation, out);
     const engine_release = package.engine_release;
     var store = editor_settings.Store.load(init.gpa);
     defer store.deinit();
@@ -370,6 +371,23 @@ fn runEditor(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     else
         null;
 
+    // zigame updating itself, at the session's edges (docs/PACKAGING.md →
+    // "zigame updates itself"): a waiting update goes in before the window
+    // opens, and Update and restart starts the new program after it closed.
+    const own_args = init.minimal.args.toSlice(init.arena.allocator()) catch &.{};
+    var edge = package.update_engine_run.edge(init.gpa, init.io, init.environ_map);
+    defer edge.deinit();
+    switch (edge.begin()) {
+        .run => {},
+        .relaunch => {
+            const install = edge.install().?;
+            if (package.update_engine_run.startProgram(init.gpa, init.io, install.launch, own_args)) return exit_ok;
+            // The new program did not start: this one opens instead.
+        },
+        .handoff => return exit_ok,
+    }
+    package.update_engine_run.Edge.current = &edge;
+
     try out.flush();
     try game.runEditor(.{
         .allocator = init.gpa,
@@ -388,6 +406,7 @@ fn runEditor(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .skip_permissions = invocation.dangerously_skip_permissions,
         .turbo = invocation.turbo,
     });
+    _ = edge.end(own_args);
     return exit_ok;
 }
 

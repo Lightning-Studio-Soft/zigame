@@ -1458,3 +1458,24 @@ test "update check takes no directory and asks GitHub now; anything else is refu
     try args.usage(&out.writer);
     try expect(std.mem.indexOf(u8, out.written(), "zigame update check") != null);
 }
+
+test "update apply and rollback take nothing; the helper takes its folder; new-key and sign take their files" {
+    try expectEqual(args.UpdateAction.apply, (try parse(&.{ "update", "apply" })).update_action.?);
+    try expectEqual(args.UpdateAction.rollback, (try parse(&.{ "update", "rollback" })).update_action.?);
+    try expectError(error.TooManyArguments, parse(&.{ "update", "apply", "1.2.0" }));
+    const helper = try parse(&.{ "update", "finish-msi", "C:\\zigame", "start" });
+    try expectEqual(args.UpdateAction.@"finish-msi", helper.update_action.?);
+    try expectEqualStrings("start", helper.rest()[1]);
+    try expectError(error.MissingArgument, parse(&.{ "update", "finish-msi" }));
+    try expectEqual(args.UpdateAction.@"new-key", (try parse(&.{ "update", "new-key", "/keys/zigame.secret" })).update_action.?);
+    const signing = try parse(&.{ "update", "sign", "downloads", "1.2.0", "/keys/zigame.secret" });
+    try expectEqual(args.UpdateAction.sign, signing.update_action.?);
+    try expectEqualStrings("1.2.0", signing.rest()[1]);
+    try expectError(error.MissingArgument, parse(&.{ "update", "sign", "downloads", "1.2.0" }));
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try args.usage(&out.writer);
+    for ([_][]const u8{ "zigame update apply", "zigame update rollback", "zigame update new-key", "zigame update sign" }) |syntax| {
+        try expect(std.mem.indexOf(u8, out.written(), syntax) != null);
+    }
+}

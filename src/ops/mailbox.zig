@@ -211,6 +211,8 @@ pub const Mailbox = struct {
         set_signing: struct { json: []const u8, result: api.Error!void = undefined },
         test_signing: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         check_engine_update: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
+        apply_engine_update: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
+        rollback_engine_update: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         reparent: struct { request: api.ReparentRequest, result: api.Error!void = undefined },
         duplicate: struct { allocator: Allocator, entities: []const api.Entity, result: api.Error![]api.Entity = undefined },
         list_prefabs: struct { allocator: Allocator, result: api.Error![]api.PrefabSummary = undefined },
@@ -597,6 +599,8 @@ pub const Mailbox = struct {
             .set_signing => |*call| call.result = self.direct.setSigning(call.json),
             .test_signing => |*call| call.result = self.direct.testSigning(call.allocator),
             .check_engine_update => |*call| call.result = self.direct.checkEngineUpdate(call.allocator),
+            .apply_engine_update => |*call| call.result = self.direct.applyEngineUpdate(call.allocator),
+            .rollback_engine_update => |*call| call.result = self.direct.rollbackEngineUpdate(call.allocator),
             .reparent => |*call| call.result = self.direct.reparent(call.request),
             .duplicate => |*call| call.result = self.direct.duplicate(call.allocator, call.entities),
             .list_prefabs => |*call| call.result = self.direct.listPrefabs(call.allocator),
@@ -799,6 +803,8 @@ pub const Mailbox = struct {
         .setSigning = proxySetSigning,
         .testSigning = proxyTestSigning,
         .checkEngineUpdate = proxyCheckEngineUpdate,
+        .applyEngineUpdate = proxyApplyEngineUpdate,
+        .rollbackEngineUpdate = proxyRollbackEngineUpdate,
         .reparent = proxyReparent,
         .duplicate = proxyDuplicate,
         .listPrefabs = proxyListPrefabs,
@@ -1736,6 +1742,18 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .check_engine_update = .{ .allocator = allocator } } };
         from(ctx).submit(&request);
         return request.call.check_engine_update.result;
+    }
+
+    fn proxyApplyEngineUpdate(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
+        var request = Request{ .call = .{ .apply_engine_update = .{ .allocator = allocator } } };
+        from(ctx).submit(&request);
+        return request.call.apply_engine_update.result;
+    }
+
+    fn proxyRollbackEngineUpdate(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
+        var request = Request{ .call = .{ .rollback_engine_update = .{ .allocator = allocator } } };
+        from(ctx).submit(&request);
+        return request.call.rollback_engine_update.result;
     }
 
     fn proxyReparent(ctx: *anyopaque, move: api.ReparentRequest) api.Error!void {

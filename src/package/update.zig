@@ -1133,6 +1133,21 @@ pub fn download(
     target: Target,
     path: []const u8,
 ) ![Sha256.digest_length * 2]u8 {
+    var received: u64 = 0;
+    return downloadCounting(allocator, io, fetcher, target, path, &received);
+}
+
+/// `download`, and `received` is how many bytes the server sent before it
+/// stopped or was stopped: more than `target.size` means the size guard cut a
+/// download longer than its manifest says (a failed write, not a full disk).
+pub fn downloadCounting(
+    allocator: Allocator,
+    io: std.Io,
+    fetcher: Fetcher,
+    target: Target,
+    path: []const u8,
+    received: *u64,
+) ![Sha256.digest_length * 2]u8 {
     const buffer = try allocator.alloc(u8, buffer_len);
     defer allocator.free(buffer);
     const hash_buffer = try allocator.alloc(u8, buffer_len);
@@ -1146,6 +1161,7 @@ pub fn download(
     var hashed = std.Io.Writer.Hashed(Sha256).initHasher(&file_writer.interface, Sha256.init(.{}), hash_buffer);
     // One byte more than promised is already a broken download: stop there.
     var guard = Guarded.init(&hashed.writer, target.size, guard_buffer);
+    defer received.* = guard.written + guard.writer.end;
 
     try fetcher.fetch(target.url, &guard.writer);
     try guard.writer.flush();

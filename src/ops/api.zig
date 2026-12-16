@@ -1014,6 +1014,13 @@ pub const Ops = struct {
         /// setting and what the last check found, as JSON; fetches only when
         /// the person turned the daily check on and it is due (caller frees).
         checkEngineUpdate: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]u8,
+        /// zigame updating itself (`package/update_engine.zig`): download the
+        /// newest release for this install and restart into it, as JSON
+        /// (caller frees). Only after the person's yes on the card.
+        applyEngineUpdate: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]u8,
+        /// Go back to the version the last update replaced, restarting into
+        /// it, as JSON (caller frees). Only after the person's yes on the card.
+        rollbackEngineUpdate: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]u8,
         // ─── Scene tree ──────────────────────────────────────────────────
         reparent: *const fn (ctx: *anyopaque, request: ReparentRequest) Error!void,
         /// Copy each entity with its subtree; returns the new roots (caller frees).
@@ -1773,6 +1780,18 @@ pub const Ops = struct {
     /// and a day has passed. It never turns the check on. Caller frees.
     pub fn checkEngineUpdate(self: Ops, allocator: std.mem.Allocator) Error![]u8 {
         return self.vtable.checkEngineUpdate(self.ctx, allocator);
+    }
+    /// **Update and restart**: download, check and stage the newest zigame
+    /// for this install, then close the editor, put it in place and start it
+    /// again (docs/PACKAGING.md → "zigame updates itself"). Answers what
+    /// started, or why this copy updates by hand. Caller frees.
+    pub fn applyEngineUpdate(self: Ops, allocator: std.mem.Allocator) Error![]u8 {
+        return self.vtable.applyEngineUpdate(self.ctx, allocator);
+    }
+    /// **Go back** to the version the last update replaced (kept on disk, no
+    /// download), restarting into it. Caller frees.
+    pub fn rollbackEngineUpdate(self: Ops, allocator: std.mem.Allocator) Error![]u8 {
+        return self.vtable.rollbackEngineUpdate(self.ctx, allocator);
     }
     /// Move an entity under another (or to the root), optionally keeping its
     /// world transform.

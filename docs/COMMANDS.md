@@ -148,6 +148,18 @@ zig-out/bin/zigame --version                                 # `zigame <engine v
 zig-out/bin/zigame update check [--json]                     # is a newer zigame out? asks GitHub once, now (the editor's Check for updates):
                                                # this version, the newest and its release page; installs nothing; exit 1 when
                                                # GitHub could not be reached or read. Kept in your editor.json, never a project
+zig-out/bin/zigame update apply                              # update this copy of zigame (PACKAGING.md -> "zigame updates itself"): download
+                                               # the newest release for this kind of install, check it against the signed
+                                               # zigame-update.json, put it in place with no editor of it open (else at its next
+                                               # start), keep the old one; an MSI install is upgraded by Windows Installer once the
+                                               # command exits. A package manager's copy or a folder you cannot write: says so, exit 1
+zig-out/bin/zigame update rollback                           # go back to the version the last update replaced (kept on disk, no download)
+zig-out/bin/zigame update new-key <secret-key-file>          # maintainers: make the release key; the secret half to the file (never over one),
+                                               # the public half printed, for src/package/update_release_key.zig
+zig-out/bin/zigame update sign <downloads-dir> <version> <secret-key-file>   # maintainers: write the release's signed
+                                               # zigame-update.json beside its downloads (size, SHA-256, URL of each)
+zig-out/bin/zigame update finish-msi <install-dir> [start]   # started by zigame itself from a copy outside the install: waits for its
+                                               # editors to close, runs msiexec /qn on the downloaded .msi, keeps it for rollback
 zig-out/bin/zigame turbo ls | check <policy> | log [run-id]   # Turbo mode's own files, read-only: the policies and why one does not load,
                                                # what a run under one may do (exit 1 when it does not load), the run logs with
                                                # how each ended, or one run's log (per user, never in a project)

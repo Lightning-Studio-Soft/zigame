@@ -1,0 +1,458 @@
+//! Tests for zigame's own update (`update_engine.zig`): which installs update
+//! themselves, and what staging refuses. Fake network, a key made in the test,
+//! everything in a temp folder.
+const std = @import("std");
+const engine = @import("update_engine.zig");
+const sign = @import("manifest_sign.zig");
+const testing_support = @import("update_engine_testing.zig");
+
+const Kind = engine.Kind;
+const Sandbox = testing_support.Sandbox;
+const FakeNet = testing_support.FakeNet;
+const allocator = std.testing.allocator;
+const io = std.testing.io;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const hex_a: [64]u8 = @splat('a');
+const hex_zero: [64]u8 = @splat('0');
+
+fn stageWith(net: *FakeNet, install: *const engine.Install, overrides: struct {
+    key_seed: u8 = 7,
+    current: []const u8 = "1.1.0",
+    skip: []const u8 = "",
+    app_check: ?engine.AppCheck = null,
+}) !engine.Staged {
+    const public = try testing_support.testPublic(overrides.key_seed);
+    return engine.stage(.{
+        .allocator = allocator,
+        .io = io,
+        .fetcher = net.fetcher(),
+        .install = install,
+        .public_key = &public,
+        .current_version = overrides.current,
+        .manifest_url = testing_support.list_url,
+        .skip = overrides.skip,
+        .app_check = overrides.app_check,
+    });
+}
+
+/// Nothing staged: no marker, no staged folder.
+fn expectNothingStaged(install: *const engine.Install) !void {
+    const pending = try install.workPath(allocator, engine.pending_name);
+    defer allocator.free(pending);
+    try expect(!testing_support.exists(pending));
+    const staged = try install.workPath(allocator, engine.staged_dir_name);
+    defer allocator.free(staged);
+    try expect(!testing_support.exists(staged));
+}
+
+// ─── Which installs update themselves ────────────────────────────────────────
+
+test "the zip's folder, the tarball's folder, the MSI's folder, the app and the AppImage are each recognised" {
+    for (Kind.all) |kind| {
+        var sandbox = try Sandbox.init();
+        defer sandbox.deinit();
+        var install = try testing_support.installed(&sandbox, kind, "1.1.0");
+        defer install.deinit(allocator);
+        try expectEqual(kind, install.kind);
+        try expect(std.fs.path.isAbsolute(install.work));
+    }
+}
+
+test "an MSI install keeps its work folder in local app data, a folder install inside its folder" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var msi = try testing_support.installed(&sandbox, .windows_msi, "1.1.0");
+    defer msi.deinit(allocator);
+    const local = try sandbox.join(&.{ "local", "zigame", "update" });
+    defer allocator.free(local);
+    try expectEqualStrings(local, msi.work);
+
+    var other = try Sandbox.init();
+    defer other.deinit();
+    var folder = try testing_support.installed(&other, .windows_folder, "1.1.0");
+    defer folder.deinit(allocator);
+    const inside = try other.join(&.{ "zigame", engine.work_dir_name });
+    defer allocator.free(inside);
+    try expectEqualStrings(inside, folder.work);
+    try expectEqual(@as(usize, 3), folder.names().len);
+    try expectEqualStrings("zigame.exe", folder.names()[2]);
+}
+
+test "the app is swapped whole, under whatever name the person gave it" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const apps = try sandbox.join(&.{"Applications"});
+    defer allocator.free(apps);
+    try testing_support.writeEntries(apps, .macos_app, "zigame 2.app", "1.1.0");
+    const exe = try sandbox.join(&.{ "Applications", "zigame 2.app", "Contents", "MacOS", "zigame" });
+    defer allocator.free(exe);
+    var found = try engine.detect(allocator, io, .macos, exe, .{});
+    defer found.deinit(allocator);
+    const install = found.install;
+    try expectEqualStrings(apps, install.parent);
+    try expectEqual(@as(usize, 1), install.names().len);
+    try expectEqualStrings("zigame 2.app", install.names()[0]);
+}
+
+test "a build from source, a bare program and a copy without its licences never update themselves" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    // A build from source: zig-out/bin/zigame, nothing beside it.
+    const bare = try sandbox.join(&.{ "zig-out", "bin", "zigame" });
+    defer allocator.free(bare);
+    try testing_support.writeFile(bare, "\x7fELF");
+    var found = try engine.detect(allocator, io, .linux, bare, .{});
+    defer found.deinit(allocator);
+    try expectEqual(engine.NotHere.other_layout, found.none);
+    // An app path on Linux is not an app.
+    const app_like = try sandbox.join(&.{ "x.app", "Contents", "MacOS", "zigame" });
+    defer allocator.free(app_like);
+    try testing_support.writeFile(app_like, "\x7fELF");
+    var other = try engine.detect(allocator, io, .linux, app_like, .{});
+    defer other.deinit(allocator);
+    try expectEqual(engine.NotHere.other_layout, other.none);
+    // A relative path is never trusted.
+    var relative = try engine.detect(allocator, io, .linux, "zigame/zigame", .{});
+    defer relative.deinit(allocator);
+    try expectEqual(engine.NotHere.other_layout, relative.none);
+}
+
+test "an AppImage is recognised only when this program runs from its mount" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const apps = try sandbox.join(&.{"apps"});
+    defer allocator.free(apps);
+    try testing_support.writeEntries(apps, .linux_appimage, "zigame.AppImage", "1.1.0");
+    const image = try sandbox.join(&.{ "apps", "zigame.AppImage" });
+    defer allocator.free(image);
+    const mount = try sandbox.join(&.{"mount"});
+    defer allocator.free(mount);
+    const elsewhere = try sandbox.join(&.{ "elsewhere", "zigame" });
+    defer allocator.free(elsewhere);
+    var found = try engine.detect(allocator, io, .linux, elsewhere, .{ .appimage = image, .appdir = mount });
+    defer found.deinit(allocator);
+    try expectEqual(engine.NotHere.other_layout, found.none);
+}
+
+test "codesign's team is read from its words, and an unsigned app has none" {
+    try expectEqualStrings("ABCDE12345", engine.teamIdentifier("Executable=/x\nTeamIdentifier=ABCDE12345\nSealed Resources version=2"));
+    try expectEqualStrings("", engine.teamIdentifier("Signature=adhoc\nTeamIdentifier=not set\n"));
+    try expectEqualStrings("", engine.teamIdentifier("code object is not signed at all"));
+}
+
+// ─── Staging: what it accepts ────────────────────────────────────────────────
+
+test "every kind stages a newer release, checks it and leaves a marker with its program's digest" {
+    for (Kind.all) |kind| {
+        var sandbox = try Sandbox.init();
+        defer sandbox.deinit();
+        var install = try testing_support.installed(&sandbox, kind, "1.1.0");
+        defer install.deinit(allocator);
+        var net: FakeNet = .{};
+        defer net.deinit();
+        try testing_support.serveRelease(&net, &sandbox, kind, "1.2.0", .{});
+        var app_check: testing_support.FakeAppCheck = .{};
+        const staged = try stageWith(&net, &install, .{ .app_check = app_check.check() });
+        try expectEqual(engine.Outcome.staged, staged.outcome);
+        try expectEqualStrings("1.2.0", staged.version.slice());
+        try expectEqual(@as(usize, if (kind == .macos_app) 1 else 0), app_check.calls);
+
+        var pending = engine.readMarker(engine.Pending, allocator, io, &install, engine.pending_name).?;
+        defer pending.deinit();
+        try expectEqualStrings("1.2.0", pending.value.version);
+        try expectEqualStrings(@tagName(kind), pending.value.kind);
+        try expect(!pending.value.back);
+        const set = try install.workPath(allocator, engine.staged_dir_name ++ "/1.2.0/set");
+        defer allocator.free(set);
+        if (kind != .windows_msi) {
+            const label = try testing_support.labelOf(&install, set);
+            defer allocator.free(label);
+            try expectEqualStrings("1.2.0", label);
+            for (install.names()) |name| {
+                const path = try std.fs.path.join(allocator, &.{ set, name });
+                defer allocator.free(path);
+                try expect(testing_support.exists(path));
+            }
+        }
+        // The installed copy is untouched.
+        const live = try testing_support.labelOf(&install, install.parent);
+        defer allocator.free(live);
+        try expectEqualStrings("1.1.0", live);
+    }
+}
+
+test "the newest release being this version stages nothing" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_folder, "1.2.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .linux_folder, "1.2.0", .{});
+    const staged = try stageWith(&net, &install, .{ .current = "1.2.0" });
+    try expectEqual(engine.Outcome.up_to_date, staged.outcome);
+    try expect(!net.askedFor(net.download_url));
+    try expectNothingStaged(&install);
+}
+
+test "the version that went back by itself is not downloaded again" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_folder, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .linux_folder, "1.2.0", .{});
+    const staged = try stageWith(&net, &install, .{ .skip = "1.2.0" });
+    try expectEqual(engine.Outcome.skipped, staged.outcome);
+    try expect(!net.askedFor(net.download_url));
+    try expectNothingStaged(&install);
+}
+
+// ─── Staging: what it refuses ────────────────────────────────────────────────
+
+test "a build without a key never fetches anything" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_folder, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    const staged = engine.stage(.{
+        .allocator = allocator,
+        .io = io,
+        .fetcher = net.fetcher(),
+        .install = &install,
+        .public_key = "",
+        .manifest_url = testing_support.list_url,
+    });
+    try expectEqual(engine.Outcome.no_key, staged.outcome);
+    try expectEqual(@as(usize, 0), net.asked.items.len);
+}
+
+test "a list signed with another key is refused before any download" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_folder, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .linux_folder, "1.2.0", .{ .key_seed = 9 });
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.bad_signature, staged.outcome);
+    // Nothing in an unverified list is believed, not even its version.
+    try expectEqualStrings("", staged.version.slice());
+    try expect(!net.askedFor(net.download_url));
+    try expectNothingStaged(&install);
+}
+
+test "an unsigned list is refused" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_folder, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .linux_folder, "1.2.0", .{});
+    // Drop the signature line.
+    const at = std.mem.indexOf(u8, net.list, ",\n  \"signature\"").?;
+    const unsigned = try std.fmt.allocPrint(allocator, "{s}\n}}\n", .{net.list[0..at]});
+    allocator.free(net.list);
+    net.list = unsigned;
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.unsigned, staged.outcome);
+    try expect(!net.askedFor(net.download_url));
+}
+
+test "a game's update list signed with the right key is still not zigame's" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_folder, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    const update = @import("update.zig");
+    net.list = try update.renderManifest(allocator, .{
+        .version = "1.2.0",
+        .target_key = Kind.linux_folder.targetKey(),
+        .url = testing_support.base_url ++ "/zigame-linux-x86_64.tar.gz",
+        .size = 10,
+        .sha256 = &hex_zero,
+        .key = try testing_support.testKey(7),
+    });
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.malformed, staged.outcome);
+    try expectNothingStaged(&install);
+}
+
+test "a download whose digest is not the list's is deleted" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_folder, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .linux_folder, "1.2.0", .{ .sha256 = &hex_a });
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.digest_mismatch, staged.outcome);
+    try expect(net.askedFor(net.download_url));
+    try expectNothingStaged(&install);
+}
+
+test "a download cut short is deleted" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_appimage, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .linux_appimage, "1.2.0", .{});
+    // The server stops a few bytes early.
+    const cut = try allocator.dupe(u8, net.download[0 .. net.download.len - 3]);
+    allocator.free(net.download);
+    net.download = cut;
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.size_mismatch, staged.outcome);
+    try expectNothingStaged(&install);
+}
+
+test "a download longer than the list says stops at the list's size" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_appimage, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .linux_appimage, "1.2.0", .{});
+    const longer = try std.mem.concat(allocator, u8, &.{ net.download, "more bytes" });
+    allocator.free(net.download);
+    net.download = longer;
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.size_mismatch, staged.outcome);
+    try expectNothingStaged(&install);
+}
+
+test "a disk that fills during the download leaves nothing behind" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .windows_folder, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{ .fail_write_after = 20 };
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .windows_folder, "1.2.0", .{});
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.write_failed, staged.outcome);
+    try expectNothingStaged(&install);
+}
+
+test "no network is reported and stages nothing" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .windows_folder, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{ .offline = true };
+    defer net.deinit();
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.unreachable_list, staged.outcome);
+    try expectNothingStaged(&install);
+}
+
+test "a download for another machine under this install's key is refused" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .windows_folder, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    // The Linux tarball's bytes, listed (and signed) as the Windows zip.
+    try testing_support.serveRelease(&net, &sandbox, .linux_folder, "1.2.0", .{});
+    const list = try @import("update_engine_publish.zig").renderList(allocator, "1.2.0", "", &.{.{
+        .kind = .windows_folder,
+        .url = net.download_url,
+        .size = net.download.len,
+        .sha256 = &hexOf(net.download),
+    }}, try testing_support.testKey(7));
+    allocator.free(net.list);
+    net.list = list;
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.not_a_program, staged.outcome);
+    try expectNothingStaged(&install);
+}
+
+test "a program for another system, signed as this install's download, is refused" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_appimage, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .linux_appimage, "1.2.0", .{});
+    // A Windows program where the AppImage should be, listed (and signed) as
+    // the AppImage: the size and the digest match, the format does not.
+    var buffer: [128]u8 = undefined;
+    const foreign = try allocator.dupe(u8, testing_support.programBytes(&buffer, .windows_folder, "1.2.0"));
+    allocator.free(net.download);
+    net.download = foreign;
+    const list = try @import("update_engine_publish.zig").renderList(allocator, "1.2.0", "", &.{.{
+        .kind = .linux_appimage,
+        .url = net.download_url,
+        .size = net.download.len,
+        .sha256 = &hexOf(net.download),
+    }}, try testing_support.testKey(7));
+    allocator.free(net.list);
+    net.list = list;
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.not_a_program, staged.outcome);
+    try expectNothingStaged(&install);
+}
+
+test "an app codesign or Gatekeeper refuses is deleted" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .macos_app, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .macos_app, "1.2.0", .{});
+    var app_check: testing_support.FakeAppCheck = .{ .refuse = error.GatekeeperRefused };
+    const staged = try stageWith(&net, &install, .{ .app_check = app_check.check() });
+    try expectEqual(engine.Outcome.app_refused, staged.outcome);
+    try expectEqual(@as(usize, 1), app_check.calls);
+    try expectNothingStaged(&install);
+}
+
+test "a second zigame staging into the same folder is told it is busy" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_folder, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .linux_folder, "1.2.0", .{});
+    var held = (try engine.takeLock(allocator, io, install.work, engine.stage_lock_name, .exclusive)).?;
+    defer held.close(io);
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.busy, staged.outcome);
+    try expect(!net.askedFor(net.download_url));
+}
+
+test "an http download in a signed list is refused" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_folder, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .linux_folder, "1.2.0", .{ .url = "http://example.invalid/zigame.tar.gz" });
+    const staged = try stageWith(&net, &install, .{});
+    try expectEqual(engine.Outcome.insecure_url, staged.outcome);
+    try expectNothingStaged(&install);
+}
+
+fn hexOf(bytes: []const u8) [64]u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    return std.fmt.bytesToHex(digest, .lower);
+}

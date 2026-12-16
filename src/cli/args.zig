@@ -328,8 +328,12 @@ pub const ProgressAction = enum { ls, reset };
 pub const SigningAction = enum { ls, set, @"test" };
 /// The trusted folders: list them, trust one, forget one (`trust`).
 pub const TrustAction = enum { ls, add, rm };
-/// `zigame update <action>`: `check` asks GitHub for the newest zigame now.
-pub const UpdateAction = enum { check };
+/// `zigame update <action>`: `check` asks GitHub for the newest zigame now;
+/// `apply` updates this copy of zigame and `rollback` goes back
+/// (docs/PACKAGING.md → "zigame updates itself"); `finish-msi` is the MSI
+/// install's helper, started by zigame itself; `new-key` and `sign` are the
+/// maintainer's, making the release's signed `zigame-update.json`.
+pub const UpdateAction = enum { check, apply, rollback, @"finish-msi", @"new-key", sign };
 /// Turbo mode's files: the policies, one policy's rules, the run logs, a new
 /// policy copied from safe (`turbo`).
 pub const TurboAction = enum { ls, check, log, new };
@@ -1812,12 +1816,21 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .add, .rm => .{ .min = 1, .max = 1 },
             });
         },
-        // `zigame update check`: no project — the editor's version check, asked now.
+        // `zigame update <action>`: no project — zigame's own version.
         .update => {
             if (found.len < 2) return error.MissingArgument;
-            invocation.update_action = std.meta.stringToEnum(UpdateAction, found[1]) orelse return error.UnknownUpdateAction;
+            const action = std.meta.stringToEnum(UpdateAction, found[1]) orelse return error.UnknownUpdateAction;
+            invocation.update_action = action;
             invocation.rest_start = 2;
-            try checkArity(found.len - 2, .{ .min = 0, .max = 0 });
+            try checkArity(found.len - 2, switch (action) {
+                .check, .apply, .rollback => .{ .min = 0, .max = 0 },
+                // `<install folder> [start]`
+                .@"finish-msi" => .{ .min = 1, .max = 2 },
+                // `<secret key file>`
+                .@"new-key" => .{ .min = 1, .max = 1 },
+                // `<downloads folder> <version> <secret key file>`
+                .sign => .{ .min = 3, .max = 3 },
+            });
         },
         .lanes => {
             if (found.len < 2) return error.MissingArgument;
@@ -2525,6 +2538,11 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]", .text = "\"Publish from GitHub\": write .github/workflows/zigame-publish.yml into the project and make it one edit: checkpoint. On every v* tag pushed to GitHub it builds the game on each platform's own runner with that platform's tools (Windows: single-file exe + Inno Setup installer; Linux: tarball + AppImage; macOS: .app + .dmg) from the zigame runtime this engine pins, checked by sha256, and attaches them to the tag's release. Only pinned platforms get a job; --targets picks some. A workflow zigame did not write is kept unless --force. --sign signs the Windows builds with signtool and a .pfx from the repository secrets ZIGAME_SIGN_PFX (base64) and ZIGAME_SIGN_PASSWORD, and the macOS .app with codesign + notarytool from ZIGAME_MAC_P12, ZIGAME_MAC_P12_PASSWORD, ZIGAME_NOTARY_APPLE_ID, ZIGAME_NOTARY_TEAM_ID and ZIGAME_NOTARY_PASSWORD, which you set with `gh secret set <NAME>` (docs/PACKAGING.md -> \"Signing on GitHub\"). The MCP tool is write_publish_workflow (it never forces)." },
     .{ .syntax = "zigame update-check <dir>", .text = "Dev: run one update check against the zigame-launch.json in <dir> (a `zigame build` bundle) and print what it decided, staging a newer verified build under .update/ but never swapping it in — that only happens on the game's own next start." },
     .{ .syntax = "zigame update check [--json]", .text = "Is a newer zigame out? Asks GitHub once, now, for the latest release's runtimes.json (nothing else is sent; nothing installs) and prints this version, the newest and its release page; --json prints the check_engine_update answer. What it read is kept in the editor's own editor.json, so the editor's line shows a newer one when its daily check is on (docs/EDITOR.md -> \"A newer zigame\"). Exit 1 when GitHub could not be reached or its answer could not be read." },
+    .{ .syntax = "zigame update apply", .text = "Update this copy of zigame: download the newest release for this kind of install from GitHub (the person typing it is the consent), check it against zigame-update.json, signed with zigame's release key built into this program (size, SHA-256, the program inside; on macOS the app's signature and Gatekeeper), and put it in place when no zigame editor of this install is open, keeping the old version for rollback; with one open it goes in at the editor's next start. An MSI install is upgraded by Windows Installer once the command exits. A copy that is not a zigame download (a package manager's, a build from source) or a folder you cannot write says so and changes nothing. Projects keep their engine version. Exit 1 when nothing was updated (docs/PACKAGING.md -> \"zigame updates itself\")." },
+    .{ .syntax = "zigame update rollback", .text = "Go back to the zigame version the last update replaced (kept on disk; nothing downloads), now when no editor of this install is open, else at its next start. Exit 1 when no earlier version is kept." },
+    .{ .syntax = "zigame update new-key <secret-key-file>", .text = "Maintainers: make zigame's release key. Writes the secret half to <secret-key-file> (never over an existing file; readable by you alone; keep it out of every repository) and prints the public half, which goes into src/package/update_release_key.zig." },
+    .{ .syntax = "zigame update sign <downloads-dir> <version> <secret-key-file>", .text = "Maintainers: write <downloads-dir>/zigame-update.json, the release's signed list: the size, SHA-256 and release URL of each zigame download in the folder (zigame-windows-x86_64.zip and .msi, zigame-macos-aarch64.app.tar.gz, zigame-linux-x86_64.AppImage and .tar.gz), signed with the secret key. Attach it to the release with the downloads." },
+    .{ .syntax = "zigame update finish-msi <install-dir> [start]", .text = "Started by zigame itself, from a copy outside the install: waits for every editor of an MSI install to close, runs the downloaded .msi with msiexec /qn (a per-user upgrade), keeps it for rollback, and with start opens zigame again." },
     .{ .syntax = "zigame planet <dir> stats [--json]", .tool = "planet_stats" },
     .{ .syntax = "zigame planet <dir> regenerate <id> [--at x,y,z] [--radius R] [--json]", .tool = "regenerate_region" },
     .{ .syntax = "zigame planet <dir> dig|fill|smooth <id> --at x,y,z [--radius R] [--json]", .tool = "edit_planet" },
@@ -2624,7 +2642,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownTripoAction => "tripo takes key set|clear|status, or a project and check, generate, poll, download, clean, import, jobs or budget (`zigame tripo . check prop art/refs/crate.png`)",
         error.UnknownDocsWhat => "docs takes one subject: components (`zigame docs components`)",
         error.UnknownTrustAction => "trust action must be ls, add <dir> or rm <dir> (`zigame trust add ./cloned-game`)",
-        error.UnknownUpdateAction => "update takes check (`zigame update check`): is a newer zigame out?",
+        error.UnknownUpdateAction => "update takes check, apply, rollback, new-key or sign (`zigame update check`: is a newer zigame out?)",
         error.UnknownTurboAction => "turbo action must be ls, check <policy>, log [run-id] or new <policy> (`zigame turbo check night`)",
         error.UnknownLanesAction => "lanes action must be ls, new [name], stop <name>, rm <name>, merge <name> or keep (`zigame lanes . new sky --label \"a red sky\"`)",
         error.UnknownSigningAction => "signing action must be ls, set or test (`zigame signing set '{\"windows\":{\"thumbprint\":\"<40 hex digits>\"}}'`)",
