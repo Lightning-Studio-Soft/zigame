@@ -25,7 +25,9 @@
 //! window the read, the decode and the full convolution run on a worker
 //! (`sky_build.Background`), the frame draws the sky's own gradient meanwhile —
 //! or keeps the sky it had, when the file on screen is the one reloading — and
-//! the maps are uploaded here, on the render thread, when they land. Everywhere
+//! the maps are uploaded here, on the render thread, by the first `prepare`
+//! after they land — never earlier, and the maps they replace live until the
+//! next `prepare`, so the pipeline never names a freed view. Everywhere
 //! else (tests, `zigame screenshot`, `bench`, replays, the web build, any
 //! readback) the same build runs inline, so a synchronous frame is byte for
 //! byte what it always was. A colour or gradient sky is always built inline:
@@ -58,6 +60,9 @@ pub const brdf_lut_size: u32 = 32;
 pub const brdf_lut_samples: u32 = 128;
 /// The prefiltered chain's last mip level (`EnvUniforms.rotation.w`).
 pub const max_lod: f32 = @floatFromInt(ibl.level_count - 1);
+/// Replaced maps one `prepare` can leave for the next: the two it had handed
+/// out (the prefiltered sky and the HDRI background).
+const max_retired = 2;
 
 /// One sampled texture this file owns.
 pub const GpuTexture = struct {
@@ -118,6 +123,14 @@ pub const EnvironmentMaps = struct {
     hdri_revision: u32 = 0,
     /// The HDRI build on its way in the background, if any.
     building: sky_build.Background,
+    /// A build `pump` took from the worker, uploaded by the next `prepare`.
+    arrived: ?sky_build.Finished = null,
+    /// Maps a rebuild replaced, freed by the next `prepare`: until the frame
+    /// binds the new ones, the pipeline may still name these.
+    retired: [max_retired]?GpuTexture = @splat(null),
+    /// Whether `prepare` handed the current maps out (the pipeline may name
+    /// them); maps made and replaced before that are freed at once.
+    handed_out: bool = false,
     /// How many times the sky-dependent maps were rebuilt, ever.
     builds: u32 = 0,
     /// Milliseconds the last rebuild took on the CPU (printed by the cost test).
@@ -129,7 +142,13 @@ pub const EnvironmentMaps = struct {
 
     pub fn deinit(self: *EnvironmentMaps) void {
         self.building.deinit();
-        self.dropSkyMaps();
+        if (self.arrived) |*finished| if (finished.built) |*built| built.deinit(self.allocator);
+        self.arrived = null;
+        self.freeRetired();
+        if (self.specular) |*texture| texture.deinit();
+        if (self.background) |*texture| texture.deinit();
+        self.specular = null;
+        self.background = null;
         if (self.brdf_lut) |*lut| lut.deinit();
         self.brdf_lut = null;
     }
@@ -138,9 +157,25 @@ pub const EnvironmentMaps = struct {
     /// With `source.background`, a new HDRI is queued and this answers the
     /// maps to draw until it lands (`sky_build.whileLoading`); without it,
     /// the HDRI is built — or a build on its way finished — before it returns.
+    ///
+    /// ⚠ **The only place the maps change**, and the caller binds the answer
+    /// before anything else touches the pipeline (`WorldRenderer` →
+    /// `bindEnvironmentMaps`, the next line). The maps it replaces stay alive
+    /// until the next call: a frame that rebuilds the scene bind group before
+    /// that bind (a resized shadow map, grown light buffers) names them.
     pub fn prepare(self: *EnvironmentMaps, value: *const Environment, source: Source) error{OutOfMemory}!Prepared {
+        // The pipeline bound the last answer: what it replaced is unused now.
+        self.freeRetired();
         if (self.brdf_lut == null) try self.buildBrdfLut();
         self.pump();
+        if (self.arrived) |finished| {
+            self.arrived = null;
+            self.land(finished) catch {
+                log.warn("Environment.hdri \"{s}\": out of memory building its lighting; the sky keeps what it drew", .{finished.key.hdriPath()});
+                // Not asked for again every frame.
+                self.key = finished.key;
+            };
+        }
         const key = Key.of(value, self.hdri_revision);
         // A build of some other sky is no longer wanted.
         if (self.building.pendingKey()) |pending| {
@@ -160,6 +195,7 @@ pub const EnvironmentMaps = struct {
                 try self.rebuild(value, key, source);
             }
         }
+        self.handed_out = true;
         return .{
             .specular = self.specular.?.view,
             .background = if (self.background) |texture| texture.view else null,
@@ -170,21 +206,22 @@ pub const EnvironmentMaps = struct {
         };
     }
 
-    /// Upload the HDRI build that finished since the last call, if any — on
-    /// the render thread, first thing every `WorldRenderer.render`. A build
-    /// that ran out of memory keeps what is drawn (said once).
+    /// Take the HDRI build that finished since the last call, if any — on
+    /// the render thread, first thing every `WorldRenderer.render`. It is
+    /// uploaded by the next `prepare`, never here: the pipeline still names
+    /// the old maps until the frame binds the new ones, and uploading here
+    /// freed them under it (a crash on the frame a new sky landed together
+    /// with a shadow change; `environment_land_tests.zig`). A build that ran
+    /// out of memory keeps what is drawn (said once).
     pub fn pump(self: *EnvironmentMaps) void {
-        const finished = self.building.takeFinished() orelse return;
-        self.land(finished) catch {
-            log.warn("Environment.hdri \"{s}\": out of memory building its lighting; the sky keeps what it drew", .{finished.key.hdriPath()});
-            // Not asked for again every frame.
-            self.key = finished.key;
-        };
+        if (self.arrived != null) return;
+        self.arrived = self.building.takeFinished();
     }
 
-    /// True while an HDRI's maps are being built in the background.
+    /// True while an HDRI's maps are being built in the background, or built
+    /// and not uploaded yet.
     pub fn isPending(self: *const EnvironmentMaps) bool {
-        return self.building.pendingKey() != null;
+        return self.building.pendingKey() != null or self.arrived != null;
     }
 
     /// The BRDF table, built the first time anything asks: a reflection probe
@@ -203,7 +240,8 @@ pub const EnvironmentMaps = struct {
         const changed = asset_path.normalize(&buffer, path) orelse return;
         const names_current = if (self.key) |current| namesFile(current, changed) else false;
         const names_pending = if (self.building.pendingKey()) |pending| namesFile(pending, changed) else false;
-        if (names_current or names_pending) self.hdri_revision +%= 1;
+        const names_arrived = if (self.arrived) |finished| namesFile(finished.key, changed) else false;
+        if (names_current or names_pending or names_arrived) self.hdri_revision +%= 1;
     }
 
     /// The project changed: every HDRI path now names another file.
@@ -273,7 +311,7 @@ pub const EnvironmentMaps = struct {
 
     /// Replace the sky maps on the GPU with `built`, made from `key`.
     fn install(self: *EnvironmentMaps, built: *const sky_build.Built, key: Key) void {
-        self.dropSkyMaps();
+        self.retireSkyMaps();
         self.hdri_ready = false;
         self.specular = self.uploadChain(&built.maps.levels, "env_specular");
         if (built.image) |*image| {
@@ -312,12 +350,35 @@ pub const EnvironmentMaps = struct {
         return std.fs.path.join(self.allocator, &.{ root, relative }) catch null;
     }
 
-    fn dropSkyMaps(self: *EnvironmentMaps) void {
-        if (self.specular) |*texture| texture.deinit();
-        if (self.background) |*texture| texture.deinit();
+    /// Take the sky maps off the renderer, but keep them alive until the next
+    /// `prepare` (`retired`): the pipeline names them until the frame binds
+    /// their replacements.
+    fn retireSkyMaps(self: *EnvironmentMaps) void {
+        for ([_]?GpuTexture{ self.specular, self.background }) |maybe| {
+            var texture = maybe orelse continue;
+            // Maps made and replaced inside one `prepare` were never bound.
+            if (!self.handed_out) {
+                texture.deinit();
+                continue;
+            }
+            for (&self.retired) |*slot| {
+                if (slot.* == null) {
+                    slot.* = texture;
+                    break;
+                }
+            } else unreachable; // `freeRetired` emptied them at the top of `prepare`.
+        }
+        self.handed_out = false;
         self.specular = null;
         self.background = null;
         self.key = null;
+    }
+
+    fn freeRetired(self: *EnvironmentMaps) void {
+        for (&self.retired) |*slot| {
+            if (slot.*) |*texture| texture.deinit();
+            slot.* = null;
+        }
     }
 
     fn buildBrdfLut(self: *EnvironmentMaps) error{OutOfMemory}!void {
@@ -414,4 +475,8 @@ fn writeHalfLevel(queue: wgpu.WGPUQueue, texture: wgpu.WGPUTexture, level: u32, 
     };
     const extent = wgpu.WGPUExtent3D{ .width = width, .height = height, .depthOrArrayLayers = 1 };
     wgpu.wgpuQueueWriteTexture(queue, &destination, bytes.ptr, bytes.len, &layout_info, &extent);
+}
+
+test {
+    _ = @import("environment_land_tests.zig");
 }

@@ -279,6 +279,17 @@ pub const Background = struct {
         return self.hand(job);
     }
 
+    /// Block until the build on its way has run on the worker, WITHOUT taking
+    /// it: the next `takeFinished` hands it over. A test uses it to land a sky
+    /// on the frame it chooses. Returns at once when nothing is on its way.
+    pub fn waitBuilt(self: *Background) void {
+        const job = self.pending orelse return;
+        const loader = self.loader orelse return;
+        loader.mutex.lockUncancelable(loader.io);
+        defer loader.mutex.unlock(loader.io);
+        while (job.node.state == .queued or job.node.state == .running) loader.finished.waitUncancelable(loader.io, &loader.mutex);
+    }
+
     fn hand(self: *Background, job: *Job) Finished {
         const finished = Finished{ .key = job.key, .built = job.result, .cpu_ms = job.cpu_ms };
         job.result = null;
