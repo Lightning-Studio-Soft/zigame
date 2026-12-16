@@ -45,6 +45,9 @@ another shell's `LD_LIBRARY_PATH` — the GPU tier skipped ~800 tests that way (
 GPU (NoGpuAdapter)", SDL's "No available video device"). On NixOS run the suites inside
 `nix develop`: the GPU tier needs the Vulkan loader and the Wayland/X11 libraries on
 `LD_LIBRARY_PATH`.
+A GPU error that no error scope catches no longer aborts the test binary: it fails the test that met
+it (docs/RENDERING.md → "GPU errors"), so a test that counts errors still pushes its own scope
+(`compute.ErrorScope`) and pops it once, whatever happens, or it swallows the next test's errors.
 
 **A game** — a project, a template, anything with a `project.json` — is verified by **playing
 it**, with one loop for a person, for CI and for the agent: `inject_input` → `step` →

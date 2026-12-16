@@ -345,6 +345,56 @@ fn write(message: []const u8, stack: []const u8, millis: i64) ?[]const u8 {
 /// Where the last report went (for the test that reads it back).
 var last_path: Held = .{};
 
+/// **A note about something the editor survived** (`gpu/gpu_errors.zig`: a
+/// GPU error it dropped a frame for, a lost device): `<kind>-<UTC time>.txt`
+/// beside the reports, with a report's header and scrubs, and the message
+/// where a report has its stack. Only when crash reports are on; allocates
+/// nothing. Answers the path, or null.
+pub fn writeNote(kind: []const u8, message: []const u8) ?[]const u8 {
+    if (!isEnabled()) return null;
+    if (directory.len == 0) return null;
+    if (noting.swap(true, .acq_rel)) return null;
+    defer noting.store(false, .release);
+    const io = std.Options.debug_io;
+    const millis = now();
+    var os_buffer: [96]u8 = undefined;
+    var when_buffer: [32]u8 = undefined;
+    var scrub_buffer: [2]Scrub = undefined;
+    const scrubs = scrubsNow(&scrub_buffer);
+    var writer: std.Io.Writer = .fixed(&note_storage);
+    writeNoteText(&writer, kind, message, describeOs(&os_buffer), isoTime(&when_buffer, millis), scrubs) catch {};
+
+    const dir = std.Io.Dir.cwd();
+    dir.createDirPath(io, directory.slice()) catch return null;
+    var name_buffer: [48]u8 = undefined;
+    // `crash-20260926-123456-789.txt` without its `crash`.
+    const stamp = fileName(&name_buffer, millis)["crash".len..];
+    var path_buffer: [max_path_bytes + 96]u8 = undefined;
+    const path = std.fmt.bufPrint(&path_buffer, "{s}{s}{s}{s}", .{ directory.slice(), std.fs.path.sep_str, kind, stamp }) catch return null;
+    dir.writeFile(io, .{ .sub_path = path, .data = writer.buffered() }) catch return null;
+    note_path.set(path);
+    return note_path.slice();
+}
+
+fn writeNoteText(writer: *std.Io.Writer, kind: []const u8, message: []const u8, os: []const u8, when: []const u8, scrubs: []const Scrub) std.Io.Writer.Error!void {
+    try writer.writeAll("zigame note\n");
+    try writer.writeAll("Written on this computer because crash reports are turned on (Settings > General > Privacy).\n");
+    try writer.writeAll("Nothing was sent anywhere. The editor kept running; this is what went wrong, in the engine's words.\n");
+    try writer.writeAll("The project's folder and your home folder are replaced by <project> and ~.\n\n");
+    try writer.print("engine: {s}\n", .{engine_version});
+    try writer.print("os: {s}\n", .{os});
+    try writer.print("when: {s}\n", .{when});
+    try writer.print("what: {s}\n", .{kind});
+    try writer.writeAll("message: ");
+    try writeScrubbed(writer, message, scrubs);
+    try writer.writeByte('\n');
+}
+
+var note_storage: [8 * 1024]u8 = undefined;
+var note_path: Held = .{};
+/// Set while a note is written; a second one at the same time is skipped.
+var noting = std.atomic.Value(bool).init(false);
+
 /// Put the module back to the state a fresh process starts in: off, no
 /// folder, ready to report. Only a test needs this — a real crash never
 /// returns to report twice.

@@ -1,0 +1,133 @@
+//! A GPU error that no scope catches is logged, counted and survived
+//! (`gpu_errors.zig`), and it leaves a note where a person finds it when
+//! crash reports are on (docs/PRIVACY.md → "Crash reports").
+const std = @import("std");
+const wgpu = @import("wgpu");
+const gpu_errors = @import("gpu_errors.zig");
+const submit = @import("submit.zig");
+const headless = @import("headless.zig");
+const crash_report = @import("../util/crash_report.zig");
+
+const allocator = std.testing.allocator;
+
+fn buffer(device: wgpu.WGPUDevice, label: []const u8, usage: wgpu.WGPUBufferUsage) wgpu.WGPUBuffer {
+    return wgpu.wgpuDeviceCreateBuffer(device, &wgpu.WGPUBufferDescriptor{
+        .nextInChain = null,
+        .label = .{ .data = label.ptr, .length = label.len },
+        .usage = usage,
+        .size = 16,
+        .mappedAtCreation = 0,
+    });
+}
+
+test "a GPU validation error no scope catches is counted and its work dropped, and the device keeps drawing" {
+    const device = try headless.sharedDevice();
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+
+    // Map-read and storage together is invalid: the buffer is an error, and
+    // so is every command that names it. Before the callback, wgpu-native's
+    // default handler panicked right here and took the process with it.
+    const bad = buffer(device.device, "map_read_storage", wgpu.WGPUBufferUsage_MapRead | wgpu.WGPUBufferUsage_Storage);
+    defer wgpu.wgpuBufferRelease(bad);
+    const source = buffer(device.device, "source", wgpu.WGPUBufferUsage_CopySrc);
+    defer wgpu.wgpuBufferRelease(source);
+    const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device.device, null);
+    wgpu.wgpuCommandEncoderCopyBufferToBuffer(encoder, source, 0, bad, 0, 16);
+    // An invalid command buffer handed to `wgpuQueueSubmit` is fatal in
+    // wgpu-native, callback or not: the door drops it.
+    submit.submitEncoder(device.queue, encoder, "copy_into_an_invalid_buffer");
+
+    try std.testing.expect(gpu_errors.count() >= 1);
+    try std.testing.expectEqual(@as(u32, 1), gpu_errors.droppedSubmits());
+    var message: [gpu_errors.max_message_bytes]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, gpu_errors.lastMessage(&message), "map_read_storage") != null);
+
+    // The next frame's work is submitted: the device is fine.
+    const target = buffer(device.device, "target", wgpu.WGPUBufferUsage_CopyDst);
+    defer wgpu.wgpuBufferRelease(target);
+    const good = wgpu.wgpuDeviceCreateCommandEncoder(device.device, null);
+    wgpu.wgpuCommandEncoderCopyBufferToBuffer(good, source, 0, target, 0, 16);
+    submit.submitEncoder(device.queue, good, "a_valid_copy");
+    _ = wgpu.wgpuDevicePoll(device.device, 1, null);
+    try std.testing.expectEqual(@as(u32, 1), gpu_errors.droppedSubmits());
+}
+
+test "a GPU error marks only the work recorded before the next submit" {
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    try std.testing.expect(!gpu_errors.takeSuspect());
+    gpu_errors.report("validation", "a bind group names a released view");
+    try std.testing.expect(gpu_errors.takeSuspect());
+    try std.testing.expect(!gpu_errors.takeSuspect());
+    try std.testing.expectEqual(@as(u32, 1), gpu_errors.count());
+}
+
+/// A folder under a temp dir for the crash reports, and the switch turned on
+/// with a project folder that must never appear in a note.
+const Reports = struct {
+    tmp: std.testing.TmpDir,
+    path_buffer: [std.Io.Dir.max_path_bytes]u8,
+    path_len: usize,
+
+    const project = "C:\\Users\\Alice\\games\\SecretBossRush";
+
+    fn init(self: *Reports, enabled: bool) !void {
+        self.tmp = std.testing.tmpDir(.{ .iterate = true });
+        errdefer self.tmp.cleanup();
+        self.path_len = try self.tmp.dir.realPath(std.testing.io, &self.path_buffer);
+        crash_report.resetForTest();
+        crash_report.configure(.{ .enabled = enabled, .directory = self.path_buffer[0..self.path_len], .project_root = project });
+    }
+
+    fn deinit(self: *Reports) void {
+        crash_report.resetForTest();
+        self.tmp.cleanup();
+    }
+
+    /// The one note in the folder, or null.
+    fn note(self: *Reports, out: []u8) !?[]const u8 {
+        var dir = self.tmp.dir;
+        var iterator = dir.iterate();
+        var found: ?[]const u8 = null;
+        while (try iterator.next(std.testing.io)) |entry| {
+            if (!std.mem.startsWith(u8, entry.name, "gpu-error-")) continue;
+            try std.testing.expect(found == null);
+            found = try dir.readFile(std.testing.io, entry.name, out);
+        }
+        return found;
+    }
+};
+
+test "a GPU error leaves a note beside the crash reports when they are on, with the project's folder scrubbed" {
+    var reports: Reports = undefined;
+    try reports.init(true);
+    defer reports.deinit();
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+
+    gpu_errors.report("validation", "Texture binding 9 was given a released view; c:/users/alice/games/secretbossrush/assets/sky.hdr");
+    var storage: [8 * 1024]u8 = undefined;
+    const text = (try reports.note(&storage)) orelse return error.NoNoteWritten;
+    try std.testing.expect(std.mem.indexOf(u8, text, "Texture binding 9 was given a released view") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "<project>/assets/sky.hdr") != null);
+    var lower: [8 * 1024]u8 = undefined;
+    try std.testing.expect(std.mem.indexOf(u8, std.ascii.lowerString(&lower, text), "alice") == null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "Nothing was sent anywhere") != null);
+}
+
+test "a GPU error writes nothing when crash reports are off" {
+    var reports: Reports = undefined;
+    try reports.init(false);
+    defer reports.deinit();
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+
+    gpu_errors.report("validation", "a bind group names a released view");
+    var storage: [8 * 1024]u8 = undefined;
+    try std.testing.expect((try reports.note(&storage)) == null);
+}

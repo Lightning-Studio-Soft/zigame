@@ -22,6 +22,7 @@ const passes = @import("passes.zig");
 const WorldRenderer = world_renderer.WorldRenderer;
 const ColorTarget = world_renderer.ColorTarget;
 const log = @import("../util/log.zig").scoped(.headless);
+const gpu_errors = @import("gpu_errors.zig");
 
 /// Bytes-per-row alignment wgpu requires for texture→buffer copies.
 pub const copy_row_alignment: u32 = 256;
@@ -339,8 +340,10 @@ fn requestDevice(instance: wgpu.WGPUInstance, adapter: wgpu.WGPUAdapter) wgpu.WG
         .requiredFeatures = features.ptr(),
         .requiredLimits = null,
         .defaultQueue = .{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "default", .length = 7 } },
-        .deviceLostCallbackInfo = .{ .nextInChain = null, .mode = wgpu.WGPUCallbackMode_AllowSpontaneous, .callback = null, .userdata1 = null, .userdata2 = null },
-        .uncapturedErrorCallbackInfo = .{ .nextInChain = null, .callback = null, .userdata1 = null, .userdata2 = null },
+        // A GPU error no scope catches is logged and its work dropped, never
+        // an abort (`gpu_errors.zig`): `zigame mcp` and `screenshot` keep going.
+        .deviceLostCallbackInfo = gpu_errors.deviceLostCallbackInfo(),
+        .uncapturedErrorCallbackInfo = gpu_errors.uncapturedErrorCallbackInfo(),
     };
     const Reply = struct { device: *wgpu.WGPUDevice, settled: *bool };
     var reply = Reply{ .device = &device, .settled = &settled };
