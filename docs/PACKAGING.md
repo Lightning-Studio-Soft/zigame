@@ -1088,6 +1088,7 @@ nothing and each opens the editor's welcome sheet; each carries `LICENSE` and
 | `zigame-windows-x86_64.zip` | `zigame/zigame.exe` (stamped with the editor's icon and its name, version and publisher, Lightning Studio LLC), `zigame/LICENSE`, `zigame/THIRD_PARTY_NOTICES.md` |
 | `zigame-linux-x86_64.tar.gz` | the same `zigame/` folder, `zigame` executable |
 | `zigame-linux-x86_64.AppImage` | `zigame.AppDir`: `AppRun` (execs `usr/bin/zigame`), `zigame.desktop`, `zigame.png`, the licences in `usr/share/doc/zigame/` |
+| `zigame-windows-x86_64.msi` | the zip's three files and `zigame-install.json`, installed per user ("The MSI", below) |
 
 A Linux copy leaves out the engine's debug information as a packaged game's does ("Debug
 information"); a Mach-O or PE has none inside. Each carries the editor's icon (below).
@@ -1129,6 +1130,22 @@ every child. Git needs nothing: `/usr/bin/git` is Apple's shim to Xcode's or the
 Tools' git. macOS also passes `-psn_0_<n>` to an app it opens for the first time after
 Gatekeeper's question; `zigame` drops it rather than refuse it as an unknown command (which
 closed the app, or a packaged game, before its window).
+
+### The MSI
+
+`zigame-windows-x86_64.msi` installs zigame for one person, with no administrator prompt, into
+`%LOCALAPPDATA%\Programs\zigame` (`zigame.exe`, the licences, `zigame-install.json`), adds
+**zigame** to the Start menu and to Settings → Apps (uninstall it there). A newer MSI replaces an
+older one in place (a major upgrade on one UpgradeCode), as does the same version again or an
+older one. It is not signed: SmartScreen warns on the first run (More info → Run
+anyway), as for the zip.
+
+It is built on Linux with wixl (msitools) from the release's Windows zip:
+`tools/release/make_msi.sh zigame-windows-x86_64.zip <version> <out-dir>` (`tools/release/zigame.wxs`),
+and read back with `tools/release/check_msi.sh <msi> <version>`: per user, the folder, the four
+files, the Start-menu entry, and the upgrade rows. `tools/release/msi_test.sh` runs both on a
+stand-in zip, and checks that an installer for every user fails the check (it skips without
+msitools).
 
 ## Platform tools
 

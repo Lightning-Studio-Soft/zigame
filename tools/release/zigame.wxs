@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  zigame's Windows installer (docs/PACKAGING.md -> "The MSI"), built by
+  tools/release/make_msi.sh with wixl (msitools). Per user: it installs into
+  %LOCALAPPDATA%\Programs\zigame with no administrator prompt, adds a Start
+  menu entry and an entry in Settings -> Apps, and a newer one replaces an
+  older one (a major upgrade; going back to an older one is allowed, which
+  zigame's Go back needs). zigame-install.json tells zigame it was installed
+  this way, so its own updates go through Windows Installer too.
+
+  The UpgradeCode and the component GUIDs never change: a new one would make
+  Windows treat the next version as another product.
+-->
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Product Id="*" Name="zigame" Language="1033" Version="$(var.Version)" Manufacturer="Lightning Studio LLC"
+           UpgradeCode="20C1043A-8E2F-4B57-931C-B4A864464A9A">
+    <Package InstallerVersion="500" Compressed="yes" InstallScope="perUser"
+             Description="zigame $(var.Version)" Manufacturer="Lightning Studio LLC" />
+    <MajorUpgrade AllowDowngrades="yes" AllowSameVersionUpgrades="yes" />
+    <Media Id="1" Cabinet="zigame.cab" EmbedCab="yes" />
+    <Icon Id="zigame.exe" SourceFile="$(var.SourceDir)/zigame.exe" />
+    <Property Id="ARPPRODUCTICON" Value="zigame.exe" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPURLINFOABOUT" Value="https://github.com/Lightning-Studio-Soft/zigame" />
+    <Directory Id="TARGETDIR" Name="SourceDir">
+      <Directory Id="LocalAppDataFolder">
+        <Directory Id="UserPrograms" Name="Programs">
+          <Directory Id="INSTALLDIR" Name="zigame">
+            <Component Id="Program" Guid="2C043B13-B011-4239-9DAE-ECC43B275C10">
+              <RegistryValue Root="HKCU" Key="Software\zigame" Name="InstallDir" Type="string" Value="[INSTALLDIR]" KeyPath="yes" />
+              <File Id="zigame.exe" Name="zigame.exe" Source="$(var.SourceDir)/zigame.exe" />
+              <File Id="LICENSE" Name="LICENSE" Source="$(var.SourceDir)/LICENSE" />
+              <File Id="NOTICES" Name="THIRD_PARTY_NOTICES.md" Source="$(var.SourceDir)/THIRD_PARTY_NOTICES.md" />
+              <File Id="MARKER" Name="zigame-install.json" Source="$(var.SourceDir)/zigame-install.json" />
+              <RemoveFolder Id="RemoveInstallDir" On="uninstall" />
+            </Component>
+          </Directory>
+        </Directory>
+      </Directory>
+      <Directory Id="ProgramMenuFolder">
+        <Component Id="StartMenu" Guid="5FB5A568-5CE6-4078-9209-9AC5EDCADFF5">
+          <Shortcut Id="StartMenuShortcut" Name="zigame" Description="AI-first game engine and editor"
+                    Target="[INSTALLDIR]zigame.exe" WorkingDirectory="INSTALLDIR" />
+          <RegistryValue Root="HKCU" Key="Software\zigame" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+        </Component>
+      </Directory>
+    </Directory>
+    <Feature Id="Main" Title="zigame" Level="1">
+      <ComponentRef Id="Program" />
+      <ComponentRef Id="StartMenu" />
+    </Feature>
+  </Product>
+</Wix>
