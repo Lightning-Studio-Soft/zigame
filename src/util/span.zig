@@ -1,4 +1,5 @@
 //! Bounds checks for lengths a FILE supplies, written so they hold at every
+//! (A trial change for CI timing; this pull request is closed unmerged.)
 //! `usize` width. The browser build is `wasm32`, where `usize` is 32 bits: a
 //! check such as `pos + 12 + len > bytes.len` with `len` read from a hostile
 //! PNG as `0xFFFFFFF4` wraps to a small number there, passes, and the slice
