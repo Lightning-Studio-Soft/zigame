@@ -16,7 +16,7 @@ const expectLacks = test_tree.expectLacks;
 const gpa = std.testing.allocator;
 const io = std.testing.io;
 
-fn core(comptime names_lazy_host: bool) []const u8 {
+fn core(comptime names_lazy_host: bool, comptime more: []const u8) []const u8 {
     const head =
         \\pub const leaf = @import("leaf.zig");
         \\pub const mid = @import("mid.zig");
@@ -33,14 +33,14 @@ fn core(comptime names_lazy_host: bool) []const u8 {
         \\    _ = @import("fuzz/targets/other_fuzz.zig");
         \\
     ;
-    return head ++ (if (names_lazy_host) "    _ = @import(\"lazy_host.zig\");\n" else "") ++ "}\n";
+    return head ++ (if (names_lazy_host) "    _ = @import(\"lazy_host.zig\");\n" else "") ++ more ++ "}\n";
 }
 
-fn tree(comptime names_lazy_host: bool) [16]test_tree.File {
+fn tree(comptime names_lazy_host: bool, comptime more: []const u8) [16]test_tree.File {
     return .{
         .{ "build.zig", "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    _ = b.path(\"src/core.zig\");\n}\n" },
         .{ ".zigversion", "0.1\n" },
-        .{ "src/core.zig", core(names_lazy_host) },
+        .{ "src/core.zig", core(names_lazy_host, more) },
         .{ "src/leaf.zig", "pub fn one() u8 {\n    return 1;\n}\n" },
         .{ "src/mid.zig", "const leaf = @import(\"leaf.zig\");\npub fn two() u8 {\n    return leaf.one() + 1;\n}\n" },
         .{ "src/other.zig", "pub fn alone() u8 {\n    return 7;\n}\n" },
@@ -67,7 +67,25 @@ const Answer = struct {
 };
 
 fn plan(comptime names_lazy_host: bool, args: []const []const u8) !Answer {
-    var t = try Tree.init(&tree(names_lazy_host));
+    return planIn(&tree(names_lazy_host, ""), args);
+}
+
+/// The plan on the tree with `extra` files added, each `_tests.zig` among them named
+/// from core.zig's test block: their tests count in its totals.
+fn planWith(comptime extra: []const test_tree.File, args: []const []const u8) !Answer {
+    return planIn(&(tree(true, comptime testImports(extra)) ++ extra[0..extra.len].*), args);
+}
+
+fn testImports(comptime extra: []const test_tree.File) []const u8 {
+    var lines: []const u8 = "";
+    for (extra) |file| {
+        if (std.mem.endsWith(u8, file[0], "_tests.zig")) lines = lines ++ "    _ = @import(\"" ++ file[0]["src/".len..] ++ "\");\n";
+    }
+    return lines;
+}
+
+fn planIn(files: []const test_tree.File, args: []const []const u8) !Answer {
+    var t = try Tree.init(files);
     defer t.deinit();
     var out: std.Io.Writer.Allocating = .init(gpa);
     defer out.deinit();
@@ -160,4 +178,31 @@ test "graph plan: --json gives each shard's filter words and the fuzz targets' f
     try expectHas(answer.text, "\"shards\":[{\"tests\":1,\"files\":1,\"filters\":[\"other_tests\"]}]");
     try expectHas(answer.text, "\"fuzz_targets\":[\"src/fuzz/targets/other_fuzz.zig\"]");
     try expectHas(answer.text, "\"unfindable\":[]");
+}
+
+test "graph plan: a test that reads the source tree at run time runs for every change, imported or not" {
+    // It imports nothing the change touches, but it reads every file under src/
+    // when it runs, so a change it can see is one the plan must run it for.
+    const scan = .{ "src/scan_tests.zig", "const std = @import(\"std\");\ntest \"no file under src calls exit\" {\n    _ = try std.Io.Dir.cwd().openDir(std.testing.io, \"src\", .{ .iterate = true });\n}\n" };
+    const answer = try planWith(&.{scan}, &.{ "--shards", "4", "src/orphan.zig" });
+    defer answer.deinit();
+    try std.testing.expectEqual(@as(u8, 0), answer.code);
+    try expectHas(answer.text, "plan: 1 changed file reach 1 of 7 test files, 1 of 8 named tests");
+    try expectHas(answer.text, "-Dtest-filter=scan_tests");
+}
+
+test "graph plan: a file that is not Zig is followed through the Zig files that embed it" {
+    const shader = .{ "src/shaders/glow.wgsl", "fn main() {}\n" };
+    const embeds = .{ "src/glow.zig", "pub const source = @embedFile(\"shaders/glow.wgsl\");\n" };
+    const glow_tests = .{ "src/glow_tests.zig", "const glow = @import(\"glow.zig\");\ntest \"the glow shader has a main\" {\n    _ = glow.source;\n}\n" };
+    const answer = try planWith(&.{ shader, embeds, glow_tests }, &.{ "--shards", "4", "src/shaders/glow.wgsl" });
+    defer answer.deinit();
+    try std.testing.expectEqual(@as(u8, 0), answer.code);
+    try expectHas(answer.text, "plan: 1 changed file reach 1 of 7 test files, 1 of 8 named tests");
+    try expectHas(answer.text, "-Dtest-filter=glow_tests");
+
+    // One nothing embeds (a C source build.zig compiles, a note) still plans everything.
+    const loose = try planWith(&.{ shader, embeds, glow_tests }, &.{"src/native/guard.c"});
+    defer loose.deinit();
+    try expectHas(loose.text, "plan: everything (src/native/guard.c is not Zig source under src/ that the graph follows, nor a file one embeds)");
 }
