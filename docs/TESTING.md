@@ -2327,7 +2327,8 @@ timed samples (above), then the same for the scale scene (`zig build fixtures --
 --scale`, 10,502 entities: the entity count and `--compare`'s allocation verdict gate, the
 frame, open and load times are printed — "Targets" above). The Ubuntu job also runs **`zig
 build fuzz`** longer and from a fresh seed each run (the run number, printed so a finding
-reproduces), then the coverage-guided `--fuzz` for a fixed budget ("Fuzzing" above). The
+reproduces); the coverage-guided `--fuzz` ("Fuzzing" above) is not run in CI, since over
+every target it runs past 20 minutes on the runner. The
 Linux runner has no GPU adapter, so the pixel and
 golden assertions skip there with a reason — the same behaviour a developer gets on a
 machine without one — and `CI` being set turns frame budgets into measurements.
