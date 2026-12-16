@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- zigame's icon: a lowercase z in the editor's ink with its accent
+       dot, the dot the title bar puts before "zigame", lifted to the z's upper right. Colours are
+       dvui-ds default_theme tokens: surface_0 #0C0E14 (the ground's bottom), text_primary #E8EAF0,
+       accent #7CC0FF. The square is Apple's icon grid (824 of 1024, corner 185.4 with continuous
+       corners, smoothing 0.6); the ground lightens upwards by the same step in every channel, so it
+       has no tinted bands. The rasters beside this file are made from it by
+       tools/brand/render_icon.sh; docs/PACKAGING.md -> "The editor's icon". -->
+  <defs>
+    <path id="square" d="M 627.36 100.00 c 103.83 0 155.75 0 195.41 20.21 a 185.40 185.40 0 0 1 81.02 81.02 c 20.21 39.66 20.21 91.58 20.21 195.41 L 924.00 627.36 c 0 103.83 0 155.75 -20.21 195.41 a 185.40 185.40 0 0 1 -81.02 81.02 c -39.66 20.21 -91.58 20.21 -195.41 20.21 L 396.64 924.00 c -103.83 0 -155.75 0 -195.41 -20.21 a 185.40 185.40 0 0 1 -81.02 -81.02 c -20.21 -39.66 -20.21 -91.58 -20.21 -195.41 L 100.00 396.64 c 0 -103.83 0 -155.75 20.21 -195.41 a 185.40 185.40 0 0 1 81.02 -81.02 c 39.66 -20.21 91.58 -20.21 195.41 -20.21 Z"/>
+    <linearGradient id="ground" x1="0" y1="100" x2="0" y2="924" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#1D1F25"/>
+      <stop offset="1" stop-color="#0C0E14"/>
+    </linearGradient>
+    <clipPath id="inside"><use href="#square"/></clipPath>
+    <!-- sRGB: a filter in linearRGB at 8 bits bands a dark gradient; only the shadow is filtered. -->
+    <filter id="blur" x="-10%" y="-10%" width="120%" height="125%" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="12"/>
+    </filter>
+  </defs>
+  <use id="shadow" href="#square" transform="translate(0 10)" fill="#000000" fill-opacity="0.28" filter="url(#blur)"/>
+  <use href="#square" fill="url(#ground)"/>
+  <use href="#square" fill="none" stroke="#FFFFFF" stroke-opacity="0.09" stroke-width="8" clip-path="url(#inside)"/>
+  <circle cx="692" cy="318" r="68" fill="#7CC0FF"/>
+  <path d="M 330 450 H 570 L 330 710 H 590" fill="none" stroke="#E8EAF0" stroke-width="112"
+        stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

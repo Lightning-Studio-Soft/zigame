@@ -1,0 +1,5 @@
+{
+  "name": "pickups",
+  "version": "1.0.0",
+  "description": "Pickups that bob, turn and take themselves, and a counter that writes the game's coins and total variables."
+}

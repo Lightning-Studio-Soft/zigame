@@ -1,0 +1,421 @@
+//! **A newer zigame, through the real chat pane** (`update_notice.zig`;
+//! docs/EDITOR.md → "A newer zigame"). GitHub is a fake and the browser a
+//! recorder; the state is the test's own, never the person's `editor.json`.
+//!
+//! - the question shows on the first launch only, after the trust card, and
+//!   is marked asked the moment it shows (an ignored card never comes back);
+//! - its two buttons keep the answer, and Tab reaches them;
+//! - the line shows for a newer version not dismissed; Download opens the
+//!   release page, Dismiss hides that version only;
+//! - the daily check runs once a run and only when on; Check for updates asks
+//!   now whatever the setting and says what it found; Release notes opens the
+//!   latest release's page;
+//! - the card, the line and the Settings rows lint clean at 1.0 and 1.75.
+const std = @import("std");
+const dvui = @import("dvui");
+const ops = @import("../ops/ops.zig");
+const chat_pane = @import("chat_pane.zig");
+const trust_card = @import("trust_card.zig");
+const update_notice = @import("update_notice.zig");
+const engine_release = @import("../package/engine_release.zig");
+const release_tests = @import("../package/engine_release_tests.zig");
+const Context = @import("context.zig").Context;
+const harness_mod = @import("pane_test_harness.zig");
+const headless = @import("../gpu/headless.zig");
+const ui_dump = @import("ui_dump.zig");
+
+const ChatPane = chat_pane.ChatPane;
+const Harness = harness_mod.Harness;
+const FakeGitHub = release_tests.FakeGitHub;
+const testing = std.testing;
+const allocator = testing.allocator;
+const io = testing.io;
+const expect = testing.expect;
+const expectEqual = testing.expectEqual;
+const expectEqualStrings = testing.expectEqualStrings;
+
+/// Newer than any zigame this test will meet.
+const far_version = "999.0.0";
+const far_page = engine_release.page_prefix ++ "tag/v" ++ far_version;
+
+const Fixture = struct {
+    tmp: testing.TmpDir,
+    session: *ops.Session,
+    pane: ChatPane,
+    state: engine_release.State,
+    ctx: Context = .{ .window = undefined, .now = 1, .dt = 0.016, .settle_pass = true, .text_input_active = false, .fps = 60, .frame_ms = 16 },
+
+    /// A demo chat over an empty project; the state is handed over in `draw`,
+    /// the way the shell does every frame.
+    fn init(fixture: *Fixture, state: engine_release.State) !void {
+        var tmp = testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const length = try tmp.dir.realPath(io, &buffer);
+        var project = try ops.Project.createWithOptions(allocator, buffer[0..length], "empty", "update notice", .{ .git = false });
+        project.deinit();
+        const session = try ops.Session.open(allocator, io, buffer[0..length]);
+        errdefer session.deinit();
+        try session.loadDefaultScene();
+        fixture.* = .{ .tmp = tmp, .session = session, .pane = try ChatPane.initDemo(allocator, session), .state = state };
+        // An empty chat, as a first launch shows it: the demo's scripted
+        // conversation would scroll the card out of view. Nothing streams
+        // (no `update` runs here), so no index into it is left behind.
+        fixture.pane.convo.clear();
+        fixture.pane.mode.demo = .{ .screenshot_pixels = fixture.pane.mode.demo.screenshot_pixels };
+    }
+
+    fn deinit(self: *Fixture) void {
+        self.pane.deinit();
+        self.session.deinit();
+        self.tmp.cleanup();
+    }
+
+    pub fn draw(self: *Fixture) void {
+        self.pane.update_check = &self.state;
+        self.pane.draw(&self.ctx);
+    }
+
+    /// Put a trust card up, as `ProjectRuntime.start` does for a folder
+    /// never trusted here (the list is a file of the test's own).
+    fn raiseTrustCard(self: *Fixture) !void {
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const length = try self.tmp.dir.realPath(io, &buffer);
+        const store = try std.fs.path.join(allocator, &.{ buffer[0..length], "config", "trusted.json" });
+        defer allocator.free(store);
+        self.pane.trust_prompt = try trust_card.Prompt.forProject(allocator, io, self.session.project.root, store);
+        try expect(self.pane.trust_prompt != null);
+    }
+
+    fn click(self: *Fixture, harness: *Harness, tag: []const u8) !void {
+        try clickIn(self, harness, tag);
+    }
+
+    fn lastNote(self: *Fixture) []const u8 {
+        var index = self.pane.convo.entries.items.len;
+        while (index > 0) {
+            index -= 1;
+            switch (self.pane.convo.entries.items[index]) {
+                .system => |note| return note.text,
+                else => {},
+            }
+        }
+        return "";
+    }
+};
+
+/// Settings → General → Privacy's rows alone, on a sheet-wide column.
+const SettingsRows = struct {
+    state: engine_release.State,
+    changed: usize = 0,
+
+    pub fn draw(self: *SettingsRows) void {
+        var column = dvui.box(@src(), .{ .dir = .vertical, .gap = 8 }, .{ .expand = .both, .padding = dvui.Rect.all(16) });
+        defer column.deinit();
+        if (update_notice.drawSettings(&self.state)) self.changed += 1;
+    }
+};
+
+fn clickIn(body: anytype, harness: *Harness, tag: []const u8) !void {
+    try harness.settle(body, 5);
+    try harness.open();
+    errdefer harness.close() catch {};
+    harness.moveToTag(tag) catch |err| {
+        std.debug.print("@{d}: cannot reach \"{s}\" ({s})\n", .{ harness.scale, tag, @errorName(err) });
+        return err;
+    };
+    try harness.press();
+    try harness.release();
+    body.draw();
+    try harness.close();
+    try harness.settle(body, 2);
+}
+
+fn shown(harness: *Harness, tag: []const u8) bool {
+    const found = harness.window().tags.get(tag) orelse return false;
+    return found.visible;
+}
+
+fn focusedWidget(harness: *Harness) ?u64 {
+    const panel = harness.window().subwindows.focused() orelse return null;
+    const id = panel.focused_widget_id orelse return null;
+    return id.asU64();
+}
+
+/// A fresh checker answering from `github`, with `links` for a browser.
+fn resetChecker(github: ?*FakeGitHub, links: ?*update_notice.LinkRecorder, now: i64) void {
+    update_notice.shared = .{ .fetcher = if (github) |fake| fake.fetcher() else null, .links = links, .now = now };
+}
+
+/// Wait for the worker (it answers from a fake, at once) and keep what it found.
+fn finish(state: *engine_release.State) !void {
+    var waited: usize = 0;
+    while (update_notice.shared.running()) : (waited += 1) {
+        if (waited > 2000) return error.CheckNeverFinished;
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    }
+    try expect(update_notice.shared.poll(state, io));
+}
+
+const start: i64 = 1_800_000_000;
+
+test "the version question shows on the first launch only, and is marked asked the moment it shows" {
+    defer update_notice.shared = .{};
+    resetChecker(null, null, start);
+    var harness = try harness_mod.openShared(allocator, 560, 720);
+    defer harness.deinit();
+    var first: Fixture = undefined;
+    try first.init(.{});
+    defer first.deinit();
+    try harness.settle(&first, 4);
+    try expect(shown(&harness, update_notice.question_tag));
+    // Asked already, and off: a launch where it is closed or ignored leaves
+    // the daily check off and never asks again.
+    try expectEqual(engine_release.Choice.off, first.state.choice);
+    try expect(first.pane.update_question);
+
+    var second: Fixture = undefined;
+    try second.init(first.state);
+    defer second.deinit();
+    try harness.settle(&second, 4);
+    try expect(!shown(&harness, update_notice.question_tag));
+    try expect(!second.pane.update_question);
+    try expectEqual(engine_release.Choice.off, second.state.choice);
+}
+
+test "the version question waits for the trust card and is never shown over or before it" {
+    defer update_notice.shared = .{};
+    resetChecker(null, null, start);
+    var harness = try harness_mod.openShared(allocator, 560, 900);
+    defer harness.deinit();
+    var fixture: Fixture = undefined;
+    try fixture.init(.{});
+    defer fixture.deinit();
+    try fixture.raiseTrustCard();
+    try harness.settle(&fixture, 4);
+    try expect(shown(&harness, trust_card.card_tag));
+    try expect(!shown(&harness, update_notice.question_tag));
+    try expectEqual(engine_release.Choice.not_asked, fixture.state.choice);
+    // The trust card answered: now the question.
+    try fixture.click(&harness, trust_card.decline_tag);
+    try expect(fixture.pane.trust_prompt == null);
+    try harness.settle(&fixture, 3);
+    try expect(shown(&harness, update_notice.question_tag));
+    try expectEqual(engine_release.Choice.off, fixture.state.choice);
+}
+
+test "Check once a day turns the daily check on; No thanks keeps it off; both say so" {
+    defer update_notice.shared = .{};
+    resetChecker(null, null, start);
+    var harness = try harness_mod.openShared(allocator, 560, 720);
+    defer harness.deinit();
+    {
+        var fixture: Fixture = undefined;
+        try fixture.init(.{});
+        defer fixture.deinit();
+        try fixture.click(&harness, update_notice.question_yes_tag);
+        try expectEqual(engine_release.Choice.on, fixture.state.choice);
+        try expect(!fixture.pane.update_question);
+        try expect(!shown(&harness, update_notice.question_tag));
+        try expectEqualStrings(update_notice.yes_note, fixture.lastNote());
+    }
+    {
+        var fixture: Fixture = undefined;
+        try fixture.init(.{});
+        defer fixture.deinit();
+        try fixture.click(&harness, update_notice.question_no_tag);
+        try expectEqual(engine_release.Choice.off, fixture.state.choice);
+        try expect(!shown(&harness, update_notice.question_tag));
+        try expectEqualStrings(update_notice.no_note, fixture.lastNote());
+    }
+}
+
+test "the version question is a keyboard stop: Tab reaches Check once a day and Enter answers it" {
+    defer update_notice.shared = .{};
+    resetChecker(null, null, start);
+    var harness = try harness_mod.openShared(allocator, 560, 720);
+    defer harness.deinit();
+    var fixture: Fixture = undefined;
+    try fixture.init(.{});
+    defer fixture.deinit();
+    try harness.settle(&fixture, 5);
+    const yes = harness.window().tags.get(update_notice.question_yes_tag) orelse return error.TagNotFound;
+    var steps: usize = 0;
+    while (focusedWidget(&harness) != yes.id.asU64()) : (steps += 1) {
+        if (steps > 80) return error.QuestionNeverReached;
+        try harness.open();
+        try harness.pressKey(.tab);
+        fixture.draw();
+        try harness.close();
+    }
+    try harness.open();
+    try harness.pressKey(.enter);
+    fixture.draw();
+    try harness.close();
+    try harness.settle(&fixture, 2);
+    try expectEqual(engine_release.Choice.on, fixture.state.choice);
+}
+
+test "the line shows a newer version; Download opens its release page and Dismiss hides that version only" {
+    defer update_notice.shared = .{};
+    var links: update_notice.LinkRecorder = .{};
+    resetChecker(null, &links, start);
+    var harness = try harness_mod.openShared(allocator, 560, 720);
+    defer harness.deinit();
+    var fixture: Fixture = undefined;
+    try fixture.init(.{ .choice = .on, .checked_at = start, .newest = .of(far_version), .page = .of(far_page) });
+    defer fixture.deinit();
+    try harness.settle(&fixture, 4);
+    try expect(shown(&harness, update_notice.line_tag));
+    try expect(!shown(&harness, update_notice.question_tag));
+
+    try fixture.click(&harness, update_notice.download_tag);
+    try expectEqual(@as(usize, 1), links.count);
+    try expectEqualStrings(far_page, links.opened());
+    // Nothing installs, nothing else is kept.
+    try expectEqualStrings(far_version, fixture.state.newest.slice());
+
+    try fixture.click(&harness, update_notice.dismiss_tag);
+    try expect(!shown(&harness, update_notice.line_tag));
+    try expectEqualStrings(far_version, fixture.state.dismissed.slice());
+    // A version after the dismissed one brings the line back.
+    fixture.state.newest = .of("999.0.1");
+    try harness.settle(&fixture, 3);
+    try expect(shown(&harness, update_notice.line_tag));
+    // The daily check turned off takes it away.
+    fixture.state.choice = .off;
+    try harness.settle(&fixture, 3);
+    try expect(!shown(&harness, update_notice.line_tag));
+}
+
+test "the daily check runs once a run, only when on and a day has passed, off the frame" {
+    defer update_notice.shared = .{};
+    var body_buffer: [512]u8 = undefined;
+    var github: FakeGitHub = .{ .body = release_tests.releaseBody(&body_buffer, far_version) };
+    resetChecker(&github, null, start);
+    var state: engine_release.State = .{};
+    // Never asked, or off: nothing is fetched.
+    try expect(!update_notice.shared.startDaily(&state, io));
+    state.choice = .off;
+    try expect(!update_notice.shared.startDaily(&state, io));
+    try expectEqual(@as(usize, 0), github.calls);
+    // On: one check, kept on the UI thread's poll.
+    state.choice = .on;
+    try expect(update_notice.shared.startDaily(&state, io));
+    try finish(&state);
+    try expectEqual(@as(usize, 1), github.calls);
+    try expectEqualStrings(far_version, state.newest.slice());
+    try expectEqual(start, state.checked_at);
+    // Once a run, even with the clock a day on.
+    update_notice.shared.now = start + engine_release.interval_seconds;
+    try expect(!update_notice.shared.startDaily(&state, io));
+    try expectEqual(@as(usize, 1), github.calls);
+    // The next run, the same day: not due.
+    resetChecker(&github, null, start + 60);
+    try expect(!update_notice.shared.startDaily(&state, io));
+    try expectEqual(@as(usize, 1), github.calls);
+    // Offline is silent and changes nothing.
+    github.offline = true;
+    resetChecker(&github, null, start + engine_release.interval_seconds);
+    try expect(update_notice.shared.startDaily(&state, io));
+    try finish(&state);
+    try expectEqual(@as(usize, 2), github.calls);
+    try expectEqual(start, state.checked_at);
+    try expect(update_notice.shared.shown == null);
+}
+
+test "Check for updates asks now whatever the setting and says what it found; Release notes opens the latest page" {
+    defer update_notice.shared = .{};
+    var body_buffer: [512]u8 = undefined;
+    var github: FakeGitHub = .{ .body = release_tests.releaseBody(&body_buffer, far_version) };
+    var links: update_notice.LinkRecorder = .{};
+    resetChecker(&github, &links, start);
+    var harness = try harness_mod.openShared(allocator, 640, 480);
+    defer harness.deinit();
+    var rows: SettingsRows = .{ .state = .{ .choice = .off } };
+    try clickIn(&rows, &harness, update_notice.check_now_tag);
+    try finish(&rows.state);
+    try harness.settle(&rows, 3);
+    try expectEqual(@as(usize, 1), github.calls);
+    // Kept, but the setting stays off and so does the chat's line.
+    try expectEqual(engine_release.Choice.off, rows.state.choice);
+    try expect(engine_release.bannerVersion(&rows.state, "1.0.0") == null);
+    try expect(shown(&harness, update_notice.result_tag));
+    try expect(shown(&harness, update_notice.result_download_tag));
+    try clickIn(&rows, &harness, update_notice.result_download_tag);
+    try expectEqualStrings(far_page, links.opened());
+
+    try clickIn(&rows, &harness, update_notice.notes_tag);
+    try expectEqualStrings(engine_release.latest_page, links.opened());
+    try expectEqual(@as(usize, 1), github.calls);
+
+    // Offline: "Couldn't reach GitHub", and no Download.
+    github.offline = true;
+    try clickIn(&rows, &harness, update_notice.check_now_tag);
+    try finish(&rows.state);
+    try harness.settle(&rows, 3);
+    try expectEqual(@as(usize, 2), github.calls);
+    try expect(update_notice.shared.shown.? == .offline);
+    try expect(shown(&harness, update_notice.result_tag));
+    try expect(!shown(&harness, update_notice.result_download_tag));
+
+    // The switch is the person's: on, then off again.
+    try expectEqual(@as(usize, 0), rows.changed);
+    try clickIn(&rows, &harness, update_notice.daily_tag);
+    try expectEqual(engine_release.Choice.on, rows.state.choice);
+    try clickIn(&rows, &harness, update_notice.daily_tag);
+    try expectEqual(engine_release.Choice.off, rows.state.choice);
+    try expectEqual(@as(usize, 2), rows.changed);
+}
+
+test "only zigame's own release pages open" {
+    defer update_notice.shared = .{};
+    var links: update_notice.LinkRecorder = .{};
+    resetChecker(null, &links, start);
+    try expect(!update_notice.openPage("https://example.com/releases/tag/v9.0.0"));
+    try expect(!update_notice.openPage(engine_release.page_prefix ++ "../../evil"));
+    try expectEqual(@as(usize, 0), links.count);
+    try expect(update_notice.openPage(far_page));
+    try expect(update_notice.openPage(engine_release.latest_page));
+    try expectEqual(@as(usize, 2), links.count);
+}
+
+test "the version question, the line and the Settings rows lint clean at 1.0 and 1.75" {
+    defer update_notice.shared = .{};
+    var body_buffer: [512]u8 = undefined;
+    var github: FakeGitHub = .{ .body = release_tests.releaseBody(&body_buffer, far_version) };
+    var links: update_notice.LinkRecorder = .{};
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        resetChecker(&github, &links, start);
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(520 * scale), @intFromFloat(720 * scale));
+        defer harness.deinit();
+        harness.scale = scale;
+        var question: Fixture = undefined;
+        try question.init(.{});
+        defer question.deinit();
+        var line: Fixture = undefined;
+        try line.init(.{ .choice = .on, .checked_at = start, .newest = .of(far_version), .page = .of(far_page) });
+        defer line.deinit();
+        var rows: SettingsRows = .{ .state = .{ .choice = .on } };
+        try expect(update_notice.shared.checkNow());
+        try finish(&rows.state);
+        inline for (.{ "question", "line", "settings" }) |name| {
+            const body = if (comptime std.mem.eql(u8, name, "question")) &question else if (comptime std.mem.eql(u8, name, "line")) &line else &rows;
+            try harness.settle(body, 4);
+            var lint = try harness.lintUi(body, allocator);
+            defer lint.findings.deinit();
+            defer lint.dump.deinit();
+            for (lint.findings.items) |finding| {
+                std.debug.print("update {s} @{d}: {s}:{d} {s}: {s} ({s} in {s})\n", .{ name, scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message, finding.widget, finding.parent });
+            }
+            try expectEqual(@as(usize, 0), lint.findings.items.len);
+            // The picture, for a person reviewing the look (not a golden): the
+            // lint is the measurement, this is what it measured.
+            const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+            defer allocator.free(pixels);
+            var path_buffer: [96]u8 = undefined;
+            const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/update-{s}@{d}.png", .{ name, scale });
+            try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, path);
+        }
+    }
+}

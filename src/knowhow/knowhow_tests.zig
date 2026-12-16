@@ -1,0 +1,241 @@
+//! **`how_to` answers what agents ask.** The questions are the ones agents took
+//! to the guides in the recorded runs — their searches and `get_schema` calls in
+//! the Lamplighter, Afterimage and fox runs (2026-11 and 2026-12), each put in
+//! words — with the thing that answers them, which must be among the first three
+//! hits.
+const std = @import("std");
+const knowhow = @import("knowhow.zig");
+const search = @import("search.zig");
+const answer = @import("answer.zig");
+const answer_budget = @import("../mcp/answer_budget.zig");
+
+const testing = std.testing;
+
+/// A question and the name, or the heading, that answers it. Several: any.
+const Mined = struct { ask: []const u8, hits: []const []const u8 };
+
+pub const mined = [_]Mined{
+    .{ .ask = "make a door open when the player is near", .hits = &.{"Door"} },
+    .{ .ask = "play a sound from a script", .hits = &.{"zigame.audio.play"} },
+    .{ .ask = "show a screen from a script", .hits = &.{"zigame.ui.show"} },
+    .{ .ask = "hide a screen", .hits = &.{ "zigame.ui.hide", "zigame.ui.show" } },
+    .{ .ask = "keep a script running while the game is paused", .hits = &.{ "Script", "While the world is paused", "zigame.ui.pause" } },
+    .{ .ask = "spawn a prefab from lua", .hits = &.{"zigame.world.spawn_prefab"} },
+    .{ .ask = "burst of particles at a position", .hits = &.{ "zigame.particles.burst", "zigame.particles.burst_at" } },
+    .{ .ask = "custom material shader", .hits = &.{ "Custom materials", "Material", "CustomMaterial" } },
+    .{ .ask = "move many entities at once fast", .hits = &.{"zigame.world.set_many"} },
+    .{ .ask = "world position to screen position", .hits = &.{"zigame.camera.world_to_screen"} },
+    .{ .ask = "change the volume of the music bus from a script", .hits = &.{"zigame.audio.set_bus_volume"} },
+    .{ .ask = "make a sound effect file", .hits = &.{"make_sound"} },
+    .{ .ask = "read a game variable in a script", .hits = &.{"zigame.vars.get"} },
+    .{ .ask = "play an animation clip on a model", .hits = &.{ "Animator", "zigame.animation.play" } },
+    .{ .ask = "attach a sword to a hand bone", .hits = &.{"BoneAttachment"} },
+    .{ .ask = "take a screenshot in a play test", .hits = &.{"t.screenshot"} },
+    .{ .ask = "press a button in a play test", .hits = &.{"t.press"} },
+    .{ .ask = "move the menu focus to a button", .hits = &.{ "zigame.ui.set_focus", "zigame.ui.focus" } },
+    .{ .ask = "save the best score", .hits = &.{ "Levels", "zigame.save.write" } },
+    .{ .ask = "players join with controllers on a join screen", .hits = &.{ "zigame.input.join", "zigame.input.joining", "zigame.input.local_players", "t.join_screen", "PlayerSlot" } },
+    .{ .ask = "slow motion", .hits = &.{"zigame.time.set_scale"} },
+    .{ .ask = "impact frames on a heavy hit", .hits = &.{ "PostProcess", "FightCamera", "zigame.fight.impact" } },
+    .{ .ask = "state of a fighter", .hits = &.{ "zigame.fight.state", "Fighter" } },
+    .{ .ask = "start a rematch", .hits = &.{"zigame.fight.rematch"} },
+    .{ .ask = "pushback in moves.json", .hits = &.{ "The moves file", "moves.json", "`hit`" } },
+    .{ .ask = "compare a frame with a golden image in a test", .hits = &.{"t.expect_golden"} },
+    .{ .ask = "event when a screen is shown", .hits = &.{"screen_shown"} },
+    .{ .ask = "raycast from the camera", .hits = &.{ "zigame.physics.raycast", "zigame.camera.ray" } },
+    .{ .ask = "is the player on the ground", .hits = &.{"zigame.physics.is_grounded"} },
+    .{ .ask = "vibrate the controller", .hits = &.{"zigame.input.rumble"} },
+    .{ .ask = "children of an entity", .hits = &.{"self:children"} },
+    .{ .ask = "tilemap from a file", .hits = &.{"Tilemap"} },
+    .{ .ask = "tunable values of a script in the inspector", .hits = &.{"zigame.fields"} },
+    .{ .ask = "event when a level is completed", .hits = &.{"level_completed"} },
+    .{ .ask = "run something after two seconds", .hits = &.{ "zigame.after", "zigame.wait" } },
+    .{ .ask = "elapsed time", .hits = &.{ "zigame.time.elapsed", "zigame.time.now" } },
+    .{ .ask = "flash an enemy white when hit", .hits = &.{"HitFlash"} },
+    .{ .ask = "shake the camera", .hits = &.{ "zigame.camera.shake", "FightCamera" } },
+    .{ .ask = "bullet hole on a wall", .hits = &.{"Decal"} },
+    .{ .ask = "scale of an imported model", .hits = &.{ "import_asset", "Import settings", "set_import_settings" } },
+    .{ .ask = "count picked up coins", .hits = &.{"Collectible"} },
+    .{ .ask = "top down camera that follows the player", .hits = &.{"FollowCamera"} },
+    .{ .ask = "moving platform", .hits = &.{"Mover"} },
+    .{ .ask = "fog and a night sky", .hits = &.{"Environment"} },
+    .{ .ask = "bloom so bright lamps glow", .hits = &.{"PostProcess"} },
+    .{ .ask = "a flag waving in the wind", .hits = &.{"Cloth"} },
+    .{ .ask = "rope bridge", .hits = &.{"Rope"} },
+    .{ .ask = "limp body when a character dies", .hits = &.{ "ActiveRagdoll", "Ragdoll", "zigame.ragdoll.limp" } },
+    .{ .ask = "cartoon outline", .hits = &.{ "Outline", "FaceShading" } },
+    .{ .ask = "find an entity by name", .hits = &.{"zigame.world.find"} },
+    .{ .ask = "rain and dust particles", .hits = &.{"ParticleEmitter"} },
+    .{ .ask = "health bar over an enemy", .hits = &.{ "Bar", "Health" } },
+    .{ .ask = "enemies that chase the player around walls", .hits = &.{"zigame.nav.find_path"} },
+    .{ .ask = "load another scene", .hits = &.{"zigame.scene.load"} },
+    .{ .ask = "random number in a script", .hits = &.{"math.random"} },
+    .{ .ask = "damage everything in a radius", .hits = &.{ "zigame.physics.overlap_sphere", "Damage" } },
+    .{ .ask = "jump pad", .hits = &.{ "Launcher", "zigame.physics.jump", "Bouncer", "Trigger" } },
+    .{ .ask = "respawn the player at a checkpoint", .hits = &.{ "Respawn", "Checkpoint", "SaveTrigger" } },
+};
+
+/// Not from a recorded run: what a person asks of a first game, in words the
+/// engine does not use.
+const plain = [_]Mined{
+    .{ .ask = "wall jump", .hits = &.{"zigame.physics.wall"} },
+    .{ .ask = "enemy patrols between two points", .hits = &.{"Mover"} },
+    .{ .ask = "check if two things touch", .hits = &.{"zigame.physics.overlaps"} },
+    .{ .ask = "save game to a slot", .hits = &.{"zigame.save.write"} },
+    .{ .ask = "water the player can swim in", .hits = &.{"Buoyancy"} },
+    .{ .ask = "publish to itch", .hits = &.{"plan_publish"} },
+    .{ .ask = "import a glb model", .hits = &.{ "import_asset", "import_assets" } },
+    .{ .ask = "an npc that follows the player", .hits = &.{"zigame.nav.find_path"} },
+    .{ .ask = "camera zoom", .hits = &.{"Camera"} },
+    .{ .ask = "spawn enemies every few seconds", .hits = &.{"Spawner"} },
+    .{ .ask = "make the player lose a life when falling off", .hits = &.{ "Damage", "Health", "Respawn", "PlayerController" } },
+    .{ .ask = "fade to black between scenes", .hits = &.{ "SceneLoader", "zigame.ui.fade" } },
+    .{ .ask = "change the game's title and icon", .hits = &.{ "set_window_settings", "set_metadata_settings" } },
+    .{ .ask = "how fast does my game run", .hits = &.{ "bench", "perf", "get_perf_settings", "frame_stats" } },
+    .{ .ask = "change the player's color", .hits = &.{"Material"} },
+    .{ .ask = "make an object glow", .hits = &.{ "Material", "PostProcess" } },
+    .{ .ask = "turret that shoots the player", .hits = &.{"Shooter"} },
+    .{ .ask = "day night cycle", .hits = &.{"Environment"} },
+    .{ .ask = "mouse look first person", .hits = &.{"PlayerController"} },
+    .{ .ask = "destroy an object after a while", .hits = &.{"Lifetime"} },
+    .{ .ask = "background music that loops", .hits = &.{"Music"} },
+    .{ .ask = "lock a door until the player has a key", .hits = &.{"Door"} },
+    .{ .ask = "quit button", .hits = &.{"zigame.app.quit"} },
+    .{ .ask = "translate the game into german", .hits = &.{ "set_strings", "get_strings" } },
+};
+
+const Found = struct {
+    arena: std.heap.ArenaAllocator,
+    engine: *knowhow.Engine,
+
+    fn init() !Found {
+        return .{ .arena = .init(testing.allocator), .engine = try knowhow.Engine.create(testing.allocator) };
+    }
+
+    fn deinit(self: *Found) void {
+        self.engine.destroy();
+        self.arena.deinit();
+    }
+
+    fn top(self: *Found, ask: []const u8) ![]const search.Hit {
+        const arena = self.arena.allocator();
+        const indexes = [_]*const search.Index{&self.engine.index};
+        const question = try search.ask(arena, &indexes, ask);
+        return answer.pick(arena, try search.rank(arena, &indexes, &question), 3);
+    }
+};
+
+fn isHit(entry: *const knowhow.Entry, wanted: []const []const u8) bool {
+    for (wanted) |name| {
+        for (entry.names) |own| if (std.mem.eql(u8, own, name)) return true;
+        if (entry.kind == .doc and std.mem.indexOf(u8, entry.section, name) != null) return true;
+    }
+    return false;
+}
+
+test "how_to: a question agents took to the guides has its answer in the first three hits" {
+    var found = try Found.init();
+    defer found.deinit();
+    var missed: usize = 0;
+    for (mined ++ plain) |question| {
+        const hits = try found.top(question.ask);
+        const hit = for (hits) |candidate| {
+            if (isHit(candidate.entry, question.hits)) break true;
+        } else false;
+        if (hit) continue;
+        missed += 1;
+        std.debug.print("\"{s}\" wants {s}; got", .{ question.ask, question.hits[0] });
+        for (hits) |got| std.debug.print(" [{s} {s} {d:.1}]", .{ got.entry.kind.label(), got.entry.name(), got.score });
+        std.debug.print("\n", .{});
+    }
+    try testing.expectEqual(@as(usize, 0), missed);
+}
+
+test "how_to: answers stay under the ceiling" {
+    var found = try Found.init();
+    defer found.deinit();
+    for (mined) |question| {
+        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = question.ask });
+        try testing.expect(text.len <= answer_budget.ceiling);
+        try testing.expect(std.unicode.utf8ValidateSlice(text));
+    }
+}
+
+/// What the engine does not have, as a person asks for it, and the word the
+/// answer must own up to.
+const absent = [_]struct { ask: []const u8, word: []const u8 }{
+    .{ .ask = "voice chat between players", .word = "chat" },
+    .{ .ask = "vr headset support", .word = "vr" },
+    .{ .ask = "unlock a steam achievement", .word = "achievement" },
+    .{ .ask = "dialogue tree with choices", .word = "dialogue" },
+    .{ .ask = "in app purchases", .word = "purchases" },
+    .{ .ask = "ray traced global illumination", .word = "traced" },
+};
+
+test "how_to: what the engine does not have is said first, with the nearest it has" {
+    var found = try Found.init();
+    defer found.deinit();
+    var wrong: usize = 0;
+    for (absent) |question| {
+        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = question.ask });
+        const first = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+        if (std.mem.startsWith(u8, first, "The engine has no") and std.mem.indexOf(u8, first, question.word) != null) continue;
+        wrong += 1;
+        std.debug.print("\"{s}\" answers: {s}\n", .{ question.ask, first });
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+    // And never of a thing it has.
+    for (mined) |question| {
+        const text = try answer.write(found.arena.allocator(), found.engine, &.{}, .{ .about = question.ask });
+        if (!std.mem.startsWith(u8, text, "The engine has no")) continue;
+        wrong += 1;
+        std.debug.print("\"{s}\" answers: {s}\n", .{ question.ask, text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len] });
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "how_to: a thing asked for by its name is the first answer" {
+    var found = try Found.init();
+    defer found.deinit();
+    var wrong: usize = 0;
+    for (found.engine.index.entries) |*entry| {
+        if (entry.kind == .doc) continue;
+        var one: std.heap.ArenaAllocator = .init(testing.allocator);
+        defer one.deinit();
+        const text = try answer.write(one.allocator(), found.engine, &.{}, .{ .about = entry.name() });
+        try testing.expect(text.len <= answer_budget.ceiling);
+        const first = text[0 .. std.mem.indexOfScalar(u8, text, '\n') orelse text.len];
+        if (std.mem.indexOf(u8, first, entry.name()) != null) continue;
+        // `get_velocity(entity) / .velocity(entity)`: named in its short form.
+        const short = entry.name()[std.mem.lastIndexOfScalar(u8, entry.name(), '.') orelse 0 ..];
+        if (entry.kind == .lua and std.mem.indexOf(u8, first, short) != null) continue;
+        wrong += 1;
+        std.debug.print("{s} {s} answers: {s}\n", .{ entry.kind.label(), entry.name(), text[0..@min(text.len, 160)] });
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}
+
+test "how_to: a family lists its functions, a field answers itself, and the same question reads the same twice" {
+    var found = try Found.init();
+    defer found.deinit();
+    const arena = found.arena.allocator();
+    const cases = [_]struct { ask: []const u8, says: []const []const u8 }{
+        .{ .ask = "zigame.ui", .says = &.{ "zigame.ui.show", "zigame.ui.hide", "zigame.ui.set_focus" } },
+        .{ .ask = "zigame.ui.", .says = &.{"zigame.ui.show"} },
+        .{ .ask = "t.", .says = &.{ "t.press", "t.expect" } },
+        .{ .ask = "t", .says = &.{"t.press"} },
+        .{ .ask = "self", .says = &.{"self:get"} },
+        .{ .ask = "FollowCamera.distance", .says = &.{ "FollowCamera", "distance" } },
+        .{ .ask = "FollowCamera, Door", .says = &.{ "FollowCamera", "Door" } },
+    };
+    var wrong: usize = 0;
+    for (cases) |case| {
+        const text = try answer.write(arena, found.engine, &.{}, .{ .about = case.ask });
+        for (case.says) |name| if (std.mem.indexOf(u8, text, name) == null) {
+            wrong += 1;
+            std.debug.print("\"{s}\" does not say {s}: {s}\n", .{ case.ask, name, text[0..@min(text.len, 300)] });
+        };
+        try testing.expectEqualStrings(text, try answer.write(arena, found.engine, &.{}, .{ .about = case.ask }));
+    }
+    try testing.expectEqual(@as(usize, 0), wrong);
+}

@@ -1,0 +1,14 @@
+{
+  "version": 1,
+  "size": [5, 5],
+  "tile_size": 3,
+  "border": "open",
+  "placement": {"count": 4, "biomes": [0, 1], "slope_max": 0.3},
+  "tiles": [
+    {"name": "ground", "weight": 6, "sockets": ["open", "open", "open", "open"]},
+    {"name": "wall", "weight": 2, "rotations": true, "sockets": ["open", "wall", "open", "wall"],
+     "pieces": [{"mesh": "cube", "material": "#8a8174", "offset": [0, 1.2, 0], "scale": [3, 2.4, 0.6]}]},
+    {"name": "end", "weight": 1, "rotations": true, "sockets": ["open", "wall", "open", "open"],
+     "pieces": [{"mesh": "cylinder", "material": "#706860", "offset": [0.7, 1.2, 0], "scale": [0.8, 2.4, 0.8]}]}
+  ]
+}

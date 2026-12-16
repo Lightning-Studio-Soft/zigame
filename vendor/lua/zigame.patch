@@ -1,0 +1,126 @@
+zigame's patch to Lua 5.4.8 (the tarball zlua pins): the count hook is kept
+inside Lua's instruction loop, so the script instruction budget costs a
+decrement and a rare branch per instruction. What and why: PORTING.md beside
+this file. Applied at build time by apply_patch.zig, for every target.
+
+--- a/src/ldebug.c
++++ b/src/ldebug.c
+@@ -930,13 +930,14 @@
+   lu_byte mask = L->hookmask;
+   const Proto *p = ci_func(ci)->p;
+   int counthook;
+-  if (!(mask & (LUA_MASKLINE | LUA_MASKCOUNT))) {  /* no hooks? */
++  if (!(mask & LUA_MASKLINE)) {  /* no hooks? (zigame: or count only) */
+     ci->u.l.trap = 0;  /* don't need to stop again */
+     return 0;  /* turn off 'trap' */
+   }
+   pc++;  /* reference is always next instruction */
+   ci->u.l.savedpc = pc;  /* save 'pc' */
+-  counthook = (mask & LUA_MASKCOUNT) && (--L->hookcount == 0);
++  /* zigame: 'vmfetch' (lvm.c) has already counted this instruction */
++  counthook = (mask & LUA_MASKCOUNT) && (L->hookcount == 0);
+   if (counthook)
+     resethookcount(L);  /* reset count */
+   else if (!(mask & LUA_MASKLINE))
+--- a/src/ldo.c
++++ b/src/ldo.c
+@@ -491,7 +491,8 @@
+ */
+ void luaD_poscall (lua_State *L, CallInfo *ci, int nres) {
+   int wanted = ci->nresults;
+-  if (l_unlikely(L->hookmask && !hastocloseCfunc(wanted)))
++  if (l_unlikely((L->hookmask & ~LUA_MASKCOUNT) &&  /* zigame */
++                 !hastocloseCfunc(wanted)))
+     rethook(L, ci, nres);
+   /* move results to proper place */
+   moveresults(L, ci->func.p, nres, wanted);
+--- a/src/lvm.c
++++ b/src/lvm.c
+@@ -1137,8 +1137,52 @@
+            luai_threadyield(L); }
+ 
+ 
++/*
++** zigame: the count hook's count is kept here, in the instruction loop,
++** instead of through 'trap' and 'luaG_traceexec', so a count hook alone
++** costs a decrement and a rare branch per instruction
++** (vendor/lua/PORTING.md). 'hookcount' goes down on every instruction,
++** hook or not. At zero, 'counthook' calls the hook as 'luaG_traceexec'
++** did, or leaves that to 'luaG_traceexec' when a line hook is on too.
++** The instructions counted are the ones Lua's hook counted: all but
++** OP_VARARGPREP, the first instruction of a vararg function, which runs
++** before hooks start.
++*/
++LUA_API const char *zigame_lua_patch (void);
++LUA_API const char *zigame_lua_patch (void) {
++  return "count-in-vmfetch 1";  /* without this patch, zigame cannot link */
++}
++
++#define addhookcount(L,n)  \
++	(L->hookcount = cast_int(cast_uint(L->hookcount) + cast_uint(n)))
++
++static int counthook (lua_State *L, const Instruction *pc, int trap) {
++  CallInfo *ci = L->ci;
++  if (!(L->hookmask & LUA_MASKCOUNT) || GET_OPCODE(*pc) == OP_VARARGPREP)
++    return trap;  /* no count hook (the count wrapped), or not counted */
++  if (L->hookmask & LUA_MASKLINE)  /* a line hook too? */
++    return 1;  /* then 'luaG_traceexec' calls both, as it always did */
++  ci->u.l.savedpc = pc + 1;  /* reference is always next instruction */
++  resethookcount(L);
++  if (ci->callstatus & CIST_HOOKYIELD) {  /* hook yielded last time? */
++    ci->callstatus &= ~CIST_HOOKYIELD;  /* erase mark */
++    return trap;  /* do not call hook again (VM yielded, so it did not move) */
++  }
++  if (!isIT(*(ci->u.l.savedpc - 1)))  /* top not being used? */
++    L->top.p = ci->top.p;  /* correct top */
++  luaD_hook(L, LUA_HOOKCOUNT, -1, 0, 0);  /* call count hook */
++  if (L->status == LUA_YIELD) {  /* did hook yield? */
++    L->hookcount = 1;  /* undo decrement to zero */
++    ci->callstatus |= CIST_HOOKYIELD;  /* mark that it yielded */
++    luaD_throw(L, LUA_YIELD);
++  }
++  return trap | ci->u.l.trap;  /* the hook may have moved the stack */
++}
++
+ /* fetch an instruction and prepare its execution */
+ #define vmfetch()	{ \
++  if (l_unlikely(addhookcount(L, -1) == 0))  /* zigame: count hook? */ \
++    trap = counthook(L, pc, trap); \
+   if (l_unlikely(trap)) {  /* stack reallocation or hooks? */ \
+     trap = luaG_traceexec(L, pc);  /* handle hooks */ \
+     updatebase(ci);  /* correct stack */ \
+@@ -1161,7 +1205,7 @@
+ #include "ljumptab.h"
+ #endif
+  startfunc:
+-  trap = L->hookmask;
++  trap = L->hookmask & ~LUA_MASKCOUNT;  /* zigame: 'vmfetch' counts */
+  returning:  /* trap already set */
+   cl = ci_func(ci);
+   k = cl->p->k;
+@@ -1739,7 +1783,7 @@
+         goto ret;
+       }
+       vmcase(OP_RETURN0) {
+-        if (l_unlikely(L->hookmask)) {
++        if (l_unlikely(L->hookmask & ~LUA_MASKCOUNT)) {  /* zigame */
+           StkId ra = RA(i);
+           L->top.p = ra;
+           savepc(ci);
+@@ -1756,7 +1800,7 @@
+         goto ret;
+       }
+       vmcase(OP_RETURN1) {
+-        if (l_unlikely(L->hookmask)) {
++        if (l_unlikely(L->hookmask & ~LUA_MASKCOUNT)) {  /* zigame */
+           StkId ra = RA(i);
+           L->top.p = ra + 1;
+           savepc(ci);
+@@ -1883,6 +1927,7 @@
+         vmbreak;
+       }
+       vmcase(OP_VARARGPREP) {
++        addhookcount(L, 1);  /* zigame: undo 'vmfetch', never counted */
+         ProtectNT(luaT_adjustvarargs(L, GETARG_A(i), ci, cl->p));
+         if (l_unlikely(trap)) {  /* previous "Protect" updated trap */
+           luaD_hookcall(L, ci);

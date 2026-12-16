@@ -1,0 +1,6 @@
+# Upstream bytes, verbatim: PORTING.md records a sha256 for each vendored file,
+# and the root `* text=auto eol=lf` rule must not rewrite them. Never reformat
+# these; a bump is a re-import.
+ufbx.c -text
+ufbx.h -text
+LICENSE -text

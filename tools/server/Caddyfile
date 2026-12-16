@@ -1,0 +1,17 @@
+# tools/server/Caddyfile: TLS in front of a zigame dedicated server, so the browser build can
+# reach it as wss://<domain>/ (docs/NETWORKING.md -> "A dedicated server").
+#
+# A page served over https may only open a secure WebSocket, and a game server has no
+# certificate of its own: Caddy gets one for ZIGAME_DOMAIN (Let's Encrypt, once the domain's DNS
+# points at this machine and ports 80 and 443 reach it) and passes every WebSocket through to the
+# server's WebSocket listener. Players on the native build keep talking UDP to port 4242 directly.
+#
+#   ZIGAME_DOMAIN=play.example.com ZIGAME_WS_UPSTREAM=zigame:4243 caddy run --config Caddyfile
+#
+# ZIGAME_WS_UPSTREAM is the server's WebSocket listener: `zigame serve <game> --ws-port 4243`
+# (the image's default). A page then joins with ?join=wss://<domain> (no &model=: the page plays the server's).
+{$ZIGAME_DOMAIN:localhost} {
+	# reverse_proxy carries the Upgrade handshake, then the frames both ways for as long as the
+	# connection lasts (Caddy sets no read or write timeout on it by default).
+	reverse_proxy {$ZIGAME_WS_UPSTREAM:127.0.0.1:4243}
+}

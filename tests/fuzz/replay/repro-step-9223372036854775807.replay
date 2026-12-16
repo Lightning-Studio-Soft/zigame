@@ -1,0 +1,8 @@
+{   "zigame_replay": 1,   "seed": 1,   "step": 9223372036854775807,   "scene": "scenes/main.json" }
+// a comment line a person wrote
+{"frame":0,"kind":"action","name":"right","phase":"hold"}
+{"frame":30,"kind":"action","name":"jump","phase":"press","frames":1}
+
+{"frame":120,"kind":"action","name":"up","phase":"hold"}
+{"frame":200,"kind":"action","name":"right","phase":"release"}
+{"frame":240,"digest":"9a3c1f0e77b21d04"}

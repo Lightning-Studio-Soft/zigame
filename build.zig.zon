@@ -1,0 +1,42 @@
+.{
+    .fingerprint = 0x8d3674a8b52af3ac,
+    .name = .zigame,
+    .version = "1.0.0",
+    .minimum_zig_version = "0.17.0-dev.1963+e00c6c439",
+
+    .dependencies = .{
+        .zmath = .{
+            .path = "vendor/zmath",
+        },
+        // The design system wires SDL3 + dvui + wgpu and re-exports them; see build.zig.
+        .dvui_ds = .{
+            .url = "git+https://github.com/Lightning-Studio-Soft/dvui-ds.git#bc8985dd91d1bb8a3a22ed8c0bdbd8e274994714",
+            .hash = "dvui_ds-0.1.0-6o_vTc0YIgCU2vxwj_e4UFEd_vq016L0MeMZ6Y_ecK1t",
+            .lazy = true,
+        },
+        .zlua = .{
+            .url = "git+https://github.com/natecraddock/ziglua#1547728a1eb8d5b1400da19b7e961d3c832498ea",
+            .hash = "zlua-0.1.0-hGRpC8yYBQADAoUgGNsSJp3ZL9jitVddUckR1FluIbXW",
+        },
+        // 3D physics (DECISIONS D12): Jolt 5.3.1 through zig-gamedev/zphysics.
+        // Vendored like zmath because upstream stops at Zig 0.15 and needs ten
+        // edits on our pin — vendor/zphysics/PORTING.md lists every one.
+        .zphysics = .{
+            .path = "vendor/zphysics",
+        },
+        // 2D physics (D12): Box2D v3.2, pure C11. Upstream's own build.zig builds
+        // unmodified on our pin and it has no path dependencies, so it is pinned by
+        // URL like any other dependency — nothing to fork, nothing to vendor.
+        .box2d = .{
+            .url = "git+https://github.com/erincatto/box2d.git#5b3596b891f169dd5bd0d6750491d9639863c5c0",
+            .hash = "box2d-3.2.0-C17qGLobFgBFrpA-PGZ_uRn6q2zex3-wt-D8ARDjvdwu",
+        },
+    },
+
+    .paths = .{
+        "build.zig",
+        "build.zig.zon",
+        "src",
+        "vendor",
+    },
+}

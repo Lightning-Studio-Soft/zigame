@@ -1,0 +1,50 @@
+//! Animation (docs/RENDERING.md → "Animation"): glTF skinned-animation
+//! evaluation (`animator.zig` — sampling a clip into joint matrices) plus the
+//! per-tick system that advances `Animator.time` (`system.zig`). Pure Zig, no
+//! C or GPU dependency, so it lives in the core layer and `zig build test`
+//! covers it with no device.
+const std = @import("std");
+
+pub const animator = @import("animator.zig");
+pub const system = @import("system.zig");
+/// Every node's TRS before composition, and blending between two of them.
+pub const pose = @import("pose.zig");
+pub const Pose = pose.Pose;
+/// What a skeleton is doing this frame as a recipe of weighted clip samples.
+pub const motion = @import("motion.zig");
+pub const Recipe = motion.Recipe;
+/// Blend-tree weights and cycles.
+pub const blend = @import("blend.zig");
+/// The simulation's models by path (blend-tree cycles, root motion, foot IK).
+pub const library = @import("library.zig");
+pub const Library = library.Library;
+/// The clip's travel moves the entity; the pose keeps the mesh on it.
+pub const root_motion = @import("root_motion.zig");
+/// Two-bone foot IK: the solver, and the targets the tick finds.
+pub const foot_ik = @import("foot_ik.zig");
+/// Morph-target weights and the vertices they move.
+pub const morph = @import("morph.zig");
+
+pub const evaluateLocals = animator.evaluateLocals;
+pub const worldMatrices = animator.worldMatrices;
+pub const jointMatrices = animator.jointMatrices;
+pub const evaluateSkin = animator.evaluateSkin;
+pub const skinPosition = animator.skinPosition;
+pub const sampleVec3 = animator.sampleVec3;
+pub const sampleQuat = animator.sampleQuat;
+pub const sampleWeights = animator.sampleWeights;
+
+/// Advances every playing `Animator` (`components.Animator`) by `dt`.
+pub const tick = system.tick;
+/// `tick` with the engine's hooks (the session's model library).
+pub const tickWith = system.tickWith;
+pub const Hooks = system.Hooks;
+pub const FinishedHook = system.FinishedHook;
+pub const BonePose = system.BonePose;
+pub const boneWorldTransform = system.boneWorldTransform;
+pub const Raycast = system.Raycast;
+pub const RayHit = system.RayHit;
+
+test {
+    std.testing.refAllDecls(@This());
+}

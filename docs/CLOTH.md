@@ -1,0 +1,71 @@
+# Cloth simulation
+
+**Real-time XPBD cloth simulation** (`src/cloth/`, pure Zig core tier, deterministic and `wasm32-wasi` clean) for any clothing or fabric — tights, leggings, pants, skirts, dresses, sleeves, capes, flags, curtains, and arbitrary glTF/GLB garments — engineered to hold **60+ FPS** with **zero mesh interpenetration** against moving bodies, self-folds, and layered outfits.
+
+## How it works
+
+The solver runs **substepped Extended Position Based Dynamics (XPBD)** (default 8 substeps per frame = 480 Hz at 60 FPS) inside `Session.cloths` (`src/cloth/system.zig`), ticking right after `animation` so every skinned skeleton, `BoneAttachment`, script edit, and rigid body is at the current frame's final pose.
+
+Zero interpenetration is enforced by five cooperating passes:
+
+1. **Swept substep interpolation**: every collider (`ClothCollider`, `CharacterBody`, static `Collider`, and `Cloth.body` triangle mesh) interpolates smoothly from its previous frame pose to its current frame pose across every substep (`alpha = (s + 1) / substeps`), eliminating fast-motion tunnelling during kicks, squats, and knee bends.
+2. **Anatomical tapered capsules + triangle-mesh BVH with angle-weighted pseudonormals**: `ClothCollider` supports exact $C^1$-smooth tapered capsules (`radius_a → radius_b`) for thighs, calves, hips, and arms, plus direct collision against any static or live-skinned triangle mesh (`MeshCollider`) using UV-seam-welded angle-weighted vertex/edge/face pseudonormals so concave folds (behind a bent knee, hip crease, armpit) always have unambiguous inside/outside sign.
+3. **Inelastic Coulomb friction, coherence & Rayleigh edge damping**: colliding vertices receive zero-bounce inelastic contact velocity clamping relative to moving body surface velocity plus static/dynamic Coulomb friction, followed by a structural strain-coherence pass and momentum-conserving internal Rayleigh edge velocity damping so folds curl smoothly without high-frequency sawtooth ringing.
+4. **Edge-midpoint & triangle-centroid chordal guard + final hard body projection**: structural edge midpoints and stretched triangle face centroids are lifted out of curved limbs so triangle interiors cannot clip knee/hip caps, followed by a zero-compliance end-of-frame vertex projection pass guaranteeing `max_body_penetration == 0`.
+5. **Rest-space-filtered self-collision & bidirectional multi-garment layering**: a deterministic 3D counting-sort spatial hash resolves 2-ring-filtered vertex-vertex, vertex-triangle, and edge-edge self-contacts, and coordinates multi-layer garments (`layer: 0..7`) in substep lockstep with symmetric `outer_vert vs inner_tri` + `inner_vert vs outer_tri` hard layer projection so outer garments stay strictly outside inner garments.
+
+Live window hosts (`zigame run` and the editor preview) interpolate cloth vertices between `prev_render_vertices` and `render_vertices` at `WorldRenderer.presentation.alpha`, keeping cloth locked in sub-frame phase with `smooth_motion` limbs and skeletons at any display refresh rate (60–240 Hz).
+
+## Components
+
+### `Cloth`
+
+Add `Cloth` to any entity to simulate a garment. Live particle positions and render buffers live in `Session.cloths`; `WorldRenderer` uploads deformed vertices in place via `wgpuQueueWriteBuffer` and flips shading normals on back faces (`@builtin(front_facing)` in `src/shaders/pbr.wgsl`) when `double_sided = true`.
+
+- **Presets (`preset`)**:
+  - `sheet` — flat panel (`width`, `height`, `cols`, `rows`) for banners, curtains, capes, tablecloths.
+  - `tube` — tapered cylinder (`top_radius`, `bottom_radius`, `height`) for sleeves and single leggings.
+  - `skirt` — flared waist-to-hem garment with subtle drape pleats (`top_radius`, `bottom_radius`, `height`).
+  - `pants` — continuous, manifold bifurcated two-leg garment (waistband, pelvis, crotch gusset, tapered thighs/knees/calves/ankles) with uniform limb triangulation and outward CCW winding.
+  - `mesh` — arbitrary glTF/GLB garment from `Cloth.mesh` (`assets/garment.glb` or `assets/outfit.glb#Skirt`). Duplicate UV-seam vertices are welded automatically so seams never rip while original UVs stay intact. When the glTF carries `COLOR_0`, red channel `0` pins the vertex, `1..254` tethers it within `max_tether * (R / 255)` of its animated skinned/rest position, and `255` leaves it free. Set `skeleton` to follow a skinned character's `Animator`.
+- **Body mesh collision (`body`)**: optional entity with a `MeshRenderer` (primitive or skinned glTF) collided directly via `MeshCollider` BVH.
+- **Layering (`layer: 0..7`)**: lower layers sit closer to the skin (`0` tights/base layer, `1` skirt/shirt, `2` coat/cape).
+
+### `ClothCollider`
+
+Add `ClothCollider` to limb, torso, or prop entities (or attach directly to a skinned bone via `target` + `bone`):
+
+- `tapered_capsule` — smooth round-cone capsule from `offset_a` (`radius_a`) to `offset_b` (`radius_b`).
+- `capsule`, `sphere`, `box`, `plane` — standard analytical body/environment shapes.
+- `mesh` — direct triangle-mesh BVH collision against `target` (or this entity)'s `MeshRenderer`.
+
+## Fabric tuning guide
+
+| Fabric | `density` (kg/m²) | `stretch_compliance` | `shear_compliance` | `bend_compliance` | `shrink` | `friction` |
+| --- | --- | --- | --- | --- | --- | --- |
+| Silk / chiffon | `0.10` | `2e-6` | `8e-5` | `4e-3` | `1.00` | `0.25` |
+| Cotton / pleated skirt | `0.18` | `4e-6` | `4e-5` | `1e-3` | `1.00` | `0.40` |
+| Spandex / tights | `0.22` | `1.5e-5` | `5e-5` | `5e-4` | `0.97` | `0.55` |
+| Heavy denim / leather | `0.42` | `1e-6` | `1e-5` | `2e-5` | `1.00` | `0.60` |
+
+## Limits
+
+What the cloth does with numbers it cannot simulate (a stranger's glTF or scene, a script):
+
+- **Positions that are not finite.** A glTF garment with a position that is not finite (NaN, infinity, or a node scale that overflows) is refused with `InvalidMesh`; welding works at any distance a float holds. A `Cloth.body` whose world vertices are not finite collides with nothing that frame.
+- **A garment that cannot be built** (`InvalidMesh`, `TooManyParticles`, no triangle) falls back to a `sheet`, as a missing asset does, with a warning in the log; the other cloths keep ticking.
+- **Size.** A glTF garment may weld to at most 65,536 particles and hand the welder at most 524,288 raw vertices or triangles; past either it is refused with `TooManyParticles`. The presets stop near 17,000.
+- **Reset.** `reset`, `zigame.cloth.reset` and Stop release every manual `pin` and restore the garment's own pins (its `pin_mode` or `COLOR_0`), including one `unpin` let go of.
+- **Rollback** refuses a scene with a `Cloth`, as it refuses physics (docs/NETWORKING.md); lockstep runs it.
+- **Pause.** A paused cloth that has stepped stays where it is, `cloth_stats` included; only a stopped preview, never stepped, follows its entity.
+- **Digest.** The cloth digest covers every cloth, in entity order.
+- **Settings.** Every frame steps with settings held to ranges wider than the inspector's: a value that is not finite takes its default; wind, turbulence and gravity stop at 100 m/s; drag at 10. `impulse` holds the speed it gives to `max_speed` (18 m/s); `pin` and `grab` refuse a position farther than 1e9 m. A frame that still leaves a particle not finite puts the garment back on its reference pose at rest.
+- **Broadphase.** Each self-collision gather keeps at most 16 pairs per particle and examines at most 256 candidates per particle; a layer gather has the same budget. A cloth scaled to zero or collapsed into one spot stays bounded, and one far from the origin keeps its own hash cells.
+- **Floating origin.** A shift moves the cached body mesh colliders with the cloths.
+
+## Scripting, CLI, MCP, and debug draw
+
+- **Lua (`zigame.cloth.*`)**: `stats(entity)`, `set_wind(entity, vec [, turbulence])`, `impulse(entity, center, radius, vec)`, `grab(entity, pos, radius, target [, strength])`, `pin(entity, idx, pos)`, `unpin(entity, idx)`, `reset(entity)`, `particle(entity, idx)`. They refuse a vector or number that is not finite ("needs finite numbers"), clamp turbulence to 0..50, answer false or nil for an index past the garment, and the six that change a garment refuse in a read-only line.
+- **Console (read-only)**: `cloth.stats(Entity)` and `cloth.particle(Entity, idx)`.
+- **CLI / MCP / Chat**: `zigame cloth <dir> stats [--json]`, MCP tool `cloth_stats`, slash command `/cloth_stats`.
+- **Debug draw (`cloth` layer)**: `zigame screenshot <dir> --debug cloth` draws garment structural wireframes (violet), pinned anchors (gold), and `ClothCollider` tapered capsules/spheres/boxes (cyan).

@@ -1,0 +1,546 @@
+const std = @import("std");
+const game_host = @import("game_host.zig");
+const keys = @import("keys.zig");
+const pads = @import("pads.zig");
+const ops_mod = @import("../ops/ops.zig");
+const components = @import("../components/mod.zig");
+const audio = @import("../audio/audio.zig");
+
+const Host = game_host.Host;
+const Session = ops_mod.Session;
+const allocator = std.testing.allocator;
+
+/// A project made from a template in a temp directory (no git).
+const TempProject = struct {
+    tmp: std.testing.TmpDir,
+    root: []u8,
+
+    fn create(template: []const u8) !TempProject {
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const len = try tmp.dir.realPath(std.testing.io, &path_buffer);
+        const root = try std.fs.path.join(allocator, &.{ path_buffer[0..len], "proj" });
+        errdefer allocator.free(root);
+        var project = try ops_mod.Project.createWithOptions(allocator, root, template, "proj", .{ .git = false });
+        project.deinit();
+        return .{ .tmp = tmp, .root = root };
+    }
+
+    fn write(self: *TempProject, relative: []const u8, text: []const u8) !void {
+        const path = try std.fs.path.join(allocator, &.{ self.root, relative });
+        defer allocator.free(path);
+        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = text });
+    }
+
+    fn deinit(self: *TempProject) void {
+        allocator.free(self.root);
+        self.tmp.cleanup();
+    }
+};
+
+const frame_ms: f64 = 1000.0 / 60.0;
+
+fn keyIndex(name: []const u8) u32 {
+    return keys.indexOfName(name) orelse @panic("a key the table has");
+}
+
+/// A steady 440 Hz sine, `seconds` long at 48 kHz mono, amplitude 0.5 (RMS
+/// 0.354): a clip that loops seamlessly enough to be "a sound that plays".
+fn toneWav(seconds: f32) ![]u8 {
+    const rate: u32 = 48_000;
+    const count: usize = @intFromFloat(@as(f32, @floatFromInt(rate)) * seconds);
+    const samples = try allocator.alloc(i16, count);
+    defer allocator.free(samples);
+    for (samples, 0..) |*sample, index| {
+        const time = @as(f32, @floatFromInt(index)) / @as(f32, @floatFromInt(rate));
+        sample.* = @intFromFloat(@sin(time * 440.0 * 2.0 * std.math.pi) * 0.5 * 32000.0);
+    }
+    return audio.wav.encode(allocator, .{ .sample_rate = rate, .channels = 1 }, samples);
+}
+
+/// Give the project `assets/tone.wav`.
+fn addTone(project: *TempProject) !void {
+    const bytes = try toneWav(0.5);
+    defer allocator.free(bytes);
+    const assets = try std.fs.path.join(allocator, &.{ project.root, "assets" });
+    defer allocator.free(assets);
+    try std.Io.Dir.cwd().createDirPath(std.testing.io, assets);
+    try project.write("assets/tone.wav", bytes);
+}
+
+/// An entity playing `assets/tone.wav` on a loop, flat (not spatial), spawned
+/// through the same op `zigame scene spawn` takes.
+fn spawnTone(host: *Host) !void {
+    _ = try host.session.ops().spawn(.{
+        .name = "Tone",
+        .components_json = "{\"AudioSource\":{\"clip\":\"assets/tone.wav\",\"looping\":true,\"play_on_start\":true}}",
+    });
+}
+
+/// Root-mean-square over every sample of an interleaved block: "how loud".
+fn rmsOf(samples: []const f32) f64 {
+    if (samples.len == 0) return 0;
+    var sum: f64 = 0;
+    for (samples) |sample| sum += @as(f64, sample) * @as(f64, sample);
+    return @sqrt(sum / @as(f64, @floatFromInt(samples.len)));
+}
+
+fn playerX(host: *const Host) f32 {
+    const player = host.session.findEntityByName("Player") orelse return std.math.nan(f32);
+    const transform = host.session.world.getComponent(player, components.Transform) orelse return std.math.nan(f32);
+    const position: [4]f32 = transform.position;
+    return position[0];
+}
+
+test "the host starts the top-down template on its title screen and a frame is one step" {
+    var project = try TempProject.create("top_down_2d");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 1280, .height = 720 });
+    defer host.deinit();
+
+    try std.testing.expectEqual(.playing, host.session.play_state);
+    try std.testing.expect(host.session.screens.isShown("title"));
+    try std.testing.expectEqual(@as(?u32, 1), host.frame(frame_ms));
+    try std.testing.expectEqual(@as(u64, 1), host.frameCount());
+    // A display faster than 60 Hz: the steps come out of the accumulated time.
+    try std.testing.expectEqual(@as(?u32, 0), host.frame(frame_ms / 2));
+    try std.testing.expectEqual(@as(?u32, 1), host.frame(frame_ms / 2));
+}
+
+test "a tab that slept folds at most a quarter second into the game" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    try std.testing.expectEqual(@as(?u32, 15), host.frame(10_000));
+    // Nonsense from a page (NaN, negative) runs nothing rather than something.
+    try std.testing.expectEqual(@as(?u32, 0), host.frame(std.math.nan(f64)));
+    try std.testing.expectEqual(@as(?u32, 0), host.frame(-50));
+}
+
+test "a key tapped and released between two frames still reaches one step" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    const snapshot = host.session.scriptInput().?;
+
+    host.key(keyIndex("D"), true);
+    host.key(keyIndex("D"), false);
+    // A frame too short to step keeps the tap for the one that does.
+    try std.testing.expectEqual(@as(?u32, 0), host.frame(1));
+    try std.testing.expectEqual(@as(?u32, 1), host.frame(frame_ms));
+    try std.testing.expect(snapshot.isDown("D"));
+    // …and exactly one: the next stepped frame has it up again.
+    _ = host.frame(frame_ms);
+    try std.testing.expect(!snapshot.isDown("D"));
+
+    // A key past the table (a newer page) is ignored, not a crash.
+    host.key(keys.count + 7, true);
+    _ = host.frame(frame_ms);
+}
+
+test "the pointer reports its position and buttons, and a click shorter than a frame counts" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    const snapshot = host.session.scriptInput().?;
+
+    host.pointerAt(100, 50, 0);
+    host.pointerAt(100, 50, 1);
+    host.pointerAt(110, 50, 0);
+    _ = host.frame(frame_ms);
+    try std.testing.expectEqual(@as(f32, 110), snapshot.axis("MouseX"));
+    try std.testing.expectEqual(@as(f32, 50), snapshot.axis("MouseY"));
+    try std.testing.expect(snapshot.isDown("Mouse1"));
+    _ = host.frame(frame_ms);
+    try std.testing.expect(!snapshot.isDown("Mouse1"));
+
+    // Off the canvas: no position at all.
+    host.pointerAt(-1, -1, 0);
+    _ = host.frame(frame_ms);
+    try std.testing.expectEqual(@as(f32, 0), snapshot.axis("MouseInside"));
+}
+
+test "a pad is held while the page reports it and released the frame it stops" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    const snapshot = host.session.scriptInput().?;
+
+    host.gamepad(0, .{ .buttons = 1, .left_x = 0.8 });
+    _ = host.frame(frame_ms);
+    try std.testing.expect(snapshot.isDown("south"));
+    try std.testing.expectEqual(@as(f32, 0.8), snapshot.axis("leftx"));
+    // Not reported this frame (unplugged, or the page stopped): released.
+    _ = host.frame(frame_ms);
+    try std.testing.expect(!snapshot.isDown("south"));
+    try std.testing.expectEqual(@as(f32, 0), snapshot.axis("leftx"));
+    // The touch controls have a place of their own; nothing past it counts.
+    host.gamepad(pads.touch_pad, .{ .buttons = 1 });
+    _ = host.frame(frame_ms);
+    try std.testing.expect(snapshot.isDown("south"));
+    host.gamepad(pads.touch_pad + 1, .{ .buttons = 1 });
+    _ = host.frame(frame_ms);
+    try std.testing.expect(!snapshot.isDown("south"));
+}
+
+test "with two players, each of the page's pads drives its own and the touch controls stay player 1's" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    host.session.controllers.setPlayers(2);
+    const first = host.session.playerInput(1).?;
+    const second = host.session.playerInput(2).?;
+
+    host.gamepad(0, .{});
+    host.gamepad(2, .{});
+    _ = host.frame(frame_ms);
+    host.gamepad(0, .{ .buttons = 1 });
+    host.gamepad(2, .{ .left_x = -1 });
+    host.gamepad(pads.touch_pad, .{ .buttons = 2 });
+    _ = host.frame(frame_ms);
+    try std.testing.expect(first.isDown("south") and first.isDown("east"));
+    try std.testing.expectEqual(@as(f32, 0), first.axis("leftx"));
+    try std.testing.expect(!second.isDown("south") and !second.isDown("east"));
+    try std.testing.expectEqual(@as(f32, -1), second.axis("leftx"));
+
+    // The first one is unplugged, and comes back as who it was.
+    host.gamepad(2, .{ .left_x = -1 });
+    _ = host.frame(frame_ms);
+    try std.testing.expect(!first.isDown("south"));
+    try std.testing.expectEqual(@as(f32, -1), second.axis("leftx"));
+    try std.testing.expect(!host.session.controllers.slice()[0].connected);
+    host.gamepad(0, .{ .buttons = 1 });
+    host.gamepad(2, .{});
+    _ = host.frame(frame_ms);
+    try std.testing.expect(first.isDown("south"));
+    try std.testing.expect(!second.isDown("south"));
+}
+
+test "a resize lays the screens out for the new canvas" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    host.resize(1024, 768);
+    try std.testing.expectEqual(@as(u32, 1024), host.session.ui_width);
+    host.resize(0, 768);
+    try std.testing.expectEqual(@as(u32, 1024), host.session.ui_width);
+}
+
+test "physics bodies are what makes a 3D project need Jolt" {
+    var project = try TempProject.create("top_down_2d");
+    defer project.deinit();
+    const session = try Session.open(allocator, std.testing.io, project.root);
+    defer session.deinit();
+    try std.testing.expect(!game_host.hasPhysicsBodies(&session.world));
+    try session.loadDefaultScene();
+    try std.testing.expect(game_host.hasPhysicsBodies(&session.world));
+}
+
+test "each refusal has its own ABI code" {
+    try std.testing.expectEqual(@as(i32, -2), game_host.startCode(error.NeedsJolt));
+    try std.testing.expectEqual(@as(i32, -1), game_host.startCode(error.NotAProject));
+    try std.testing.expectEqual(@as(i32, -1), game_host.startCode(error.InvalidManifest));
+    try std.testing.expectEqual(@as(i32, -3), game_host.startCode(error.OutOfMemory));
+}
+
+test "a directory with no project is not started" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPath(std.testing.io, &path_buffer);
+    try std.testing.expectError(error.NotAProject, Host.start(allocator, .{ .project_dir = path_buffer[0..len], .width = 800, .height = 600 }));
+}
+
+/// The scripted session both halves of the equivalence test play: Play on the
+/// title (Return, one frame), right for a second, down for a bit over one,
+/// then left while down is still held. Frames are SIMULATION frames.
+const script = [_]struct { frame: u64, key: []const u8, down: bool }{
+    .{ .frame = 10, .key = "Return", .down = true },
+    .{ .frame = 11, .key = "Return", .down = false },
+    .{ .frame = 20, .key = "D", .down = true },
+    .{ .frame = 80, .key = "D", .down = false },
+    .{ .frame = 85, .key = "S", .down = true },
+    .{ .frame = 160, .key = "A", .down = true },
+    .{ .frame = 170, .key = "S", .down = false },
+    .{ .frame = 200, .key = "A", .down = false },
+};
+const last_frame: u64 = 240;
+
+const replay_text =
+    \\{"zigame_replay":1,"project":"proj","scene":"scenes/main.json","seed":1,"step":0.016666668,"viewport":[1280,720],"screens":["title"]}
+    \\{"frame":10,"kind":"key","name":"Return","phase":"press","frames":1}
+    \\{"frame":20,"kind":"key","name":"D","phase":"hold"}
+    \\{"frame":80,"kind":"key","name":"D","phase":"release"}
+    \\{"frame":85,"kind":"key","name":"S","phase":"hold"}
+    \\{"frame":160,"kind":"key","name":"A","phase":"hold"}
+    \\{"frame":170,"kind":"key","name":"S","phase":"release"}
+    \\{"frame":200,"kind":"key","name":"A","phase":"release"}
+    \\{"frame":240}
+    \\
+;
+
+test "keys through the web host reach the same digest on every frame as the same keys replayed" {
+    // The web host feeds keys the way a window does (the held set, through
+    // the `KeyFeed`); a `.replay` injects them. Natively, frame for frame,
+    // the two must be one game — which is what lets the wasm module's digests
+    // be compared with `zigame run --replay --digest` at all (docs/WEB.md).
+    var project = try TempProject.create("top_down_2d");
+    defer project.deinit();
+    try project.write("web.replay", replay_text);
+
+    const reference = blk: {
+        const session = try Session.open(allocator, std.testing.io, project.root);
+        defer session.deinit();
+        break :blk try session.ops().replay(allocator, .{ .path = "web.replay", .digests = true });
+    };
+    defer Session.freeReplayResult(allocator, reference);
+    try std.testing.expectEqual(last_frame + 1, reference.digests.len);
+
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 1280, .height = 720 });
+    defer host.deinit();
+    const start_x = playerX(&host);
+    var frame: u64 = 0;
+    while (frame <= last_frame) : (frame += 1) {
+        if (host.digest() != reference.digests[frame]) {
+            std.debug.print("frame {d}: host {x:0>16}, replay {x:0>16}\n", .{ frame, host.digest(), reference.digests[frame] });
+            return error.TestUnexpectedResult;
+        }
+        for (script) |row| {
+            if (row.frame == frame) host.key(keyIndex(row.key), row.down);
+        }
+        try std.testing.expectEqual(@as(?u32, 1), host.frame(frame_ms));
+    }
+    // …and the session really played: Play was pressed and the player walked.
+    try std.testing.expect(!host.session.screens.isShown("title"));
+    try std.testing.expect(playerX(&host) > start_x + 1);
+    try std.testing.expectEqual(reference.final_digest, host.digest());
+}
+
+/// One animation frame's worth of the mix at 48 kHz and 60 Hz.
+const audio_frames_per_frame: u32 = 800;
+
+test "a looping AudioSource reaches the page's mix: loud frames after a few frames" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    try addTone(&project);
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    try std.testing.expectEqual(game_host.default_audio_rate, host.audioRate());
+    try spawnTone(&host);
+
+    var block: [audio_frames_per_frame * game_host.audio_channels]f32 = undefined;
+    var last_rms: f64 = 0;
+    for (0..4) |_| {
+        _ = host.frame(frame_ms);
+        const written = host.pullAudio(&block, audio_frames_per_frame);
+        try std.testing.expectEqual(audio_frames_per_frame, written);
+        last_rms = rmsOf(block[0 .. written * game_host.audio_channels]);
+    }
+    // The tone is a 0.5 sine, flat at volume 1: RMS ~0.345 in both channels.
+    try std.testing.expect(last_rms > 0.3);
+}
+
+test "a project with no sound hands the page silence, every frame it asks for" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+
+    var block: [audio_frames_per_frame * game_host.audio_channels]f32 = @splat(1);
+    for (0..3) |_| {
+        _ = host.frame(frame_ms);
+        try std.testing.expectEqual(audio_frames_per_frame, host.pullAudio(&block, audio_frames_per_frame));
+        for (block) |sample| try std.testing.expectEqual(@as(f32, 0), sample);
+    }
+}
+
+test "asking for more of the mix than the buffer holds is clamped to the buffer" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    try addTone(&project);
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    try spawnTone(&host);
+    _ = host.frame(frame_ms);
+
+    // 64 frames of room (plus one odd float that holds no whole frame).
+    var small: [64 * game_host.audio_channels + 1]f32 = @splat(0);
+    try std.testing.expectEqual(@as(u32, 64), host.pullAudio(&small, 1000));
+    try std.testing.expect(rmsOf(small[0 .. 64 * game_host.audio_channels]) > 0);
+    try std.testing.expectEqual(@as(f32, 0), small[small.len - 1]);
+    try std.testing.expectEqual(@as(u32, 0), host.pullAudio(&small, 0));
+    try std.testing.expectEqual(@as(u32, 0), host.pullAudio(small[0..1], 10));
+}
+
+test "the mix is made at the page's rate; a rate miniaudio cannot mix gets 48 kHz" {
+    try std.testing.expectEqual(@as(u32, 44_100), game_host.audioRateFor(44_100));
+    try std.testing.expectEqual(@as(u32, 96_000), game_host.audioRateFor(96_000));
+    try std.testing.expectEqual(game_host.default_audio_rate, game_host.audioRateFor(0));
+    try std.testing.expectEqual(game_host.default_audio_rate, game_host.audioRateFor(4_000));
+    try std.testing.expectEqual(game_host.default_audio_rate, game_host.audioRateFor(400_000));
+
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    try addTone(&project);
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600, .audio_rate = 44_100 });
+    defer host.deinit();
+    try std.testing.expectEqual(@as(u32, 44_100), host.audioRate());
+    try std.testing.expectEqual(game_host.audio_channels, host.session.audio.?.channels());
+    // …and the mixer made at that rate is the one the game plays through.
+    try std.testing.expect(host.session.scripts.?.audio == host.session.audio);
+    try spawnTone(&host);
+    var block: [735 * game_host.audio_channels]f32 = undefined;
+    for (0..3) |_| {
+        _ = host.frame(frame_ms);
+        try std.testing.expectEqual(@as(u32, 735), host.pullAudio(&block, 735));
+    }
+    try std.testing.expect(rmsOf(&block) > 0.3);
+}
+
+test "pulling the mix never moves the simulation: the same digest on every frame, pulled or not" {
+    // Audio is one-way (nothing in `audio/engine.zig` writes the world), so a
+    // page that pulls the mix every frame plays the same game as one that
+    // never does — which is what lets the gate's digests stand for both.
+    var project = try TempProject.create("top_down_2d");
+    defer project.deinit();
+    try addTone(&project);
+
+    var quiet_digests: [last_frame + 1]u64 = undefined;
+    {
+        var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 1280, .height = 720 });
+        defer host.deinit();
+        try spawnTone(&host);
+        for (&quiet_digests, 0..) |*digest, frame| {
+            digest.* = host.digest();
+            for (script) |row| {
+                if (row.frame == frame) host.key(keyIndex(row.key), row.down);
+            }
+            _ = host.frame(frame_ms);
+        }
+    }
+
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 1280, .height = 720 });
+    defer host.deinit();
+    try spawnTone(&host);
+    var block: [audio_frames_per_frame * game_host.audio_channels]f32 = undefined;
+    var heard: f64 = 0;
+    for (quiet_digests, 0..) |expected, frame| {
+        if (host.digest() != expected) {
+            std.debug.print("frame {d}: pulling {x:0>16}, not pulling {x:0>16}\n", .{ frame, host.digest(), expected });
+            return error.TestUnexpectedResult;
+        }
+        for (script) |row| {
+            if (row.frame == frame) host.key(keyIndex(row.key), row.down);
+        }
+        _ = host.frame(frame_ms);
+        const written = host.pullAudio(&block, audio_frames_per_frame);
+        heard = @max(heard, rmsOf(block[0 .. written * game_host.audio_channels]));
+    }
+    // The control: the mix really was pulled, and it was not silence.
+    try std.testing.expect(heard > 0.3);
+}
+
+test "the page gets the project's touch layout: from its input map, or none when web.touch is false" {
+    var project = try TempProject.create("top_down_2d");
+    defer project.deinit();
+    {
+        var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+        defer host.deinit();
+        const json = host.touchJson();
+        try std.testing.expect(std.mem.startsWith(u8, json, "{\"enabled\":true,\"stick\":{\"kind\":\"axes\",\"side\":\"left\"},"));
+        try std.testing.expect(std.mem.indexOf(u8, json, "{\"action\":\"pause\",\"label\":\"Pause\",\"pad\":9}") != null);
+        // Asked again (a page that rebuilds its overlay), the same answer.
+        try std.testing.expectEqualStrings(json, host.touchJson());
+    }
+    const manifest_path = try std.fs.path.join(allocator, &.{ project.root, "project.json" });
+    defer allocator.free(manifest_path);
+    const manifest = try std.Io.Dir.cwd().readFileAlloc(std.testing.io, manifest_path, allocator, .limited(1 << 20));
+    defer allocator.free(manifest);
+    const off = try std.mem.concat(allocator, u8, &.{ "{\"web\":{\"touch\":false},", manifest[1..] });
+    defer allocator.free(off);
+    try project.write("project.json", off);
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    try std.testing.expectEqualStrings("{\"enabled\":false}", host.touchJson());
+}
+
+/// The page's virtual pad at `frame` of a touch-played run: a tap on the
+/// primary button (south: Play on the title), then the stick pushed at
+/// changing angles and depths — the analogue values a thumb makes — with the
+/// button held under it for a while, then let go.
+fn touchPad(frame: u64) ?pads.Report {
+    const t: f32 = @floatFromInt(frame);
+    return switch (frame) {
+        10 => .{ .buttons = 1 },
+        20...159 => .{
+            .left_x = 0.35 + 0.6 * @sin(t / 17.0),
+            .left_y = 0.7 * @cos(t / 23.0),
+            .buttons = if (frame >= 90 and frame < 110) 1 else 0,
+        },
+        else => null,
+    };
+}
+
+const touch_last_frame: u64 = 200;
+
+test "a touch-played session is recorded as replay rows that replay natively to the same digest on every frame" {
+    // docs/WEB.md -> "Touch controls": the page's touch overlay reports a
+    // virtual pad; the host records what it fed the game through
+    // `Replay.recordHostInput`, as `zigame run --record` does, so the file
+    // replays natively to the page's digests.
+    var project = try TempProject.create("top_down_2d");
+    defer project.deinit();
+
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 1280, .height = 720 });
+    defer host.deinit();
+    try host.startRecording();
+    const start_x = playerX(&host);
+    var played: [touch_last_frame + 2]u64 = undefined;
+    var frame: u64 = 0;
+    while (frame <= touch_last_frame) : (frame += 1) {
+        played[frame] = host.digest();
+        if (touchPad(frame)) |report| host.gamepad(pads.touch_pad, report);
+        try std.testing.expectEqual(@as(?u32, 1), host.frame(frame_ms));
+    }
+    played[touch_last_frame + 1] = host.digest();
+    try std.testing.expect(!host.session.screens.isShown("title"));
+    try std.testing.expect(@abs(playerX(&host) - start_x) > 1);
+
+    const text = host.recordingText();
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"kind\":\"gamepad_axis\",\"name\":\"leftx\"") != null);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"name\":\"south\",\"phase\":\"hold\"") != null);
+    try project.write("touch.replay", text);
+
+    const session = try Session.open(allocator, std.testing.io, project.root);
+    defer session.deinit();
+    const replayed = try session.ops().replay(allocator, .{ .path = "touch.replay", .digests = true });
+    defer Session.freeReplayResult(allocator, replayed);
+    // The file ends with the page's own digest: the replay checks it too.
+    try std.testing.expect(replayed.reproduced());
+    try std.testing.expectEqual(played.len, replayed.digests.len);
+    for (played, replayed.digests, 0..) |page, native, at| {
+        if (page != native) {
+            std.debug.print("frame {d}: page {x:0>16}, replay {x:0>16}\n", .{ at, page, native });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "a recording starts before the first step, or not at all" {
+    var project = try TempProject.create("empty");
+    defer project.deinit();
+    var host = try Host.start(allocator, .{ .project_dir = project.root, .width = 800, .height = 600 });
+    defer host.deinit();
+    try std.testing.expectEqualStrings("", host.recordingText());
+    _ = host.frame(frame_ms);
+    // A replay starts from the scene as loaded: one started mid-game could never replay.
+    try std.testing.expectError(error.AlreadyStepped, host.startRecording());
+    try std.testing.expectEqualStrings("", host.recordingText());
+}

@@ -1,0 +1,22 @@
+{
+  "surface": "relief",
+  "caves": "caves",
+  "biome": "biome",
+  "materials": ["#3f7a34", "#c9b784", "#7d8287", "#eef2f5", "#2f5d86"],
+  "nodes": [
+    {"name": "continents", "kind": "fbm", "frequency": 0.012, "octaves": 5, "persistence": 0.5},
+    {"name": "mountains", "kind": "ridged", "frequency": 0.03, "octaves": 4, "seed_offset": 500},
+    {"name": "land", "kind": "curve", "input": "continents", "points": [[-1, 0], [0, 0], [0.35, 1], [1, 1]]},
+    {"name": "relief", "kind": "blend", "a": "continents", "b": "mountains", "mask": "land"},
+    {"name": "temperature", "kind": "fbm", "frequency": 0.008, "octaves": 3, "seed_offset": 900},
+    {"name": "moisture", "kind": "fbm", "frequency": 0.01, "octaves": 3, "seed_offset": 1300},
+    {"name": "caves", "kind": "caves", "frequency": 0.05, "octaves": 3, "threshold": 0.84, "max_depth": 30, "surface_fade": 6, "seed_offset": 1000},
+    {"name": "biome", "kind": "biome", "temperature": "temperature", "moisture": "moisture", "rules": [
+      {"id": 4, "height_max": -0.15},
+      {"id": 3, "height_min": 0.7},
+      {"id": 2, "height_min": 0.45},
+      {"id": 1, "temperature_min": 0.2, "moisture_max": 0.0},
+      {"id": 0}
+    ]}
+  ]
+}

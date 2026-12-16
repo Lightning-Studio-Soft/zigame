@@ -1,0 +1,543 @@
+{
+  "name": "Kai",
+  "health": 1100,
+  "meter_max": 1000,
+  "walk_forward": 0.03,
+  "walk_back": 0.024,
+  "jump_velocity": 0.12,
+  "jump_forward": 0.026,
+  "gravity": 0.0045,
+  "friction": 0.001,
+  "knockdown_frames": 40,
+  "landing_frames": 3,
+  "buttons": "LMHS",
+  "animation": {
+    "step": 3,
+    "crouch": {
+      "clip": "crouch",
+      "hold": 6
+    },
+    "ko": {
+      "clip": "knockdown",
+      "hold": 16
+    }
+  },
+  "standing": {
+    "hurt": [
+      [
+        -0.3,
+        0,
+        0.6,
+        1.85
+      ]
+    ],
+    "push": [
+      -0.25,
+      0,
+      0.5,
+      1.7
+    ]
+  },
+  "crouching": {
+    "hurt": [
+      [
+        -0.32,
+        0,
+        0.64,
+        1.1
+      ]
+    ],
+    "push": [
+      -0.26,
+      0,
+      0.52,
+      1.05
+    ]
+  },
+  "airborne": {
+    "hurt": [
+      [
+        -0.3,
+        0.2,
+        0.6,
+        1.4
+      ]
+    ],
+    "push": [
+      -0.25,
+      0.3,
+      0.5,
+      1.2
+    ]
+  },
+  "scaling": {
+    "full_hits": 2,
+    "step": 10,
+    "minimum": 30
+  },
+  "moves": [
+    {
+      "name": "5L",
+      "command": "L",
+      "level": "normal",
+      "from": [
+        "standing"
+      ],
+      "frames": 16,
+      "boxes": [
+        {
+          "frames": [
+            5,
+            7
+          ],
+          "kind": "hit",
+          "box": [
+            0.2,
+            1.1,
+            0.55,
+            0.25
+          ]
+        }
+      ],
+      "hit": {
+        "damage": 30,
+        "hitstun": 14,
+        "blockstun": 10,
+        "hitstop": 8,
+        "pushback": 0.012,
+        "meter_gain": 20
+      },
+      "cancels": [
+        {
+          "frames": [
+            5,
+            12
+          ],
+          "into": [
+            "special",
+            "super",
+            "5L"
+          ],
+          "on": [
+            "hit",
+            "block"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "2L",
+      "command": "2L",
+      "level": "normal",
+      "from": [
+        "crouching"
+      ],
+      "frames": 15,
+      "boxes": [
+        {
+          "frames": [
+            4,
+            6
+          ],
+          "kind": "hit",
+          "box": [
+            0.2,
+            0.05,
+            0.6,
+            0.25
+          ]
+        }
+      ],
+      "hit": {
+        "damage": 25,
+        "hitstun": 13,
+        "blockstun": 9,
+        "hitstop": 7,
+        "pushback": 0.012,
+        "guard": "low",
+        "meter_gain": 20
+      },
+      "cancels": [
+        {
+          "frames": [
+            4,
+            11
+          ],
+          "into": [
+            "special",
+            "super"
+          ],
+          "on": [
+            "hit",
+            "block"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5M",
+      "command": "M",
+      "level": "normal",
+      "from": [
+        "standing"
+      ],
+      "frames": 24,
+      "boxes": [
+        {
+          "frames": [
+            8,
+            11
+          ],
+          "kind": "hit",
+          "box": [
+            0.2,
+            0.9,
+            0.75,
+            0.3
+          ]
+        }
+      ],
+      "hit": {
+        "damage": 60,
+        "hitstun": 18,
+        "blockstun": 14,
+        "hitstop": 10,
+        "pushback": 0.015,
+        "meter_gain": 40
+      },
+      "cancels": [
+        {
+          "frames": [
+            8,
+            16
+          ],
+          "into": [
+            "special",
+            "super"
+          ],
+          "on": [
+            "hit",
+            "block"
+          ]
+        }
+      ]
+    },
+    {
+      "name": "5H",
+      "command": "H",
+      "level": "normal",
+      "from": [
+        "standing"
+      ],
+      "frames": 38,
+      "boxes": [
+        {
+          "frames": [
+            13,
+            16
+          ],
+          "kind": "hit",
+          "box": [
+            0.2,
+            1.0,
+            0.9,
+            0.35
+          ]
+        }
+      ],
+      "hit": {
+        "damage": 110,
+        "hitstun": 22,
+        "blockstun": 17,
+        "hitstop": 12,
+        "pushback": 0.018,
+        "meter_gain": 60
+      }
+    },
+    {
+      "name": "6M",
+      "command": "6M",
+      "level": "command_normal",
+      "from": [
+        "standing"
+      ],
+      "frames": 30,
+      "boxes": [
+        {
+          "frames": [
+            18,
+            20
+          ],
+          "kind": "hit",
+          "box": [
+            0.15,
+            0.7,
+            0.6,
+            0.6
+          ]
+        }
+      ],
+      "hit": {
+        "damage": 55,
+        "hitstun": 16,
+        "blockstun": 12,
+        "hitstop": 10,
+        "pushback": 0.012,
+        "guard": "high",
+        "meter_gain": 40
+      }
+    },
+    {
+      "name": "2H",
+      "command": "2H",
+      "level": "normal",
+      "from": [
+        "crouching"
+      ],
+      "frames": 36,
+      "boxes": [
+        {
+          "frames": [
+            9,
+            11
+          ],
+          "kind": "hit",
+          "box": [
+            0.2,
+            0.0,
+            0.95,
+            0.2
+          ]
+        }
+      ],
+      "hit": {
+        "damage": 80,
+        "hitstun": 20,
+        "blockstun": 12,
+        "hitstop": 11,
+        "pushback": 0.015,
+        "guard": "low",
+        "knockdown": true,
+        "meter_gain": 50
+      }
+    },
+    {
+      "name": "j.H",
+      "command": "H",
+      "level": "normal",
+      "from": [
+        "airborne"
+      ],
+      "frames": 20,
+      "boxes": [
+        {
+          "frames": [
+            7,
+            12
+          ],
+          "kind": "hit",
+          "box": [
+            0.1,
+            0.1,
+            0.6,
+            0.5
+          ]
+        }
+      ],
+      "hit": {
+        "damage": 80,
+        "hitstun": 18,
+        "blockstun": 14,
+        "hitstop": 11,
+        "pushback": 0.01,
+        "guard": "high",
+        "meter_gain": 50
+      }
+    },
+    {
+      "name": "throw",
+      "command": "LM",
+      "level": "throw",
+      "from": [
+        "standing"
+      ],
+      "frames": 30,
+      "boxes": [
+        {
+          "frames": [
+            3,
+            4
+          ],
+          "kind": "throw",
+          "box": [
+            0.1,
+            0.5,
+            0.55,
+            1.0
+          ]
+        }
+      ],
+      "hit": {
+        "damage": 120,
+        "hitstop": 10,
+        "pushback": 0.03
+      },
+      "tech_window": 7
+    },
+    {
+      "name": "Iron Rush",
+      "command": "236H",
+      "level": "special",
+      "from": [
+        "standing",
+        "crouching"
+      ],
+      "frames": 40,
+      "movement": [
+        {
+          "frames": [
+            1,
+            10
+          ],
+          "dx": 0.06
+        }
+      ],
+      "boxes": [
+        {
+          "frames": [
+            9,
+            13
+          ],
+          "kind": "hit",
+          "box": [
+            0.2,
+            0.8,
+            0.7,
+            0.5
+          ]
+        }
+      ],
+      "hit": {
+        "damage": 120,
+        "hitstun": 20,
+        "blockstun": 18,
+        "hitstop": 12,
+        "pushback": 0.02,
+        "meter_gain": 80,
+        "knockdown": true
+      }
+    },
+    {
+      "name": "Crescent Guard",
+      "command": "623H",
+      "level": "special",
+      "from": [
+        "standing",
+        "crouching"
+      ],
+      "frames": 45,
+      "invincible": [
+        1,
+        5
+      ],
+      "boxes": [
+        {
+          "frames": [
+            3,
+            8
+          ],
+          "kind": "hit",
+          "box": [
+            0.1,
+            0.9,
+            0.5,
+            1.2
+          ]
+        }
+      ],
+      "movement": [
+        {
+          "frames": [
+            3,
+            12
+          ],
+          "dx": 0.01,
+          "dy": 0.08
+        }
+      ],
+      "hit": {
+        "damage": 110,
+        "hitstun": 30,
+        "blockstun": 20,
+        "hitstop": 14,
+        "pushback": 0.01,
+        "launch": 0.09,
+        "meter_gain": 80
+      }
+    },
+    {
+      "name": "Mountain Breaker",
+      "command": "236S",
+      "level": "super",
+      "from": [
+        "standing",
+        "crouching"
+      ],
+      "frames": 60,
+      "meter_cost": 1000,
+      "invincible": [
+        1,
+        6
+      ],
+      "boxes": [
+        {
+          "frames": [
+            5,
+            8
+          ],
+          "kind": "hit",
+          "box": [
+            0.2,
+            0.2,
+            1.2,
+            1.4
+          ]
+        },
+        {
+          "frames": [
+            10,
+            13
+          ],
+          "kind": "hit",
+          "box": [
+            0.2,
+            0.2,
+            1.2,
+            1.4
+          ]
+        },
+        {
+          "frames": [
+            15,
+            18
+          ],
+          "kind": "hit",
+          "box": [
+            0.2,
+            0.2,
+            1.2,
+            1.4
+          ]
+        }
+      ],
+      "hit": {
+        "damage": 100,
+        "hitstun": 40,
+        "blockstun": 20,
+        "hitstop": 16,
+        "pushback": 0.004,
+        "impact_frames": 4
+      }
+    }
+  ]
+}

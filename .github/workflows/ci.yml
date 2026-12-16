@@ -1,0 +1,400 @@
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run of the old one.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # The pin is in .zigversion, and its archives' SHA-256 in tools/zig_sums.txt.
+      - name: Set up the pinned Zig and FreeType's sources
+        shell: bash
+        run: tools/zig_bump.sh
+
+      # GitHub's Windows runners ship MSVC, so Zig resolves the native target to
+      # x86_64-windows-msvc, where Debug links against wgpu_native.lib fail (Zig bug,
+      # see the zig-toolchain skill). Build for the gnu ABI there, as on the dev box.
+      # The Windows image also puts Strawberry Perl's pkg-config.BAT on PATH, and it
+      # fails ("Can't find C:\Strawberry\perl\bin\pkg-config.BAT on PATH"): Zig's
+      # build treats a FAILING pkg-config as an error but a MISSING one as "not
+      # available" and goes on, so PKG_CONFIG names a program that does not exist
+      # (the first Windows run since early September lost two of three attempts to it).
+      - name: Target flags
+        id: tgt
+        shell: bash
+        run: |
+          if [ "${{ runner.os }}" = "Windows" ]; then
+            echo "flags=-Dtarget=x86_64-windows-gnu" >> "$GITHUB_OUTPUT"
+            echo "PKG_CONFIG=zigame-no-pkg-config" >> "$GITHUB_ENV"
+          else
+            echo "flags=" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Cache Zig packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/zig
+            ~/AppData/Local/zig
+            zig-pkg
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('**/build.zig.zon', '.zigversion') }}
+          # A changed zon (a new dependency) still restores the previous cache, so only
+          # the new package is fetched; a mirror outage (Savannah 502s for FreeType,
+          # 2026-09-03) then cannot fail a run that already had the tarball.
+          restore-keys: |
+            zig-pkg-${{ runner.os }}-
+
+      - name: Format check
+        shell: bash
+        run: zig fmt --check build.zig src/ game/ tools/
+
+      # Package fetches go over https/git+https to GitHub, Codeberg and tarball mirrors
+      # and occasionally drop or 502 ("unable to discover remote git server
+      # capabilities", "bad HTTP response code: '502 Bad Gateway'"); a short retry
+      # covers a dropped connection and a longer one a mirror hiccup, without hiding
+      # real failures (the same error three times is still red).
+      # An attempt normally takes about 22 minutes on Windows. Twice on that runner
+      # (2026-10-01 and 2026-10-03) `zig build test` went silent until the step's
+      # timeout, and it never hangs locally, not even on two cores: so an attempt
+      # gets 40 minutes, and one that runs out prints every zig, build-runner and
+      # test process still alive with its command line (whether the compiler or a
+      # test binary is stuck, and which), stops them by id and tries again.
+      - name: Core tests (Lua from source; no GPU deps)
+        timeout-minutes: 130
+        shell: bash
+        run: |
+          for wait in 20 90 0; do
+            if /usr/bin/timeout 2400 zig build test --summary all ${{ steps.tgt.outputs.flags }}; then exit 0; else code=$?; fi
+            if [ "$code" = 124 ]; then
+              echo "::warning::zig build test did not finish in 40 minutes; still running:"
+              if [ "${{ runner.os }}" = "Windows" ]; then
+                powershell -NoProfile -Command '$alive = Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(zig|maker|test|translate-c)" }; $alive | Format-List ProcessId,ParentProcessId,CreationDate,CommandLine; $alive | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }'
+              else
+                ps -eo pid,ppid,etime,args | grep -E "zig|maker|/test" | grep -v grep || true
+                pkill -f "zig-cache/o/.*/test" || true
+              fi
+            fi
+            [ "$wait" = 0 ] && exit 1
+            echo "::warning::zig build test failed (exit $code); retrying in ${wait}s in case a package fetch dropped"
+            sleep "$wait"
+          done
+
+      # The core stays free of everything a browser lacks.
+      # Compiles src/core_web.zig for wasm32-freestanding and asserts the artefact
+      # imports NOTHING — no libc, no WASI, no JS glue. The assertion is a Zig test
+      # over the emitted bytes, so this needs no Node, no browser and no second
+      # toolchain; it prints the size of the wasm. docs/WEB.md says what is covered.
+      # Same retry as above: it configures the same build.zig, so it can hit the same
+      # package-fetch flakiness. On a real regression the error names the std file
+      # that freestanding lacks — re-run locally with `-freference-trace=25` and the
+      # trace names ours.
+      - name: Browser-clean core (wasm32-freestanding)
+        shell: bash
+        run: |
+          for wait in 20 90 0; do
+            zig build web-check --summary all ${{ steps.tgt.outputs.flags }} && exit 0
+            [ "$wait" = 0 ] && exit 1
+            echo "::warning::zig build web-check failed; retrying in ${wait}s in case a package fetch dropped"
+            sleep "$wait"
+          done
+
+      # The core tier's tests compiled and linked for aarch64-macos (docs/RENDERING.md ->
+      # "The surface, per platform"): no Mac and no Apple SDK needed, so a change that
+      # breaks the macOS build of the core is caught here. One runner is enough; the step
+      # picks its own target, so the target flags are not passed.
+      - name: macOS compile check (core tier, aarch64-macos)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          for wait in 20 90 0; do
+            zig build mac-check --summary all && exit 0
+            [ "$wait" = 0 ] && exit 1
+            echo "::warning::zig build mac-check failed; retrying in ${wait}s in case a package fetch dropped"
+            sleep "$wait"
+          done
+
+      # Fuzzing (docs/TESTING.md -> "Fuzzing"). `zig build test` above already ran every
+      # parser of a stranger's file over its corpus at the defaults. Here, on one runner:
+      # 5,000 variants per target from a seed that changes every run (printed, so a finding
+      # is a (target, seed, iteration) triple anyone re-runs), then Zig's coverage-guided
+      # fuzzer for a fixed budget -- `--fuzz` exists only off Windows on this pin. Nothing
+      # is discarded: both outputs are printed on failure, with the last input run (a
+      # crash cannot report its own input; ZIGAME_FUZZ_CURRENT keeps it on disk).
+      - name: Fuzz every parser of a stranger's file
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -uo pipefail
+          SEED="$GITHUB_RUN_NUMBER"
+          echo "fuzz seed $SEED -- reproduce with: ZIGAME_FUZZ_SEED=$SEED ZIGAME_FUZZ_ITERATIONS=5000 zig build fuzz"
+          if ! ZIGAME_FUZZ_SEED="$SEED" ZIGAME_FUZZ_ITERATIONS=5000 ZIGAME_FUZZ_CURRENT=fuzz-current.bin \
+               zig build fuzz --summary line > fuzz-corpus.out 2>&1; then
+            echo "::error::corpus-mode fuzzing found something (seed $SEED)"
+            cat fuzz-corpus.out
+            echo "--- the last input run (a crash leaves it here) ---"
+            od -A d -c fuzz-current.bin | head -60
+            exit 1
+          fi
+          grep "cases (" fuzz-corpus.out || true
+          if ! timeout 1200 zig build fuzz --fuzz=50K --summary line > fuzz-guided.out 2>&1; then
+            echo "::error::the coverage-guided fuzzer found something (or ran out of time)"
+            cat fuzz-guided.out
+            exit 1
+          fi
+          tail -25 fuzz-guided.out
+
+
+      # The release tools. Their unit tests ran in
+      # `zig build test` above; here the tools themselves run as a release would run
+      # them. `changelog -- check` validates CHANGELOG.md's shape (the "commits not in
+      # it yet" count is information: this clone is shallow). `docs-site` renders every
+      # docs/*.md, README, AGENTS.md, CHANGELOG.md and the component reference, reads
+      # the output back and fails on any broken link or anchor. Nothing here uploads it.
+      - name: Changelog and docs site
+        shell: bash
+        run: |
+          for wait in 20 90 0; do
+            zig build changelog ${{ steps.tgt.outputs.flags }} -- check && zig build docs-site ${{ steps.tgt.outputs.flags }} && exit 0
+            [ "$wait" = 0 ] && exit 1
+            echo "::warning::a release tool failed; retrying in ${wait}s in case a package fetch dropped"
+            sleep "$wait"
+          done
+
+      # The harness (docs/TESTING.md). Building the binary is what makes the next
+      # two steps possible: `zigame test` runs each template's tests/*.lua play
+      # tests, and the replay check proves the simulation is deterministic. The
+      # Linux runner has no GPU adapter, so the pixel and golden assertions inside
+      # those tests SKIP with a reason rather than fail — the same behaviour a
+      # developer gets on a machine without one.
+      - name: Build the zigame binary
+        shell: bash
+        run: |
+          for wait in 20 90 0; do
+            zig build ${{ steps.tgt.outputs.flags }} && exit 0
+            [ "$wait" = 0 ] && exit 1
+            echo "::warning::zig build failed; retrying in ${wait}s in case a package fetch dropped"
+            sleep "$wait"
+          done
+
+      # `CI` is set by GitHub Actions, and the harness reads it: frame budgets
+      # are MEASURED and logged here but never asserted, because a shared
+      # runner's scheduling stalls land inside whichever frame was unlucky
+      # (docs/TESTING.md -> "Performance"). Everything else is asserted as usual.
+      - name: Play tests for every template
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIGAME=zig-out/bin/zigame
+          if [ -f "$ZIGAME.exe" ]; then ZIGAME="$ZIGAME.exe"; fi
+          rm -rf ci-projects && mkdir -p ci-projects
+          for template in empty sandbox3d platformer top_down_2d platformer_game; do
+            echo "::group::$template"
+            "$ZIGAME" new "ci-projects/$template" --template "$template"
+            "$ZIGAME" test "ci-projects/$template"
+            echo "::endgroup::"
+          done
+          # The finished example games the welcome sheet opens as a copy
+          # (docs/TEMPLATES.md -> "Examples"): each must check clean and pass
+          # its own play tests on a fresh copy.
+          for example in mushroom_forest sky_climb afterimage swarmfall; do
+            echo "::group::example $example"
+            "$ZIGAME" new "ci-projects/$example" --example "$example"
+            "$ZIGAME" check "ci-projects/$example"
+            "$ZIGAME" test "ci-projects/$example"
+            echo "::endgroup::"
+          done
+
+      # The Phase 13 gate's play test (docs/TESTING.md,
+      # src/ops/gate13_tests.zig): "the enemy sometimes falls through the
+      # floor". The same five files `zig build test` embeds build the same game
+      # through the CLI, twice: as reported, where the guard MUST fail and name
+      # the fall (a guard that passes on the bug guards nothing), and with the
+      # agent's fix, where every play test must pass. Both outputs are kept and
+      # printed when anything is off.
+      - name: Phase 13 gate (the enemy on the walkway)
+        shell: bash
+        run: |
+          set -uo pipefail
+          ZIGAME=zig-out/bin/zigame
+          if [ -f "$ZIGAME.exe" ]; then ZIGAME="$ZIGAME.exe"; fi
+          bash src/ops/gate13/project.sh "$ZIGAME" ci-projects/gate13-bug || exit 1
+          if "$ZIGAME" test ci-projects/gate13-bug --filter enemy > gate13-bug.out 2>&1; then
+            echo "::error::the guard passed on the broken walkway"; cat gate13-bug.out; exit 1
+          fi
+          if ! grep -q "the enemy fell through the floor" gate13-bug.out; then
+            echo "::error::the guard failed, but not on the fall"; cat gate13-bug.out; exit 1
+          fi
+          bash src/ops/gate13/project.sh "$ZIGAME" ci-projects/gate13 --fixed || exit 1
+          if ! "$ZIGAME" test ci-projects/gate13 > gate13.out 2>&1; then
+            echo "::error::the fixed game's play tests failed"; cat gate13.out; exit 1
+          fi
+          tail -3 gate13.out
+          echo "the guard fails on the bug and passes on the fix"
+
+      # Determinism gate: the same replay, twice, must produce the same state
+      # digest on every frame. A divergence names the first frame that differs.
+      #
+      # Nothing here discards stderr. A silent `exit 1` cost a whole CI cycle:
+      # the run's own panic message was going to /dev/null, and the only clue
+      # left was the exit code. Keep every diagnostic, and print what the run
+      # actually said when it fails.
+      - name: Determinism (replay the platformer twice)
+        shell: bash
+        run: |
+          set -uo pipefail
+          ZIGAME=zig-out/bin/zigame
+          if [ -f "$ZIGAME.exe" ]; then ZIGAME="$ZIGAME.exe"; fi
+          cat > ci-projects/platformer/ci.replay <<'EOF'
+          {"zigame_replay":1,"scene":"scenes/main.json","seed":1,"step":0.016666668}
+          {"frame":0,"kind":"action","name":"right","phase":"hold"}
+          {"frame":30,"kind":"action","name":"jump","phase":"press","frames":1}
+          {"frame":120,"kind":"action","name":"up","phase":"hold"}
+          {"frame":200,"kind":"action","name":"right","phase":"release"}
+          EOF
+          replay_run() { # <run number>
+            "$ZIGAME" run ci-projects/platformer --replay ci.replay --until 600 --digest \
+              > "run$1.out" 2> "run$1.err"
+            local code=$?
+            if [ "$code" -ne 0 ]; then
+              echo "::error::zigame run (replay $1) exited $code"
+              echo "--- stderr ---"; cat "run$1.err"
+              echo "--- stdout (first 20 lines) ---"; head -20 "run$1.out"
+              return "$code"
+            fi
+            # An empty result is not grep's error to report: the line count
+            # below says it better, with the run's own output next to it.
+            grep -v '^info' < "run$1.out" > "run$1.txt" || true
+          }
+          replay_run 1 || exit 1
+          replay_run 2 || exit 1
+          lines=$(wc -l < run1.txt)
+          if [ "$lines" -lt 600 ]; then
+            echo "::error::expected at least 600 digest lines, got $lines"
+            echo "--- stdout ---"; head -20 run1.out
+            echo "--- stderr ---"; cat run1.err
+            exit 1
+          fi
+          if ! diff run1.txt run2.txt; then
+            echo "::error::two runs of the same replay diverged"
+            exit 1
+          fi
+          echo "600 frames, identical digests in both runs"
+
+      # Bench on a shared runner: gate the COUNTS, print the CLOCK.
+      #
+      # Two things this step is honest about, both learned the hard way:
+      #
+      #   1. A baseline recorded in this job, from this commit, cannot detect a
+      #      regression against any other commit -- it only ever compares a run
+      #      with itself. Its real value is that the whole bench door works end
+      #      to end and that the deterministic numbers hold still.
+      #   2. Wall-clock time here is not evidence. Run 33841167102 recorded
+      #      6.459 ms/frame and measured 8.068 ms/frame moments later on
+      #      IDENTICAL code -- 25 % -- and failed the build on a 13 microsecond
+      #      move in physics. So `--compare` now only fails on counts when `CI`
+      #      is set (docs/TESTING.md -> "Performance"), and the three runs below
+      #      print this runner's own spread into the log so the noise is on the
+      #      record every build instead of being argued about.
+      #
+      # A real cross-commit perf gate needs a baseline that outlives the job on
+      # a machine that is not shared. That is not this step, and pretending
+      # otherwise is what made it flake.
+      - name: Bench (counts gated, timings printed)
+        shell: bash
+        run: |
+          set -uo pipefail
+          ZIGAME=zig-out/bin/zigame
+          if [ -f "$ZIGAME.exe" ]; then ZIGAME="$ZIGAME.exe"; fi
+          bench_run() { # <label> [extra flags...]
+            local label="$1"; shift
+            if ! "$ZIGAME" bench ci-projects/platformer --frames 300 --json "$@" \
+                 > "bench-$label.json" 2> "bench-$label.err"; then
+              echo "::error::zigame bench ($label) failed"
+              echo "--- stderr ---"; cat "bench-$label.err"
+              echo "--- stdout ---"; cat "bench-$label.json"
+              return 1
+            fi
+          }
+
+          # Three samples of the same work, so the spread is on the record.
+          bench_run sample1 || exit 1
+          bench_run sample2 || exit 1
+          bench_run sample3 || exit 1
+          frame_ms() { grep -oE '"ms_per_frame": [0-9.]+' "bench-$1.json" | head -1 | awk '{print $2}'; }
+          a=$(frame_ms sample1); b=$(frame_ms sample2); c=$(frame_ms sample3)
+          echo "this runner, three runs of identical code: $a / $b / $c ms per frame"
+          awk -v a="$a" -v b="$b" -v c="$c" 'BEGIN {
+            lo = a; hi = a
+            if (b < lo) lo = b; if (b > hi) hi = b
+            if (c < lo) lo = c; if (c > hi) hi = c
+            if (lo > 0) printf "spread: %.1f%% between the fastest and slowest run\n", (hi/lo - 1) * 100
+          }'
+
+          # The gate itself: record, then compare. With CI set this fails only
+          # when a COUNT moved (allocations per frame, draw calls) -- numbers the
+          # simulation produces, identical on every machine and every run.
+          bench_run baseline --write-baseline || exit 1
+          bench_run compare --compare || exit 1
+
+          # And the shape of the report, which is deterministic too: the run we
+          # asked for, a scene that is really there, every system present.
+          grep -q '"frames": 300' bench-compare.json || { echo "::error::bench did not run 300 frames"; cat bench-compare.json; exit 1; }
+          grep -q '"entities": 25' bench-compare.json || { echo "::error::the platformer scene is not the 25 entities the baseline knows"; cat bench-compare.json; exit 1; }
+          grep -q '"allocations_per_frame"' bench-compare.json || { echo "::error::bench reported no allocation count"; cat bench-compare.json; exit 1; }
+          for system in physics scripts animation particles audio render ui; do
+            grep -q "\"$system\":" bench-compare.json || { echo "::error::bench is missing the $system row"; cat bench-compare.json; exit 1; }
+          done
+          echo "counts stable, report shape intact"
+
+      # Phase 18's scale scene (docs/TESTING.md -> "Targets"): 10,000 static
+      # entities and 500 scripted ones, written by the fixtures tool. The same
+      # rule as the platformer's step: the COUNTS gate (the entity count, and
+      # `--compare`'s allocations per frame against a baseline recorded by a
+      # separate process, within its half an allocation a frame -- a Debug
+      # build's two runs of this scene differ by ~0.2), the clock is printed.
+      # No --render: a runner has no GPU to measure.
+      - name: Bench the scale scene (counts gated, timings printed)
+        shell: bash
+        run: |
+          set -uo pipefail
+          ZIGAME=zig-out/bin/zigame
+          if [ -f "$ZIGAME.exe" ]; then ZIGAME="$ZIGAME.exe"; fi
+          "$ZIGAME" new ci-projects/scale --template empty > scale-new.out 2>&1 || { cat scale-new.out; exit 1; }
+          zig build fixtures -- --scale ci-projects/scale || exit 1
+          scale_run() { # <label> [extra flags...]
+            local label="$1"; shift
+            if ! "$ZIGAME" bench ci-projects/scale --scene scenes/scale.json --frames 120 --json "$@" \
+                 > "scale-$label.json" 2> "scale-$label.err"; then
+              echo "::error::zigame bench of the scale scene ($label) failed"
+              echo "--- stderr ---"; cat "scale-$label.err"
+              echo "--- stdout ---"; cat "scale-$label.json"
+              return 1
+            fi
+          }
+          scale_run baseline --write-baseline || exit 1
+          scale_run compare --compare || exit 1
+          grep -q '"entities": 10502' scale-compare.json || { echo "::error::the scale scene is not 10,502 entities"; cat scale-compare.json; exit 1; }
+          grep -q '"frames": 120' scale-compare.json || { echo "::error::bench did not run 120 frames"; cat scale-compare.json; exit 1; }
+          grep -q '"regressed": false' scale-compare.json || { echo "::error::a count of the scale scene regressed against its baseline"; cat scale-compare.json; exit 1; }
+          a=$(grep -oE '"allocations_per_frame": [0-9.]+' scale-baseline.json | awk '{print $2}')
+          b=$(grep -oE '"allocations_per_frame": [0-9.]+' scale-compare.json | awk '{print $2}')
+          grep -oE '"(ms_per_frame|open_ms|load_ms)": [0-9.]+' scale-compare.json | sed 's/^/this runner: /'
+          echo "scale scene: 10,502 entities, $a then $b allocations per frame"

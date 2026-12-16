@@ -1,0 +1,278 @@
+//! Tests for the reaction rows: matching, every action, and the rules that keep
+//! a row from doing damage (an unknown variable, a destroyed source).
+const std = @import("std");
+const reactions = @import("reactions.zig");
+const event_bus = @import("event_bus.zig");
+const variables = @import("variables.zig");
+const components = @import("mod.zig");
+const label_mod = @import("label.zig");
+const spinner_mod = @import("spinner.zig");
+const World = @import("../ecs/world.zig").World;
+const ComponentRegistry = @import("../ecs/component_registry.zig").ComponentRegistry;
+const Transform = @import("../math/transform.zig").Transform;
+
+const Row = reactions.Row;
+const Event = event_bus.Event;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const allocator = std.testing.allocator;
+
+/// A world, a registry and a bus, with a variable table on a `Game` entity.
+const Fixture = struct {
+    world: World,
+    registry: ComponentRegistry,
+    bus: event_bus.Bus,
+
+    fn init() !Fixture {
+        var self = Fixture{
+            .world = World.init(allocator),
+            .registry = ComponentRegistry.init(allocator),
+            .bus = event_bus.Bus.init(allocator),
+        };
+        try components.registerBuiltins(&self.registry);
+        const game = try self.world.createNamedEntity("Game");
+        var table = components.Variables{};
+        table.declare("coins").?.number = 0;
+        try self.world.setComponent(game, components.Variables, table);
+        return self;
+    }
+
+    fn deinit(self: *Fixture) void {
+        self.bus.deinit();
+        self.registry.deinit();
+        self.world.deinit();
+    }
+
+    fn context(self: *Fixture) reactions.Context {
+        return .{ .world = &self.world, .registry = &self.registry, .bus = &self.bus };
+    }
+
+    /// A `Timer` on `entity` carrying exactly these rows (any component with a
+    /// `reactions` table would do — the runner never names one).
+    fn withRows(self: *Fixture, entity: u32, table: []const Row) !void {
+        var timer = components.Timer{ .running = false };
+        for (table, 0..) |entry, index| timer.reactions[index] = entry;
+        timer.reaction_count = @intCast(table.len);
+        try self.world.setComponent(entity, components.Timer, timer);
+    }
+};
+
+fn row(on: event_bus.Kind, action: reactions.Action, target: []const u8, value: []const u8) Row {
+    var out = Row{ .on = on, .do = action };
+    @memcpy(out.target[0..target.len], target);
+    out.target_len = @intCast(target.len);
+    @memcpy(out.value[0..value.len], value);
+    out.value_len = @intCast(value.len);
+    return out;
+}
+
+test "a row matches its own event, and a custom row matches by name" {
+    var plain = Row{ .on = .timer, .do = .destroy };
+    var timer_event = Event{ .kind = .timer };
+    var death_event = Event{ .kind = .death };
+    try expect(plain.matches(&timer_event));
+    try expect(!plain.matches(&death_event));
+
+    var custom = Row{ .on = .custom, .do = .destroy };
+    @memcpy(custom.event[0.."boom".len], "boom");
+    custom.event_len = 4;
+    var named = Event{ .kind = .custom };
+    named.setName("boom");
+    var other = Event{ .kind = .custom };
+    other.setName("fizz");
+    try expect(custom.matches(&named));
+    try expect(!custom.matches(&other));
+}
+
+test "add_to_variable adds, and emits a variable event of its own" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const clock = try fixture.world.createNamedEntity("Clock");
+    try fixture.withRows(clock, &.{row(.timer, .add_to_variable, "coins", "5")});
+
+    var ctx = fixture.context();
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.timer, clock, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+
+    try expectEqual(@as(?f64, 5), variables.getNumber(&fixture.world, "coins"));
+    // The change is on the bus for a `variable` row (or `zigame.on`) to see.
+    var saw_variable = false;
+    for (fixture.bus.events()) |event| {
+        if (event.kind == .variable and std.mem.eql(u8, event.name(), "coins")) saw_variable = true;
+    }
+    try expect(saw_variable);
+}
+
+test "a row naming a variable nothing declared changes nothing" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const clock = try fixture.world.createNamedEntity("Clock");
+    try fixture.withRows(clock, &.{row(.timer, .add_to_variable, "coinz", "5")});
+
+    var ctx = fixture.context();
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.timer, clock, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+
+    try expectEqual(@as(?f64, 0), variables.getNumber(&fixture.world, "coins"));
+    try expect(variables.getNumber(&fixture.world, "coinz") == null);
+}
+
+test "set_field writes any field type, here and on another entity" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const cube = try fixture.world.createNamedEntity("Cube");
+    try fixture.world.setComponent(cube, Transform, Transform.ident);
+    try fixture.world.setComponent(cube, components.Spinner, .{});
+    const hud = try fixture.world.createNamedEntity("Hud");
+    try fixture.world.setComponent(hud, components.Label, .{});
+
+    try fixture.withRows(cube, &.{
+        row(.timer, .set_field, "Spinner.degrees_per_second", "45"),
+        row(.timer, .set_field, "Spinner.enabled", "false"),
+        row(.timer, .set_field, "Transform.position", "1, 2, 3"),
+        row(.timer, .set_field, "Hud/Label.text", "hello"),
+    });
+
+    var ctx = fixture.context();
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.timer, cube, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+
+    const spinner = fixture.world.getComponent(cube, components.Spinner).?;
+    try expectEqual(@as(f32, 45), spinner.degrees_per_second);
+    try expect(!spinner.enabled);
+    try expectEqual(@as(f32, 2), fixture.world.getComponent(cube, Transform).?.position[1]);
+    try expectEqualStrings("hello", fixture.world.getComponent(hud, components.Label).?.getText());
+}
+
+test "enable and disable find whichever switch the component has" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const cube = try fixture.world.createNamedEntity("Cube");
+    try fixture.world.setComponent(cube, Transform, Transform.ident);
+    try fixture.world.setComponent(cube, components.Spinner, .{});
+    try fixture.world.setComponent(cube, components.MeshRenderer, .{});
+
+    try fixture.withRows(cube, &.{
+        row(.timer, .disable, "Spinner", ""),
+        row(.timer, .disable, "MeshRenderer", ""),
+    });
+
+    var ctx = fixture.context();
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.timer, cube, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+
+    try expect(!fixture.world.getComponent(cube, components.Spinner).?.enabled);
+    // MeshRenderer has no `enabled`; `visible` is its switch.
+    try expect(!fixture.world.getComponent(cube, components.MeshRenderer).?.visible);
+}
+
+test "destroy removes the source, and the rows after it do not run on freed bytes" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const doomed = try fixture.world.createNamedEntity("Doomed");
+    try fixture.withRows(doomed, &.{
+        row(.death, .destroy, "", ""),
+        row(.death, .add_to_variable, "coins", "1"),
+    });
+
+    var ctx = fixture.context();
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.death, doomed, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+
+    try expect(!fixture.world.isAlive(doomed));
+    // The row after the destroy is skipped: the entity it belonged to is gone.
+    try expectEqual(@as(?f64, 0), variables.getNumber(&fixture.world, "coins"));
+}
+
+test "emit_event is delivered next frame, so a row cannot loop inside one tick" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const source = try fixture.world.createNamedEntity("Source");
+    try fixture.withRows(source, &.{
+        row(.timer, .emit_event, "again", ""),
+        row(.custom, .add_to_variable, "coins", "1"),
+    });
+
+    var ctx = fixture.context();
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.timer, source, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+    try expectEqual(@as(?f64, 0), variables.getNumber(&fixture.world, "coins"));
+
+    // Next frame the custom event arrives and its row runs — once.
+    fixture.bus.beginFrame();
+    reactions.run(&ctx);
+    try expectEqual(@as(?f64, 1), variables.getNumber(&fixture.world, "coins"));
+}
+
+test "load_scene leaves a request for the host, it does not load anything itself" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const finish = try fixture.world.createNamedEntity("Finish");
+    try fixture.withRows(finish, &.{row(.enter, .load_scene, "scenes/win.json", "")});
+
+    var ctx = fixture.context();
+    try expect(ctx.requestedScene() == null);
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.enter, finish, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+
+    try expectEqualStrings("scenes/win.json", ctx.requestedScene().?);
+    ctx.clearScene();
+    try expect(ctx.requestedScene() == null);
+}
+
+test "show_text writes a Label, and play_sound reaches the host's mixer" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const hud = try fixture.world.createNamedEntity("Hud");
+    try fixture.world.setComponent(hud, components.Label, .{});
+    const source = try fixture.world.createNamedEntity("Source");
+    try fixture.withRows(source, &.{
+        row(.collect, .show_text, "Hud", "You win!"),
+        row(.collect, .play_sound, "assets/coin.wav", "0.5"),
+    });
+
+    const Heard = struct {
+        var clip: [64]u8 = @splat(0);
+        var clip_len: usize = 0;
+        var volume: f32 = 0;
+        fn play(_: *anyopaque, path: []const u8, level: f32) void {
+            @memcpy(clip[0..path.len], path);
+            clip_len = path.len;
+            volume = level;
+        }
+    };
+    var ctx = fixture.context();
+    var nothing: u8 = 0;
+    ctx.sound = .{ .ctx = @ptrCast(&nothing), .call = Heard.play };
+
+    fixture.bus.beginFrame();
+    fixture.bus.emitAbout(.collect, source, event_bus.null_entity, 0);
+    reactions.run(&ctx);
+
+    try expectEqualStrings("You win!", fixture.world.getComponent(hud, components.Label).?.getText());
+    try expectEqualStrings("assets/coin.wav", Heard.clip[0..Heard.clip_len]);
+    try expectEqual(@as(f32, 0.5), Heard.volume);
+}
+
+test "the rows table is the same shape wherever it is declared" {
+    for ([_]*const @TypeOf(components.timer_meta){
+        &components.timer_meta,
+        &components.lifetime_meta,
+        &components.trigger_meta,
+        &components.collectible_meta,
+    }) |meta| {
+        const table = meta.rowTable("reactions") orelse return error.NoReactions;
+        try expectEqual(reactions.capacity, table.capacity);
+        try expectEqual(@sizeOf(Row), table.stride);
+        try expectEqual(@as(usize, 5), table.fields.len);
+        for (table.fields) |field| try expect(field.tooltip.len > 0);
+    }
+}

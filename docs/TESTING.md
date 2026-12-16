@@ -1,0 +1,2376 @@
+# zigame — Testing and debugging
+
+> **One line:** put input in, step, then look at what happened **by numbers** — a state
+> digest, an event trace, pixel statistics — instead of by eye.
+
+The harness has **two users** and one implementation behind them:
+ every capability is a click, a CLI command and an MCP tool over one
+`ops` function).
+
+| | The developer, or an agent in a terminal / CI | The agent hosted inside the editor |
+| --- | --- | --- |
+| Runs tests | `zigame test .` | the `run_tests` tool |
+| Plays the game | `zigame run . --replay bug.replay` | `inject_input` → `step` |
+| Sees what happened | `zigame events .` | the `events` tool, `zigame://events` |
+| Sees the picture | a golden PNG in a test | `probe_pixels`, then `screenshot` |
+| Measures | `zigame bench .` | the `bench` tool; `get_timings` for the numbers the session already has |
+| Compares two runs | `--digest` | `get_state`'s digest |
+| Watches one number | `zigame eval . Enemy.Transform.position.y` | the `eval` tool (read-only), the console's watch strip |
+| Reproduces a reported bug | `zigame run . --replay bug.replay` | the `replay` tool |
+| Sees what is on disk | `zigame snapshot . ls`, `zigame replay . ls` | `list_snapshots`, `list_replays` |
+
+Everything here is in the **core** tier (`src/harness/`), so `zig build test` covers it: no
+GPU, no window, no wall-clock waiting anywhere.
+
+## Two kinds of test: the engine's and a game's
+
+They are different things, and neither stands in for the other.
+
+**The engine** is Zig unit tests. `tools/zig build test` is the core tier — ECS, ops,
+scripting, physics, audio, packaging and this whole harness; `test:all` when a GPU layer
+changed; `web-check` when the core tier did; `zig fmt --check` is the linter. A change that
+could cost frame time also runs `tools/zig build perf-check -Doptimize=ReleaseFast` on a test
+machine, the machine `tests/perf/*.json` names — anywhere else it answers `NOT
+GATED` and fails rather than guess ("The engine's gate: `zig build perf-check`"). A change to a
+reader of project files (a scene, a model, a picture, a save, a replay, `project.json`, a
+sidecar, the update manifest) runs `tools/zig build fuzz` longer than the default too, and a
+crash it finds ships as the fix plus its input as `tests/fuzz/<target>/repro-*` ("Fuzzing").
+The editor's own UI is measured, not photographed ("The UI dump and lint"). A test's `git`
+reads none of the person's settings: in a test build `util/git_process.zig` points
+`GIT_CONFIG_GLOBAL` at `/dev/null` for every git it starts (not on Windows), so an
+`init.defaultBranch` in someone's `~/.gitconfig` cannot rename a test repository's `master`.
+Never set an environment variable on the build's test Run step instead: that freezes the
+WHOLE environment at configure time, and a cached configuration then runs the suite with
+another shell's `LD_LIBRARY_PATH` — the GPU tier skipped ~800 tests that way ("no headless
+GPU (NoGpuAdapter)", SDL's "No available video device"). On NixOS run the suites inside
+`nix develop`: the GPU tier needs the Vulkan loader and the Wayland/X11 libraries on
+`LD_LIBRARY_PATH`.
+
+**A game** — a project, a template, anything with a `project.json` — is verified by **playing
+it**, with one loop for a person, for CI and for the agent: `inject_input` → `step` →
+`events` / `get_state` / `probe_pixels` → `screenshot` ("Live control" below). The answers are
+numbers to quote — the order-independent `state_digest` over every component field, an event
+trace with frame numbers, mean/min/max luma over a rectangle — because a screenshot only ever
+proves "something rendered". What should keep working becomes a `tests/*.lua` play test
+(`zigame test .`, and `zigame check .` runs them too); what should keep being fast becomes a
+`zigame bench --compare` baseline; a bug becomes a `.replay` that reproduces it in one command.
+Every template ships play tests, and CI runs them for all four on both runners ("CI").
+
+## Determinism — what is guaranteed and what is not
+
+**The simulation runs at a fixed 1/60 s step** (`ops.Session.fixed_dt`), in the editor, in
+`zigame run`, in `step`, in a test and in a bench. Real elapsed time only decides *how many*
+steps a windowed frame takes; it never changes the size of one. A stall is folded into the
+accumulator up to 0.25 s and then dropped, so a breakpoint does not fast-forward the game.
+Slow motion and fast-forward are the same rule with a multiplier on the *count* ("Time
+controls" below), so they are deterministic too. A window host DRAWS the world between its last
+two steps and feeds the count through a clock that filters the compositor's jitter
+(docs/RENDERING.md → "Smooth motion"); neither changes a step, so a replay's digests are the same
+with them on and off, and no headless host (a test, a bench, a replay, a capture, a screenshot)
+turns either on.
+
+**Deterministic** (the same input produces the same state, run after run, on the same build):
+
+- the ECS and every built-in system (Spinner, animation, particles, scripts);
+- **Jolt physics**, built with `enable_cross_platform_determinism` and
+  `-ffp-contract=off` (no fused multiply-add), stepped at the fixed step — the same
+  scene steps to the same floats on Windows, Linux and in the browser build (wasm32) —
+  and so is Box2D; in both, Stop and every scene load make the simulation NEW, so the
+  Play after a Stop steps exactly like the first (docs/PHYSICS.md → "A reset world is a
+  fresh world");
+- **`math.random` in Lua**, seeded from `project.json` `seed` (default `1`) at every state
+  creation. Lua 5.4 otherwise seeds itself from the clock and a heap address, which would
+  make every replay draw different numbers;
+- particle emission, which draws from the same seeded Lua state or from fixed component
+  fields.
+
+**Not deterministic, by construction:**
+
+- **wall-clock time** — nothing in the simulation reads it; `bench` and the watchdog do, and
+  their numbers are the only ones that differ between two runs;
+- **audio mixing** — a device runs on its own thread and is never part of a digest;
+- **whether a controller felt a rumble** — that is the host's hardware. The *request* is
+  deterministic (a `rumble` trace row on its frame, below); its delivery is not, and
+  nothing in the game ever reads it back;
+- **the renderer** — two GPUs round a colour and an edge differently, so no picture is compared
+  exactly ("Pictures"; `t.expect_golden(name, tolerance)` allows 5/255 in a flat colour and a
+  quarter of the contrast on an edge);
+- **entity ids across different code paths** — ids are stable across save/load, but a scene
+  built by a different sequence of `spawn` calls may number things differently. The state
+  digest is order-independent over entities for this reason, but it *does* hash ids, so two
+  worlds built by different routes agree only if the ids agree.
+
+### The state digest
+
+`get_state` and `t.digest()` return one 64-bit number that stands for the whole world:
+every entity's id, name and parent, and every field of every registered component.
+
+- **Order-independent over entities and components**: the per-entity hashes are combined
+  with wrapping addition, so store order — an implementation detail — never moves it.
+  The scene tree's **sibling order** (`"children"` / `"roots"`) is deliberately left out
+  too, because nothing the game world simulates reads it (only a screen's `column`/`row`
+  stacking does, in the screen's own world), so dragging a row in the tree must not break a
+  replay; a scene compare reports the reorder instead (docs/HISTORY.md → "Compare").
+- **Fields, never bytes.** Values are read through the component's `FieldDescriptor`s, so
+  the padding between an `f32` and a 16-byte `math.Vec` (which is `undefined` in a struct
+  literal, i.e. stack garbage) never reaches the hash. A byte-wise digest reports "changed"
+  on two identical worlds.
+- **Floats are canonicalised**: `-0.0` hashes as `0.0`, and every NaN as one pattern. A
+  digest difference therefore always means a real state difference. (A NaN where a number
+  belongs is reported by the guard below, not by a silent mismatch.)
+- **A crowd's rows are in it** (docs/SCALE.md): every `Crowd`'s units — positions, velocities,
+  health, ids, the free slots — folded into the world digest, order-independent over crowds
+  and exact over every row in order. A scene with no crowd digests exactly as it did before
+  version, so every recorded `.replay` still matches.
+
+Two headless runs of the platformer template driven by the same replay produce **identical
+digests on every one of 600 frames** — that is the determinism gate, and
+`zigame run <dir> --replay <file> --digest` is how it is checked.
+
+## Replays — the bug-report format
+
+A `.replay` file is **JSON Lines**: a header, then one row per recorded thing.
+
+```jsonl
+{"zigame_replay":1,"project":"Platformer","project_hash":"6f1c…","scene":"scenes/main.json","seed":1,"step":0.016666668,"engine":"1.0.0"}
+{"frame":0,"kind":"action","name":"right","phase":"hold"}
+{"frame":30,"kind":"action","name":"jump","phase":"press","frames":1}
+{"frame":120,"digest":"9a3c1f0e77b21d04"}
+```
+
+Plain text on purpose: a user attaches it to a chat message, an agent reads it with its file
+reader, `git diff` shows what changed, and a hand-written one (blank lines and `//` comments
+are allowed) is a perfectly good regression test.
+
+| Field | Meaning |
+| --- | --- |
+| `zigame_replay` | format version; a newer one is refused |
+| `project_hash` | hash of `project.json` + the scene when it was recorded. A mismatch is a **warning**, never a refusal — a replay of an older build is still the best evidence there is |
+| `seed` | the project seed the run used |
+| `step` | the fixed simulation step, in seconds |
+| `viewport` | physical `[width,height]` in the header and on resize rows; omitted in older files means 1280×720 |
+| `screens` | header list of screens shown before frame 0, in stack order; omitted means none |
+| `kind` | `key`, `action`, `mouse_move`, `mouse_button`, `gamepad_axis`, `gamepad_button`; and `controller`, one that came, changed hands or left (`value` its number, `name`, `player`, `phase` `hold` or `release`; `value` 0 named `Keyboard` is the seat the keyboard took, named by a prefix such as `p2_` the seat that hand of a split keyboard took), so a replay needs none attached; and `join`, the join screen (`phase` `hold` up, with `value` its minimum, `release` down; `name` `people` says people held the controllers in that run, so a game that becomes two players goes to it on the same step; a play test's `press` is device `value` pressing `name`) |
+| `value` | an axis value: usually −1 … 1 for a controller, physical pixels for `MouseX`/`MouseY` |
+| `phase` | `press` (down for `frames` frames), `hold` (until released), `release` |
+| `player` | which player slot the input is for, 1 … 16 (docs/NETWORKING.md → "Players"); written only when it is not 1, so a one-player recording is the file it always was, and a file from before players existed reads as player 1. A slot the engine does not have is `Malformed` |
+| `digest` | a checkpoint the replay run compares against |
+
+```bash
+zigame run <dir> --record bug.replay             # play; every key you press is recorded
+zigame run <dir> --replay bug.replay --digest    # re-run it headless, digest per frame
+zigame run <dir> --replay bug.replay --until 600 # stop at frame 600
+zigame run <dir> --replay bug.replay --watch     # play it in the game window, in real time
+```
+
+**Both hosts record input the same way.** `zigame run --record` and the editor's Record
+button write their input through one function, `Replay.recordHostInput` (a row per change —
+a key down or up, an axis moving or going back to zero; an unchanged input costs none),
+the screens shown before frame 0 into the header's `screens`, and the physical
+viewport into the header and a resize row whenever it changes (`recordViewport`). ⚠ A change
+to host input keeps all three: a recorded click only lands on its button if the replay has the
+screens and the physical size it was clicked on. A keyboard-only replay does not verify a
+screen's hit testing.
+
+**`--watch` plays a recording in the window**, in real time and in THIS session: the
+recording's scene and screens, each frame's rows injected exactly as the `replay` op injects
+them (`standalone.startWatching` / `injectRecorded`, stepping with the op's own `step`), the
+keyboard ignored, and the window closed after the last frame with the final digest — the
+number `--replay` alone prints for the same file (`standalone_tests.zig` holds the two equal).
+It is what a person sees of a bug report, and how a change to frame pacing is measured on a
+real playthrough with nobody at the keyboard (its pacing line, "The pacing line" below).
+
+**Paths are project-relative.** `--record out.replay` and `--replay in.replay` resolve
+against the **project directory**, not the shell's working directory, exactly like a scene
+path — so `zigame run some/project --replay bug.replay` reads
+`some/project/bug.replay` wherever you ran it from. An absolute path is taken as given.
+
+A replay run is always headless and always ends: its job is to be **compared**. It never
+creates a GPU adapter — a machine with no graphics at all replays a session fine; only a
+screenshot or a pixel assertion needs one. Every
+`digest` row in the file is checked, and the run reports the **first** frame that disagrees
+— the first useful fact about any non-deterministic bug — and exits 1.
+
+**How the agent attaches one:** put the `.replay` next to the project (or anywhere under
+it), say which frame the bug happens on, and paste the two lines `--digest` printed around
+it. That is enough for anyone to reproduce it in one command.
+
+### The `replay` op runs in a SECOND session
+
+`zigame run --replay`, the `replay` MCP tool and the editor's Replay button are all one
+`ops` function, and it **opens a second `Session` on the same project** to do the run. The
+world you are looking at is not touched by it: not one component, not the play state, not
+the frame counter, not even the accumulating frame timings. That is deliberate and it is
+the whole reason an agent can be told *reproduce before you fix* — finding out what the bug
+does must not cost you the state you were in, mid-play, with something half-tuned.
+
+The answer is a handful of numbers rather than a stream: how many frames ran, the final
+digest, and — the useful one — the **first** frame whose digest disagreed with the
+recording, with both numbers side by side. `--digest` additionally asks for every frame's
+digest, which is what the CI determinism gate diffs; a tool call never does, because six
+hundred numbers are for a `diff`, not for a reader.
+
+Two things it reports and does not refuse over: a recording made against different
+`project.json`/scene bytes (a warning — a replay of an older build is still the best
+evidence there is), and rows the injector no longer understands (counted, and each one
+named in the log). The event trace goes wherever this host's trace goes, so
+`zigame run --replay` still fills `.zigame/events.jsonl` with what the *replay* did.
+
+### What is on disk
+
+```bash
+zigame snapshot <dir> ls    # every snapshots/*.json: frame, digest, scene, when
+zigame replay <dir> ls      # every replays/*.replay: frames, seed, scene, when
+```
+
+Both read **headers only** — a snapshot's world and a replay's rows are never parsed, so
+listing twenty snapshots does not build twenty entity trees, and one damaged row cannot
+hide a recording. A file that cannot be read at all is **listed with the reason** instead
+of being dropped or turned into an error: the point of a list is to see what is there, and
+the broken one is what you most want to know about. `list_snapshots` and `list_replays` are
+the same answers as tools. (`ls` is a reserved word in those two commands, so a snapshot
+cannot be called `ls` — the same trade `scene <dir> ls` makes.)
+
+## Play tests — `tests/*.lua`
+
+A play test is a Lua file under `tests/`. Every template ships one.
+
+```lua
+test("the player collects a coin", function(t)
+  t.load("scenes/main.json")
+  t.press("right", 0.5)          -- press the action for half a second AND step through it
+  t.press("jump")
+  t.step(120)
+  t.expect_near(t.entity("Player").x, 4.2, 0.5, "half a second of running")
+  t.expect_event("collision_begin", 60)
+end)
+```
+
+Each case starts from a **reset world** — the scene reloaded (or the snapshot last loaded),
+frame 0, an empty event trace, nothing held down — so no case can inherit another's state.
+Each **file** starts from the scene that was open when the run began, whatever the file before
+it loaded.
+And the run as a whole **puts back the world it found**: the tests play in the live session
+and load scenes of their own, so when they finish the session gets back its unsaved edits, the
+scenes it had loaded, the open scene's name, the play-mode changes waiting for Keep and an
+unarmed next Play (a game that was running is stopped first). `run_tests` is on the agent's
+allowlist, and a run used to leave the
+last test's scene as the world the turn's checkpoint saved.
+
+**A test file is sandboxed like a game script.** `zigame check`, `zigame test`, the
+`run_tests` tool and `/test` all run a project's `tests/*.lua`, and a project is something
+people clone — so a test gets the game scripts' libraries (`string`, `table`, `math`,
+`coroutine`, `utf8` and the base functions) and **no** `io`, `os`, `package`, `require`,
+`debug`, `load`, `loadfile`, `dofile` or `collectgarbage`. Its Lua state holds at most 256 MB
+(`Options.memory_limit_bytes`; past it the case fails with "not enough memory"), and Lua code
+that runs past the case's watchdog (60 s; the file's top level gets its own) is **stopped**
+with "(watchdog)" rather than left to hang the process. Until 2026-09-26 the runner opened
+every standard library: a test file could write any file or run any command the moment
+`zigame check` read it. Numbers too large for a frame count clamp
+(`t.step(1e300)` is `t.step(4294967295)`), never a crash.
+
+### The DSL
+
+| Call | What it does |
+| --- | --- |
+| `test(name, fn)` | register a case; `fn` receives the `t` table |
+| `t.load(scene)` | load a project-relative scene and start playing |
+| `t.snapshot(name)` / `t.load_snapshot(name)` | write / restore `snapshots/<name>.json` |
+| `t.press(action, seconds)` | press an input action, as its key or button does, for a duration **and step through it** (default one frame) |
+| `t.hold(action)` / `t.release(action)` | hold until released / release now (no stepping) |
+| `t.key(name, seconds)` | the raw-key layer: an SDL key name (`"Space"`, `"Left Shift"`) |
+| `t.mouse(x, y [, button])` | move the pointer, or click at that pixel |
+| `t.gamepad(axis, value)` | hold a named analogue axis at a value |
+| `t.player(n)` | the same `press`, `hold`, `release`, `key`, `mouse` and `gamepad`, bound to player slot `n` (1 … 16): `t.player(2).press("right", 0.5)` drives the second player (docs/NETWORKING.md → "Players") |
+| `t.plug_in(name)` / `t.unplug(number)` | a controller is plugged in, or pulled out: the game seats it as it would a real one, numbered from 1 in the order they came (docs/PROJECT_FORMAT.md → "Gamepads"). What is held on it is `t.player(n)`'s |
+| `t.join_screen([minimum])` / `t.join_press(device[, button])` | a play test is dealt its seats; these put the join screen up (every seat empty; `minimum` seats before Start plays, else the project's) and press on it as a person would: `device` 0 is the keyboard, else a controller's number; left out, `button` takes the next free seat (A, Space; on a keyboard split into hands, the next hand's join key), `start` or `Return` plays, `east` or `Escape` gives the seat back, or with nobody seated leaves (`join_cancelled`); `t.join_press(0, "J")` is the hand that owns J (docs/PROJECT_FORMAT.md → "The join screen"). `t.screen("join")` says whether it is up; in a game for one, `t.join_screen` fails saying so |
+| `t.step(frames)` / `t.wait(seconds)` | advance the simulation: steps of 1/60 s, never scaled by slow motion. Behind a screen that pauses the world the world stays frozen, the scripts that `runs_while_paused` run and every listener hears its events (docs/SCRIPTING.md → "While the world is paused") |
+| `t.entity(name)` | `{ id, name, x, y, z }`, or nil |
+| `t.component(entity, component)` | the component's fields as a JSON string |
+| `t.var(name)` | a game variable (the scene's `Variables` component) |
+| `t.events{ kind =, since =, max = }` | an array of `{ frame, kind, entity, name, detail }` |
+| `t.rumbles{ since = }` | every `rumble` row as numbers: `{ frame, low, high, seconds, player, pad, from, muted, entity, name }` (below, "Rumble") |
+| `t.expect(cond, message)` | fail with `message` when false |
+| `t.expect_near(actual, expected, eps, message)` | fail with **both numbers** in the message |
+| `t.expect_event(kind [, within_frames])` | fail unless such an event happened; returns its frame |
+| `t.screenshot(name)` | render to `.zigame/test-out/<name>.png` |
+| `t.expect_pixels(rect, ranges)` | `{x=,y=,w=,h=}` and `{luma_min=, luma_max=, red_min=, …}`, 0…1 |
+| `t.expect_golden(name [, tolerance])` | compare with `tests/golden/<name>.png` |
+| `t.expect_frame_ms(max)` | fail when any stepped frame took longer; **returns the measured worst frame**, and only asserts where the clock can be trusted (below) |
+| `t.digest()` | the state digest as 16 hex characters |
+| `t.frame()` | the current simulation frame |
+| `t.log(text)` | one line into the engine log |
+
+### A whole game: the title, the levels, the progress
+
+`t.load` opens a scene to work on, the way the editor does — no title comes up. A test of a
+finished game's loop starts it the way the game does and reads where the game is:
+
+| Call | What it does |
+| --- | --- |
+| `t.start_game()` | what `zigame run` does at launch: the start screens come up, the player's options apply |
+| `t.screen(name)` | nil when that screen is not up, else `{ focus = "<widget name>" }` |
+| `t.level()` | `{ number, name, time, finished }` of the level being played, or nil |
+| `t.progress()` | the `get_progress` document as a table: `levels` (each `{ number, name, scene, unlocked, completed, best_time, best_score }`), `current`, `level_time`, `volume` (bus → share) and `fullscreen` |
+
+```lua
+test("the flag completes the level and opens the next", function(t)
+  t.load("scenes/main.json")
+  t.start_game()
+  t.step(1)
+  t.press("ui_accept")               -- Play: the focus starts on it
+  t.step(2)
+  t.press("right", 2.6)              -- run to the flag
+  t.step(10)
+  t.expect(t.level().finished, "the flag completes the level")
+  t.expect(t.progress().levels[2].unlocked, "level 2 is open")
+  t.expect_event("level")            -- a `level` trace row: start, complete, leave
+end)
+```
+
+**A play test plays from no progress, and keeps none.** `run_tests` (and `zigame test`, and
+`zigame check`'s run of them) hands the session a scratch copy of the player's progress that
+starts empty at every case and is never written: a test that wins a level never unlocks it for
+the person running the tests, and a person's progress never makes a test pass or fail. A replay
+plays from no progress the same way — so a recording made with progress (Continue started level
+2) diverges where Continue or a lock depends on it.
+
+**Actions**, not keys, are the layer a test should speak in — the project's own
+(`project.json` → `input`, docs/PROJECT_FORMAT.md), which by default are `left`, `right`,
+`up`, `down`, `jump`, `fire`, `interact`, `pause` and the axes `Horizontal`, `Vertical`,
+`LookX`, `LookY`. A name the project's map does not know is taken as a raw key, so
+`t.hold("jump")` and `t.hold("Space")` both work — and a test written in actions keeps
+passing when a person rebinds them.
+
+**A controller is the harness.** `t.gamepad("leftx", 1)` holds a stick over,
+`t.gamepad("leftx", 0)` lets it go, and a gamepad **button** is a name like any other, so
+`t.hold("south")` presses A and `t.hold("dpright")` the d-pad. That is the whole of testing
+a game with a controller: the project's map turns those raw names into the same actions the
+keyboard presses, so one assertion covers both. The same two kinds are what `inject_input`
+takes (`gamepad_axis` with a `value`, `gamepad_button` with a name) and what a `.replay`
+records — `zigame run --record` writes an axis row when a stick MOVES, not once per frame,
+so a recording of a controller is as small as one of a keyboard.
+
+**Golden images.** The first run of a `t.expect_golden` with no golden **writes** it and
+passes; later runs compare, with the comparison every picture here shares ("Pictures"): the
+tolerance is for a flat colour, an edge may be off by a quarter of its contrast more, and a
+tolerance of 0 asks for every byte. `--update-golden` rewrites them all. What the run actually saw
+is written to `.zigame/test-out/<name>.png` **every time**, pass or fail — a failure report
+without the image is a failure report nobody can act on.
+
+**On a machine with no GPU** (CI's Linux runner), `t.screenshot`, `t.expect_pixels` and
+`t.expect_golden` **skip** rather than fail, so the logic half of every test still runs
+there. `zigame test` says so in one line. It opens the GPU when a test first asks for a
+picture, so a suite that looks at none never waits for one.
+
+### Running them
+
+```bash
+zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit report.xml] [--update-golden] [--no-pictures] [--no-native]
+```
+
+`--scene` is the scene each file starts from (the project's start scene without it),
+`--no-pictures` starts no GPU, and `--no-native` neither builds nor loads the project's native
+code. Exit 1 on any failure. A failure prints the assertion, the frame it failed on, and **the
+last twenty events before it**:
+
+```
+  FAIL the player reaches the flag  (play.lua)
+    should have reached the flag (expected 99.0000 +- 0.5000, got 4.1000)
+    at frame 6
+    last 20 events:
+         0  scene_load
+         0  play_state
+         1  input
+         3  script_event  Player
+```
+
+`zigame check` runs them too, so the one command the agent is told to run before saying
+"done" notices a broken **game**, not only a broken file.
+
+### Files side by side
+
+A test file has a Lua state of its own and starts where the run did (the scene open then, no
+progress, nothing armed), so it does not matter which process runs it. A suite that is still
+going after 0.4 s starts helpers, each a `zigame test <dir> tests/<file>.lua --json` of this
+executable: one for every two cores after the first two, at most four
+(`ops/test_children.zig`). The run works from the first file on, the helpers from the last one
+back, and the report lists every case in the files' order as if one process had run them. A
+helper that dies costs time, not results: the run plays that file itself. So a suite's time is
+at best its longest **file**; split a long file to make it shorter. A short suite starts
+nothing.
+
+It stays in one process, one file after another, when the files share something: a script
+that saves (`.save` in any `.lua`, as the files would share `saves/`), a snapshot one file
+writes and another loads, `--update-golden`, a `t.expect_frame_ms` (a budget wants the machine
+to itself), native code (one build, loaded once) and an armed snapshot.
+
+**In the editor the agent's `run_tests` runs off the frame** (`ops/tests_background.zig`):
+every file goes to a helper, the window keeps drawing, and a game being played plays on. Only a
+suite that stays in one process still holds the window while it runs, and it puts the world
+back as below. The same holds in a lane's worker. A helper never builds or loads native code
+and never runs a project tool (`--no-native`), so a folder that is not trusted stays that way.
+
+## Event trace
+
+A ring of what the game did, with frame numbers. Kinds:
+
+`input` · `collision_begin` · `collision_end` · `trigger_enter` · `trigger_exit` ·
+`script_error` · `script_event` (a `zigame.emit`) · `variable_changed` · `audio_play` ·
+`scene_load` · `checkpoint` · `undo` · `play_state` · `spawn` · `destroy` · `nan_guard` ·
+`budget` · `test_assert` · `rumble` · `net_request` (the game asked to host or join: opened, failed,
+asks the person or refused, docs/NETWORKING.md)
+
+Every row carries the frame, a monotonic `seq` (so a reader can see the ring wrapped and how
+many were lost), the entity **id and its name as it was at the time** (the name is copied,
+because the entity may be gone by the time anyone reads the trace — that is the point of a
+`destroy` row), and a `detail` object with the values that matter: the other body and the
+contact normal for a collision, the script and line for an error, the clip and bus for a sound
+(every one-shot from a script, the `play_sound` tool or a reaction row; `"missing": true` when
+the clip is not in the project), and a `Music` track as it starts — the first, and each one a
+crossfade brings in — with `"music": true`.
+
+```bash
+zigame events <dir> [--since N] [--kind K] [--entity N] [--max N] [--json]
+```
+
+Every run writes its trace to `.zigame/events.jsonl` (or `--trace <path>`), which is what
+makes `zigame events` useful **after** the run rather than only live. In the editor and over
+MCP the same ring is read live, through the `events` tool or the `zigame://events` resource.
+
+```
+     0  scene_load        -  {"path":"scenes/main.json","entities":22}
+     0  play_state        -  {"state":"playing"}
+    30  script_event      -  {"event":"player:jump"}
+   215  script_event      -  {"event":"player:fell"}
+```
+
+**Not traced yet:** a sound a *script* starts (`zigame.audio.play`) — only the `play_sound`
+op door is. Trigger events wait on the `Trigger` component.
+
+### Where output files go
+
+Every file a run or a bench writes — `run --trace`, `run --record`, `--chrome-trace` on
+`run` and `bench` — and the one `events --trace` reads back follows the rule `zigame
+screenshot --out` has always had (`harness/output_file.resolvePath`):
+
+| You give | It writes |
+| --- | --- |
+| an **absolute** path | exactly there, anywhere on the disk |
+| a **relative** path | under the **project**, whatever directory the command ran from (`bug.replay` is `<project>/bug.replay`) |
+| a relative path with `..` | nothing: refused before the run starts, with the flag named — use an absolute path to write outside the project |
+
+**The MCP door is narrower**. `screenshot`, `bench` and
+`replay` are not mutating tools — they run without asking and inside a read-only (Explain)
+turn — so what they touch stays in the project: a screenshot is a `.png` and a bench's
+`chrome_trace` a `.json`, relative or absolute UNDER the project root, and a `replay` is read
+from inside it. The absolute-anywhere row above is the command line's (`--out`,
+`--chrome-trace`, `--replay`; `allow_outside_project` in the request), and a bench trace is
+never written over a file that is not already a Chrome trace. Before, a
+`screenshot {"path":"C:\\Users\\me\\.gitconfig"}` overwrote the file with PNG bytes without
+a prompt, and a UNC path made Windows open an SMB connection that hands over the login
+hash. Every picture any door renders is at most 8192 pixels on a side (`api.max_render_side`,
+the GPU's texture limit: past it wgpu-native aborts the process); one `step` call advances at
+most 36,000 frames (`api.max_step_frames`) and one `replay` runs to frame 216,000 at most
+(`api.max_replay_frames`) — both run on the editor's owner thread, whose frame loop waits.
+
+A relative path is the project's and not the shell's so that `zigame run p --trace t.jsonl`
+and `zigame events p --trace t.jsonl` name the same file from anywhere, and so that a path
+an agent passes over MCP means the same thing as one typed in a terminal. **Found on a live
+drive:** `--trace C:\...\trace.jsonl` joined the project root in front of the
+drive letter, Windows refused it as `BadPathName`, and the run wrote no trace at all
+(`harness/output_file_tests.zig` reproduces it).
+
+### Rumble
+
+A controller's rumble is output nobody can see, so it is verified the one way
+the rest of the harness is: **every request is a `rumble` row** — from a reaction
+row, from `zigame.input.rumble`, from the `rumble` tool — on the frame it was
+asked for, with the values it asked for (docs/PROJECT_FORMAT.md → "Rumble"):
+
+```
+    30  rumble            Game  {"low":0.8,"high":0.4,"seconds":0.3,"pad":null,"from":"reaction","muted":false}
+```
+
+A play test reads them as numbers with `t.rumbles()`:
+
+```lua
+test("getting hit shakes the pad", function(t)
+  t.load("scenes/main.json")
+  t.press("right", 1)
+  local hit = t.expect_event("script_event")        -- the frame the hit landed
+  local rows = t.rumbles{ since = hit }
+  t.expect(#rows == 1, "one rumble per hit")
+  t.expect_near(rows[1].low, 0.8, 0.001, "heavy motor")
+  t.expect(rows[1].frame == hit, "on the frame of the hit")
+end)
+```
+
+**It is not in any digest and never feeds back.** A rumble changes no component,
+a script's call returns nothing, and the row is the same whether a pad took it or
+not — so a `.replay` of a game that rumbles is digest-identical on a desk with a
+controller, without one, and with `input.haptics` off (`ops/rumble_tests.zig`
+proves all three against one recording). A play test's rumbles stay in its
+trace: `run_tests` and `bench` never forward them to the person's pad.
+
+## Live control — the agent's loop
+
+```
+inject_input  →  step  →  events / get_state / probe_pixels  →  screenshot
+```
+
+**Injected input takes effect on the next stepped frame, never when it is injected.** That
+one rule is what makes the loop compose: the press lands on the first of the stepped frames,
+the game reacts inside them, and the trace shows both. It is also what makes a recorded
+session reproducible.
+
+| Tool | Answers |
+| --- | --- |
+| `inject_input` | press/hold/release an action, a key, a mouse button or a gamepad axis for N frames, for player 1 or another `player` slot |
+| `controllers` | this machine's controllers and the player each drives; with `controller` and `player`, gives one to another player |
+| `rumble` | shake the live host's controller (a `player`'s, or one `pad`); answers how many took it, and writes a `rumble` row either way |
+| `crowd_stats`, `crowd_spawn`, `crowd_query`, `crowd_damage` | a `Crowd`'s units (docs/SCALE.md): how many and how much a step costs; units into it; the ones in a radius; hurt or kill in a radius — each death a `crowd_death` row with the unit's id and where it fell |
+| `step` | advance N fixed frames |
+| `get_state` | the digest, the frame, the play state, the entity count, optionally the entities |
+| `eval` | one Lua expression against the live world, read-only: `Enemy.Transform.position.y`, `vars.coins` (docs/SCRIPTING.md → "The console") |
+| `run_lua` | a Lua chunk that CHANGES the world, with the scripts' API and budget: its value plus every entity it touched; `running_only` keeps a test's set-up out of the scene Stop restores (docs/SCRIPTING.md → "The agent's Lua") |
+| `events` | what happened, filtered |
+| `probe_pixels` | mean/min/max luma and per-channel means over a rectangle of a rendered frame |
+| `run_tests` | the play tests, with the failing assertion and its event tail |
+| `bench` | frame time by system; with `chrome_trace`, every frame as a timeline; `baseline` compares with (or writes) a baseline file that names its machine, `runs` keeps each timing's best |
+| `snapshot` / `load_snapshot` | save / restore the live world |
+| `list_snapshots` / `list_replays` | what is in `snapshots/` and `replays/`, headers only |
+| `replay` | re-run a `.replay` in a second session and report where it diverged |
+| `get_timings` | the frame times this session has already accumulated, measuring nothing |
+| `screenshot` with `debug` | the picture with debug-draw layers over it — colliders, triggers, probes, frustum, lights, audio, waypoints, contacts |
+| `get_debug_draw` / `set_debug_draw` | which layers the person's preview draws; turn some on for them to see |
+| `get_perf` | what the editor's perf overlay shows — the budget, the last second of frames, every system, the counts — and every budget warning with the entity it names |
+| `set_time_controls` | slow motion / fast-forward (`scale`) and `pause_on_error` for the live game ("Time controls" below) |
+| `play_from_here` | play with the game camera starting at the editor's view, a saved view, or `position` + `look_at` |
+| `restart_from_checkpoint` | Stop, load the open scene as the last checkpoint committed it, Play — nothing written |
+| `net_simulate` | N sessions of the project in this process through a simulated network (latency, jitter, loss, duplication, reordering, one seed), in lockstep or rollback, with random inputs per player: in sync or the first desync tick, rollbacks, bytes — how netcode is verified with no second machine (docs/NETWORKING.md → "Verifying netcode") |
+| `net_status` | the live match this editor hosts or joined (`zigame net host` / `join`): players, round trips, the tick, rollbacks or stalls, a desync tick |
+
+### Frame numbering, and what Stop resets
+
+**Play** snapshots the world to scene JSON in memory and **Stop** restores it; **Pause**
+freezes `tick`; `step n` ticks n fixed 1/60 s frames (from Stop it takes Play's snapshot first
+and leaves the game paused).
+
+**Frame 0 is the moment Play started.** `Session.frame` counts stepped frames since the
+last Stop or scene load, every event carries it, `get_state` returns it, and a `.replay`
+row is indexed by it — so all four only mean the same thing if they agree on where zero is.
+
+**Stop resets the harness**: the frame counter to 0, the event ring to empty, everything
+held down to released, and the frame timings to nothing. A fresh Play therefore starts at
+frame 0 *everywhere* — for the recorder, for injected input and for a replay of what was
+recorded. Without that rule an editor recording numbered from the Record press and an agent
+injecting at an absolute frame disagree by exactly the length of the previous session, and
+the replay lands its input somewhere the bug is not.
+
+**Stop also makes the physics world new** — a new Jolt `PhysicsSystem` or Box2D world,
+not the old one emptied — because the `replay` op checks a recording in a second
+Session whose world IS new, and an emptied one numbers the rebuilt bodies differently:
+until 2026-09-26 a recording of any Play after the first parted from its replay at the
+first frame two bodies touched (frame 9 in `src/ops/physics_reset_tests.zig`, both
+engines). docs/PHYSICS.md → "A reset world is a fresh world".
+
+One thing deliberately survives: the event ring's monotonic **`seq`**. It is how a reader
+tells that events were dropped when the ring wrapped, so it belongs to the session, not to
+the epoch, and it never goes backwards.
+
+**A level loaded under the running game is not a new epoch** (docs/PROJECT_FORMAT.md
+→ "Several scenes at once"). An `additive` load, an `unload` and a `swap` door change the
+world in place: the frame count goes on, nothing is released, the trace keeps its rows (plus
+one `scene_load` row with `"mode"`), and a replay that walks through the door keeps its
+input on the frames it was recorded on. The level's entities get their live ids from a
+deterministic rule — above every id the world has handed out, in file order — so the second
+session a `replay` runs in gives them the same ids and the digest agrees frame for frame
+(`src/ops/scene_ops_tests.zig`: a replay across a door, reproduced). A replay starts from
+its header's scene loaded the way a game loads it, `SubScenes` included; a scene a person
+added by hand in the editor before pressing Record is not in the header, so record from a
+composition the start scene declares. Only a `replace` load starts a new epoch, as above.
+
+**The recorder seam** is `Session.setRecorder(&replay)`. Point the session at a recording
+and every injection — the person's keys arriving through `inject_input`, and the agent's —
+is written to it with the session's own absolute frame number. `zigame run --record` sets
+it. The caller owns the `Replay` and must clear the seam (`setRecorder(null)`) before
+freeing it.
+
+The editor's own recorder (`src/editor/recorder.zig`) writes rows at `session.frame -
+start_frame`, because it could be started in the middle of a live session. Pressing Record
+does a real Stop-then-Play first, and **Stop now zeroes `Session.frame`**, so `start_frame`
+is 0 and the two numbering schemes are the same numbers. That is what makes it safe for the
+editor to hand its `Replay` to `setRecorder` as well: both writers then agree, and input the
+agent injected mid-recording lands on the frame it really happened on instead of being lost.
+
+`probe_pixels` exists because a screenshot proves "something rendered" and nothing more.
+"The top third has mean luma 0.25 and a maximum of 0.85" is a fact; a near-black frame with
+the gamma turned up is not. Ask for the numbers first and look at the picture second.
+
+### Who draws a screenshot
+
+A `screenshot` (and `probe_pixels`, and a `bench` that renders) needs a `Renderer`, handed
+to the session with `Session.setRenderer`: the editor gives it its live preview renderer,
+`zigame screenshot` and `zigame mcp` a headless one (`gpu/headless.SessionRenderer`). A
+Session without one answers `error.NotSupported`. The file is a PNG written by
+`image/png.zig`, at `.zigame/screenshots/<UTC>.png` unless a path is given.
+
+### Seeing a collider in a screenshot
+
+A screenshot proves something rendered; the physics is not in it. **`debug`** puts
+the simulation over the picture (docs/PHYSICS.md →
+"Seeing it: the debug draw"):
+
+```bash
+zigame screenshot . --debug colliders,triggers      # all, none, or any of the thirteen
+```
+
+```json
+{"name": "screenshot", "arguments": {"debug": "colliders,contacts"}}
+```
+
+A screenshot that names no `debug` draws what the person has on in the editor
+(`get_debug_draw`), so the agent's picture is the person's; a fresh CLI session has
+nothing on, so a plain `zigame screenshot` is the same picture it always was — asserted
+byte for byte. `probe_pixels`, goldens and `bench` never draw debug lines: they measure
+the game. The tool's answer names the layers its picture carries (`"debug":
+"colliders,contacts"`).
+
+The loop for "the enemy sometimes falls through the floor": get the LIVE session to
+the frame before the fall — `load_snapshot` one taken there, or `play`, `inject_input`
+and `step` to it (the `replay` op cannot: it runs in a second session and leaves the
+live world alone) — take a screenshot with `debug: "colliders,contacts"`, and read the
+floor: no lines, grey dashes, the wrong colour, lines beside the mesh or a sliver each
+name a cause. Then fix it and let a `tests/*.lua` play test guard it. The shapes are asserted as data in
+`debug_draw/builder_tests.zig` and as pixels through this door in
+`gpu/debug_draw_render_tests.zig`.
+
+## Time controls
+
+Slow motion, fast-forward, a step, a pause on the frame something broke, a Play that starts
+where you are looking, and a restart from the last checkpoint — the loop that turns "it
+feels wrong" into a frame number. Three ops (`src/ops/time_controls.zig` is the pure half,
+`Session` the rest), three MCP tools, and the editor's Step and
+Speed chips, time menu and chords;
+`ops/time_controls_ops_tests.zig` proves every sentence below and
+`editor/time_controls_tests.zig` the editor's half.
+
+**A speed is a number of steps, never a step size.** `set_time_controls {scale}` is
+simulated seconds per real second while playing — `0.25` quarter speed, `4` four times as
+fast, `0.05 … 8` accepted. The simulation still advances in fixed 1/60 s steps; the scale
+only decides how many of them a real second holds. So a run at 0.25x reaches **the same
+state digest after the same number of frames** as a run at 1x, fast-forward likewise, and a
+`.replay` recorded in slow motion replays exactly (the `replay` op runs at no speed at all:
+frame after frame in a second session). What that rules out is `tick(dt * scale)`: a
+quarter-length step would change every physics contact and every digest.
+
+- The one place the scale is applied is **`Session.advance(real_seconds)`**, the call a
+  host makes once per rendered frame (`game.runEditorWith`, and `ui_dump.Scene` in the
+  pane tests). It folds the frame's wall time into the steps owed — counted in *steps*,
+  because an f32 `fixed_dt` is a hair over 1/60 and a seconds accumulator turns sixty
+  quarter-speed frames into 14 steps instead of 15 — caps a stall at 0.25 s, and runs the
+  whole steps. Stopped or paused it ticks at real time (the audio preview, the bindings),
+  and so it does **behind a screen that pauses the world** (`Session.stepScale`): nothing the
+  scale slows is moving, so the menu answers at the person's speed and the scale is back when
+  the screen goes (`ops/live_pause_tests.zig`); the scale only means something while the
+  world plays.
+- **`step` is never scaled**: `step 10` is ten frames at any speed.
+- The scale is the **session's**: it survives Stop and scene loads, `get_state` reports it
+  as `time_scale`, and it is never saved anywhere.
+
+**Pause on error.** With `pause_on_error` on, the frame on which a script fails
+(`script_error`) or the NaN guard finds a non-finite value (`nan_guard`) is the frame the
+game stops on: the session pauses itself, **selects the entity** it happened on (the editor
+mirrors the selection, opens the drawer on it and scrolls its tree to the row), writes a
+`play_state` row `{"state":"paused","reason":"script_error","frame":N}`, and `get_state`
+carries `paused_on_error: {kind, frame, entity}` until the next Play, Stop or scene load.
+A long `step` stops on that frame too, so `step 600` over a bug lands on it. Play goes on
+from there — a failed script instance is skipped from then on, so it pauses once, not every
+frame. The editor turns the switch on for its session; every headless host (a test, a
+bench, a replay, `zigame run`) leaves it off, and `run_tests` and `bench` switch it off for
+their own frames — a failing script in a play test is the test's finding, not a reason to
+freeze the run halfway.
+
+**Play from here.** `play_from_here` starts Play with the scene's active camera (the one
+the renderer draws from: highest priority, lowest id on a tie) standing where the view
+stands and looking where it looks. The view is, in order: a saved camera view (`camera`: a
+slot or a name), an explicit `position` + `look_at`, or — with neither — **the editor's own
+camera**, which the preview reports to the session every frame (`Session.host_view`); a
+host with no editor camera answers `NotSupported`. The mechanism is the order of three
+steps: a real Stop if the game is running, a real Play — whose snapshot is the scene as it
+is, camera and all — and only then the camera is moved. The override lives in the played
+world, and Stop restores the snapshot, so **Stop puts the scene's camera back** without
+anything remembering where it was; nothing is written to the scene file. A scene with no
+camera gets a temporary one ("Play from here"), made after the snapshot and so gone at Stop
+too. Only the camera's place and aim are the editor's — its lens (projection, field of
+view, orthographic size) stays the game's — and a `FollowCamera` or a script that drives
+the camera takes over from the first frame, as it would from the scene's own placement. A
+view that cannot be one (a zero direction, an up along it, a NaN) is refused before
+anything stops.
+
+**Restart from the last checkpoint.** `restart_from_checkpoint` reads the open scene's
+text as `HEAD` has it — the commit the last checkpoint made — and loads it exactly as a
+scene load loads the file, then plays. Git is read, never written: no commit, no revert,
+no checkout, and the file on disk is left as it is. What the live world gained since the
+checkpoint — a `spawn` or `set_component` with no checkpoint behind it, a `save_scene`
+nobody committed — is not in that text and is gone from the world; Stop afterwards comes
+back to the committed scene, not to the edits. Prefabs, scripts and assets are read from
+disk as they are now. The trace's `scene_load` row says `"from":"checkpoint"`. A project
+with no history answers `NotSupported` and the game it had running is untouched (the text
+is read before anything stops). It is not auto-approved for the agent — it drops unsaved
+world edits, so the person sees the approval card — while `set_time_controls` and
+`play_from_here` are, like `play` and `step`.
+
+**No CLI door, by the same ruling `play`, `pause`, `step` and `select` have**: all three
+act on a live session's play state, and a CLI process has none to act on. Their doors are
+the editor's tool bar and chords and the MCP tools on the live editor (or a `zigame mcp`
+host, which has no editor camera, so its `play_from_here` needs a view).
+
+## Snapshots — testing from the middle of a game
+
+`snapshot <name>` writes the **live** world to `snapshots/<name>.json`: the same typed scene
+JSON, wrapped in a header with the source scene, the frame, the state digest and the seed.
+
+```json
+{ "zigame_snapshot": 1, "scene": "scenes/main.json", "frame": 812,
+  "digest": "9a3c1f0e77b21d04", "seed": 1,
+  "world": { "zigame_scene": 1, "entities": [ … ] } }
+```
+
+`load_snapshot <name>` makes it the world **and the state the next Play starts from**, so a
+late level or a boss fight is testable without playing to it. Called while playing, it swaps
+the live world and leaves the Play snapshot alone, so **Stop still restores the edit-mode
+scene**. `t.load_snapshot(name)` starts a test there, and later cases in the same file reset
+back to it rather than to the scene file.
+
+**What a snapshot restores:** every entity with every component — positions, rotations,
+scales, names, parents, script paths, whatever a script wrote into a component.
+**What it does not:** state the physics engine owns and no component holds — linear and
+angular **velocity**, a character's vertical velocity, contact and sleep state. A restored
+world starts at rest. Anything a test needs to survive a snapshot has to live in a
+component, which is also what makes it inspectable and tweakable.
+
+## Performance
+
+```bash
+zigame bench <dir> [--scene S] [--frames N] [--render WxH] [--runs N] [--compare] [--write-baseline] [--baseline file.json] [--reason TEXT] [--chrome-trace out.json] [--json]
+```
+
+```
+600 frames, 22 entities
+  1.685 ms/frame (593.5 fps), worst 11.654 ms
+  physics      0.022 ms
+  scripts      1.661 ms
+  animation    0.000 ms
+  particles    0.000 ms
+  audio        0.001 ms
+  render       0.000 ms
+  ui           0.000 ms
+  allocations  0.2 per frame
+  script mem   376.3 blocks per frame
+```
+
+The per-system split is **always** accumulating (the Session times every system of every
+frame), so the editor's perf line and `bench` read the same numbers: `Session.timings` —
+`msPerFrame(system)`, `frameMs()`, `worstFrameMs()`, `allocationsPerFrame()`. A test asserts
+against it with `t.expect_frame_ms(max)`.
+
+**`get_timings` is the door onto that accumulator.** It answers exactly what the status
+strip shows and **measures nothing**: no frames are run, nothing is loaded, the world does
+not move. Use it to ask "what did the frames that just happened cost", and `bench` when you
+want a fresh headless measurement of N frames. There is deliberately no `zigame bench
+--live`: a CLI process has no live session whose frames could be read, so the terminal's
+door is `zigame bench <dir>` and `get_timings` is the editor's and the agent's.
+
+The sum of the systems is deliberately **less** than the frame: the gap is the loop itself,
+and a report that hides it lies.
+
+### GPU time, pass by pass
+
+The `render` row is the CPU's: encoding the frame and, in a bench, waiting for it. What the
+GPU spent is measured apart, on the GPU's own clock, one time per pass:
+
+```
+  GPU          13.577 ms (best 8.393), 10 passes
+    main                     5.962 ms (best 5.855), 5.02 M pixels
+    point_shadow             0.450 ms (best 0.434), 6 passes
+    sun_shadow               0.158 ms (best 0.139)
+```
+
+- **Where it shows**: `zigame bench <dir> --render WxH` prints it, `--json` and the `bench` and
+  `get_perf` tools give it as `gpu` (`ms_per_frame`, `best_ms`, `frames`, `pass_count`, and
+  `passes`, the costliest first: `name`, `ms_per_frame`, `best_ms`, `recent_ms`, `passes`,
+  `pixels`, `vertices`), and the editor's perf overlay shows the frame and its four costliest passes.
+- **`pixels`** is how many times the pass ran a fragment shader in a frame. Over the picture's
+  own size, it is how often each pixel was shaded: 2.4 screens in `main` is overdraw. It is a
+  count, so it is the same on a busy machine. 0 where the GPU cannot count.
+- **`vertices`** is how many times it ran a vertex shader: a corner the GPU still had from the
+  triangle before is not shaded again, so a mesh in a good order shades 0.6 to 0.7 vertices a
+  triangle and one in a bad order up to 3. A count too. `gpu_texture_bytes` and `gpu_mesh_bytes`
+  beside `triangles` are what the renderer held on the GPU ("GPU memory" in the text).
+- **`gpu` is null** where nothing was timed: no render, a GPU or a browser without timestamp
+  queries, or the preview with the overlay closed (it times passes only while the overlay is
+  open).
+- **`not measured`** (null in JSON) is a time the GPU did not give: a pass with no time in any
+  frame, and the whole frame where one of its passes has none. Such a sample is in no mean and is
+  no best; it used to count as 0.
+- **On a Mac** a pass's time runs from its first vertex to its last pixel, and an Apple GPU starts
+  a pass's vertices while the one before still shades. So the passes add up to more than the frame,
+  and a small pass behind a big one can read as long as it (on an M5 a HUD of 0.02 ms at best read
+  2.6 ms on average, behind a `main` of 2.8). Go by the frame there, and by `best_ms` for a small
+  pass.
+- **`best_ms`** is each pass's cheapest frame. ⚠ **A GPU time is only as good as the clock it
+  ran at.** A GPU left idle between frames lowers its clock, and another program's load raises
+  it again: on a Radeon 8060S the same frame, the same 19.85 M pixels, read 27.2 ms for one
+  pass and 10.0 ms in the next run, every pass faster by the same 2.6 times. So a lone `best_ms`
+  can be a fast clock and not a fast build. To compare two builds, take turns (A, B, A, B), look
+  at every round and not only the best, and where a pass neither build changed is in the frame,
+  compare **the ratio to it**: 0.720 to 0.724 over runs whose milliseconds doubled. A bench
+  waits for each frame before it starts the next, so the GPU sits idle while the CPU ticks and
+  records, and its clock stays lower than in play: a player's window submits, presents and
+  waits only for a free swapchain image. So a bench's milliseconds are the dear end of what a
+  player sees, and cannot be held against another engine's free-running frame. A Debug host
+  leaves the GPU idle for longer still, so its times only compare with a Debug host's. And judge by
+  the passes, not by switching an effect off and subtracting.
+
+`gpu/passes.zig` is the one door: a pass begins with `passes.beginRender` or
+`passes.beginCompute` and ends with `passes.endRender` (a compute pass with wgpu's own end), and its label is the name
+in the table. A host times its frame with `FrameClock.begin` and `end` around the render and
+hands `latest()` to `Session.noteRender`; the answers come back a frame or more later, and no
+frame waits for them (`FrameClock.finish` does, for a host that waits for its frame anyway). Each
+frame on its way has query sets of its own, and on Metal they are resolved only once the frame is
+done: sent with the frame, the resolve ran while the last pass was still being drawn and read the
+frame before's end (measured on an M5). Metal also writes no time between two passes, so there the
+HUD's is its first pass's, and `not measured` in a frame where dvui began others. A host that never asks makes no query set. Passes with one name add up
+(`point_shadow` is six faces), and past 40 names the rest are `other`. Not timed yet:
+the standalone window, procedural meshing's compute and the copy to the swapchain
+(`gpu/passes_tests.zig`, `harness/gpu_timings_tests.zig`).
+
+### What a person waits for
+
+Measured 2026-12-13 on Linux (32 threads, shared with other builds), ReleaseFast, the two builds
+in turn, the fastest of nine runs (four for the long ones). "Large" is a finished game: 19 models,
+20 sounds, 13 play tests.
+
+| Wait | Before | After | What was wasted, and the test that counts it |
+| --- | --- | --- | --- |
+| `zigame test`, a template | 192 ms | 43 ms | a GPU opened for tests that look at no picture (`run_tests_world_tests`: 0 starts) |
+| `zigame test`, large | 17.7 s | 9.2 s | test files one after another ("Files side by side") |
+| the agent's `run_tests` in the editor, large | 18.8 s, no frame drawn | 10.3 s at 59 frames/s | the run was on the frame (`tests_background_tests`) |
+| `zigame screenshot`, large | 1154 ms | 601 ms | sRGB mips through `pow` (`mip_chain_tests`), models loaded one by one (`loader_tests`) |
+| pressing Play on a lane | 151-255 ms | 14-100 ms | the worker slept between pictures (`mailbox_tests`) |
+| a stopped lane's pictures | 8.5 a second | 2.5 | the same picture drawn again (`picture_pace_tests`) |
+| a packaged game's models all in, large | 1.2-1.4 s | 0.35-0.6 s | one loader thread (`loader_tests`) |
+| the browser module | 13.7 MB | 9.2 MB | templates, Python and docs in a player's download (`web/download_tests`) |
+
+Allocations a frame, by `bench`: 609, 553, 341 and 163 in four script-heavy games, now 3 or fewer
+(`scripting/block_pool.zig`). Opening a project in the editor did not change: a cold driver cache costs 1.4-2.1 s,
+nearly all of it making pipelines, a warm one 0.3-0.5 s.
+
+### A timeline: the Chrome trace
+
+```bash
+zigame bench <dir> --frames 600 --chrome-trace perf/bench.json                # every measured frame
+zigame run <dir> --headless --seconds 10 --chrome-trace perf/run.json          # a real run, in real time
+```
+
+The `bench` tool takes the same thing as `chrome_trace` (and answers with the path), so the
+agent can ask for one — which is the editor's door today: the perf line in the status strip
+reads the accumulator, and there is no timeline button of its own yet. `bench` says **how much, on average**; the timeline says **which
+frame, and what ran beside it**. Open the file in [Perfetto](https://ui.perfetto.dev) or
+`chrome://tracing`: one process named after the project, one track called `simulation`,
+every frame a bar and its systems — `ui`, `physics`, `behaviours`, `scripts`, `crowd`,
+`animation`, `particles`, `audio` — side by side under it in the order the tick ran them. A frame's
+`args` carry its number (the one every event and every `.replay` row carries) and its
+allocation count, so the 5 ms first frame that loads every script and builds every body is
+the first bar (50 allocations, against almost none in the steady state of `top_down_2d`), and
+the frame a spawner went off in is the one with the allocations.
+
+It is the Trace Event Format's JSON object form, written by `harness/chrome_trace.zig`:
+
+```
+{"traceEvents":[
+{"name":"process_name","ph":"M","pid":1,"tid":1,"args":{"name":"proj"}},
+{"name":"thread_name","ph":"M","pid":1,"tid":1,"args":{"name":"simulation"}},
+{"name":"frame","cat":"frame","ph":"X","ts":0.000,"dur":4929.300,"pid":1,"tid":1,"args":{"frame":0,"allocations":50}},
+{"name":"ui","cat":"system","ph":"X","ts":3.200,"dur":11.100,"pid":1,"tid":1,"args":{"frame":0}},
+{"name":"physics","cat":"system","ph":"X","ts":14.300,"dur":914.100,"pid":1,"tid":1,"args":{"frame":0}},
+{"name":"behaviours","cat":"system","ph":"X","ts":928.400,"dur":121.300,"pid":1,"tid":1,"args":{"frame":0}},
+{"name":"scripts","cat":"system","ph":"X","ts":1049.700,"dur":3840.500,"pid":1,"tid":1,"args":{"frame":0}},
+…
+],"displayTimeUnit":"ms","otherData":{"generator":"zigame","frames":600,"dropped_frames":0}}
+```
+
+`ts` and `dur` are microseconds, written from integer nanoseconds with exactly three
+decimals, so no float ever rounds a system's end past its frame's; `ts` 0 is the oldest frame
+kept. Checked with Perfetto's own trace processor (v57.2) on a 600-frame bench and a
+120-frame headless run of `top_down_2d`: every frame at depth 0, every system at depth 1
+under its frame, no import errors.
+
+**How it is kept.** `Session.timings` only accumulates; a timeline needs every frame. A host
+that wants one attaches a `harness.FrameSpans` ring to `SystemTimings.spans`, and every
+system's span is the stopwatch reading its lap started at plus the lap's length
+(`SystemTimings.lap`) — ONE stopwatch lapped through the tick, so the spans of a frame are
+disjoint and in tick order by construction, inside a frame span measured by a second
+stopwatch started before them and read after.
+
+- **Allocation-free.** The ring is allocated once, before the first frame (a bench's exact
+  frame count; a run's `60 × --seconds`, or the newest five minutes when the run has no end
+  it knows of, never more than an hour — `chrome_trace.capacityFor`). Recording only writes
+  into it, so a frame allocates as much with a trace as without; a test compares fresh
+  sessions with and without one, within the gate's half an allocation a frame: fresh sessions in
+  one process can differ by a few blocks, trace or not (a later block grows in place or moves
+  depending on what came before; on the Mac two plain runs counted 429.525 and 429.575 over 40
+  frames). A run longer than the ring
+  keeps its newest frames and `otherData.dropped_frames` says how many it let go.
+- **A Stop or a scene load keeps it.** `SystemTimings.reset` keeps the ring attached: the
+  frame numbers restart at 0, the clock does not, and it is still one trace.
+- **What is not on it.** The render runs outside the tick, so it is not a span — the hosts
+  bill its time to the next frame's `render` bucket (`SystemTimings.addRender`, "The perf
+  monitor" below), which is a sum, not a place on the timeline (a headless
+  bench renders nothing anyway); a `run` is paced in real time, so the idle time between
+  frames shows as gaps. `run --replay` takes no timeline — the replay runs in a second
+  session whose frames this one never sees; `bench` is the timeline of a headless run.
+- **A system too quick for the clock is drawn 1 ns long.** The clock ticks in 100 ns on
+  Windows, so a system with nothing to do often laps 0 and starts exactly where the next one
+  does — and Perfetto, which sorts slices that start together longest first, drew 9 of 60
+  such `scripts` spans of a headless run one level down, under `animation`. The writer lays
+  each frame out in tick order (`Span.sequence`) with a 1 ns floor (`min_span_ns`, a
+  hundredth of the clock's resolution); the ring keeps what the clock said.
+- **Read one back with `chrome_trace.check`.** It holds a trace to all of the above — the
+  object form, complete events, every system inside its frame, none empty, none overlapping,
+  frames one after another — and returns a `shape` hash of everything but the clock, so two
+  benches of one project compare equal. Every test of the feature goes through it, and it
+  has a can-say-no test per rule.
+
+**Physics no longer carries the UI's time.** The UI comes first in the
+tick on a stopwatch of its own while the one physics is lapped from was already running, so
+every physics number since then included the UI's slice. The first timeline drew physics
+starting before the UI and swallowing it, and `check` refused it (`SpansOverlap`) in every
+one of the four session tests before the fix. The UI is lapped from the same stopwatch as
+everything else now.
+
+### A headless run keeps real time
+
+`zigame run --headless` plays at 60 frames a second of WALL time, like the window does, so
+`--seconds 2` is two seconds of watching and a timeline of it has a frame every 16.7 ms. The
+first timeline of one showed it did not: **3.4 s for a two-second run, a median of 30.8 ms
+between frames.** The loop slept a fixed 16 ms after each frame — on top of the frame's own
+work — and on Windows a 16 ms sleep ends on the first 15.625 ms timer tick after it is due:
+two ticks.
+
+`runtime/frame_pacer.zig` paces it against a **deadline per frame**, one period after the
+last deadline (never after whenever the last frame woke, which is how lateness adds up).
+It sleeps until 1.5 ms short of the deadline and yields the rest, so a waiting run burns at
+most that much CPU a frame; a frame that overran lets the frames it owes run at once, unless
+it is more than 0.25 s behind (a breakpoint), when it starts again from now — the windowed
+loop's `max_frame_seconds`. On Windows the sleep is a **high-resolution waitable timer**
+(Windows 10 1803 and later), which is not bound to the 15.6 ms tick and changes nothing for
+any other process the way `timeBeginPeriod` would; an older Windows falls back to the coarse
+sleep and still keeps the pace on average, a late frame only shortening the next wait.
+
+| `run --headless --seconds N`, `top_down_2d`, this machine | before | after |
+| --- | --- | --- |
+| 2 s: wall time (three runs) | 3.57 – 4.56 s | 2.15 – 2.73 s |
+| 2 s: span of the 120 frames on the timeline | 3.40 – 3.41 s | 1.983 s (119 periods) |
+| 2 s: time between frames, min / median / max | 15.8 / 30.8 / 33.5 ms | 15.9 / 16.67 / 17.6 ms |
+| 5 s: wall time, CPU time | 8.6 s, 0.20 s | 5.1 s, 0.38 – 0.44 s (7–9 % of one core) |
+
+The wall times include about 0.15 s of start-up. `frame_pacer_tests.zig` runs the pacer on a
+fake clock that sleeps the way Windows' default timer does (the fixed sleep took 3.720 s for
+120 frames there, the deadline 1.984 s) and on an exact one (every frame within one yield of
+its deadline at frame 600, no wait spending more than 1.5 ms yielding), plus an overrun, a
+stall and a cancellation; one test paces the real clock and asserts only what cannot flake
+(never faster than real time) unless the clock is trusted.
+
+The **windowed** loop never had the problem: it ticks from the real elapsed time
+(`accumulator += elapsed`) and waits on the present, so the simulation keeps real time
+whatever the sleep does — a two-second windowed run put its 120 ticks in 1.86 s of timeline,
+the first ones catching up on the start-up stall the accumulator caps at 0.25 s.
+
+### What is counted, and what is not
+
+`allocations` is a **real number**, not a placeholder: `Session.allocator` is a
+`bench.CountingAllocator` wrapped around the host's allocator in `Session.open`, and
+`tickSystems` folds the delta it saw while the systems ran into `timings.allocations`
+(`SystemTimings.frame_allocations` accumulates the frame, `endFrame` folds it into the run
+total and clears it — exactly as `current` folds into `totals` for the clock).
+
+**Counted** — everything the simulation is built out of, because all of it is created with
+`Session.allocator`:
+
+| | |
+| --- | --- |
+| the ECS world | an entity spawned by a script is an allocation of that frame |
+| the Lua runtime | its Zig side, and what **Lua's own heap** asks the host for. The tables a script builds are cut from chunks the runtime keeps (`scripting/block_pool.zig`), so a warm script takes nothing from the host; they have a count of their own, below |
+| the physics world | its **Zig** bookkeeping: the world struct, the collision filters, the entity↔body maps, the contact queues. **Not Jolt's C++ heap** — see the note below |
+| the audio engine | its Zig side; miniaudio's device thread has its own C allocator and never appears |
+| animation, particles, Spinner | they allocate nothing, and the number is how you know |
+
+**Not counted**, on purpose:
+
+- **anything outside the tick.** The window is exactly the timed window, so an op answering
+  a question, the editor drawing a frame, the renderer taking a screenshot and a scene being
+  loaded all go through the same allocator and none of them land in a frame's number. They
+  are legitimate per-frame allocations of a *tool*, and mixing them in would make the number
+  a measure of who was looking at the editor.
+- **the file watcher.** Its thread allocates on its own schedule; the counter is a plain
+  `u64`, and a number that depended on when the filesystem answered could not be the
+  deterministic thing CI gates. It gets the unwrapped allocator.
+- **the second Session a `replay` opens.** It is given the host's allocator and keeps its own
+  counter, so reproducing a bug never moves the numbers of the session that asked for it.
+- **Jolt's C++ heap** — every shape, body and broad-phase node Jolt's own `operator new`
+  allocates. Its allocation hooks are **process-global**: `zphy.init` registers them once and
+  Jolt reads them on every allocation for as long as any physics system exists, so they are
+  backed by an allocator the physics module owns for the lifetime of the process
+  (`physics/jolt_world.zig` → "Global Jolt state", docs/PHYSICS.md → "Memory"). They used to
+  take whichever allocator created the *first* world, which is how Jolt's heap came to be on
+  the frame counter — and, once `Session.allocator` became a wrapper living **inside** the
+  Session, a use-after-free waiting for a second long-lived Session. `globalAcquire` now takes
+  no allocator at all. So Jolt's heap is **process-wide, not per Session**, and no report
+  attributes it to anyone; what the counter still sees from physics is the engine's own Zig
+  bookkeeping, which is what a regression in *our* code would move. Attributing Jolt's heap per
+  world would mean a per-world hook, which Jolt's C API does not have (`JPC_RegisterCustomAllocator`
+  is global and takes no context pointer) — it would take a hook that looked up "the world being
+  stepped" in a module global, i.e. reintroducing global mutable state to measure it.
+  Box2D is not in this story at all: the 2D backend never calls `b2SetAllocator`, so Box2D's C
+  heap is plain `malloc` and has never appeared in a count.
+
+**What the templates actually measure** (600 headless frames each, on the pinned build):
+
+| template | allocations per frame | where they come from |
+| --- | --- | --- |
+| `empty` | **0.0** | nothing allocates, on any frame |
+| `sandbox3d` | 0.0 | a few while the bodies are built and settle; its tables are 0.3 script blocks a frame |
+| `top_down_2d` | 0.1 | chunks while the scripts' memory grows; its tables are 97.0 script blocks a frame |
+| `platformer` | 0.2 | the same; its tables are 376.3 script blocks a frame |
+
+So **the engine's own systems allocate nothing per frame**, and neither does a warm script.
+What a game's code does build is tables: `self:get("Transform").position` returns one and
+`self:set("Transform", {…})` takes one, and in Lua a table is two or three blocks of memory
+(`get("Transform")` is 11). Until 2026-12-13 each of those blocks was an allocation of the
+host's, 369 a frame in the platformer. Now Lua's blocks of up to 1 KiB are cut from 16 KiB
+chunks the script runtime keeps and hands out again (`scripting/block_pool.zig`), so the
+host is asked only while a script's memory is still growing.
+
+**The tables are still counted**: `script_blocks_per_frame` (the `script mem` line of `bench`,
+`Session.timings`, `get_timings`, the baseline) is how many blocks Lua was handed per frame,
+pooled or not. Game logic here *is* Lua, and a script that starts building four thousand
+tables a frame is garbage the collector has to clear; this is the number that catches it, and
+the bench gate compares it exactly like the allocations. A baseline recorded before the count
+existed has no such field, and then it isn't compared.
+
+The mean is what the report prints and what the baseline stores; `SystemTimings.
+worst_frame_allocations` is the stronger statement, because the **first** frame of any run
+loads every script and builds every physics body. A steady state of zero and a mean of zero
+are different claims, and the tests assert the first.
+
+### Counts gate; the clock informs
+
+`bench` reports two kinds of number and `--compare` treats them differently, because they
+are different kinds of fact.
+
+**Counts** — allocations and script blocks per frame, draw calls — are produced by the simulation
+(above: what is counted). They do not depend on the clock — three runs of the platformer print the
+same script blocks to the last digit — so they gate **everywhere**: draw calls exactly, allocations
+and script blocks within half a block a frame (`bench.allocation_margin`; a block grown in place in one build is
+moved, and counted, in another). One more allocation per frame than the baseline recorded
+is a regression on a workstation and on the noisiest shared runner alike. A system, or a script,
+that starts allocating in the hot loop is exactly the regression worth catching
+automatically, and it is caught by a number that cannot flake.
+
+**Timings** are wall clock, and a wall clock is only evidence on a machine that is not
+sharing its cores. `--compare` fails on them where `bench.timingTrust()` says the clock can
+be trusted (a developer's machine) and prints them as information anywhere else — the same
+rule, and the same environment variables, as `t.expect_frame_ms`.
+
+A timing has to clear **three** floors before its ratio is allowed to mean anything, and all
+three exist because of a real false positive:
+
+| Floor | Value | Why |
+| --- | --- | --- |
+| ratio | 20 % | the regression itself |
+| absolute | 0.05 ms | at 20 µs a frame, the clock's jitter is bigger than the budget |
+| relative | 2 % of the baseline **frame** | a system that is 0.8 % of the work cannot matter however large its ratio looks — this is what makes the rule travel between a 0.5 ms frame and a 6.5 ms one |
+| delta | 0.1 ms | doubling 20 µs is still 20 µs |
+
+> **The false positive these were written from.** CI run 33841167102, ubuntu-latest: a
+> baseline of 6.459 ms/frame with physics at 0.051 ms, then a second run moments later, on
+> identical code, of 8.068 ms/frame with physics at 0.064 ms. The old rule saw physics
+> clear a flat 0.05 ms floor by 1 µs and then move 26 %, and failed the build — on a machine
+> whose *whole frame* had moved 25 % between the two samples. The relative floor
+> (0.02 × 6.459 = 0.129 ms) now excludes physics from consideration entirely, the delta
+> floor excludes it again at 13 µs, and on CI the frame's own 25 % is printed rather than
+> asserted. `bench_tests.zig` pins those exact numbers.
+
+**A baseline recorded from different content is not compared at all.** If the entity count
+differs from the baseline's, `--compare` says so and skips the timing comparison rather than
+answering a question it cannot answer; re-record it with `--write-baseline`.
+
+### The perf monitor
+
+The editor's **perf overlay** and the `get_perf` tool
+read one thing: `Session.perf`, a `harness/perf.zig` monitor the tick hands every stepped
+frame to — each system's slice, the tick's own length, the render the host billed to the
+frame, the allocations, and the script instance whose calls cost the most. It keeps the
+last 120 frames in a fixed ring, so a frame of it allocates nothing, and it holds each one
+against the project's **budget** (`project.json` → `"perf": {"budget_ms": 16.6}`,
+docs/PROJECT_FORMAT.md → "Performance budget"; `zigame perf <dir> ls|set`, the
+`get_perf_settings` / `set_perf_settings` tools, the overlay's 30 / 60 / 120 Hz buttons).
+
+⚠ **It times the GAME, not the editor around it.** When the editor is slow and `get_perf`
+is not, read the editor's five-second frame line (the `logs` tool): `ui … (chat …, preview
+…) · tick · render · events · present · waiting`, milliseconds a frame per part of the
+editor's loop (`editor/frame_phases.zig`).
+
+**A frame's cost is the tick plus the render.** The render runs outside the tick, so the
+hosts time it on the session's clock — the editor's preview in `PreviewPane.renderScene`,
+`zigame run` around its `renderFrame` — and hand it over with `Session.noteRender`, which
+bills it to the next frame the tick closes (`SystemTimings.addRender`, the `render`
+bucket every report already had). **Only while playing**: a stopped or paused editor
+renders every display frame and ticks none, and those renders would otherwise all land on
+the first frame after Play. It is the render's CPU time — encoding and submitting the
+frame — not the GPU's execution, which runs asynchronously and is `get_perf`'s `gpu`
+("GPU time, pass by pass"). `noteRender` also keeps the
+renderer's draw calls (one per mesh draw, sprite run and particle-emitter run) and
+triangles. The tick's length is the whole step: from before the motion record copies the
+world (a window host draws between steps, docs/RENDERING.md → "Smooth motion") to after it
+copies it again, the NaN walk included (`frame_steps_tests.zig`; until 2026-12-08 both
+copies of a 100,000-sprite world went untimed).
+
+**In the game window a frame is a picture, not a step.** `zigame run` runs as many fixed
+steps a frame as real time owes, and hands the monitor the frame between two pictures:
+`Session.beginHostFrame` before its steps folds every step's sample into one, and
+`Session.endHostFrame` closes it with the window's own measure of the frame (its input, its
+steps, its draw and its present, not the wait for a swapchain image) and of its render. Four
+5 ms steps in a frame are one 20 ms frame, over a 16.6 ms budget; a 100,000-sprite game read
+"38 ms a frame" while its pictures came 400 ms apart, because the monitor judged each step
+(`frame_steps_tests.zig`). The editor's preview steps once per display frame and is unchanged.
+
+**A single hitch is not a warning**. The monitor looks at the last **60** frames and
+raises a warning when **45** of them are over the budget; then it is **latched** and says
+nothing more until the window is back to **15** or fewer. So a scene load, a spawn wave,
+thirty slow frames in a row or a busy machine's jitter never warn, a real problem warns
+within a second, and a script that is slow for ten minutes is ONE warning.
+
+**The warning names who did it.** The monitor picks the system with the most time in the
+window's over-budget frames; the Session asks the world who is behind it
+(`ops/perf_ops.zig`):
+
+| System | Named |
+| --- | --- |
+| `scripts` | the entity whose script cost the most, summed over those frames, with the script's path — every Lua call (`on_update`, a timer, a listener, a coroutine) is timed per instance (`ScriptRuntime.slowest`) |
+| `particles` | the emitter with the most live particles |
+| `physics` | how many rigid bodies (no one body is "the slow one" in a broad phase) |
+| `render` | the entity whose meshes had the most triangles in the last render (`WorldRenderer.frameStats`), with the frame's triangles and draw calls |
+| `animation` | how many animators |
+| `ui` | the screen in front |
+
+A warning is logged once (`perf: scripts went over the 16.6 ms budget on 45 of the last 60
+frames (20.0 ms a frame, scripts 20.0 ms) — Tower · scripts/slow.lua · 20.0 ms a frame`),
+kept for `get_perf` until the next Stop or scene load, and turned into ONE chat card by the
+editor. It is deliberately **not** an event in the trace: the trace is the deterministic
+record a replay and a play test compare, and a wall clock is not. `bench` and `run_tests`
+switch the monitor off while they measure, so neither fills the overlay nor leaves a
+warning behind.
+
+**Tests set the clock.** `Session.setPerfClock` points the frame clock, the system laps and
+every script's own timing at a `bench.Clock.virtual`. The ones in
+`ops/perf_ops_tests.zig`, `editor/perf_overlay_tests.zig` and
+`editor/gate13_perf_tests.zig` read `ScriptRuntime.instructions_total` — the Lua the
+session has run, counted by the instruction hook — at 50 ns an instruction: a script that
+loops 200 000 times costs 20 ms, everything else costs nothing, and "the budget is crossed
+on frame 44, one warning, naming `Tower`" is the same number on every machine. Those tests
+assert exactly that — a slow script's entity and not its neighbours', a steady scene
+silent for 600 frames, a single 100 ms hitch silent — plus that `get_perf` answers the
+very numbers `Session.timings` holds.
+
+**Memory** is two numbers. The session's **heap** is `bench.CountingAllocator.live_bytes`:
+what the session's allocator has handed out and not taken back — the world, Lua's heap, the
+physics and audio engines' Zig side — and its peak, under the same "What is counted" rules
+(not Jolt's C++ heap, not miniaudio's device thread, not the GPU). The **memory budget**
+(`perf.memory_budget_mb`, docs/PROJECT_FORMAT.md → "Performance budget") is held
+against `perf_ops.memoryUsage`, five categories that do include what the heap cannot see:
+
+| Category | What | Where it comes from |
+| --- | --- | --- |
+| GPU textures | every texture the renderer's asset cache holds, mips included (RGBA8, a third more for a chain) | `WorldRenderer.gpuMemory`, re-summed only when the cache changed, reported with each render through `noteRender` |
+| meshes | every vertex and index buffer: the primitives built and every model's | the same |
+| ECS | every component store, the names, the hierarchy, liveness and root order, **by capacity** | `World.storageBytes` |
+| Lua heap | the one Lua state every script shares | the sandbox limiter's `used` |
+| audio | decoded clips, each ONCE however many sources play it; a stream counts nothing | `AudioEngine.memoryBytes` |
+
+Every stepped frame's sample carries the split; the monitor applies the frame budget's rule
+to it with a latch of its own — 45 of the last 60 frames over the memory budget is ONE
+warning naming the category holding the most, `get_perf` answers `memory`,
+`memory_budget_bytes` and `memory_over_budget_frames`, and a slow AND big game warns once
+about each (`perf_tests.zig`, `perf_ops_tests.zig`).
+
+### The pacing line
+
+The perf monitor times the work of a frame; it cannot say whether the frames that work made
+reached the screen **evenly**. A window host — the editor and `zigame run` — logs that every
+five seconds, and `zigame run` for the whole run when it ends (`harness/pacing.zig`;
+docs/RENDERING.md → "Smooth motion" has the format): the interval
+between frames (mean, p50, p95, p99, worst), how many frames ran 0, 1, 2 and 3+ fixed steps, how
+much simulated time each playing frame moved the picture on (its p5 / p50 / p95, and the frames
+more than a quarter step away from the mean interval), and the worst frame split into the
+host's parts. A game that "feels laggy at 60 fps" reads as frames that ran 0 or 2 steps and a
+shown advance of 0 or 33 ms; an even one as one step a frame and a shown advance at the refresh
+period. Muted runs are representative: the same run with the mixer on the null device
+(`ZIGAME_AUDIO=null`) reads the same. A game window whose steps cost more than the time they
+simulate drops what it cannot afford (docs/RENDERING.md → "Smooth motion"), and its line says
+so after the step counts: `3 dropped (the steps cost more than the time they simulate: the
+game ran slow)`.
+
+## Guards
+
+Three failures no assertion catches, turned into events instead of silence.
+
+- **A runaway script.** The Lua instruction hook (`scripting/runtime.zig`,
+  `Options.instruction_limit`, 5 M per call) aborts an infinite loop inside the enclosing
+  `pcall`: it becomes a normal script error, recorded as a `script_error` event with the
+  file and line, and the offending instance is skipped from then on. The engine keeps
+  running; the frame does not hang.
+- **A NaN or an infinity in the world.** One bad divide turns a position into NaN, the
+  renderer draws nothing, physics goes quiet, and every later assertion fails for the wrong
+  reason. The Session walks every float field of every component every 30 frames and emits a
+  `nan_guard` event naming the entity, the component, the field and the lane
+  (`Transform.position.y is not a number`). It is reported **once** per run of bad values,
+  not once per scan. When several values are bad it names the lowest entity id, and its first
+  component in registry order. The walk sweeps each component store once (a lookup per kind of
+  component, a read per component); it used to ask every entity for every one of the 94 kinds,
+  a hash lookup each (`guards_tests.zig` holds it to 2,000 reads and at most 94 lookups for 1,000
+  sprites; it made 94,000 lookups before).
+- **A headless run that never ends.** Each test case runs under a wall-clock watchdog
+  (60 s by default), so CI reports "the platformer test ran for 60 s without finishing"
+  instead of timing out with no output.
+
+## In the editor
+
+Everything above is also a click, because the tenet says so (a click, a CLI
+command and an MCP tool over one `ops` function). 
+ in one table:
+
+| In the editor | Runs | Same as |
+| --- | --- | --- |
+| `/test [filter]` in the chat | `ops.runTests` | `zigame test . --filter X`, the `run_tests` tool |
+| a failing case's **Fix it** | one agent turn carrying the assertion, the frame and the event tail | what a script-error card sends |
+| a failing case's **Select `<name>`** | the shared `context.Selection` | clicking the entity in the preview |
+| `/events [kind]` | `ops.events` | `zigame events . --kind K`, the `events` tool |
+| **Record** on the tool bar (`Ctrl+Shift+R`) | writes `replays/<timestamp>.replay` | `zigame run . --record out.replay` |
+| a recording card's **Replay** | `ops.replay` in a second session — the live world untouched | `zigame run . --replay <file>`, the `replay` tool |
+| `/replays` in the chat | `ops.listReplays`: every recording as a card with **Replay** | `zigame replay . ls`, the `list_replays` tool |
+| **Step** / **Speed** on the tool bar, the time menu (`Ctrl+.`, `Ctrl+Shift+,` `.`, `Ctrl+F5`, `Ctrl+Shift+F5`) | `step`, `set_time_controls`, `play_from_here`, `restart_from_checkpoint` | the four tools ("Time controls" above) |
+| **Snapshot** / **Load snapshot** (`Ctrl+Shift+S`; stopped, Load is **Play from a snapshot**) | `ops.snapshot` / `ops.loadSnapshot` (stopped: Play, then the load) | `zigame snapshot .`, the two tools |
+| the perf line in the status strip | reads `Session.timings` | what `zigame bench` reports |
+| the **perf overlay** (tool bar chip, `F3`) | reads `Session.perf` and `Session.timings` | the `get_perf` tool |
+| a perf warning card's **Select** / **Fix it** | the shared selection / one agent turn with the warning | a script error card's |
+
+Three things worth knowing, because they are the difference between a recording that
+reproduces and one that does not:
+
+- **Record starts a fresh Play.** A replay run loads the scene and steps from frame 0, so a
+  recording that began in the middle of a session would replay against a world that never
+  existed. Pressing Record therefore stops and re-plays first (a real Stop, so anything
+  tuned while playing is still offered back by the Keep card), and the rows are numbered
+  from that moment.
+- **A digest lands every 60 frames**, plus a closing one — and the closing one only while
+  the world is still the played one. Finished after Stop (the world has been restored from
+  the play snapshot), the file keeps the last periodic checkpoint instead, because a digest
+  of the edit-mode scene would fail every replay of a perfectly deterministic session.
+- **What is recorded is what the game was fed**, not what the keyboard did: keys pressed
+  while the chat composer had focus never reached the game, and they are not in the file.
+  Both hosts record pointer coordinates, mouse buttons and controller axes through the
+  same change tracker. Initial screens and viewport resizes are preserved, so a menu click
+  replays against the layout the player saw. Every row on a frame is processed, including
+  frames carrying more than sixteen input changes and a digest.
+
+Input the **agent** injects through `inject_input` is folded into the recording too, on
+the frame it was injected on: both paths write absolute `Session.frame` numbers into
+`Session.recorder`, and Stop resets that counter, so the two agree by construction (see
+"Frame numbering" above). A recording is what the game was fed, whoever fed it.
+
+## The UI dump and lint
+
+The `visual quality:` regression group covers floor picking versus empty sky, clearing
+selection during a drag, byte-identical clean pixels after deselecting on the reused
+preview target, independent gizmo edge coverage, continuous rotation-ring joins and
+overlay texture lifetime through 40 resizes. Render fixtures at 1.0 and 1.75 scale are
+written to `.zig-cache/ui-review/gizmo-*.png`; the close-shadow fixture is
+`shadow-quality.png`. Its 640-square top-down view checks contact and the 10–90% edge
+transition numerically. Shadow matrix tests also require whole-texel movement in world
+space. These GPU checks complement the editor layout lint; they do not replace it.
+
+The `background deselection:` group reproduces the top-down center-cube report:
+click Player, then gray floor pixels just outside the cube and farther away,
+requiring empty selection, empty gizmo geometry and byte-identical pre-selection
+pixels at 100% and 175%.
+It also covers the object-list selection path for Ground, floor placement rays,
+and a Ctrl-click that must toggle selection instead of being consumed as a box drag.
+The rendered result is `.zig-cache/ui-review/background-deselected.png`.
+
+The `arrow outline:` group measures the coloured arrowhead's distance from all three
+outer edges, then checks dark tip pixels and an uninterrupted coloured shaft/head
+join on the GPU at 100% and 175%, with game post-processing disabled. It catches the
+old shared-tip triangles whose outline shrank to zero. Rendered fixtures are
+`.zig-cache/ui-review/arrow-outline@1.00.png` and `arrow-outline@1.75.png`.
+
+The editor's own layout is measured, not photographed. `dvui.debug.captureFrame` records
+every widget of one frame — id, parent, source file and line, margin/border/content/
+background rects, the text it draws, gravity, expand, colours, focus, visibility — and
+`src/editor/ui_dump.zig` turns that into a tree a person or an agent reads, augmented with
+what dvui's capture leaves out (the min size, the tags, a call site's measured text box).
+`src/editor/ui_lint.zig` is ten pure rules over it.
+
+**Why it exists.** A screenshot says "this looks off"; a dump says *which widget, at which
+source line, is 6.5 px too far left*. It is also two orders of magnitude cheaper to read.
+The rule for anyone working on editor UI: **dump and lint before and after, and screenshot
+only for the things a number cannot show** (colour, glow, a font's weight).
+
+```bash
+zigame ui dump <project> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--format tree|json]
+zigame ui lint <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--state …] [--baseline <file>] [--json]
+zigame ui shots <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--out dir]  # a PNG per pane
+```
+
+**`--ui-scale`** is the person's interface size on top of the display (Settings → General →
+Accessibility): dvui's `Window.content_scale`, which the
+harness folds into its natural scale the way `Window.begin` does (`Harness.naturalScale`).
+Unlike `--scale` it does NOT keep the logical window: the person's window is the same number
+of physical pixels, so a bigger interface is a SMALLER logical editor — 1400 × 860 at 150 %
+is 933 × 573 — and that is what has to still lay out. The chat keeps its 320-pixel minimum
+there as it does in the shell (`ui_dump.Scene` applies `Shell.clampRatio`, which it did not
+once: at 150 % the unclamped scene drew a 280-pixel chat and reported two
+`elided` findings no real window has). **`--theme high-contrast`** draws the panes in the
+high-contrast palette (`theme_dvui.high_contrast_tokens`).
+
+**`--state hover`** parks the pointer in the middle of the preview before the frame is
+measured, which is what puts the chips into their hover state and what a tooltip needs. It
+mattered more when the toolbar was drawn only while the pointer was over the picture — a
+resting dump had fourteen widgets in it and nothing to say about the buttons a person
+spends the session looking at, and `hover` measured 13 findings at scale 1 that `rest`
+could not see. The bar is a row of the pane since 2026-09-06 and is
+in both states.
+
+**A GAME's screens are measured the same way, by the same rules.** `ui_lint.zig` is pure —
+a flat list of rectangles in, findings out — so the layout pass behind a game's screens
+(`src/ui/layout.zig`) feeds it the same `Frame` the editor's dvui capture does, and four of
+the ten rules run over it: `contained`, `overlap`, `clipped` and `hit_target`. The door is
+`zigame screen <dir> layout [name] [--size WxH] [--json]` and the `screen_layout` op; the
+other six rules are about the editor's own property grid and are skipped by name
+(`src/ui/dump.zig` says which and why). A screen that is not up is loaded into a scratch
+world and measured cold, so a game-over screen is checkable at 800×600 without showing it
+to the player. ⚠ Text is measured by whoever laid the screen out: the dvui host uses its
+real font, a headless caller a fixed advance per byte — deterministic, which is what a test
+needs.
+
+**`--baseline <file>`** takes a `tests/ui/lint-baseline.json`-shaped file of findings that
+are somebody ELSE's to fix — in this repository, the design system's, which arrives by a
+package hash rather than by an edit here. What the file lists is printed apart, under "not
+in this repo", and does not fail the run; anything else does. With no `--pane` or `--scale`
+it measures EVERY pane at every scale, because "is the editor's own layout clean" is a
+question about all of them — and at the interface sizes the ratchet measures on top of a
+display (`ui_dump.sized_runs`: 1.0 × 1.5 and 1.75 × 1.25), keyed `<pane>@<scale>x<size>`:
+
+```bash
+zigame ui lint . --baseline tests/ui/lint-baseline.json   # exit 0 when only the DS is left
+```
+
+**A fixture with a live picture.** Every fixture but one draws the chrome over
+"preparing preview…", because nothing in the harness renders the 3-D scene — which is fine
+for measuring a layout and useless for judging a surface that sits OVER something.
+`ui_dump.Scene.live_preview` turns on the render `Shell.renderPreview` does between the
+settle and the visible pass, and `tests/ui/drawer_live@1.75.png` is the one fixture that
+uses it: the glass drawer over the sandbox scene, with the tool bar's row above it and the
+game's own `Sandbox` HUD label in the picture's top-left corner where the bar used to be.
+**`live_preview_2d`** is the same render from the GAME's camera, which is what a 2-D
+project is about — `chrome_tests.zig` renders the top-down template through it and counts
+the amber pixels of `Pickups: 0 / 3` in the corner `gpu/hud.zig` puts it in, so "the editor
+does not cover the game's HUD" is a measurement and not a look. Since the blur went on it is also the only fixture that shows a REAL
+backdrop — the ground plane's horizon runs straight through the drawer and the sphere's
+shadow shows under it — so it is the picture to look at when asking "is the glass actually
+glass".
+
+**The welcome sheet is a pane too** (`--pane welcome`, 2026-09-06): the window before any
+project is open, drawn on its own rather than as a subtree of the two-pane frame
+(`ui_dump.WelcomeScene`). ⚠ It is **sandboxed** — pointed at a recent-project file that
+cannot exist and given a fixed `~/zigame` Location — because the real sheet reads this
+user's recent list and this machine's home directory, and a fixture of that is a picture of
+one developer's desktop. `tests/ui/welcome@1.00.png` and `welcome@1.75.png` are its
+fixtures; the lint over it was 3 `clipped` + 2 `elided` + 8 `grid` + 16 `snapped` the day it
+was added and is **0 at 1.0, 1.75 and 2.0** now.
+
+**So is the first-launch tour** (`--pane tour`, 2026-09-26): the shell drawn exactly as for
+`--pane shell` with the tour started on its first step, and the dump is the bubble's own
+subtree (`tour.zig`), so `tour@1.00` and `tour@1.75` are in the ratchet and have fixtures
+like every pane. Its other three steps are measured by `editor/tour_pane_tests.zig`, which
+also holds each bubble against the widget it points at.
+
+**And so are the lane views** (`--pane views`, 2026-12-10): the preview with three pretend
+lanes (`lane_views_demo.uiDumpViews`: one at work, one done, one waiting for the person),
+so the grid, its label rows and its pictures are measured with no worker running. Their
+frames go through real rings, where a live editor's go, stamped so they never look stale,
+and the dump is the grid's own subtree (`lane_views.zig`, from its outer box down, the main
+view's cell included). `views@1.00` and `views@1.75` are in the ratchet and have fixtures.
+The behaviour is `editor/lane_views_tests.zig` (filter `lane_views:`, which also runs the
+grid's numbers and the worker's control lines): pretend workers writing known frames, a
+frame's age at read under two frames at 30 fps, the keys, each view's own camera, the `⋯`
+menu, Start again, and Play opening the picked copy through a fake launcher.
+
+In the editor, `/ui-dump` in the chat writes `.zigame/ui/frame-<n>.tree` and `.json` for
+the live window **at the real display scale** — the one thing a headless dump cannot
+produce. In a test, `harness.dumpUi(body, writer, .tree)` and `harness.lintUi(body,
+allocator)` do the same over any pane the harness can draw.
+
+### A line of the tree
+
+```
+ 6       Box drawTreeRow@inspect_drawer.zig:1895 b=1054.00,98.50,333.00,22.00 c=1058.00,98.50,325.00,22.00 min=195.00,22.00 e=horizontal bg --v
+ 7        · drawKindIcon@inspect_drawer.zig:3372 b=1082.00,104.00,11.00,11.00 min=11.00,11.00 g=0.00,0.50 --v
+ 7        Label drawTreeRow@inspect_drawer.zig:1933 b=1095.00,98.50,191.00,22.00 c=1101.00,104.50,179.00,10.00 min=53.00,26.30 g=0.00,0.50 e=horizontal --v
+```
+
+| Field | Means |
+| --- | --- |
+| the leading number, then the indent | how deep in the tree |
+| `Box` / `#tag` / `·` | dvui's `Options.name`, else the `dvui.tag`, else `·` for the unnamed (an icon is unnamed: `IconWidget` sets no name) |
+| `fn@file:line` | the `@src()` of the CALL SITE — where to go and fix it |
+| `m=x,y,w,h` | the rect the widget was GIVEN, margin included (dvui's `rect_margin`), LOGICAL; omitted when there is no margin |
+| `b=x,y,w,h` | the border rect, LOGICAL pixels, two decimals |
+| `c=…` | the content rect (what children get), omitted when it equals `b` |
+| `min=w,h` | what the widget asked for this frame (dvui's `min_sizes`), omitted when it asked for nothing |
+| `g=x,y` | gravity, omitted at the default `0,0` |
+| `e=…` | expand, omitted at `none` |
+| `bg` | draws a background |
+| `fav` | focused / active / visible, `-` for each that is off |
+| `"text"` | what the widget shows: a call site's `noteTextBox` (then `tw=`/`th=` follow), else what dvui saw it draw — a label's string, a text layout's runs (so a text entry's content or placeholder, on its text layout), an icon button's accessibility `label.text` |
+| `px=a,b` | the font sizes its letters were DRAWN in (a label's font, each run of a text layout; up to four), LOGICAL — held to the type scale; `text_sizes` in the JSON |
+| `one-line` | a label drawn through `theme_dvui.oneLine`: words that may end in "…" (a path, a name), which `ui_lint.wordsCut` leaves out unless they are a sentence or a button's caption; `"may_cut":true` in the JSON |
+| `p=x,y,w,h` | the border rect in PHYSICAL pixels — printed only at scale ≠ 1, where it is the truth and `b` is derived |
+
+The JSON form is dvui's own shape (nested, with `children`) plus `tag`, `text`, `min_size`,
+the logical rects (`margin` — null only in a hand-written frame — `border`, `content`,
+`background_rect`) and the depth. **The logical layout does not change with the scale** —
+the window is 1400 × 860 LOGICAL at every scale, and the render target is that times the
+scale — so a dump at 1.0 and a dump at 1.75 describe one layout on two pixel grids and can
+be read side by side. The one difference is under a physical pixel: dvui rounds every
+laid-out border rect to whole physical pixels under `snap_to_pixels` (since 2026-09-24), so
+a box asked for at x = 10 logical starts on physical pixel 18 at 175 % (10.29 logical), not
+on 17.5 (`ui_dump_tests.zig` → "at 1.75 the logical rects move by under a pixel…").
+
+### The rules
+
+Each is unit-tested in `ui_lint_tests.zig` with a passing and a failing synthetic dump, so
+a rule is trustworthy before it is ever pointed at the editor. Everything is measured in
+logical pixels with a **half-pixel** tolerance, except `snapped`.
+
+| Rule | Severity | What it says |
+| --- | --- | --- |
+| `centred` | warning | the lone leaf child of a filled box, button or chip is in the middle of it, on both axes (the icon-with-no-`gravity_x` rule) |
+| `elided` | error | a leaf asked for more room than it got, so what it draws is cut off |
+| `clipped` | error | a widget that told us its text does not have room to draw it — **either axis**, one finding each |
+| `column` | warning | inside one container, every STACKED row of COMPARABLE HEIGHT has its first value widget on one left edge; lanes with the same index share an x |
+| `row_centre` | warning | a child of a horizontal row that does not fill it sits on the row's centre line |
+| `hit_target` | error | a clickable widget is at least 24 logical px on both axes |
+| `grid` | warning | the gap between two siblings is a multiple of 4 (a ≤ 1.5 px divider is exempt) |
+| `contained` | error | a child's border rect is inside its parent's content rect — except a popup (a context or dropdown menu, a floating window), which dvui places against the window; what is inside a popup is still checked |
+| `overlap` | error | two siblings of a row or a column do not share pixels |
+| `snapped` | warning | at scale ≠ 1, an edge that gets drawn lands within 0.01 of a whole physical pixel |
+
+**`column` only compares rows of the same KIND** (added 2026-09-05). "A container with two
+or more children side by side" is also what the window's title bar is, and what a
+`dvui.paned` is — so the shell's root read as a two-row grid and the rule asked the PREVIEW
+PANE's left edge to line up with the wordmark's readout. The live `/ui-dump` at 175 % was the
+only thing that could see it (`preview_pane.zig:524 column`), because a headless dump draws
+no title bar. A grid's rows are within `ui_lint.row_height_ratio` (**3**) of one another's
+height — loose enough for a two-line row beside a one-line one, tight enough to keep a 36 px
+caption row and an 824 px pane apart — and `ui_lint_tests.zig` holds both sides: the shell's
+shape reports nothing, and the same two rows made the same height report the misaligned lane
+straight back.
+
+Two things the rules cannot see, written down so a finding is read correctly (a third,
+the MARGIN, was on this list until the 2026-09-24 pin: dvui's capture records each widget's
+margin rect now, and `elided` reads the cut as `min_size - margin rect` instead of
+estimating the margin off the vertical axis — a guess that called a dropdown with a
+horizontal-only margin "8 px cut off" and under-reported a widget squeezed on both axes by
+exactly its vertical squeeze; `ui_lint_tests.zig` holds both cases):
+
+- **The glyphs.** The lint is pure arithmetic over a dump and has no font, so the one rule
+  about text — `clipped` — works from a box the CALL SITE measured and wrote down
+  (`ui_dump.noteTextBox(id, text, width, height)`; `noteText` records the string alone and
+  leaves both at 0, which the rule skips per axis). It is therefore exactly as wide as the
+  call sites that opt in, and silent everywhere else. dvui's capture now says WHAT every
+  label and text layout shows, so every text is in the dump — but not how wide it is, so
+  that text alone never makes a finding. The drawer's number fields
+  (`inspect_drawer.textFieldEx`) are the first, because they are where it bit: the Spinner's
+  Speed box rendered `45` as `4⁝` while every other rule called the layout perfect
+  (`tests/ui/drawer_end@1.75.png`, 2026-09-05). `clipped` is the twin `elided` structurally
+  cannot be — `elided` compares what a widget ASKED for with what it got, and a control that
+  asks for a constant width is never elided however long its text.
+
+  **Height counts too.** A line box is cut at the bottom as easily
+  as at the right, and every rule here was about width: `C:\games\MyGame` needed 16.90
+  logical px of line box and was given 14.30, so 2.60 px of every descender was gone and
+  the layout measured perfect. The cause was in the design system, and worth knowing
+  wherever a control's height is chosen: **dvui sizes a single-line `TextEntryWidget` with
+  `defaults.min_sizeM(defaultMWidth, 1)` and then CAPS it** (`max_size_content =
+  min_size_content`) — both before `options.override(opts)`, and `defaults` carries no font,
+  so the box is measured in the **theme's body font** while the glyphs are drawn in the
+  caller's. Fixed in dvui-ds `0c43a12`: `TextInput.inputOpts` states the box from its own
+  font, with the vertical padding derived from the spec height rather than tabulated.
+- **What is clickable** is what the dump can *identify* as clickable: a dvui `Button` or
+  `TextEntry`, or a widget whose name or tag contains button/checkbox/chip/toggle/switch/
+  radio/tab. A hand-rolled click region on a plain box is invisible to `hit_target` until
+  someone gives it a `.name` or a `.tag` — which is a good reason to.
+
+The margin and the text came in one dvui bump (dvui `rect_margin` + `label`, the fork's
+`Debug.captureWidget`/`captureLabel`; test "a captured widget carries its margin rect and
+the text it shows" there, "the dump carries each widget's margin rect and the text dvui saw
+it draw" here). A text's WIDTH still comes from this side (`noteTextBox`), because a box
+measured by the widget that draws the text is a better answer than one dvui could hand back.
+
+**And there is a third gap no rule can close: text that is not cut off but WRAPS BADLY.**
+The welcome sheet's template cards were 85 logical px wide on a 1280 px window at
+175 %, and every description broke inside words ("a spinning cu / be", "PlayerControll /
+er"). Nothing is clipped, nothing is elided, nothing is off the grid — the lint reported
+zero findings on that sheet. Only the live drive saw it, and the fix carries its own unit
+test instead of a rule: `welcome.templatesPerRow` keeps every card above a stated
+`min_card_content_width` by laying the gallery out in as many rows as it needs
+(`welcome_tests.zig` → "the template gallery gives every card room for a word").
+
+**And a fourth: lines drawn ON TOP of each other.** dvui does not pack a child whose gravity
+in its box's own direction is strictly between 0 and 1 — it places it like an overlay
+(`BoxWidget.rectFor`) — so a vertical list of text layouts that each carry `gravity_y = 0.5`
+(right for a line centred in a ROW) draws every line on one spot. `overlap` reads a pair that
+overlaps entirely as a deliberate stack (`orientationOf` → `.stacked`), so the lint said
+nothing about the `/publish` sheet's changelog, target reasons and warnings until the Signing
+row's paragraphs made it visible. The fix carries its own geometry test
+(`publish_sheet_tests.zig` → "… stack one under another": every child of a tagged list starts
+below the one before it ends); `publish_sheet.noteLine` is the list line, `wrapped` the row's.
+
+### The ratchet
+
+`src/editor/ui_lint_gate_tests.zig` draws every pane at 1.0 and 1.75 over a sandbox3d
+project, lints it, and compares the finding **classes** (rule + source file and line +
+widget, with a count) against `tests/ui/lint-baseline.json`:
+
+- a class that is not in the baseline, or is there fewer times → **the test fails** and
+  prints the exact lines to add. Something got worse.
+- a class the baseline has and the run no longer produces → **the test fails** and prints
+  the exact lines to delete. Something was fixed, and the baseline has to record that it
+  was, or it can be broken again for free.
+
+So the file only shrinks, and "Green" is finished when it is
+empty — which it is, **every pane at every scale, since 2026-09-24**: the last five findings
+(dvui's dropdown in a property cell, `DropdownWidget.zig` 68 ×2 / 99 ×2, and a label+icon
+button, `button.zig:559`, all `snapped` at drawer@1.75) were fractions no widget could round
+for itself, and went when dvui started rounding the layout under `snap_to_pixels` (below). Re-seeding after a deliberate change is
+`ZIGAME_UI_BASELINE=write ./tools/zig build test:all` — thirty seconds and a reviewable
+diff; doing that without reading the diff is how a ratchet becomes a rubber stamp. The same
+comparison from the command line is `zigame ui lint . --baseline tests/ui/lint-baseline.json`,
+which exits 0 when only baselined findings are left and prints them apart under "not in this
+repo". **A finding is keyed by its source line, so editing a pane above a
+finding moves it**: expect to re-seed whenever you touch the top of `chat_pane.zig`, `preview_pane.zig` or
+any of the drawer's files, and check the diff is only line numbers.
+
+**A test never names a pane's file.** A test that filters widgets or lint findings by a pane's or the drawer's
+source asks the owner helper — `chat_pane.ownsSourceFile`, `preview_pane.ownsSourceFile`,
+`inspect_drawer.isOwnSource` (or `.source_files`) — because each pane is now many `chat_*.zig` /
+`preview_*.zig` / `drawer_*.zig` files. A new split file joins that type's `source_files`.
+
+**The interface sizes**: the ratchet also draws every pane at
+**1.0 × 1.5** (933 × 573 logical) and **1.75 × 1.25** (natural scale 2.1875), keys
+`shell@1.00x1.50` and `shell@1.75x1.25` and so on, and both are **0 findings in every pane**
+— shell 274 and 290 widgets, chat 226, preview 45 and 61 (the bar folds into `⋯` at 605
+logical), drawer 322, welcome 94 and 93. Neither key is in the baseline file, so any
+finding there is new.
+
+**The measurement now** (`sandbox3d`, 1400 x 860 logical, the 2026-09-24 pin): **0
+findings in every pane — shell 279 widgets, chat 223, preview 53 (rest and `--state
+hover`), drawer 288, welcome 93 — at 1.0, 1.75 and 2.0.** It was 5 at drawer@1.75 the day
+before. Where the last fractions came from, and why no widget could round them: a
+dropdown's height is its FONT's line box (23.4 physical px at 175 %), the property grid
+centres it in a 28 px cell, and a label+icon button sat under text — each hands a fraction
+to whatever is laid out after it. dvui now rounds every min size UP to whole physical pixels
+and every laid-out widget's border rect to whole physical pixels (`WidgetData.snappedRect`),
+so the fraction stops at the first widget it reaches (the fork's CLAUDE.md, and dvui-ds
+AGENTS.md → "Where a `snapped` finding actually comes from").
+
+
+Also **0 in the editor's own files at scale 2.0 and with `--state hover`, at every pane** —
+`hover` is the only state that draws the preview's tool bar at all, so it is measured too.
+The **live** `/ui-dump` at 175 % (maximised, 3864 x 2100, drawer open) sees **439 widgets and
+3 findings**, all three the design system's (`DropdownWidget.zig` 68/99, `button.zig:526`).
+
+It was **366 findings over 223 classes in 10 files** when the tool landed, 269 of them in `inspect_drawer.zig` (155), `chat_pane.zig` (100) and
+`preview_pane.zig` (14); the ratchet went 366 → 75 with "Green", → 19 when the look was
+applied, and → **13 lines / 15 findings** here (the two `chat_pane.zig` card heights are
+fixed by `snappedCell`, and the ds's `pill.zig` lines went with the pin bump). What the
+fixes were is in: a measured label column, one
+left edge per card, equal lanes on snapped boundaries, rotation in degrees, one control
+height, a cell that rounds a chat card's height, and `src/editor/layout.zig` for the grid.
+
+Three things that measurement taught, worth knowing before reading a finding:
+
+- **The harness draws the editor's own theme now.** `ds.tokens.current` is a process global
+  that `src/game.zig` fills when the editor starts, and the pane harness filled nothing — so
+  every pane test, every `zigame ui` command and every PNG fixture was drawn with the design
+  system's DEFAULT radii, font sizes and icon scale: a layout, and a picture, of an editor
+  nobody runs. `Harness.initOn` installs `theme_dvui.tokens` (and the derived dvui theme, for
+  dvui's own menu items and dropdown labels).
+- **`grid` and `snapped` are one rule seen from two sides.** A gap of 2 or 6 logical pixels is
+  off the 4 px grid AND a fraction of a physical pixel at 175 %; the editor's gaps are
+  4/8/12/16 and its own paddings go through `layout.snap`.
+- **Parity matters as much as size.** A snapped child centred in a snapped row still lands on
+  a half pixel unless the two share their parity: a 28 px row is 49 physical pixels at 175 %,
+  so a centred icon has to be an ODD number of physical pixels (12 logical is 21 ✓, 14 is
+  24.5 ✗). That is why the editor's icon scale is 12/16/20.
+
+### The fixtures
+
+**Three of them are not a pane but a SURFACE** (`ui_shots_tests.zig`):
+`assets_sheet@1.75`, `preview_drop@1.75` (a file hovering: the accent frame and
+the pill) and `drawer_import@1.75` (the Import-settings card at the top of the
+property panel). They need a project with real assets in it, so they build one,
+and each is **linted as well as photographed** — a new surface has to measure
+right and look right, and both questions are asked of the same frame.
+
+**One is a STATE rather than a surface**: `drawer_end@1.75` — the inspect drawer
+with the Cube's three cards scrolled to their end (`drawer_scroll_tests.zig`,
+which owns it because the tests that scroll the panel and the picture of the
+result belong together). It shows the one thing that file's geometry cannot: that
+the gap under the last card reads as a gap, in the surface's own colours.
+
+`tests/ui/<pane>@<scale>.png` is each pane rendered headless and **cropped to that pane's
+own rect** (an uncropped "chat" fixture would fail whenever the preview changed and say
+nothing about the chat). They are compared and recorded as every picture is ("Pictures" below).
+
+Three things make them reproducible, and all three were paid for:
+
+- **The harness clock is synthetic** (`Harness.fixed_clock`): dvui's own animations run on
+  `Window.begin`'s timestamp, so with a real clock the same 25 frames land at a different
+  point of every fade on a busier machine — 42 differing pixels, from nothing that moved.
+- **The fixture project has no git**, though the lint's does. A checkpoint row carries a
+  commit sha and a relative time, neither of which is the same twice; the lint needs the
+  strip (it is part of the layout), a picture cannot have it.
+- **The harness installs the editor's theme** (`ds.init(theme_dvui.tokens)` in
+  `Harness.initOn`). Without it a fixture is a picture of the design system's DEFAULT radii,
+  font sizes and icon scale — an editor nobody runs. Every fixture was re-blessed when that
+  landed, which is why the type in them is a size smaller than it used to be.
+
+A machine with no headless GPU adapter skips both, like every other pane test.
+
+`settings_accessibility@1.75` and `settings_accessibility_hc@1.75` (`appearance_tests.zig`)
+are the General page scrolled to its last two sections, in each palette — linted as well as
+photographed. The first render of them is how the crash-report switch was found drawn ON TOP
+of the bus sliders (a `gravity_y = 0.5` cell straight in a vertical list is placed like an
+overlay; the "fourth gap" above), which no rule reported; the test that holds it now checks
+that each row starts below the one before it.
+
+### Pictures
+
+**No test asks a GPU for an exact picture**. Two GPUs run the same
+shader and round its blends differently, which Vulkan, Metal and WebGPU all allow. So a test
+about a picture does one of two things:
+
+1. **Draws both sides itself**, on the same device in the same test, and compares those with
+   `reference_picture.expectSame(one, other)`: a feature switched off against the feature absent,
+   forty glass cubes in one draw against forty draws, a scene loaded at once against one loaded
+   behind its frames. This is the first choice. It needs no file, and it says what it protects.
+   ⚠ Not byte for byte: one GPU doesn't draw the same bytes twice either. An Apple M5 drew one
+   scene again with 6 to 53 pixels of a 1080p or 4K frame up to 12 of 255 off, so an
+   exact comparison fails there by chance. `expectSame` lets one pixel in 1024 differ, 64 at most,
+   by 16 steps at most. It is tighter than the tolerance below on purpose: that one would let an
+   effect that should be off tint the whole picture by eleven steps. Bytes stay bytes where they
+   are the point: an encoder, a file, what a readback copies.
+   Two *ways* of drawing one thing (a model's triangles in another order) go through
+   `expectClose`, at the tolerance below: on the M5 1,422 to 1,441 of 230,400 pixels differ, by 19
+   at most, and the count changes from run to run; on a Radeon none do.
+2. **Compares with a recorded picture** at the one measured tolerance:
+   `reference_picture.expect(.ui, "publish_sheet@1.75", shot.picture())`. `.ui` is `tests/ui/`
+   (the editor's panes and sheets, a game's screens), `.render` is `tests/render/` (the
+   renderer's scenes). There is one set, for every machine and every system.
+
+The simulation's digests are another matter: they are computed on the CPU and stay exact on
+every machine ("The state digest").
+
+**To add a picture**, or to record a look you meant to change: call `expect` with a new name,
+then run that test with `ZIGAME_UI_FIXTURES=write`, on any machine. Only a picture that is
+missing or past the tolerance is written, so the diff shows what really changed. Look at each
+changed PNG before committing it. A picture that fails leaves `<name>.actual.png` (what was
+drawn) and `<name>.diff.png` (what is past the tolerance, in red) beside the recorded one.
+⚠ `zig build` caches a run that passed, and its key has neither the pictures nor the variable
+in it. A failing run is never cached, so recording after a failure always works; after you change
+or delete a PNG by hand, change a source line too, or the old pass is what you get.
+
+**The tolerance** (`image/compare.zig`) is one rule for the whole repository, the editor's
+pictures, the render tests and a game's `t.expect_golden` alike:
+
+| Allowance | How much | Why |
+|---|---|---|
+| anywhere | 11 of 255 in any channel | a flat colour rounds to within a few steps, a wide blur to within eleven |
+| on an edge | 25 % of the range the pixel's 3x3 neighbours span, on top | the pixel is a blend of both sides; a quarter of it is a quarter of a pixel, or one of its four MSAA samples |
+| on a line one pixel wide | twice its height over both its neighbours instead, for 192 pixels, at most one in 1024 | the rim of a blurred panel shows the blur several times as strong. The line has to be there, at the same pixel, in both pictures |
+| left over | 16 pixels, at most one in 4096; one that is off by more than 32 has to stand alone | a corner one rasteriser fills and another doesn't; a small picture is allowed none, and a marker of a few pixels can't vanish |
+
+**Where the numbers come from**: the 77 recorded pictures, drawn at one commit by a
+Radeon 8060S on Linux and by an RTX 4080 SUPER on Windows; and the 62 an Apple M5 drew between
+2026-11-12 and 2026-12-13 that still show the same thing, against the same look drawn on the Radeon.
+
+- 2 of the 77 are the same bytes. In the others up to half the pixels differ, most of them by
+  one step or two. **28 have a pixel more than 8 steps off, and none has one more than 27 off**, so
+  a flat limit of 8 would fail 28 pictures.
+- Away from every edge the difference is the blur behind a glass panel: at most 9 steps between
+  the Radeon and the RTX, 10 between the Radeon and the Mac, 11 between the RTX and the Mac. Hence
+  11. The Mac's blur is the brightest and the RTX's the darkest, so a picture full of glass has
+  the most room when the Radeon records it.
+- The panel's own rim, one pixel wide, shows that blur without the panel's tint: up to 50 steps
+  brighter on the Mac, over 94 pixels of a picture. A line there may be off by 178 % of the
+  height it has in the fainter picture. Hence 200 %, and 192 pixels.
+- What is left is one pixel, in `gate22_toon`. 16 is still dust in a window.
+- A lone corner of a silhouette can be off by much more: one pixel of the cube in `drawer_live`
+  changed by 110 between two versions of the engine. Hence "stand alone" and not a hard limit.
+- The Radeon draws the same bytes each time (12 pictures drawn twice); the M5 doesn't (above).
+
+`tests/two_gpus/` keeps pieces of four of them, two GPUs side by side: three of the RTX and the
+Radeon, and a glass rim of the Mac and the Radeon. A test holds that they pass, and that the old
+flat limit of 8 fails each.
+
+What it still sees is tested, not assumed. In `compare_tests.zig`: text one pixel over, a button of
+another colour, a soft shadow that is gone, a missing row, a missing hairline, a marker of nine
+pixels, a border of another grey round a button. In `environment_render_tests.zig`, on a rendered scene: the sun's shadow switched off, and
+one cube a darker blue. In
+`reference_picture_tests.zig`, on the recorded pictures themselves: every word-sized block of text
+in three of them moved by one pixel (right, then down) or erased, and every flat block twelve
+steps of 255 off in one channel, one at a time.
+
+**A picture draws the same thing on every system.** The editor does look different on a Mac
+(Cmd for Ctrl, and the OS draws the window's edge) and on Windows (an example path with a drive
+letter). `editor/host_look.zig` is the one place that decides it, and a test build always looks
+like Linux; a test about another system's look sets `host_look.system` and puts it back, on any
+machine. Where the words are the computer's own answer (what a signing test found, the files only
+a Windows build makes), the test states them.
+
+`picture_rule_scan_tests.zig` keeps all this: it fails for a test that compares a picture's hash
+with a stored number, that reads the adapter's name to choose what to expect, or that opens a
+recorded picture past `reference_picture`.
+
+### The keyboard walk
+
+`keyboard_nav_tests.zig` is the keyboard-only scenario:
+ the shell, the drawer and ten sheets driven by Tab,
+Shift+Tab, the arrows, Enter, Esc and `F6` alone, each panel walked until the keyboard comes
+back to its first stop. What it reached is held against the dump: every widget
+`ui_lint.isClickable` names in that panel's subwindow has to have been focused — or hold a
+stop inside it (a tagged cell round a text field) — unless the test's `exceptions` list says
+why not. On every stop it reads back the frame focused and unfocused and requires three
+quarters of the stop's perimeter to change by 3:1. `ui_dump.Scene` makes the shell's two
+hand-overs for it when asked (`claim_window_keys` for the `.window` chords, `hand_over` for
+the sheets a `/` command opens, `Shell.handOverSheets`) and draws the focus ring last, as
+`Shell.draw` does.
+
+### The contrast audit
+
+The capture also records the colours dvui resolved for every widget (`color_text`,
+`color_fill`: the option it was given, else the theme's), and `src/editor/contrast_audit.zig`
+reads them: every TEXT a frame draws (a label, a text layout) against the surface actually
+under it — the nearest ancestor that paints a background, translucent fills composited down to
+the first opaque one — at WCAG AA's 4.5:1. Pure, and unit-tested on hand-written frames
+(`contrast_audit_tests.zig`). Two things it deliberately does not measure: **glyphs**, whose
+colour is a `dvui.icon` render option the capture never sees (it recorded white for the dark
+glyph on a solid accent chip, 1.94:1, the first time it ran) — their inks are in the token
+table instead; and **an inactive control's label** (`contrast_audit.inactive_sources`:
+the design system's `drawDisabledButton`), which WCAG 1.4.3 exempts and whose fill the capture
+has wrong anyway.
+
+`contrast_tests.zig` points it at the panes in the high-contrast theme — the shell with each
+of twelve sheets opened in turn (`/settings`, `/input`, `/assets`, `/theme`, `/camera`,
+`/prefabs`, `/screens`, `/scenes`, `/publish`, `F1`, Load snapshot, `/history`), the drawer
+and the welcome sheet — and requires zero texts under 4.5:1; its first run found the tree's
+entity id in `text_muted` on the selected row's tonal fill (4.27:1; 1.86:1 in the standard
+palette), fixed to the tonal ink. Beside it, the **token table**: every pairing the palette is
+drawn with (each text rung on each surface, the inks, the accent and status surfaces with the
+ink meant for them, the focus ring at 3:1, a text field's border at 3:1) — and the same table
+run over the STANDARD palette, which has to fail it (its placeholder ink is 3.0:1 on the
+page), so the table can say no.
+
+**Highlights are held to AA in every palette** (`contrast_audit.highlightSurfaces`,
+`Options.only_on`). The standard palette's quiet rungs are tuned for the neutral surfaces
+beside a rendered picture, not for a selected row, a kept-aside set, the solid accent or a
+status chip/panel — and an audit of the high-contrast palette alone never saw the history
+sheet's kept-aside row, whose meta line was the placeholder grey on its tonal blue (1.08:1):
+no frame it read had a kept-aside row in it either. So `contrast_tests.zig` now (1) gives its
+projects a kept-aside set (a script, a checkpoint, a rollback that keeps it) so the `/history`
+frame draws that row, and (2) runs the STANDARD theme over the same twelve sheets, the drawer
+and the welcome sheet measuring only the texts on a highlight, at 4.5:1. Its first run failed on
+the old colours with four: the kept-aside meta (1.08:1; 3.76:1 in high contrast), the selected
+asset row's detail and the selected template card's description (4.10:1) and its "Controls:"
+line (2.19:1). Each now uses the fill's own ink, `accentOnSoft()`, as the tree's selected row
+does.
+
+## Finding code: tools/graph
+
+`tools/graph` answers the structural questions an agent would otherwise grep and read for. It
+parses every `.zig` file under the checkout with the pinned compiler's own parser
+(`std.zig.Ast`) and answers in one line per hit, under about 60 lines (`--all`, `--limit N`,
+`--json`, which show, outline, calls and examples do not have). A hit is `file:line`, then the enclosing fn and the line's code cut to about 120
+characters, so the answer needs no second look. A list ends with a `complete:` line, which says
+what was searched and that nothing was left out (or how many `--all` would add), and a `cannot
+include:` line, which says what no parse can see. The skill is `/graph`; the command is in
+docs/COMMANDS.md.
+
+| Query | Answer |
+| --- | --- |
+| `show Session.advance` | its source with the doc comment, and `file:first-last`; a name that means several things shows the one the code uses most and lists the others. A type longer than 60 lines is shown as its fields and signatures, a longer fn is cut there (`--full` for all of it) |
+| `show src/ops/ops.zig:2100` | the declaration that holds the line (a compiler error's `file:line:column` works); `file:100-160` is those lines |
+| `outline <file>…` | what the file declares, in order: lines, signature, first doc line; nested types indented, tests by name; about 60 lines for any file, smaller members folded to their names |
+| `def Session.advance` | `file:line`, signature, first doc line; an alias (`pub const advance = tick_ops.advance`) is followed to the fn |
+| `refs <name>` | every mention, one line each, code and tests apart (`--tests`, `--no-tests`) |
+| `refs Session.trusted` | the field's uses through any variable, sorted by the receiver's type (below) |
+| `refs Session.advance` | a method's or a file's fn's uses, by what each use names rather than by its spelling (below) |
+| `callers Session.advance` | the fns that call it, one line each (`x4` when one calls it four times); tests as a count (`--tests` lists them); where it is passed on as a value |
+| `calls Session.advance` | what it calls, one level, in order: our fns with `file:line` and signature, the libraries' by name, and the calls no parse can follow |
+| `examples ds.tooltip` | a fn or a type in use: the three smallest real uses of ours (`--limit N`), each with the statements around it or the whole small fn; one a file, tests last and marked |
+| `cap set_theme` (`/theme`, `zigame theme`) | the op, the MCP tool and handler, the CLI usage lines and handler, the `/` row, the command's own COMMANDS.md line, the test files, and `missing:` |
+| `tests <file>` | its test files: tier, the `-Dtest-filter` word with the count it matches, how the file is reached |
+| `tests <word>` | the tests whose body names it or whose name contains it |
+| `imports` / `importers <file>` | the edges with their line's code and block, and the layer: the chain from `src/core.zig`, or "engine only"; `importers` also counts `@import("zigame")` when build.zig makes that module from the file |
+| `doc <path>` / `doc <word>` | the row of src/CLAUDE.md's table that covers the path, the folder's notes; each doc section that says the word with the line that says it, then `in code:` where the code declares it |
+
+**The libraries.** `show`, `outline` and `def` also answer for what the engine is built on, at the
+pinned version: `ds.tooltip`, `dvui.button`, `sdl3.poll`, `std.Io.Dir.openFile`,
+`wgpu.WGPUDevice`, `b2World_Step`. `zig-pkg/` holds several versions of some packages; the index
+follows the hashes from `build.zig.zon`, so the answer is the one the build uses, and the last line
+says which folder that is. A library that is C (wgpu-native, Box2D, miniaudio, JoltC) is its
+headers. Our own declarations come first and a library's are one line under them; `tools/graph
+stats` lists the libraries. `refs --in dvui <name>` searches one of them instead of our code; every
+other query is about our code only.
+
+**Several queries in one command.** `show a b` takes several names, and `--` starts another query:
+`tools/graph show Session.advance -- refs Session.advance --no-tests`. One command's answer is held
+to 9,500 characters, because an agent's shell shows only the first 2 KB of an output over 10,000;
+the line that says what was left out says how to get it.
+
+**A field through any variable.** `refs Session.trusted` searches the files that can see the
+type's file through `@import` (a relative path, or a module build.zig makes with `b.path`). For
+each `x.trusted`, and each `.trusted =` in a struct literal, it works out the type of `x` from the
+parse: a parameter's or a local's declared type, `self` and `@This()`, a field's type, the return
+type of the fn a call names, a capture's operand, `allocator.create(T)`, and for a literal the
+slot it fills (a typed const, a parameter, a field, a `return`). The answer sorts the uses:
+
+- **the type's own:** the receiver's type is the field's container;
+- **maybe:** the chain ends where the parser cannot follow (`anytype`, a generic's parameter, a
+  type from std or a package); these are listed, never dropped;
+- **another type's:** the receiver is another container with a field of that name. These are
+  counted by type and left out, as are the enum literals `.trusted`.
+
+**A fn through any variable.** `callers` and `refs Type.method` follow each use the same way: the
+receiver's type, an alias (`pub const advance = tick_ops.advance`), another name for it (`const
+step = tick_ops.advance`; the last line says which names were searched), and a decl literal (`const
+s: Session = .init(gpa)`). Another type's fn of that name is counted and left out; a receiver the
+parse cannot tell is "maybe". The fn may be a library's: `callers ds.tooltip`, `callers
+std.ArrayList.append`, `callers b2World_Step` list our callers.
+
+**The tiers and the filter word.** The test roots are `src/core.zig` (core `test`),
+`src/engine.zig` (`test:all`), `src/core_wasi_tests.zig` (`web-test`) and every
+`b.path("tools/…_tests.zig")` in `build.zig` (`test:tools`). A file's tier is the narrowest root
+whose imports reach it. The filter word is the file's stem when that matches exactly the file's
+named tests, else `dir.stem.test`. The filter is matched against `dir.stem.test.<name>`, with dots
+for slashes, measured on the pinned Zig. The count is the number of named tests the word matches.
+
+A filtered run's "N passed" also counts the unnamed `test {}` blocks it runs, so the answer
+gives a range for that number:
+
+- At least the blocks of the files scanned eagerly ("A test file a filter cannot find", below).
+- At most the blocks of every file reached by an import outside a named test.
+
+Which lazily used files fall in between depends on what the compiler analyses. Measured on
+2026-12-09: core `test -Dtest-filter=ws_live_tests` reported 415 passed, which is 5 named
+tests and 410 blocks. The answer had said 375–420.
+
+**The hook.** `tools/code_graph/hook.sh` is a PostToolUse hook for an agent CLI: after a `sed`,
+`grep` or `cat` of our code, or of a package or std, it adds one line that names the query, once for
+each of the four kinds and each agent. It reads the command's words only, builds nothing, never
+blocks (10–30 ms) and says nothing without a built binary. It is off; this in
+`.claude/settings.json` turns it on:
+
+```json
+"hooks": { "PostToolUse": [ { "matcher": "Bash|Read|Grep", "hooks": [
+  { "type": "command", "command": "\"$CLAUDE_PROJECT_DIR\"/tools/code_graph/hook.sh", "timeout": 2 } ] } ] }
+```
+
+**The index** is in `.zig-cache/graph/index-<hash>.bin`; the hash changes with the parser code.
+Each query re-reads a file whose size or modification time changed. The binary and the libraries'
+indexes are in the main tree's `.zig-cache/graph/`, which every worktree uses, and a new worktree
+starts from the main tree's index: a file with the same bytes is not parsed again.
+
+| Measured on this machine | Time |
+| --- | --- |
+| Nothing indexed yet: our 1,903 files and the libraries | 0.8 s |
+| A new worktree's first answer, from the shared index | 0.15 s |
+| `show`, `outline`, `def` | 40 ms |
+| `refs <name>`, `callers Session.advance`, `examples` | 90–120 ms |
+| `callers std.ArrayList.append`, which parses the 654 places | 0.3 s |
+| First build of the binary, ReleaseFast | about 45 s idle, 72 s with other builds running |
+
+**What it cannot answer.**
+
+- A bare name is a name, not a type: `refs init` is every `init`. `refs Type.field`, `refs
+  Type.method`, `callers` and `calls` go by type.
+- No query sees a name built as a string: `@field(x, "trusted")`, a tool's name in JSON.
+- `cap` reads the tool rows, usage lines, `/` rows and the handlers they name. A door wired
+  some other way reads as missing.
+- What a C macro makes is not in a header's outline.
+- Declarations made at comptime, and the members of a generic's returned type per
+  instantiation, are not in the index.
+
+Its tests are in `test:tools`:
+
+- `tools/code_graph/fixture_tests.zig`, `show_tests.zig`, `call_tests.zig` and `example_tests.zig` run every query on a small fixture tree.
+- `c_extract.zig`, `shared.zig` and `hook.zig` hold the tests of a header's outline, of the index
+  shared between worktrees, and of the hook.
+- `real_tree_tests.zig` checks answers that stay true on this repo.
+
+## A test file nobody imports
+
+**Every `*_tests.zig` under `src/` is in the `zig build test:all` binary**, kept there by
+[`src/test_reachability_tests.zig`](../src/test_reachability_tests.zig).
+
+`std.testing.refAllDecls` references a module's decls and **not** its `test` blocks, and a
+plain `@import` pulls in none either. So a `_tests.zig` that no test root names compiles
+nothing and runs nothing — while looking exactly like a file full of passing tests. The
+pass count goes up every week, `test:all` stays green, and the file rots against the API
+underneath it with no diagnostic anywhere.
+
+**The instrument is the binary itself.** `builtin.test_functions` is what the compiler
+really built, name by name (`gpu.headless_tests.test.<name>` — the file's path relative to
+the module root, `/` → `.`), so the test walks `src/` on disk the way the shared-device
+scan does and asks the binary for each file's tests by name. No import-graph parsing, no
+approximation of what `refAllDecls` reaches: a file is either in or it is not.
+
+**What it found on its first run** (red first): **eighteen files, 126 tests,
+none of which had ever compiled.** The same run counted 1,900 tests in the binary from 202
+files on disk; it counts 2,040 from the same 202 now.
+
+| Dead file | Tests | Why it was out |
+| --- | --- | --- |
+| `gpu/forward_pipeline_tests.zig` | 7 | imported by **nothing** — not even its own sibling |
+| `gpu/compute_tests.zig` | 4 | `gpu/compute.zig` imports it, and nothing imports `gpu/compute.zig` |
+| `procgen/**` — all **fourteen** files | 104 | `engine.zig`'s `procgen` namespace is a struct, and `refAllDecls` is not recursive |
+| `scene/camera/orthographic_tests.zig` | 4 | the same, through the `scene` namespace |
+| `util/thread_pool_tests.zig` | 3 | reached only through `procgen.thread_pool` |
+
+The fix is two lines of the same shape `core.zig` already had: `engine.zig`'s test block
+walks the members of its `gpu`, `scene`, `platform` and `procgen` namespaces (not just the
+namespaces), and `gpu/forward_pipeline.zig` pulls in its own `_tests.zig` sibling like
+every other file in the tree.
+
+**The allow-list is one entry and it is a ratchet.** `src/core_web_tests.zig` is the
+`web-check` step's own root — it `@import`s the wasm artefact that only that step's module
+provides — so it cannot be in this binary, and `zig build web-check` runs it on every
+build. An entry nobody uses fails the test, exactly like the lint baseline.
+
+⚠ **Under `-Dtest-filter` the test skips**, and that is the point rather than a shortcut: a
+filtered build does not compile — or list — the tests it filters out, so every file in the
+tree would read as dead. `build.zig` hands the filter down in `test_build.filter` so the
+skip is a fact and not a guess. Two things about filtering are worth knowing while you are
+here: the needle matches the **fully qualified** name, so `-Dtest-filter=procgen.gpu`
+compiles one subtree's tests and nothing else (30 s instead of 17 min); and **anonymous
+`test {}` blocks are never filtered out** — the ~170 "passing tests" a nonsense filter
+reports are the import glue, which is why a filtered run's green means so little.
+
+⚠ **The remaining hole is one tier down.** This runs in `test:all` (the widest binary), so
+a file the ENGINE root reaches and the CORE root does not still runs there and silently
+not in the fast `zig build test`. Catching that needs a per-file tier map, which nothing in
+the tree has yet.
+
+### A test file a filter cannot find
+
+A file can be IN the binary and still be invisible to `-Dtest-filter`. The compiler
+collects a file's tests when it first scans the file, and it scans a file either
+**eagerly** — the root's `test {}` block names it, `refAllDecls` reaches a `pub const`
+that imports it, or an eagerly scanned file's own `test {}` block does — or **lazily**,
+because some test's BODY happened to use it. An unfiltered run analyses every body, so a
+lazily reached file's tests run and the count looks right. A filter analyses only the
+bodies it matches, so under `-Dtest-filter=physics.mesh_shapes_tests` nothing uses
+`physics/`, the file is never scanned, and the run reports the import glue — "87 passed"
+in the core tier — for a filter that compiled none of the tests it named.
+
+**How it was measured.** Under a filter that matches nothing, the binary
+holds exactly the anonymous `test {}` blocks of the eagerly scanned files. A throwaway
+anonymous test that writes out `builtin.test_functions` under such a filter gives that
+set; a file is findable by a filter iff one of the files that `@import`s it from a
+`test {}` block is in it. Thirteen core-tier files were not — every other file in both
+tiers was:
+
+| Not findable in `zig build test` | Reached only through |
+| --- | --- |
+| `physics/physics_tests.zig`, `phase10_tests.zig`, `mesh_shapes_tests.zig` | `ops.zig`'s `Session` fields — core.zig exports no `physics` |
+| `project/audio_settings_tests.zig`, `physics_settings_tests.zig` | op bodies that parse the settings |
+| `scene/entity_remap_tests.zig` | the duplicate op's body |
+| `scene/mesh/{cone,cube,cylinder,plane,sphere,torus}_tests.zig` | `mesh_winding_tests.zig`'s test bodies |
+| `editor/ui_lint_tests.zig` | the UI-dump tests' bodies |
+
+The fix is `core.zig`'s test block naming each of those files (`_ = @import(...)`), which
+makes their `test {}` blocks eager; each filter above went from the 87-test glue to the
+file's own tests. `test:all` needed nothing: `engine.zig` exports those subtrees as `pub
+const`s. The rule for a new file is the one that was always there, taken one step
+further: a `_tests.zig` is pulled in by its sibling's `test {}` block, and **that sibling
+must itself be reached from a root's `test {}` block**, not merely from code a test runs.
+
+## The web build's digest check
+
+The browser build (docs/WEB.md) is only the same game if it reaches the same state:
+**the same `.replay`, fed through the web module's ABI one 1/60 s frame at a time, must
+give the digest `zigame run --replay --digest` prints on every frame.** One command, with
+the pinned Zig's `zigame` and the web module built (`zig build`, `zig build web`) and Node
+22 on `PATH`:
+
+```bash
+node tools/web/digest_check.mjs --template top_down_2d
+# web == native: 601 frames of web.replay (15 rows, 591 distinct states), every digest equal; final 4a9b817bed7228ba
+node tools/web/digest_check.mjs --project <dir> --replay <file.replay> [--verbose]
+```
+
+`--template` makes a fresh project (`zigame new`) in a temp directory, `--physics 2d`
+switches it to Box2D (`zigame physics set`; either engine runs on the web — Jolt unless the
+module was built `-Dweb-jolt=false`, which refuses a 3D project with a sentence, exit 2),
+and the replay defaults to
+`tools/web/fixtures/<template>.replay`. The native half is the replay op in a second
+Session; the web half is `zig-out/web/zigame.wasm` under Node's WASI with the project
+preopened at `/game` (`tools/web/wasi_game.mjs`, the ABI as a page calls it). The first
+frame that differs is printed with both numbers; exit 0 equal, 1 diverged, 2 could not
+run.
+
+What makes the two comparable: the web game starts the way `zigame run` does (default
+scene, playing, start screens up), so the recording's header names that scene and lists
+those screens — `zigame run --record` writes both. Rows are raw input: `key`,
+`gamepad_button` and `gamepad_axis` rows feed the page's `zigame_web_key` /
+`zigame_web_gamepad` exactly; `mouse_*` rows go through the web pointer, which also
+reports `MouseInside` and `mousedx`/`mousedy` as a real pointer does, so a script reading
+those may not match; an `action` row has no browser input and is refused. Natively,
+`src/web/game_host_tests.zig` pins the other half: the same keys through `web.Host` and
+through a `.replay` agree on every frame.
+
+A digest that parts **mid-run, once bodies touch**, is floating point: the first run of the
+unmodified template (Jolt) agreed for 150 frames and parted at 151, because native Jolt was
+compiled with multiply-adds fused on this FMA CPU and wasm32 has no FMA; Jolt is now built
+`-ffp-contract=off` everywhere (docs/PHYSICS.md → "Determinism").
+
+A digest that differs at **frame 0** is a hash that is not the same across targets, not a
+simulation difference: the first run of this check found one (a row count hashed as a
+`usize`, four bytes on wasm32 — docs/WEB.md → "The digest across targets"), and
+`src/core_wasi_tests.zig` now runs the digest's pinned-number test as wasm.
+
+## The web build in a browser
+
+The digest check proves the module simulates the same game; **the play check proves a
+browser tab plays it**. One command (Chrome or Edge with WebGPU, `zig-out/bin/zigame`,
+`zig-out/web/zigame.wasm`, Node 22):
+
+```bash
+node tools/web/play_check.mjs --template top_down_2d
+# ok   the page starts the game in the canvas (WebGPU bridge, in-memory WASI, zigame_web_start)
+# ok   frame 0's world on the canvas is the native render of the same scene … mean |diff| 0.000/255, max 1
+# ok   frame 0's HUD labels, painted by the page, sit where dvui puts them … 3108 inked pixels, 1.8% of them differ by > 64
+# ok   the title screen is painted over the world where the engine's layout puts it …
+# ok   every recorded frame is one 1/60 s step
+# ok   the digest of every frame in the browser equals native … (601 frames, keys typed as real keyboard events)
+# ok   after Play the HUD is up and its bound text resolved (no title, a "Pickups: n / 3" line) — "Pickups: 1 / 3"
+# ok   the WebGPU bridge reported no error while the game drew every frame
+```
+
+Headless Chrome opens `tools/web/play-check/index.html` — the real page runtime
+(`web/zigame.js`, `startGame({ drive: "manual" })`, the one `zigame build --web` ships) over
+the project, served by `tools/web/serve.mjs` — and the check plays the recording through it: each `key` row is a
+real keyboard event (DevTools `Input.dispatchKeyEvent`, so it travels `KeyboardEvent.code`
+→ the module's key table → `zigame_web_key`), a pad row a Standard-Gamepad report, one
+1/60 s `zigame_web_frame` per recorded frame, each of which draws into the canvas and
+paints the screens and the HUD over it. Frame 0's world (the screens' layer hidden) is
+compared with `zigame screenshot` of the same scene with its `Label`s and `Screens`
+removed; its labels alone with `zigame screenshot` of the real project (a screenshot shows
+labels and no screen); the title's Play button against the rectangle the layout gives it.
+Captures land in `.zig-cache/web-play-check/`: `native.png`, `native-labels.png`,
+`web-world0.png`, `world0-diff.png`, `web-labels0.png`, `labels0-diff.png`,
+`web-frame0.png` (the title screen), `web-final.png` (HUD and all) — read them.
+
+Mutations it catches: a module linked without `--export-table` ("the module does not
+export __indirect_function_table"), a host that never draws (frame 0: mean |diff|
+170.334/255), a page that paints no widgets (Play: "0.0% of it painted"), a label one
+pixel off (9.7 % of the inked pixels disagree; the bar is 5 % — the whole-frame mean
+cannot see it, text is ~1 % of a frame), and every digest mutation `digest_check` catches.
+
+## Fuzzing
+
+A project is plain files, and people share them: a model from a marketplace, a sprite sheet, a
+friend's save, a bug report's `.replay`, a whole project off GitHub, and an update manifest a
+shipped game fetches from the network. Every reader of those files is fed bytes nobody at zigame
+wrote. The rule `src/fuzz/` holds each of them to: **on any input at all, return — a value or an
+error — and never panic, never hang, never let the file decide how much memory it takes, never
+leak on the way out.** Where the engine also writes the format, a second rule: **what the engine
+wrote, it reads back, byte for byte.**
+
+```bash
+tools/zig build fuzz                              # the fuzz tests alone, corpus mode, every time (~10 s)
+ZIGAME_FUZZ_ITERATIONS=20000 ZIGAME_FUZZ_SEED=7 tools/zig build fuzz   # longer, elsewhere
+tools/zig build fuzz -Dgpu=false --fuzz=200K      # coverage-guided, 64-bit Linux only (below)
+```
+
+`zig build test` runs the same tests with the defaults (200 variants per target, the fixed seed
+`0x2160F022`), so every CI run exercises every parser without a fuzzer.
+
+### The targets
+
+One file per reader under `src/fuzz/targets/`, each parsing the way the engine parses and then
+**using** the result the way the engine would:
+
+| target | reads | then checks |
+| --- | --- | --- |
+| `png` | `image/png.zig` — textures, sprite sheets, icons, screenshots | the sprite-grid detector runs; a small image re-encodes to the same pixels |
+| `jpeg` | `image/jpeg.zig` — textures from a camera or an asset site, and the ones inside a glTF; the frame, tables and scans are edited as well as the bits | the picture is the size its header says; the EXIF orientation is read from any bytes |
+| `hdr` | `image/hdr.zig` — an `Environment`'s HDRI sky | decoded whole and at the importer's 64-texel width |
+| `gltf` | `assets/gltf.zig` — `.gltf` and `.glb`, external buffers and images through an in-memory resolver | every index a consumer walks is inside its array (`checkModel`); every clip animates; the model merges; the resolver is never handed, and no dependency is, a path outside the model's folder (docs/ASSETS.md → "External files") |
+| `scene` | `scene/serialization.zig` — scenes, screens, snapshots | saved, loaded, saved again: the same bytes **and** the same state digest |
+| `prefab_scene` | `scene/prefab.zig` — a scene holding instances (plain, overridden, nested, a cycle, a missing file) | collapsed, expanded, collapsed again: the same bytes and digest |
+| `prefab_file` | the same passes over a prefab FILE, instanced twice by a fixed scene | as above |
+| `tilemap` | `assets/tilemap.zig` | auto-tiled |
+| `update_manifest` | `package/update.zig` — `latest.json`, parsed before its signature is checked | the signature check, the targets table, the version compare |
+| `replay` | `harness/replay.zig` | written back and read again: the same bytes |
+| `project_json` | `project/manifest.zig` and every other reader of `project.json` (input map, theme, editor block) | `zigame check`'s diagnosis agrees with the loader; re-encoded, it reads back |
+| `import_sidecar` | `assets/import_settings.zig` | encoded and read again |
+| `material` | `assets/material_file.zig` | encoded and read again |
+| `strings` | `ui/strings.zig` | written and read again |
+| `save` | `save/save.zig`, through `readWith` with its extras (`script_states`, `procgen`, `crowds`) | applied to a scene, its `crowds` restored by the load's ids and stepped, saved with its extras, applied to a fresh copy: the same save |
+| `tar` | `package/archive.zig` — the single-file payload and a downloaded update | every entry's path is one the extractor would write |
+| `pe_header` | `package/pe_subsystem.zig` — the launcher header `zigame build` makes a GUI program (docs/PACKAGING.md → "The launcher is a GUI program") | a refusal writes nothing; an acceptance changes only the subsystem's two bytes, leaves them saying GUI, and a second patch is a no-op |
+| `net_packet` | `net/channel.zig`, `net/input_wire.zig`, `net/state_sync.zig` (`InputMessage`), `procgen/edit_sync.zig`, `net/session.zig` — a datagram or message from a peer, or from anyone who found the port (docs/NETWORKING.md → "Channels") | a verdict on any bytes; the ack it answers with is a packet the peer takes; reliable and unreliable messages round-trip in order; accepted input, state-sync and edit-sync payloads encode back cleanly; a joined player's messages (custom, the edit kinds, `bye`, any kind) get past the handshake and what the host keeps stays within `session.InboxLimit` |
+| `zip` | `assets/zip_reader.zig` — a kit's archive, from `import_assets` or a `fetch_asset` download (docs/ASSETS.md → "Importing a kit") | every entry it lists has a name the reader's own rule accepts (none climbs out), and reads back exactly the size it declared |
+| `credits` | `assets/credits.zig` — `credits.json` (docs/ASSETS.md → "Credits and licences") | every kept path is canonical and covers itself; `CREDITS.md` renders; encoded and read again: the same bytes |
+| `moves` | `fighting/frame_data.zig` — `*.moves.json` (docs/FIGHTING.md) | `order`, `find`, button bits, action names, startup/active/recovery/advantage and combo scaling |
+| `procgen_graph` | `procgen/graph.zig` — `*.gen.json` (docs/PROCGEN.md) | flat and spherical `surfaceAt` (deterministic), `caveAt`, `biomeAt`, materials and scatter rules; chained erosion is refused |
+| `wfc` | `procgen/wfc.zig` — `*.wfc.json` (docs/PROCGEN.md) | `deadSide` and `solve`: every solved cell is in bounds, borders and adjacent sockets match, and solving twice gives the same digest |
+| `procgen_edits` | `procgen/edits.zig` — `*.edits.json` (docs/PROCGEN.md) | every loaded edit passes `problem()`, `shapeDistance`, `bounds`; re-encoded and reloaded: the same bytes |
+| `sound_recipe` | `sound_design/recipe.zig` — `*.recipe.json` (docs/AUDIO.md) | written back, parsed again and written again: the same bytes |
+| `progress` | `save/progress.zig` — `progress.json` (docs/PROJECT_FORMAT.md) | records, volumes, `formatTime`; written back, parsed again and written again: the same bytes |
+| `cube_lut` | `assets/cube_lut.zig` — `.cube` 3D LUTs (docs/RENDERING.md) | `rgb.len == size³ × 3`, `sample` stays finite on edge and extreme probes, `toRgba8` produces `size³ × 4` bytes |
+| `model_picture` | `assets/fbx_textures.zig` — the TGA and BMP textures an FBX or OBJ names (docs/ASSETS.md → "FBX and OBJ") | written again as PNG, which the engine's reader must load; a size the file can't hold is refused before its memory is asked for |
+| `draco` | `assets/compressed/draco.zig` — a mesh packed by Draco (docs/ASSETS.md → "Compressed models") | every triangle names a vertex that is there, every vertex has a value of every attribute |
+| `meshopt` | `assets/compressed/meshopt.zig` — vertices, triangles and index sequences, with the filters; five bytes in front say what glTF's JSON would | no read or write outside what was given |
+| `ktx2` | `assets/compressed/ktx2.zig` — ETC1S and UASTC textures, with and without Zstd | the picture has `width × height` pixels |
+| `webp` | `assets/compressed/webp.zig` — lossy, lossless and alpha | the picture has `width × height` pixels |
+| `packed_model` | `assets/compressed/convert.zig` — a whole glTF or GLB (no external files) rewritten as a plain `.glb` | a refusal says why; what it makes holds nothing packed, and the engine's reader takes or refuses it |
+| `garment` | `cloth/garment.zig` — a `Cloth` with `preset: mesh` from a glTF or GLB (no external files), built pinned by `pin_mode` and tethered | every render mapping, triangle, edge, bend quad and tether names a particle that exists; at most `max_particles`; rest positions and masses finite; three steps leave every position and velocity finite (docs/CLOTH.md → "Limits") |
+| `crowd_state` | `crowd/system.zig` `Crowds.restore` -> `Simulation.restore` -> `Units.read` — the binary crowds blob a save carries (base64) and a peer's state snapshot holds | a refused blob leaves every crowd as it was; an accepted one steps once, saves, restores into a fresh copy: the same bytes |
+| `engine_release` | `package/engine_release.zig` — the latest release's `runtimes.json` as the editor's version check reads it off GitHub, and the `update_check` block of `editor.json` | a release is believed only with a plain version and a page under the repository; a kept block, sanitized, only ever opens a page under the repository and round-trips |
+
+The web page's `game.tar` reader is JavaScript (`web/zigame.js`) and is not fuzzed here;
+`node tools/web/page-tests.mjs` covers it.
+
+### What every input is held to
+
+- **Memory:** a `BoundedAllocator` (`bounded_allocator.zig`) with a budget of a fixed floor plus
+  a multiple of the input's length (`Budget`, 16 MiB + 256 bytes per input byte by default; the
+  PNG target allows deflate's 1032:1). A parser whose allocation follows the file's NUMBERS
+  rather than its SIZE crosses it the first time a length field is mutated, and the report names
+  the request: `asked for 12884902016 more bytes holding 57742 (past the budget)`.
+- **Leaks:** every allocation made during the input must be freed when the target returns —
+  error paths included.
+- **Time:** an input taking more than 2 s is a finding (`slow`); one still running after 30 s is
+  a hang, and a watchdog thread prints the case and ends the process with code 3, because a hung
+  main thread cannot report itself.
+- **Properties:** a target answers `error.FuzzOracle` when the round trip breaks, after printing
+  the first difference of the two texts. Any other error is a refusal — what a parser is for.
+
+### Corpus mode: deterministic, in every `zig build test`
+
+`runCorpus` runs every seed under `tests/fuzz/<target>/` as it is, then N variants made by the
+mutator (`mutator.zig`) from a `std.Random` seeded once: stacked byte edits (bit flips, the
+integers that break length fields in both byte orders, inserted and deleted runs, a splice with
+another seed, a truncation, a run of 2,000 open brackets) and, for JSON, edits of the parsed
+**document** — a value swapped for a number no field can hold, a key renamed to a component or
+field name, an element duplicated three hundred times — re-serialised, so the variant still
+parses and reaches the loader's own checks. Two targets bring their own structure: `png` repairs
+every chunk's CRC after an edit and edits the inflated pixel stream (recompressed), and `gltf`
+edits a `.glb`'s JSON chunk and rebuilds the container.
+
+The same seed and iteration are the same bytes on every machine, so a finding is a triple:
+
+```
+fuzz: scene: asked for 12884902016 more bytes holding 57742 (past the budget)
+  variant: ZIGAME_FUZZ_SEED=0x2160f022 iteration 2798 (2808 bytes)
+  input: "{\"zigame_scene\":1,\"entities\":[{\"id\":2147483648,...
+```
+
+| variable | what it does |
+| --- | --- |
+| `ZIGAME_FUZZ_ITERATIONS` | variants per target (default 200); also lengthens the property tests (a fifth as many cases) |
+| `ZIGAME_FUZZ_SEED` | where the variants (and the property tests) start; decimal or `0x…` |
+| `ZIGAME_FUZZ_ONLY` | run one target's corpus test, skip the others |
+| `ZIGAME_FUZZ_REPRO` | make the variants up to this iteration without running them, then run only it |
+| `ZIGAME_FUZZ_CURRENT` | write every input to this path before running it — after a panic, the file holds the input that crashed; with `REPRO`, it is how a reported variant becomes a file |
+
+So a finding becomes a regression file in two commands:
+
+```bash
+ZIGAME_FUZZ_ONLY=scene ZIGAME_FUZZ_SEED=0x2160f022 ZIGAME_FUZZ_REPRO=2798 \
+  ZIGAME_FUZZ_CURRENT=tests/fuzz/scene/repro-entity-id-2147483648.json tools/zig build fuzz
+# list it in tests/fuzz/corpus.zig; `fuzz: every seed reaches ...` fails until the parser is fixed
+```
+
+**The corpus** is `tests/fuzz/<target>/`, embedded through `tests/fuzz/corpus.zig` (the
+`fuzz_corpus` module: a compile input, so a new seed re-runs the tests). A test walks the folders
+on disk and fails when a file is not listed, and another fails when a seed does not reach the
+parser's far side — a seed refused on its first byte explores nothing — unless its name starts
+`refused-`. A reproducer is `repro-<what>.<ext>` and may be accepted or refused, never a finding.
+`tests/fuzz/.gitattributes` keeps git from converting line endings in there (the CRLF tilemap is
+a seed on purpose).
+
+### Coverage-guided: `zig build fuzz --fuzz=<limit>` (64-bit Linux)
+
+Every target also has a `std.testing.fuzz` test (`fuzz.smithOne`): in a plain run it replays the
+seeds once; under `--fuzz` the compiler instruments the test binary and Zig's fuzzer drives it,
+with the same verdicts. On this Zig pin `--fuzz` exists only off Windows (`--fuzz not yet
+implemented for windows`) and on 64-bit hosts; `--fuzz=200K` runs a bounded amount, bare
+`--fuzz` runs until stopped and serves a web UI. Pass `-Dgpu=false` on a machine without the
+design system's dependencies: the fuzz step is core tier. The step builds with LLVM on purpose:
+the self-hosted x86_64 backend emits no coverage points and the run ends in `corrupted coverage
+file: pcs_len was zero`. Measured in Docker (ubuntu:24.04) on the finished branch: `--fuzz=50K`
+made 779,601 runs (13,492 unique) over all fifteen targets, reached 8,464 of 33,639 coverage
+points (25.2 %), and found nothing; the corpus mode at 2,000 variants passed there too (221/221).
+Coverage-guided mode mutates bytes near the seeds; the structure-aware edits are corpus mode's,
+which is why both run.
+
+### Property tests
+
+`properties_tests.zig`, in the same step, checks the formats the engine writes against random
+values, not files:
+
+- **scene JSON:** random worlds generated from the Component Registry's descriptors
+  (`world_gen.zig` — every field at its range's ends, zero, the largest and smallest floats,
+  subnormals, strings of exactly the capacity with every JSON escape, full row tables, sparse ids
+  up to the bound, shuffled sibling and root orders) saved, loaded and saved: the same bytes and
+  the same state digest; and worlds holding bytes that are not UTF-8 still save as a scene that
+  loads;
+- **the prefab pair:** random prefabs instanced one to three times, then overridden, given and
+  stripped of components, renamed, pruned and added to, collapsed, expanded and collapsed again;
+- **PNG:** random pictures, filters and compression levels, every pixel back;
+- **`.replay`:** random recordings of every row kind, every row back.
+
+### Adding a target
+
+A file under `src/fuzz/targets/` exporting a `fuzz.Target` (a name, the format the mutator
+should assume, a `run` function, and optionally a budget, a dictionary of tokens, a `repair` and
+a structure-aware `mutate`), a line in `targets.zig`'s `all`, a folder of seeds under
+`tests/fuzz/` listed in `corpus.zig`, and its two tests in `fuzz_tests.zig`. Seeds should be
+small (a few KiB) and should each reach a different part of the parser.
+
+### What it does not cover
+
+Native only: the browser build is `wasm32`, where `usize` is 32 bits, and an addition such as a
+PNG chunk's `pos + 12 + len` can wrap there and not here. The two such sums the fuzz stream
+noted (the PNG chunk offset, the GLB chunk length) are fixed and have hostile-input tests that
+`zig build web-test` runs as wasm32 (table above); a length a FILE supplies is checked with
+`util/span.zig`'s `fits` (`start <= total and length <= total - start`), never with a sum. The
+rest of the web build's checks (`node tools/web/…`) run real projects, not hostile ones.
+
+## The window on Linux
+
+What only a compositor can show is checked in a headless nested session, never on the desktop
+you run from: labwc on wlroots' headless backend (Wayland) or Xvfb with openbox (X11), the
+editor's ReleaseFast build on Mesa's lavapipe, a scratch HOME and settings, and every tool from
+nixpkgs through `nix shell` (`tools/linux/nested_session.sh`).
+
+- `tools/linux/titlebar_double_click.sh [wayland|libdecor|x11]...` double-clicks the title bar's
+  empty strip with a virtual pointer, checks that the window then fills the output (from a
+  picture over a magenta desktop on Wayland, `_NET_WM_STATE` on X11), double-clicks again and
+  checks it restored, under SDL's xdg-shell path, its libdecor path and X11. The double-click on
+  a draggable area is SDL's (`SDL_OnWindowDraggableAreaPressed`): it takes the press that would
+  start a move.
+- `tools/linux/window_corners.sh <out>` opens a project at scale 1.75 over a magenta desktop and
+  writes the window's four corners as PNGs. It fails unless the pixels along each corner's
+  diagonal that lie outside the frame's arc are the desktop, whatever the window draws inside
+  its frame, and no desktop pixel shows inside the window (docs/RENDERING.md → "The window's
+  corners").
+
+## CI
+
+`.github/workflows/ci.yml` runs, on Ubuntu and Windows: `zig fmt --check`, `zig build test`
+(which includes the fuzz corpus at its defaults), then `zigame new` + **`zigame test`** for all
+four templates, a determinism check that replays the platformer twice and diffs the per-frame
+digests, and a bench step that gates the counts and the report's shape while printing three
+timed samples (above), then the same for the scale scene (`zig build fixtures --
+--scale`, 10,502 entities: the entity count and `--compare`'s allocation verdict gate, the
+frame, open and load times are printed — "Targets" above). The Ubuntu job also runs **`zig
+build fuzz`** longer and from a fresh seed each run (the run number, printed so a finding
+reproduces), then the coverage-guided `--fuzz` for a fixed budget ("Fuzzing" above). The
+Linux runner has no GPU adapter, so the pixel and
+golden assertions skip there with a reason — the same behaviour a developer gets on a
+machine without one — and `CI` being set turns frame budgets into measurements.
+
+**No CI step discards a stream.** An early version piped the replay runs through
+`2>/dev/null`; a Linux-only panic then showed up as a bare `exit 1` with no message
+anywhere, and cost a whole cycle to diagnose. Every run now writes `runN.out`/`runN.err` and
+prints **both** when it fails. If you add a step here, keep that: the point of CI is the
+message, not the exit code.
+
+The steps write `ci-projects/`, `runN.*`, `bench-*` and `scale-*` at the repo root.
+
+
+### Running the Linux job locally (Docker)
+
+GitHub Actions is billed per minute and not always available, so the Linux runner's work is
+reproducible in a container from any machine with Docker. From the repository root, in Git
+Bash (or any POSIX shell), on the commit you want to check:
+
+```bash
+git archive --format=tar HEAD | docker run --rm -i ubuntu:24.04 bash -c '
+  set -euo pipefail
+  apt-get update -qq && apt-get install -y -qq curl xz-utils git ca-certificates >/dev/null
+  mkdir /w && tar -x -C /w && cd /w
+  tools/zig_bump.sh
+  export PATH="$(dirname "$(tools/zig --where)"):$PATH"
+  zig fmt --check build.zig src/ game/
+  zig build test --summary all
+  zig build
+  bash src/ops/gate13/project.sh zig-out/bin/zigame ci-projects/gate13-bug
+  if zig-out/bin/zigame test ci-projects/gate13-bug --filter enemy; then echo "guard passed on the bug"; exit 1; fi
+  bash src/ops/gate13/project.sh zig-out/bin/zigame ci-projects/gate13 --fixed
+  zig-out/bin/zigame test ci-projects/gate13
+  for t in empty sandbox3d platformer top_down_2d; do zig-out/bin/zigame new "ci-projects/$t" --template "$t" && zig-out/bin/zigame test "ci-projects/$t"; done
+  echo "linux job: ok"'
+```
+
+`git archive` sends the committed tree only — no `zig-pkg/` junction, no Windows
+`.zig-cache/`, nothing uncommitted — and the container fetches every package itself (the
+FreeType line is CI's mirror seed: Savannah 502s for hours). The container has no GPU
+adapter, so pixel and golden assertions skip exactly as they do on the Linux runner, and the
+`CI` variable is unset, so frame budgets are asserted: add `-e CI=1` after `docker run` to
+measure them instead, as the runner does. The last line printed is `linux job: ok`.
+
+## How to test: what to run
+
+Moved from AGENTS.md.
+
+The engine and a game built on it are tested differently, and neither substitutes for the
+other (docs/TESTING.md → "Two kinds of test: the engine's and a game's").
+
+- **The engine** is Zig unit tests: `test` always, `test:all` when a GPU or editor layer
+  changed, `web-check` when the core tier did. A change that could cost frame time runs
+  `tools/zig build perf-check -Doptimize=ReleaseFast` on a test machine; a change to
+  a reader of project files runs `tools/zig build fuzz` longer than the default.
+- **The editor's own UI** is measured: `zigame ui dump` / `ui lint` (or `/ui-dump` in the
+  chat) name the widget, its source line and how far off it is. Read
+  `src/editor/CLAUDE.md` before adding a row or changing the chrome
+  before touching the window's surfaces.
+- **A game** is verified by playing it — `inject_input` → `step` → `events` / `get_state` /
+  `probe_pixels` → `screenshot` — with answers as numbers you can quote (a state digest, an
+  event trace, luma over a rectangle). Injected input lands on the next stepped frame. What
+  should keep working becomes a `tests/*.lua` play test, what should stay fast a bench
+  baseline, a bug a `.replay`.
+- A destructive op's return value is not evidence: read the result back from where a person
+  would — the file on disk, `git log`, the world.
+- Every fix ships with a test that failed before it, and every phase gate is a headless
+  scenario test (`gate_<n>_tests.zig`) written before any live drive.
+

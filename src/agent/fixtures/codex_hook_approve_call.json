@@ -1,0 +1,1 @@
+{"_meta":{"threadId":"01a0dd9c-a82f-75e1-8c11-448a8316986b","progressToken":1},"name":"approve","arguments":{"tool_name":"Bash","input":{"command":"mkdir made-by-codex","description":"Make a folder outside the sandbox?"},"tool_use_id":"01a0dd9c-a859-77b0-b742-e959a60e16c7","hook_event_name":"PermissionRequest"}}

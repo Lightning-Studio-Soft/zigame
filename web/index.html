@@ -1,0 +1,35 @@
+<!doctype html>
+<!-- A zigame game in the browser (docs/WEB.md -> "The page"). `zigame build --web` writes this
+     file beside zigame.js, zigame-webgpu.js, zigame-net.js, zigame-touch.js, wgpu-layout.js, zigame.wasm (the game module) and
+     game.tar (the game's files); zigame.js does the rest. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>zigame</title>
+  <style>
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #000; }
+    #zigame { display: block; width: 100vw; height: 100vh; height: 100dvh; outline: none; touch-action: none; }
+    /* A phone: nothing on the page scrolls, zooms, bounces or selects under a thumb (the touch
+       controls, web/zigame-touch.js); the message stays selectable. */
+    body { touch-action: none; overscroll-behavior: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+    #zigame-message {
+      position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%);
+      max-width: min(36em, 90vw); box-sizing: border-box; padding: 16px 20px; border-radius: 8px;
+      background: rgba(24, 26, 30, 0.92); color: #e8eaed; white-space: pre-wrap;
+      font: 15px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif; text-align: center;
+      -webkit-user-select: text; user-select: text;
+    }
+    #zigame-message[hidden] { display: none; }
+  </style>
+</head>
+<body>
+  <canvas id="zigame" tabindex="0"></canvas>
+  <div id="zigame-message" role="alert">Loading…</div>
+  <noscript><p style="color:#fff;font:15px system-ui;padding:16px">This game needs JavaScript and WebGPU.</p></noscript>
+  <script type="module">
+    import { startGame } from "./zigame.js";
+    startGame();
+  </script>
+</body>
+</html>

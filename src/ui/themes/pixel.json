@@ -1,0 +1,20 @@
+{
+  "font": "mono",
+  "background": "#101010ff",
+  "surface": "#303030ff",
+  "text": "#ffffffff",
+  "accent": "#38d64fff",
+  "danger": "#ff4040ff",
+  "muted": "#909090ff",
+  "focus": "#ffffffff",
+  "radius": 0,
+  "text_sm": 16,
+  "text_md": 24,
+  "text_lg": 40,
+  "button_height": 48,
+  "bar_height": 16,
+  "padding": 12,
+  "focus_ring": 4,
+  "safe_area_x": 32,
+  "safe_area_y": 24
+}

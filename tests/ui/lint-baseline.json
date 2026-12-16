@@ -1,0 +1,25 @@
+{
+  "note": "zigame ui lint findings that exist today (docs/TESTING.md -> The UI dump and lint). This file may only SHRINK: a new finding fails src/editor/ui_lint_gate_tests.zig, and a fixed one must be deleted from here in the same commit.",
+  "panes": {
+    "shell@1.00": [
+    ],
+    "shell@1.75": [
+    ],
+    "chat@1.00": [
+    ],
+    "chat@1.75": [
+    ],
+    "preview@1.00": [
+    ],
+    "preview@1.75": [
+    ],
+    "drawer@1.00": [
+    ],
+    "drawer@1.75": [
+    ],
+    "welcome@1.00": [
+    ],
+    "welcome@1.75": [
+    ]
+  }
+}

@@ -1,0 +1,54 @@
+<!doctype html>
+<!-- The page tools/web/play_check.mjs drives: the page runtime (/zigame.js, the one
+     `zigame build --web` ships) with the game's own canvas, stepped frame by frame from the
+     check instead of by requestAnimationFrame. Keys arrive as real keyboard events from
+     DevTools. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>zigame play check</title>
+  <style>
+    html, body { margin: 0; background: #000; overflow: hidden; }
+    #zigame { display: block; position: absolute; left: 0; top: 0; outline: none; }
+  </style>
+</head>
+<body>
+  <canvas id="zigame" tabindex="0"></canvas>
+  <script type="module">
+    import { startGame } from "/zigame.js";
+    const params = new URLSearchParams(location.search);
+    const canvas = document.getElementById("zigame");
+    canvas.style.width = `${params.get("width") ?? 400}px`;
+    canvas.style.height = `${params.get("height") ?? 300}px`;
+    canvas.focus();
+    window.zigameCheck = { ready: false };
+    // No saves kept between checks (storage: null), no message box, frames stepped by the check.
+    startGame({ canvas, wasm: "/zigame.wasm", projectUrl: "/game", fontsUrl: "/", drive: "manual", storage: null, message: null, log: (line) => console.log(line) })
+      .then((game) => {
+        if (!game) {
+          window.zigameCheck = { ready: false, failed: String(globalThis.zigame?.error ?? "the game did not start") };
+          return;
+        }
+        const names = {};
+        for (let index = 0, count = game.abi.zigame_web_key_count(); index < count; index++) {
+          const read = (pointer) => {
+            const bytes = new Uint8Array(game.abi.memory.buffer, pointer);
+            let end = 0;
+            while (bytes[end] !== 0) end++;
+            return new TextDecoder().decode(bytes.subarray(0, end));
+          };
+          names[read(game.abi.zigame_web_key_name(index)).toLowerCase()] = read(game.abi.zigame_web_key_code(index));
+        }
+        window.zigameCheck = {
+          ready: true,
+          game,
+          codeFor: (name) => names[String(name).toLowerCase()] ?? null,
+          bridgeErrors: () => game.bridge.errors.map(String),
+        };
+      })
+      .catch((error) => {
+        window.zigameCheck = { ready: false, failed: String(error.message ?? error) };
+      });
+  </script>
+</body>
+</html>

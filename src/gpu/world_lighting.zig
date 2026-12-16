@@ -1,0 +1,384 @@
+//! What lights and marks the surfaces: decals projected onto the opaque depth,
+//! reflection probes captured and bound, 2D lights and `SpriteLighting`, and the
+//! scene's lights (docs/RENDERING.md -> "Decals", "Reflection probes"). Methods of `WorldRenderer`, re-declared there.
+
+const std = @import("std");
+const wgpu = @import("wgpu");
+const zm = @import("zmath");
+const math = @import("../math/vec.zig");
+const World = @import("../ecs/world.zig").World;
+const Entity = @import("../ecs/sparse_set.zig").Entity;
+const components = @import("../components/mod.zig");
+const rendering_settings = @import("../project/rendering_settings.zig");
+const DirectionalLight = @import("../scene/light/directional.zig").DirectionalLight;
+const PointLight = @import("../scene/light/point.zig").PointLight;
+const SpotLight = @import("../scene/light/spot.zig").SpotLight;
+const asset_cache = @import("../assets/cache.zig");
+const texture_mod = @import("../assets/texture.zig");
+const sprite_pipeline_mod = @import("sprite_pipeline.zig");
+const decal_pipeline_mod = @import("decal_pipeline.zig");
+const reflection_probes = @import("reflection_probes.zig");
+const environment_maps_mod = @import("environment_maps.zig");
+const env_uniforms = @import("../environment/uniforms.zig");
+const culling = @import("culling.zig");
+const Vec = math.Vec;
+const Mat = math.Mat;
+const Texture = asset_cache.Texture;
+const log = @import("../util/log.zig").scoped(.render);
+
+const world_renderer = @import("world_renderer.zig");
+const world_camera = @import("world_camera.zig");
+const ColorTarget = world_renderer.ColorTarget;
+const WorldRenderer = world_renderer.WorldRenderer;
+const EntityCamera = world_camera.EntityCamera;
+const finite = world_camera.finite;
+
+/// One entry of the frame's decal list, before it is sorted into runs.
+const DecalEntry = struct {
+    instance: decal_pipeline_mod.DecalInstance,
+    order: i32,
+    bind_group: wgpu.WGPUBindGroup,
+    blend: decal_pipeline_mod.Blend,
+
+    fn lessThan(_: void, left: DecalEntry, right: DecalEntry) bool {
+        return left.order < right.order;
+    }
+};
+
+/// Every `Decal` the camera can see becomes one instance — its box is the
+/// entity's world matrix times `Decal.size` — sorted by `order` (stable,
+/// so equals keep the world's order) and grouped into runs that share a
+/// picture and a blend mode (docs/RENDERING.md → "Decals").
+pub fn collectDecals(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World) !void {
+    self.decal_instances.clearRetainingCapacity();
+    self.decal_draws.clearRetainingCapacity();
+    const unit = culling.Box{ .min = .{ -0.5, -0.5, -0.5 }, .max = .{ 0.5, 0.5, 0.5 } };
+    var entries: std.ArrayList(DecalEntry) = .empty;
+    for (world.entitiesWith(components.Decal)) |entity| {
+        const decal = world.getComponent(entity, components.Decal) orelse continue;
+        const box = math.mul(math.scaling(decal.size[0], decal.size[1], decal.size[2]), self.world_matrices.worldOf(entity));
+        if (self.cull_view) |view| {
+            const reach = culling.transformBox(unit, box);
+            if (!view.intersects(reach) or self.occludedBox(reach)) {
+                self.cull_stats.decals +|= 1;
+                continue;
+            }
+        }
+        const path = decal.getTexture();
+        const texture = if (path.len > 0) self.assets.texture(path) else null;
+        const filter: texture_mod.Filter = if (texture != null) self.assets.filterFor(path) else .linear;
+        try entries.append(arena, .{
+            .instance = decal_pipeline_mod.DecalInstance.init(box, zm.inverse(box), decal.color, std.math.clamp(decal.normal_fade, 0.0, 1.0)),
+            .order = decal.order,
+            .bind_group = self.assets.materialGroup(.{ .base_color = texture }, filter),
+            .blend = switch (decal.blend) {
+                .alpha => .alpha,
+                .multiply => .multiply,
+            },
+        });
+    }
+    std.mem.sort(DecalEntry, entries.items, {}, DecalEntry.lessThan);
+    try self.decal_instances.ensureTotalCapacity(self.allocator, entries.items.len);
+    for (entries.items) |entry| {
+        const last = if (self.decal_draws.items.len > 0) &self.decal_draws.items[self.decal_draws.items.len - 1] else null;
+        if (last != null and last.?.material_bind_group == entry.bind_group and last.?.blend == entry.blend) {
+            last.?.instance_count += 1;
+        } else {
+            try self.decal_draws.append(self.allocator, .{
+                .instance_offset = @intCast(self.decal_instances.items.len),
+                .instance_count = 1,
+                .material_bind_group = entry.bind_group,
+                .blend = entry.blend,
+            });
+        }
+        self.decal_instances.appendAssumeCapacity(entry.instance);
+    }
+}
+
+/// Take every probe capture this frame needs (docs/RENDERING.md →
+/// "Reflection probes"): a probe seen for the first time, one that moved,
+/// changed resolution or intensity, and a `realtime` one every frame.
+/// Each is six renders of `world` into the probe's cube, then the
+/// prefilter into its panorama. Probes whose entity is gone are dropped.
+///
+/// The error set is spelled out: this calls `renderWithSettings`, which
+/// calls this, and two inferred error sets cannot depend on each other.
+pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, settings: rendering_settings.Settings) error{OutOfMemory}!void {
+    const entities = world.entitiesWith(components.ReflectionProbe);
+    if (entities.len == 0 and self.probes.count() == 0) return;
+    self.frame_index +%= 1;
+    const seen_mark = self.frame_index;
+    _ = try self.world_matrices.updateWith(world, self.presentation);
+    // The panorama is laid out in the sky's frame: the scene HDRI's yaw.
+    var yaw_cos: f32 = 1;
+    var yaw_sin: f32 = 0;
+    if (components.environment_mod.active(world)) |environment| {
+        const sh: [9][3]f32 = @splat(.{ 0, 0, 0 });
+        const packed_env = env_uniforms.pack(environment, &sh, environment_maps_mod.max_lod, self.environment_maps.hdri_ready);
+        yaw_cos = packed_env.rotation[0];
+        yaw_sin = packed_env.rotation[1];
+    }
+    for (entities) |entity| {
+        const probe = world.getComponent(entity, components.ReflectionProbe) orelse continue;
+        const resolution = std.math.clamp(probe.resolution, 16, 512);
+        var slot = try self.probes.getOrPut(self.allocator, entity);
+        if (slot.found_existing and slot.value_ptr.resolution != resolution) {
+            slot.value_ptr.deinit();
+            slot.found_existing = false;
+        }
+        if (!slot.found_existing) slot.value_ptr.* = reflection_probes.Capture.init(self.device, &self.probe_prefilter, resolution);
+        const capture = slot.value_ptr;
+        capture.seen = seen_mark;
+        const model = self.world_matrices.worldOf(entity);
+        const box = math.mul(math.scaling(probe.size[0], probe.size[1], probe.size[2]), model);
+        capture.inverse_box = zm.inverse(box);
+        capture.volume = @abs(zm.determinant(box)[0]);
+        capture.intensity = std.math.clamp(finite(probe.intensity, 1), 0, 100);
+        var key: [17]u32 = undefined;
+        for (0..4) |row| {
+            const lanes: [4]f32 = model[row];
+            for (0..4) |column| key[row * 4 + column] = @bitCast(lanes[column]);
+        }
+        key[16] = @bitCast(yaw_cos);
+        const stale = if (capture.captured_key) |last| !std.mem.eql(u32, &last, &key) else true;
+        if (!stale and !probe.realtime) continue;
+        const eye = math.vec3(model[3][0], model[3][1], model[3][2]);
+        for (reflection_probes.faces, capture.face_views) |face, view| {
+            const face_camera = EntityCamera{
+                .pos = eye,
+                .forward = math.vec3(face.forward[0], face.forward[1], face.forward[2]),
+                .up = math.vec3(face.up[0], face.up[1], face.up[2]),
+                .fov_y = std.math.pi / 2.0,
+                .near = 0.05,
+                .far = 1000,
+            };
+            const face_target = ColorTarget{ .texture = capture.cube, .view = view, .width = resolution, .height = resolution };
+            self.capturing = true;
+            defer self.capturing = false;
+            self.renderWithSettings(world, face_camera.camera(), &face_target, time, settings) catch |err| {
+                log.warn("reflection probe {d}: a face did not render ({s}); it keeps its last capture", .{ entity, @errorName(err) });
+                break;
+            };
+        } else {
+            self.probe_prefilter.run(capture, yaw_cos, yaw_sin);
+            capture.captured_key = key;
+            capture.captures +|= 1;
+            self.probe_captures_total +|= 1;
+        }
+    }
+    // Drop the probes whose entity lost its component.
+    var stale_entities: [16]Entity = undefined;
+    while (true) {
+        var count: usize = 0;
+        var iterator = self.probes.iterator();
+        while (iterator.next()) |entry| {
+            if (entry.value_ptr.seen == seen_mark) continue;
+            stale_entities[count] = entry.key_ptr.*;
+            count += 1;
+            if (count == stale_entities.len) break;
+        }
+        if (count == 0) break;
+        for (stale_entities[0..count]) |entity| {
+            if (self.probes.fetchRemove(entity)) |removed| {
+                var capture = removed.value;
+                capture.deinit();
+            }
+        }
+    }
+}
+
+/// Write every captured probe's `EnvUniforms` for this frame and make
+/// sure its group 0 names the scene's current buffers and maps.
+pub fn prepareProbeGroups(self: *WorldRenderer, scene: ?*const env_uniforms.EnvUniforms) !void {
+    if (self.probes.count() == 0) return;
+    // Without an Environment the scene binds no BRDF table; a probe needs one.
+    const brdf = if (scene != null) self.pipeline.env_views[2] else try self.environment_maps.brdfLutView();
+    var iterator = self.probes.valueIterator();
+    while (iterator.next()) |capture| {
+        if (capture.captured_key == null) continue;
+        const uniforms = reflection_probes.probeUniforms(scene, capture.intensity, environment_maps_mod.max_lod);
+        wgpu.wgpuQueueWriteBuffer(self.queue, capture.env_buffer, 0, &uniforms, @sizeOf(env_uniforms.EnvUniforms));
+        if (capture.scene_group == null or capture.scene_generation != self.pipeline.scene_group_generation or capture.brdf_view != brdf) {
+            if (capture.scene_group) |group| wgpu.wgpuBindGroupRelease(group);
+            capture.scene_group = self.pipeline.sceneBindGroupWith(capture.env_buffer, capture.panorama_view, brdf);
+            capture.scene_generation = self.pipeline.scene_group_generation;
+            capture.brdf_view = brdf;
+        }
+    }
+}
+
+/// The group 0 of the smallest captured probe whose box holds `model`'s
+/// origin, or null (the scene's) — and always null while capturing, so a
+/// probe never sees its own reflection.
+pub fn probeGroupFor(self: *const WorldRenderer, model: Mat) ?wgpu.WGPUBindGroup {
+    if (self.capturing or self.probes.count() == 0) return null;
+    const origin = math.vec3(model[3][0], model[3][1], model[3][2]);
+    var best: ?*const reflection_probes.Capture = null;
+    var iterator = self.probes.valueIterator();
+    while (iterator.next()) |capture| {
+        if (capture.scene_group == null or capture.captured_key == null) continue;
+        if (!capture.contains(origin)) continue;
+        if (best == null or capture.volume < best.?.volume) best = capture;
+    }
+    return if (best) |capture| capture.scene_group else null;
+}
+
+/// What a sprite's or tile map's `SpriteLighting` asks of the 2D lights:
+/// lit (the default, with none), and a normal map when one loaded —
+/// the strength is 0, "flat", until it has.
+const SpriteLightingChoice = struct {
+    lit: bool = true,
+    normal_map: ?*const Texture = null,
+    strength: f32 = 0,
+};
+
+pub fn spriteLighting(self: *WorldRenderer, world: *const World, entity: Entity) SpriteLightingChoice {
+    const lighting = world.getComponent(entity, components.SpriteLighting) orelse return .{};
+    const path = lighting.getNormalMap();
+    // A normal map holds numbers, not colours: the linear upload.
+    const normal_map = if (path.len > 0) self.assets.linearTexture(path) else null;
+    return .{
+        .lit = lighting.lit,
+        .normal_map = normal_map,
+        .strength = if (normal_map != null) std.math.clamp(finite(lighting.normal_strength, 1), 0.0, 2.0) else 0,
+    };
+}
+
+/// The scene's 2D lights for the sprite pass (docs/RENDERING.md → "2D
+/// lighting"): every ambient `Light2D` summed, and the point lights
+/// nearest to `eye` — `sprite_pipeline.max_lights_2d` of them. All zero
+/// (the unlit picture) for a scene with none.
+pub fn collectLights2D(self: *WorldRenderer, world: *const World, eye: Vec) sprite_pipeline_mod.Lights2D {
+    var out = sprite_pipeline_mod.Lights2D{};
+    const entities = world.entitiesWith(components.Light2D);
+    if (entities.len == 0) return out;
+    out.header[0] = 1;
+    var nearest: [sprite_pipeline_mod.max_lights_2d]struct { light: sprite_pipeline_mod.Light2DGpu, distance: f32 } = undefined;
+    var count: usize = 0;
+    for (entities) |entity| {
+        const light = world.getComponent(entity, components.Light2D) orelse continue;
+        const strength = finite(light.intensity, 0);
+        if (light.kind == .ambient) {
+            const color: [4]f32 = light.color;
+            for (0..3) |channel| out.ambient[channel] += finite(color[channel], 0) * strength;
+            continue;
+        }
+        const position = self.world_matrices.transformOf(entity).position;
+        const gpu = sprite_pipeline_mod.Light2DGpu{
+            .position_radius = .{ position[0], position[1], position[2], @max(finite(light.radius, 0), 0.0001) },
+            .color_intensity = .{ finite(light.color[0], 0), finite(light.color[1], 0), finite(light.color[2], 0), strength },
+            .params = .{ @max(finite(light.falloff, 1), 0.1), @max(finite(light.height, 0), 0), 0, 0 },
+        };
+        const distance = math.length3(position - eye)[0];
+        if (count < nearest.len) {
+            nearest[count] = .{ .light = gpu, .distance = distance };
+            count += 1;
+            continue;
+        }
+        // Full: replace the farthest kept, when this one is nearer.
+        var farthest: usize = 0;
+        for (nearest[1..], 1..) |kept, index| {
+            if (kept.distance > nearest[farthest].distance) farthest = index;
+        }
+        if (distance < nearest[farthest].distance) nearest[farthest] = .{ .light = gpu, .distance = distance };
+    }
+    for (nearest[0..count], out.lights[0..count]) |kept, *slot| slot.* = kept.light;
+    out.header[1] = @floatFromInt(count);
+    return out;
+}
+
+/// Whether `light` is switched off: no strength, black, or a lamp that reaches
+/// nothing. Such a light adds nothing to a surface, yet cost every pixel of its
+/// clusters what a lit one costs, and a shadow pass.
+pub fn isDark(light: *const components.LightComponent) bool {
+    if (light.intensity == 0) return true;
+    if (light.color[0] == 0 and light.color[1] == 0 and light.color[2] == 0) return true;
+    return light.kind != .directional and light.range <= 0;
+}
+
+/// Whether a lit sun that casts shadows comes after `entities[0]`.
+fn castingSunFollows(world: *const World, entities: []const Entity) bool {
+    for (entities[1..]) |entity| {
+        const light = world.getComponent(entity, components.LightComponent) orelse continue;
+        if (light.kind == .directional and light.cast_shadows and !isDark(light)) return true;
+    }
+    return false;
+}
+
+/// The scene's lights for this frame, the dark ones (`isDark`) left out. A
+/// scene with no `Light` at all gets a default sun; one whose lights are all
+/// switched off is dark.
+pub fn collectLights(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World) !void {
+    var count: usize = 0;
+    // The first casting sun is the one `buildShadowFrame` shadows (the
+    // builder keeps this loop's order), so its settings are the frame's.
+    self.frame_sun = .{};
+    var sun_found = false;
+    var first_sun = true;
+    self.first_sun_dark = false;
+    const entities = world.entitiesWith(components.LightComponent);
+    for (entities, 0..) |entity, index| {
+        const light = world.getComponent(entity, components.LightComponent) orelse continue;
+        count += 1;
+        const dark = isDark(light);
+        if (dark and light.kind != .directional) continue;
+        const transform = self.world_matrices.transformOf(entity);
+        const color = math.vec3(light.color[0], light.color[1], light.color[2]);
+        switch (light.kind) {
+            .directional => {
+                if (first_sun) self.first_sun_dark = dark;
+                first_sun = false;
+                const sun = try arena.create(DirectionalLight);
+                sun.* = .{ .direction = transform.forward(), .color = color, .intensity = light.intensity, .cast_shadows = light.cast_shadows };
+                // An atmosphere sky's sun: the first directional light
+                // shines from where `time_of_day` puts the sun, in the
+                // colour the air lets through to the camera.
+                if (!sun_found) {
+                    if (self.atmosphere_frame) |*frame| {
+                        const through = frame.sunlight();
+                        sun.direction = math.vec3(-frame.sun[0], -frame.sun[1], -frame.sun[2]);
+                        sun.color = math.vec3(color[0] * through[0], color[1] * through[1], color[2] * through[2]);
+                    }
+                }
+                // Every later sun is shadowed through the first casting one's
+                // map (`sample_sun_shadow`), so a dark one stays for them.
+                const first_casting = light.cast_shadows and !sun_found;
+                if (!dark or (first_casting and castingSunFollows(world, entities[index..]))) try self.builder.addLight(sun.light());
+                if (first_casting) {
+                    sun_found = true;
+                    self.frame_sun = .{ .cascades = light.shadow_cascades, .distance = light.shadow_distance, .blend = light.cascade_blend, .softness = light.shadow_softness };
+                }
+            },
+            .point => {
+                const point = try arena.create(PointLight);
+                point.* = .{ .position = transform.position, .color = color, .intensity = light.intensity, .range = light.range, .cast_shadows = light.cast_shadows };
+                try self.builder.addLight(point.light());
+            },
+            .spot => {
+                const spot = try arena.create(SpotLight);
+                spot.* = .{
+                    .position = transform.position,
+                    .direction = transform.forward(),
+                    .color = color,
+                    .intensity = light.intensity,
+                    .range = light.range,
+                    .inner_cone = @cos(math.toRadians(light.inner_cone)),
+                    .outer_cone = @cos(math.toRadians(light.outer_cone)),
+                    .cast_shadows = light.cast_shadows,
+                    .shadow_softness = light.shadow_softness,
+                };
+                try self.builder.addLight(spot.light());
+            },
+        }
+    }
+    if (count == 0) {
+        // An unlit scene would render black; give it the editor's default sun.
+        const sun = try arena.create(DirectionalLight);
+        sun.* = .{ .direction = math.vec3(-0.45, -1.0, -0.35), .color = math.vec3(1.0, 0.96, 0.9), .intensity = 1.5, .cast_shadows = true };
+        try self.builder.addLight(sun.light());
+    }
+}
+
+test {
+    _ = @import("world_lighting_tests.zig");
+}

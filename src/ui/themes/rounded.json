@@ -1,0 +1,20 @@
+{
+  "font": "sans",
+  "background": "#f3efe7ff",
+  "surface": "#ffffffff",
+  "text": "#2b2a28ff",
+  "accent": "#f08a3cff",
+  "danger": "#d64545ff",
+  "muted": "#8b8781ff",
+  "focus": "#3c8af0ff",
+  "radius": 20,
+  "text_sm": 22,
+  "text_md": 30,
+  "text_lg": 52,
+  "button_height": 64,
+  "bar_height": 28,
+  "padding": 24,
+  "focus_ring": 3,
+  "safe_area_x": 48,
+  "safe_area_y": 32
+}

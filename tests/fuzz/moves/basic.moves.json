@@ -1,0 +1,33 @@
+{
+  "name": "Rei",
+  "health": 1000,
+  "meter_max": 1000,
+  "walk_forward": 0.035,
+  "walk_back": 0.028,
+  "jump_velocity": 0.12,
+  "jump_forward": 0.03,
+  "gravity": 0.0045,
+  "friction": 0.001,
+  "knockdown_frames": 40,
+  "landing_frames": 3,
+  "buttons": "LMHS",
+  "standing": { "hurt": [[-0.25, 0, 0.5, 1.7]], "push": [-0.2, 0, 0.4, 1.6] },
+  "crouching": { "hurt": [[-0.28, 0, 0.56, 1.0]], "push": [-0.22, 0, 0.44, 1.0] },
+  "airborne": { "hurt": [[-0.25, 0.2, 0.5, 1.3]], "push": [-0.2, 0.3, 0.4, 1.1] },
+  "scaling": { "full_hits": 2, "step": 10, "minimum": 30 },
+  "moves": [
+    {
+      "name": "5L", "command": "L", "level": "normal", "from": ["standing"], "frames": 16,
+      "boxes": [{ "frames": [5, 7], "kind": "hit", "box": [0.2, 1.1, 0.55, 0.25] }],
+      "hit": { "damage": 30, "hitstun": 14, "blockstun": 10, "hitstop": 8, "pushback": 0.012, "meter_gain": 20 },
+      "cancels": [{ "frames": [5, 12], "into": ["special", "5L"], "on": ["hit", "block"] }]
+    },
+    {
+      "name": "Dash Strike", "command": "236H", "level": "special", "from": ["standing", "crouching"], "frames": 40,
+      "invincible": [1, 5],
+      "movement": [{ "frames": [1, 10], "dx": 0.06 }],
+      "boxes": [{ "frames": [9, 13], "kind": "hit", "box": [0.2, 0.8, 0.7, 0.5] }],
+      "hit": { "damage": 100, "hitstun": 20, "blockstun": 18, "hitstop": 12, "pushback": 0.02, "meter_gain": 80 }
+    }
+  ]
+}

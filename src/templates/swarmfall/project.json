@@ -1,0 +1,116 @@
+{
+  "name": "swarmfall",
+  "engine": "0.1.0",
+  "default_scene": "scenes/main.json",
+  "net": {
+    "tick_rate": 30
+  },
+  "input": {
+    "move_x": {
+      "kind": "axis",
+      "keys": [
+        "D"
+      ],
+      "negative_keys": [
+        "A"
+      ],
+      "buttons": [
+        "dpright"
+      ],
+      "negative_buttons": [
+        "dpleft"
+      ],
+      "axes": [
+        "leftx"
+      ],
+      "dead_zone": 0.2,
+      "description": "Fly the builder east and west"
+    },
+    "move_y": {
+      "kind": "axis",
+      "keys": [
+        "W"
+      ],
+      "negative_keys": [
+        "S"
+      ],
+      "buttons": [
+        "dpup"
+      ],
+      "negative_buttons": [
+        "dpdown"
+      ],
+      "axes": [
+        "-lefty"
+      ],
+      "dead_zone": 0.2,
+      "description": "Fly the builder north and south"
+    },
+    "build": {
+      "keys": [
+        "Space"
+      ],
+      "buttons": [
+        "south"
+      ],
+      "description": "Build a turret on the grid under the builder"
+    },
+    "fire": {
+      "keys": [
+        "F"
+      ],
+      "buttons": [
+        "west"
+      ],
+      "axes": [
+        "righttrigger"
+      ],
+      "description": "Fire the builder's blaster ahead"
+    },
+    "start": {
+      "keys": [
+        "Return"
+      ],
+      "buttons": [
+        "start"
+      ],
+      "description": "Start the defence, or play again"
+    },
+    "p2_left": {
+      "keys": [
+        "Left"
+      ],
+      "description": "Player two on the same keyboard: west"
+    },
+    "p2_right": {
+      "keys": [
+        "Right"
+      ],
+      "description": "Player two on the same keyboard: east"
+    },
+    "p2_up": {
+      "keys": [
+        "Up"
+      ],
+      "description": "Player two on the same keyboard: north"
+    },
+    "p2_down": {
+      "keys": [
+        "Down"
+      ],
+      "description": "Player two on the same keyboard: south"
+    },
+    "p2_build": {
+      "keys": [
+        "Keypad 0"
+      ],
+      "description": "Player two on the same keyboard: build"
+    },
+    "p2_fire": {
+      "keys": [
+        "Keypad Enter"
+      ],
+      "description": "Player two on the same keyboard: fire"
+    }
+  }
+}

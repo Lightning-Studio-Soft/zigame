@@ -1,0 +1,13 @@
+# The workflows' actions are pinned by commit; this offers their updates once a
+# month, in one pull request. The Zig packages are pinned in build.zig.zon.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    groups:
+      actions:
+        patterns: ["*"]
+    commit-message:
+      prefix: "build(ci)"

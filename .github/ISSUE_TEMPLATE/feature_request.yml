@@ -1,0 +1,24 @@
+name: Idea
+description: Something zigame should do, or do better.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: need
+    attributes:
+      label: What you are trying to make or do
+      description: The game or the task, and where zigame gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What you would like
+      description: How it would work for you. Another engine or tool that does it well is a good example.
+    validations:
+      required: true
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Building it
+      options:
+        - label: I would like to work on this myself

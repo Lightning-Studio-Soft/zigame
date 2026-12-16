@@ -1,0 +1,84 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "You win",
+      "parent": null,
+      "components": {
+        "Label": {
+          "text": "You found the way out!",
+          "size": 56,
+          "color": [
+            0.6,
+            1,
+            0.7,
+            1
+          ],
+          "anchor": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "visible": true,
+          "world": false,
+          "world_offset": [
+            0,
+            1,
+            0
+          ],
+          "font": "sans",
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": [
+            1e308,
+            0,
+            0,
+            1
+          ],
+          "shadow": 0,
+          "shadow_color": [
+            0,
+            0,
+            0,
+            0.6
+          ]
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Camera",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [
+            0,
+            14,
+            0
+          ],
+          "rotation": [
+            -0.70710677,
+            0,
+            0,
+            0.70710677
+          ],
+          "scale": [
+            1,
+            1,
+            1
+          ]
+        },
+        "Camera": {
+          "mode": "orthographic",
+          "fov": 50,
+          "ortho_size": 7,
+          "near": 0.1,
+          "far": 1000,
+          "priority": 0,
+          "active": true
+        }
+      }
+    }
+  ]
+}

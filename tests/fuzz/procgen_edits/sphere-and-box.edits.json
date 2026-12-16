@@ -1,0 +1,5 @@
+{"version": 1, "edits": [
+  {"op": "dig", "shape": "sphere", "at": [1.5, -2, 3.25], "radius": 4},
+  {"op": "fill", "shape": "box", "at": [0, 5, 0], "half_extents": [2, 1.5, 3]},
+  {"op": "smooth", "shape": "sphere", "at": [-4, 0, 2], "radius": 2.5}
+]}

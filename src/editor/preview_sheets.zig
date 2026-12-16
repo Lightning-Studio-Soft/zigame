@@ -1,0 +1,602 @@
+//! **The sheets the preview opens**: `/assets`, `/input`, `/settings`, the prefabs sheet
+//! and its drag-out, `/scenes` and the scene and screen files it opens, `/publish`, the
+//! camera bookmarks and the `F1` shortcut sheet.
+//!
+//! Methods of `PreviewPane`, re-declared on it (`preview_pane.zig`), so `pane.name()` works as before.
+
+const std = @import("std");
+const dvui = @import("dvui");
+const ds = @import("dvui_ds");
+const layout = @import("layout.zig");
+const theme_dvui = @import("theme_dvui.zig");
+const Session = @import("../ops/ops.zig").Session;
+const shortcuts = @import("shortcuts.zig");
+const camera_sheet_mod = @import("camera_sheet.zig");
+const prefabs_sheet_mod = @import("prefabs_sheet.zig");
+const prefab_mod = @import("../scene/prefab.zig");
+const input_sheet_mod = @import("input_sheet.zig");
+const settings_sheet_mod = @import("settings_sheet.zig");
+const scenes_sheet_mod = @import("scenes_sheet.zig");
+const publish_sheet_mod = @import("publish_sheet.zig");
+const math = @import("../math/vec.zig");
+const context_mod = @import("context.zig");
+const notice_bytes: usize = context_mod.DirectEdits.caption_bytes;
+const version_caption = @import("../version.zig").caption;
+const preview_pane = @import("preview_pane.zig");
+const PreviewPane = preview_pane.PreviewPane;
+const shortcut_sheet_width = preview_pane.shortcut_sheet_width;
+const shortcut_key_width = preview_pane.shortcut_key_width;
+const shortcut_scrollbar_width = preview_pane.shortcut_scrollbar_width;
+const shortcut_sheet_tag = preview_pane.shortcut_sheet_tag;
+const shortcut_tour_tag = preview_pane.shortcut_tour_tag;
+const version_caption_tag = preview_pane.version_caption_tag;
+const sheetRect = preview_pane.sheetRect;
+const entityNamesAsset = preview_pane.entityNamesAsset;
+
+/// **Open the `/assets` sheet** — the chat's `/assets` command and the F1
+/// row both land here.
+pub fn openAssets(self: *PreviewPane, filter: []const u8) void {
+    self.closeSheets();
+    self.assets.show(self.scene.session, self.allocator, filter);
+    self.still_revision +%= 1;
+}
+
+/// **One transient sheet at a time.** They all centre on the same free area
+/// and all draw glass, so a second one opens ON TOP of the first and the
+/// one underneath shows around its edges — `/settings` over `/input` read
+/// as a rendering fault rather than as two panels (live drive at 175 %,
+/// 2026-09-06). Opening one closes the others; Esc and each sheet's own `×`
+/// still close whatever is up.
+pub fn closeSheets(self: *PreviewPane) void {
+    self.assets.open = false;
+    self.input.open = false;
+    self.input.listening = null;
+    self.settings_sheet.open = false;
+    self.theme_sheet.open = false;
+    self.style_sheet.open = false;
+    self.screens_sheet.open = false;
+    self.scenes_sheet.open = false;
+    self.scenes_sheet.renaming = null;
+    self.camera_sheet.open = false;
+    self.camera_sheet.renaming = null;
+    self.prefabs_sheet.open = false;
+    self.sound_sheet.open = false;
+    if (self.publish_sheet.open) self.publish_sheet.close();
+    self.show_snapshots = false;
+    self.merge_sheet.close();
+}
+
+/// **Open the `/input` sheet** — the chat's `/input` command and the F1
+/// row both land here.
+pub fn openInput(self: *PreviewPane, filter: []const u8) void {
+    self.closeSheets();
+    self.input.show(self.scene.session, self.allocator, filter);
+    self.still_revision +%= 1;
+}
+
+/// **Open the `/settings` sheet.**
+pub fn openSettings(self: *PreviewPane) void {
+    self.closeSheets();
+    self.input.show(self.scene.session, self.allocator, "");
+    self.input.open = false;
+    self.settings_sheet.show(self.scene.session, self.allocator);
+    self.still_revision +%= 1;
+}
+
+/// **Open `/settings` on General → Privacy → Always allowed…** — the
+/// chat's `/permissions`.
+pub fn openPermissions(self: *PreviewPane) void {
+    self.openSettings();
+    self.settings_sheet.openPermissions(self.scene.session, self.allocator);
+}
+
+pub fn openTheme(self: *PreviewPane) void {
+    self.closeSheets();
+    self.theme_sheet.show(self.scene.session);
+    self.still_revision +%= 1;
+}
+
+/// **Open the `/style` sheet** — the chat's bare `/style`.
+pub fn openStyle(self: *PreviewPane) void {
+    self.closeSheets();
+    self.style_sheet.show(self.scene.session);
+    self.still_revision +%= 1;
+}
+
+/// **Open the `/camera` sheet** — the chat's `/camera` command and the F1
+/// row land here.
+pub fn openCamera(self: *PreviewPane) void {
+    self.closeSheets();
+    self.camera_sheet.show(self.scene.session, self.allocator);
+    self.still_revision +%= 1;
+}
+
+/// **Open the `/prefabs` sheet** — the chat's `/prefabs` command lands here.
+pub fn openPrefabs(self: *PreviewPane) void {
+    self.closeSheets();
+    self.prefabs_sheet.show(self.scene.session, self.allocator);
+    self.still_revision +%= 1;
+}
+
+/// **Open the `/sounds` sheet**: the sound designer (docs/AUDIO.md →
+/// "Making sounds and music").
+pub fn openSounds(self: *PreviewPane) void {
+    self.closeSheets();
+    self.sound_sheet.show();
+    self.still_revision +%= 1;
+}
+
+/// The `/prefabs` sheet, and what it asked for.
+pub fn drawPrefabsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
+    const rect = sheetRect(free, prefabs_sheet_mod.sheet_width, prefabs_sheet_mod.sheet_height);
+    const outcome = self.prefabs_sheet.draw(scene, rect, self.prefabSubject());
+    self.showPrefabDrag();
+    switch (outcome) {
+        .none => {},
+        .close => self.prefabs_sheet.open = false,
+        .place => |index| self.placePrefab(index, self.scene.editor_camera.lookPoint()),
+        // Where a dropped model lands: the first surface under the pointer.
+        .drop => |drop| {
+            const picture = self.content_rect orelse return;
+            if (!picture.contains(drop.point)) return;
+            self.placePrefab(drop.row, self.dropWorldPoint(picture, drop.point));
+        },
+        .make => self.makePrefabFromSelection(),
+    }
+}
+
+/// **What Make prefab would make**: the selected entity's name, or null
+/// when nothing is selected or it is inside an instance (only an instance's
+/// ROOT can become a prefab of its own — a variant).
+pub fn prefabSubject(self: *PreviewPane) ?[]const u8 {
+    const world = &self.scene.session.world;
+    const entity = self.drawer.state.selected() orelse return null;
+    if (!world.isAlive(entity)) return null;
+    if (prefab_mod.instanceRoot(world, entity)) |root| {
+        if (root != entity) return null;
+    }
+    return world.getName(entity) orelse "the entity";
+}
+
+/// While a `/prefabs` row is dragged over the picture, the picture says
+/// what letting go will do — the same pill and accent frame a file dragged
+/// in from the desktop gets.
+pub fn showPrefabDrag(self: *PreviewPane) void {
+    if (self.prefabs_sheet.draggedRow()) |row| {
+        const pointer = self.prefabs_sheet.pointer;
+        const over_picture = if (self.content_rect) |picture| picture.contains(pointer) else false;
+        if (over_picture and !self.prefabs_sheet.rect.contains(pointer)) {
+            const hint = std.fmt.bufPrint(&self.drop_hint, "Drop to add {s} here", .{row.name()}) catch "Drop to add it here";
+            self.drop_hint_len = hint.len;
+            self.drop_point = pointer;
+            self.drop_ok = true;
+            self.prefab_drag_shown = true;
+            return;
+        }
+    }
+    if (self.prefab_drag_shown) {
+        self.drop_point = null;
+        self.drop_hint_len = 0;
+        self.prefab_drag_shown = false;
+    }
+}
+
+/// **A new instance of `/prefabs` row `index` at `point`** — one
+/// `instantiate`, selected, and one direct edit.
+pub fn placePrefab(self: *PreviewPane, index: usize, point: math.Vec) void {
+    if (index >= self.prefabs_sheet.count) return;
+    const row = &self.prefabs_sheet.rows[index];
+    // A pending burst must not end up inside this edit's checkpoint.
+    self.flushCheckpoint();
+    const session = self.scene.session;
+    // STANDING on the point: a drop and the look point are surfaces, and a
+    // player whose middle is its origin would be half in the floor.
+    const root = session.ops().instantiate(.{
+        .path = row.path(),
+        .position = .{ point[0], point[1], point[2] },
+        .standing = true,
+    }) catch |err| {
+        var buffer: [notice_bytes]u8 = undefined;
+        self.setNotice(std.fmt.bufPrint(&buffer, "{s} could not be added ({s})", .{ row.name(), @errorName(err) }) catch "The prefab could not be added");
+        return;
+    };
+    self.drawer.state.select(root);
+    var buffer: [notice_bytes]u8 = undefined;
+    const caption = std.fmt.bufPrint(&buffer, "Added {s} from {s}", .{ session.world.getName(root) orelse row.name(), row.path() }) catch "Added a prefab";
+    self.recordDirectEdit(caption);
+    self.prefabs_sheet.refresh(session, self.allocator);
+    self.still_revision +%= 1;
+}
+
+/// **Make prefab** in the `/prefabs` footer: the selection becomes
+/// `prefabs/<name>.json` and its first instance.
+pub fn makePrefabFromSelection(self: *PreviewPane) void {
+    const entity = self.drawer.state.selected() orelse return;
+    self.flushCheckpoint();
+    const session = self.scene.session;
+    const made = session.ops().makePrefab(self.allocator, .{ .entity = entity }) catch |err| {
+        self.prefabs_sheet.setProblem(switch (err) {
+            error.PlayInProgress => "Stop the game first: a prefab is made from the scene.",
+            error.InvalidField => "That prefab could not be made: a file of that name exists, or it is inside an instance.",
+            else => "That prefab could not be made (see the log).",
+        });
+        return;
+    };
+    defer Session.freeMadePrefab(self.allocator, made);
+    var buffer: [notice_bytes]u8 = undefined;
+    const caption = std.fmt.bufPrint(&buffer, "Made prefab {s} from {s}", .{ made.path, session.world.getName(entity) orelse "the entity" }) catch "Made a prefab";
+    self.recordDirectEdit(caption);
+    self.prefabs_sheet.setProblem("");
+    self.prefabs_sheet.refresh(session, self.allocator);
+}
+
+pub fn openScreens(self: *PreviewPane) void {
+    self.closeSheets();
+    self.screens_sheet.show(self.scene.session);
+    self.still_revision +%= 1;
+}
+
+/// **Open the `/scenes` sheet** — the chat's `/scenes` command lands here.
+pub fn openScenes(self: *PreviewPane) void {
+    self.closeSheets();
+    self.scenes_sheet.show(self.scene.session, self.allocator);
+    self.still_revision +%= 1;
+}
+
+/// **Open the `/publish` sheet** — the chat's `/publish` command and the
+/// F1 row land here.
+pub fn openPublish(self: *PreviewPane) void {
+    self.closeSheets();
+    self.publish_sheet.show(self.scene.session, self.allocator);
+    self.still_revision +%= 1;
+}
+
+pub fn drawPublishSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
+    const rect = sheetRect(free, publish_sheet_mod.sheet_width, publish_sheet_mod.sheet_height);
+    switch (self.publish_sheet.draw(self.scene.session, self.allocator, scene, rect)) {
+        .none => {},
+        .close => self.publish_sheet.close(),
+        // A target, the itch.io page: one direct edit, captioned
+        // `Publish settings: …` so no release's changelog lists it.
+        .edited => |caption| self.recordDirectEdit(caption),
+        // The release makes its own checkpoint: whatever is pending is
+        // committed first, as its own, so the release holds only itself.
+        .building => self.flushCheckpoint(),
+        .released, .uploaded, .workflow, .connected => |caption| self.setNotice(caption),
+    }
+}
+
+pub fn drawScenesSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
+    const rect = sheetRect(free, scenes_sheet_mod.sheet_width, scenes_sheet_mod.sheet_height);
+    switch (self.scenes_sheet.draw(self.scene.session, self.allocator, scene, rect)) {
+        .none => {},
+        .close => {
+            self.scenes_sheet.open = false;
+            self.scenes_sheet.renaming = null;
+        },
+        .open => |path| self.openSceneFile(path),
+        // A file changed: one direct edit, so one `edit:` checkpoint.
+        .edited => |caption| {
+            self.afterSceneChange();
+            self.recordDirectEdit(caption);
+        },
+        // What is loaded changed: nothing on disk moved, so a note only.
+        .session => |caption| {
+            self.afterSceneChange();
+            self.setNotice(caption);
+        },
+    }
+}
+
+/// Say which scene new entities go into now.
+pub fn noteSceneTarget(self: *PreviewPane) void {
+    const set = &self.scene.session.scene_set;
+    var buffer: [notice_bytes]u8 = undefined;
+    const text = std.fmt.bufPrint(&buffer, "New entities go into {s}", .{set.pathOf(set.active)}) catch "New entities go into another scene";
+    self.setNotice(text);
+    if (self.scenes_sheet.open) self.scenes_sheet.refresh(self.scene.session, self.allocator);
+    self.still_revision +%= 1;
+}
+
+/// The world may have lost entities (an unload, a rename's reload):
+/// nothing may stay selected that is gone, and the still picture moved.
+pub fn afterSceneChange(self: *PreviewPane) void {
+    self.drawer.state.validate(&self.scene.session.world);
+    self.scene.syncProjection();
+    self.still_revision +%= 1;
+}
+
+/// **Open (replace everything with) a scene from `/scenes`**: stop, save
+/// every loaded scene to its own file, commit what is owed, then load —
+/// the start scene's `SubScenes` come with it. A failed save leaves the
+/// sheet open and the world as it was.
+pub fn openSceneFile(self: *PreviewPane, path: []const u8) void {
+    const session = self.scene.session;
+    if (session.play_state != .stopped) self.scene.stop();
+    var target_buffer: [256]u8 = undefined;
+    const target = target_buffer[0..@min(path.len, target_buffer.len)];
+    @memcpy(target, path[0..target.len]);
+    self.saveOpenScenes() catch {
+        self.scenes_sheet.problem = "Changes could not be saved. The current scene is still open.";
+        return;
+    };
+    self.flushCheckpoint();
+    session.ops().loadScene(target) catch {
+        self.scenes_sheet.problem = "That scene could not be opened. Run /check to see why.";
+        return;
+    };
+    self.drawer.state.selection.clear();
+    self.screen_drag = null;
+    self.screen_nodes.clearRetainingCapacity();
+    self.scene.syncProjection();
+    self.scenes_sheet.refresh(session, self.allocator);
+    self.still_revision +%= 1;
+    self.setNotice("Opened scene");
+}
+
+/// Every loaded scene to its own file, or the one scene as always.
+pub fn saveOpenScenes(self: *PreviewPane) !void {
+    const session = self.scene.session;
+    const scene_ops = @import("../ops/scene_ops.zig");
+    if (!scene_ops.savesWholeWorld(session)) return scene_ops.saveAll(session);
+    const current = session.scene_path orelse return;
+    var copy_buffer: [256]u8 = undefined;
+    const copy = copy_buffer[0..@min(current.len, copy_buffer.len)];
+    @memcpy(copy, current[0..copy.len]);
+    try session.ops().saveScene(copy);
+}
+
+pub fn openScreenFile(self: *PreviewPane, path: []const u8) void {
+    const session = self.scene.session;
+    if (session.play_state != .stopped) self.scene.stop();
+    // Save the old world before load_scene replaces it. A failed save
+    // leaves this sheet open and the current world intact.
+    if (session.scene_path) |current| session.ops().saveScene(current) catch {
+        self.screens_sheet.problem = "Changes could not be saved. The current scene is still open.";
+        return;
+    };
+    self.flushCheckpoint();
+    session.ops().loadScene(path) catch {
+        self.screens_sheet.problem = "That screen could not be opened. Check its scene file.";
+        return;
+    };
+    self.drawer.state.selection.clear();
+    self.screen_drag = null;
+    self.screen_nodes.clearRetainingCapacity();
+    self.scene.syncProjection();
+    self.screens_sheet.open = false;
+    self.still_revision +%= 1;
+    self.setNotice("Opened scene");
+}
+
+/// The `/camera` sheet, and what it asked for.
+pub fn drawCameraSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
+    const rect = sheetRect(free, camera_sheet_mod.sheet_width, camera_sheet_mod.sheet_height);
+    switch (self.camera_sheet.draw(self.scene.session, self.allocator, scene, rect)) {
+        .none => {},
+        .close => {
+            self.camera_sheet.open = false;
+            self.camera_sheet.renaming = null;
+        },
+        .go => |slot| self.recallBookmark(slot),
+        .save => |slot| self.saveBookmark(slot),
+        // A rename or a delete: the sheet made the op call; the edit is
+        // recorded here like every other one.
+        .edited => |caption| self.recordDirectEdit(caption),
+    }
+}
+
+/// The `/assets` sheet, and what it asked for.
+pub fn drawAssetsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
+    switch (self.assets.draw(self.scene.session, self.allocator, free, scene)) {
+        .none => {},
+        .close => self.assets.open = false,
+        .select_users => |path| {
+            self.selectUsersOf(path);
+            self.assets.open = false;
+        },
+        .deleted => |count| {
+            if (count == 0) return;
+            var buffer: [notice_bytes]u8 = undefined;
+            self.recordDirectEdit(std.fmt.bufPrint(&buffer, "Deleted {d} unused asset(s)", .{count}) catch "Deleted the unused assets");
+        },
+        .reimported => |path| {
+            var buffer: [notice_bytes]u8 = undefined;
+            self.setNotice(std.fmt.bufPrint(&buffer, "Re-imported {s}", .{std.fs.path.basename(path)}) catch "Re-imported it");
+        },
+    }
+}
+
+/// The `/input` sheet, and what it asked for.
+pub fn drawInputSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
+    const rect = sheetRect(free, input_sheet_mod.sheet_width, input_sheet_mod.sheet_height);
+    switch (self.input.draw(self.scene.session, self.allocator, free, scene, rect)) {
+        .none => {},
+        .close => {
+            self.input.open = false;
+            self.input.listening = null;
+        },
+        // A rebind writes `project.json`, which is the project changing —
+        // so it is a checkpoint, in the same words the strip shows.
+        .rebound => |caption| self.recordDirectEdit(caption),
+        .reset => self.recordDirectEdit("Reset the input map to the defaults"),
+    }
+}
+
+/// The `/settings` sheet, and what it asked for.
+pub fn drawSettingsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
+    const rect = sheetRect(free, settings_sheet_mod.sheet_width, settings_sheet_mod.sheet_height);
+    if (self.settings_sheet.page == .input) {
+        if (self.input.prepareInput(self.scene.session, self.allocator, self.settings_sheet.capture_cancel_rect)) |caption| self.recordDirectEdit(caption);
+    }
+    switch (self.settings_sheet.draw(self.scene.session, self.allocator, self.settings_store, scene, rect, &self.input)) {
+        .none => {},
+        .close => {
+            self.settings_sheet.open = false;
+            self.input.listening = null;
+        },
+        // A preference is the editor's, not the project's: it belongs in
+        // `editor.json` and in no checkpoint.
+        .preference => self.still_revision +%= 1,
+        // …and so is the mix, which lasts as long as the session
+        // (docs/AUDIO.md → "Buses"). The strip says what moved; the history
+        // does not, because nothing in the scene changed.
+        .mixed => |caption| self.setNotice(caption),
+        .window_saved => self.recordDirectEdit("Window settings saved for the next game run"),
+        .physics_saved => self.recordDirectEdit("Updated physics settings"),
+        .audio_saved => self.recordDirectEdit("Updated audio settings"),
+        .rendering_saved => self.recordDirectEdit("Updated rendering settings"),
+        .metadata_saved => self.recordDirectEdit("Updated project details"),
+        // The gizmo re-reads the steps from the live manifest every frame
+        // (`loadSnap`), so the next Ctrl-drag already uses them.
+        .snap_saved => self.recordDirectEdit("Updated snapping steps"),
+        // This computer's signing setup is not the project's: a notice,
+        // never a checkpoint.
+        .signing_saved => self.setNotice("Saved this computer's code signing (never part of the project)"),
+        .input_changed => |caption| self.recordDirectEdit(caption),
+        // The card is the chat's: the shell carries the request over
+        // (`Shell.handOverSheets`), the way the chat's sheet requests
+        // come here.
+        .open_blender_card => {
+            self.blender_card_request = true;
+            self.settings_sheet.open = false;
+            self.input.listening = null;
+        },
+        // The sign-in is the chat's too: the same hand-over.
+        .sign_in_again => {
+            self.sign_in_request = true;
+            self.settings_sheet.open = false;
+            self.input.listening = null;
+        },
+    }
+}
+
+/// The Settings sheet asked for the chat's Set up Blender card;
+/// answered once, then cleared.
+pub fn takeBlenderCardRequest(self: *PreviewPane) bool {
+    const asked = self.blender_card_request;
+    self.blender_card_request = false;
+    return asked;
+}
+
+/// Settings asked the chat to sign the agent in again; answered once, then
+/// cleared.
+pub fn takeSignInRequest(self: *PreviewPane) bool {
+    const asked = self.sign_in_request;
+    self.sign_in_request = false;
+    return asked;
+}
+
+/// **Select every entity that names `path`** — what clicking a row of the
+/// `/assets` sheet does.
+///
+/// The scan is generic in the same way the where-used count is
+/// (`assets/usage.zig`): every STRING field of every component the registry
+/// knows, compared against the path. So `MeshRenderer.mesh`,
+/// `Material.base_color_texture`, `Sprite.texture`, `AudioSource.clip` and
+/// anything a component added tomorrow calls its file are all found, with
+/// no list of field names to keep in step.
+pub fn selectUsersOf(self: *PreviewPane, path: []const u8) void {
+    const session = self.scene.session;
+    const world = &session.world;
+    var found: usize = 0;
+    var iterator = world.entityIterator();
+    while (iterator.next()) |entity| {
+        if (!entityNamesAsset(session, entity, path)) continue;
+        if (found == 0) self.drawer.state.select(entity) else self.drawer.state.addSelected(entity);
+        found += 1;
+    }
+    var buffer: [notice_bytes]u8 = undefined;
+    const name = std.fs.path.basename(path);
+    self.setNotice(if (found == 0)
+        std.fmt.bufPrint(&buffer, "Nothing in this scene uses {s}", .{name}) catch "Nothing uses it"
+    else
+        std.fmt.bufPrint(&buffer, "Selected {d} that use {s}", .{ found, name }) catch "Selected its users");
+}
+
+pub fn drawShortcutSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
+    const theme = ds.tokens.current;
+    var sheet = ds.glass(@src())
+        .rect(sheetRect(free, shortcut_sheet_width, 520))
+        .scene(scene)
+        .tag(shortcut_sheet_tag)
+        .gap(0)
+        .padding(layout.snap(theme.space_lg))
+        .radius(theme.radius_lg)
+        .draw();
+    defer sheet.deinit();
+    // A key opened it (F1, a chip pressed with Enter): the keyboard goes
+    // with it (`theme_dvui.focusGlassOnPress`).
+    theme_dvui.focusGlassOnPress(sheet);
+
+    {
+        var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
+        defer header.deinit();
+        dvui.labelNoFmt(@src(), "Keyboard and mouse", .{}, .{
+            .font = ds.fontMedium(theme.font_size_lg),
+            .color_text = .{ .color = theme_dvui.onGlass(.primary) },
+            .gravity_y = 0.5,
+        });
+        ds.spacer(@src());
+        // The first-launch tour again:
+        // the F1 sheet is where a person looks for "how does this work".
+        var tour_wrap = dvui.box(@src(), .{}, .{ .gravity_y = 0.5, .tag = shortcut_tour_tag });
+        const tour = layout.button(@src(), "Take the tour", .ghost).draw();
+        tour_wrap.deinit();
+        if (tour) {
+            self.tour_requested = true;
+            self.show_shortcuts = false;
+        }
+        // Which engine this is: the one place the editor names itself,
+        // quiet beside the close button, for a bug report or a question.
+        dvui.labelNoFmt(@src(), version_caption, .{}, .{
+            .tag = version_caption_tag,
+            .font = ds.fontMono(theme.font_size_sm),
+            .color_text = .{ .color = theme_dvui.onGlass(.weak) },
+            .gravity_y = 0.5,
+        });
+        if (ds.iconButton(@src(), "close_shortcuts", ds.icons.x).variant(.ghost).draw()) self.show_shortcuts = false;
+    }
+
+    var scroll = ds.scrollArea(@src()).expand(.both).draw();
+    defer scroll.deinit();
+    // ⚠ The scroll bar is drawn OVER the content, not beside it, so a row
+    // that fills the width has its last characters under the bar: the sheet
+    // read "Add to or remove from the selectio…" (gate run 2026-09-04).
+    // The bar's width comes out of the list, once, here.
+    var list = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_3xs }, .{
+        .expand = .horizontal,
+        .padding = .{ .w = shortcut_scrollbar_width },
+    });
+    defer list.deinit();
+
+    inline for (@typeInfo(shortcuts.Group).@"enum".field_names, 0..) |name, group_index| {
+        const group = @field(shortcuts.Group, name);
+        dvui.labelNoFmt(@src(), group.title(), .{}, .{
+            .id_extra = group_index,
+            .font = ds.font(theme.font_size_md),
+            .color_text = .{ .color = theme.accent },
+            .padding = ds.paddingXY(0, theme.space_xs),
+        });
+        for (shortcuts.table, 0..) |entry, row| {
+            if (entry.group != group) continue;
+            var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_md }, .{
+                .id_extra = group_index * 1000 + row,
+                .expand = .horizontal,
+            });
+            defer line.deinit();
+            var key_buffer: [40]u8 = undefined;
+            dvui.labelNoFmt(@src(), shortcuts.bindingText(&key_buffer, entry.binding), .{}, .{
+                .font = ds.fontMono(theme.font_size_sm),
+                .color_text = .{ .color = theme_dvui.onGlass(.primary) },
+                .min_size_content = .{ .w = shortcut_key_width, .h = 0 },
+                .max_size_content = .{ .w = shortcut_key_width, .h = dvui.max_float_safe },
+            });
+            dvui.labelNoFmt(@src(), entry.description, .{}, .{
+                .font = ds.font(theme.font_size_md),
+                .color_text = .{ .color = theme_dvui.onGlass(.muted) },
+                .expand = .horizontal,
+            });
+        }
+    }
+}

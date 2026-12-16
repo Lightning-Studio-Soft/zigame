@@ -1,0 +1,293 @@
+const std = @import("std");
+const builtin = @import("builtin");
+const console_card = @import("console_card.zig");
+const ConsoleProcess = console_card.ConsoleProcess;
+
+const testing = std.testing;
+const is_windows = builtin.os.tag == .windows;
+
+/// Block (bounded — 10s max) until `process` is no longer running.
+fn waitUntilDone(process: *ConsoleProcess) void {
+    var attempts: usize = 0;
+    while (process.isRunning() and attempts < 1000) : (attempts += 1) {
+        std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch break;
+    }
+}
+
+test "a command that exits 0 reports its exit code and its output lines" {
+    const argv: []const []const u8 = if (is_windows)
+        &.{ "cmd.exe", "/c", "echo one && echo two" }
+    else
+        &.{ "sh", "-c", "echo one; echo two" };
+    const process = try ConsoleProcess.start(testing.allocator, argv, ".", "echo one/two");
+    defer process.destroy();
+    waitUntilDone(process);
+
+    const info = process.snapshotStatus();
+    try testing.expectEqual(console_card.Status.exited, info.status);
+    try testing.expectEqual(@as(?i32, 0), info.exit_code);
+
+    var buffer: [128]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    {
+        const snapshot = process.lockLines();
+        defer snapshot.unlock();
+        try testing.expect(snapshot.len() >= 2);
+        for (0..snapshot.len()) |index| writer.print("{s}|", .{snapshot.get(index)}) catch break;
+    }
+    const text = writer.buffered();
+    try testing.expect(std.mem.indexOf(u8, text, "one") != null);
+    try testing.expect(std.mem.indexOf(u8, text, "two") != null);
+}
+
+test "a killed process reports as stopped, not exited" {
+    const argv: []const []const u8 = if (is_windows)
+        &.{ "powershell.exe", "-NoProfile", "-Command", "Start-Sleep -Seconds 30" }
+    else
+        &.{ "sh", "-c", "sleep 30" };
+    const process = try ConsoleProcess.start(testing.allocator, argv, ".", "sleep 30");
+    defer process.destroy();
+    try testing.expect(process.isRunning());
+
+    process.stop();
+
+    try testing.expect(!process.isRunning());
+    const info = process.snapshotStatus();
+    try testing.expectEqual(console_card.Status.stopped, info.status);
+    // A second stop (destroy's own) must not panic or change the verdict.
+    process.stop();
+    try testing.expectEqual(console_card.Status.stopped, process.snapshotStatus().status);
+}
+
+test "a command that cannot even start reports failed_to_start with one explanatory line" {
+    const process = try ConsoleProcess.start(testing.allocator, &.{"zigame-test-does-not-exist-anywhere"}, ".", "nope");
+    defer process.destroy();
+
+    const info = process.snapshotStatus();
+    try testing.expectEqual(console_card.Status.failed_to_start, info.status);
+    try testing.expect(!process.isRunning());
+    const snapshot = process.lockLines();
+    defer snapshot.unlock();
+    try testing.expectEqual(@as(usize, 1), snapshot.len());
+    try testing.expect(snapshot.get(0).len > 0);
+}
+
+test "a child that never sends a newline is cut into capped lines and stops cleanly" {
+    // A `\r`-only progress bar (npm, curl) is a "line" that never ends. The
+    // reader used to stream it into an unbounded `Allocating` writer: nothing
+    // was ever pushed (there is no '\n' to end a line) and the buffer grew for
+    // as long as the child ran. `stop` then killed the child, which closed
+    // stdout and stderr out from under both blocked reader threads.
+    const argv: []const []const u8 = if (is_windows)
+        &.{ "powershell.exe", "-NoProfile", "-Command", "while ($true) { [Console]::Out.Write('x' * 500); [Console]::Out.Flush() }" }
+    else
+        &.{ "sh", "-c", "while :; do printf 'xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx'; done" };
+    const process = try ConsoleProcess.start(testing.allocator, argv, ".", "no newlines");
+    defer process.destroy();
+
+    // Up to 10 s for the first cut line (a cold PowerShell takes a moment).
+    var lines: usize = 0;
+    var attempts: usize = 0;
+    while (lines == 0 and attempts < 1000) : (attempts += 1) {
+        const snapshot = process.lockLines();
+        lines = snapshot.len();
+        snapshot.unlock();
+        if (lines > 0) break;
+        std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch break;
+    }
+    try testing.expect(lines > 0);
+
+    process.stop();
+    try testing.expect(!process.isRunning());
+    try testing.expectEqual(console_card.Status.stopped, process.snapshotStatus().status);
+
+    const snapshot = process.lockLines();
+    defer snapshot.unlock();
+    for (0..snapshot.len()) |index| {
+        try testing.expect(snapshot.get(index).len <= console_card.max_line_len);
+    }
+}
+
+test "more than max_lines of output keeps only the newest, oldest first" {
+    const argv: []const []const u8 = if (is_windows)
+        &.{ "powershell.exe", "-NoProfile", "-Command", "1..450 | ForEach-Object { 'line ' + $_ }" }
+    else
+        &.{ "sh", "-c", "i=1; while [ $i -le 450 ]; do echo \"line $i\"; i=$((i+1)); done" };
+    const process = try ConsoleProcess.start(testing.allocator, argv, ".", "450 lines");
+    defer process.destroy();
+    waitUntilDone(process);
+
+    try testing.expectEqual(console_card.Status.exited, process.snapshotStatus().status);
+
+    const snapshot = process.lockLines();
+    defer snapshot.unlock();
+    try testing.expectEqual(@as(usize, console_card.max_lines), snapshot.len());
+    try testing.expect(snapshot.droppedCount() > 0);
+    // "line 1" was dropped; "line 450" survived somewhere near the end.
+    try testing.expect(!std.mem.eql(u8, snapshot.get(0), "line 1"));
+    var found_450 = false;
+    for (0..snapshot.len()) |index| {
+        if (std.mem.eql(u8, snapshot.get(index), "line 450")) found_450 = true;
+    }
+    try testing.expect(found_450);
+}
+
+test "a probe answers on its own thread; poll is a peek, not a wait" {
+    // The npm scan used to run inside the Install button's own click handler,
+    // and the sign-in status probe (a child process with a 20-second budget)
+    // inside the followup that runs right after the conversation is drawn.
+    // Both are questions the frame loop now ASKS and later POLLS.
+    const probe = try console_card.Probe.start(testing.allocator, .npm);
+    defer probe.destroy();
+
+    var answer: ?console_card.ProbeAnswer = null;
+    var polls: usize = 0;
+    while (polls < 2000) : (polls += 1) {
+        answer = probe.poll();
+        if (answer != null) break;
+        std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch break;
+    }
+    // Whether npm is installed on this machine is not the point; that the
+    // answer arrives without the caller ever blocking is.
+    try testing.expect(answer != null);
+    try testing.expect(answer.? == .npm);
+    // Polling again is idempotent.
+    try testing.expect(probe.poll() != null);
+}
+
+test "a sign-in probe reports unknown for an executable that cannot run, and never errors" {
+    const probe = try console_card.Probe.start(testing.allocator, .{ .sign_in = .{
+        .provider = .claude,
+        .executable = "zigame-test-does-not-exist-anywhere",
+    } });
+    defer probe.destroy();
+
+    var answer: ?console_card.ProbeAnswer = null;
+    var polls: usize = 0;
+    while (polls < 2000) : (polls += 1) {
+        answer = probe.poll();
+        if (answer != null) break;
+        std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch break;
+    }
+    try testing.expect(answer != null);
+    try testing.expectEqual(console_card.ProbeAnswer{ .sign_in = .unknown }, answer.?);
+}
+
+test "copyLines keeps the newest lines that fit and reports the rest as skipped" {
+    // The chat pane used to draw a whole card's widgets while holding the
+    // process's mutex (and unlock it after the loop, not with `defer`), so both
+    // reader threads waited on the UI's layout. It copies now, under the lock,
+    // and draws from the copy.
+    const argv: []const []const u8 = if (is_windows)
+        &.{ "powershell.exe", "-NoProfile", "-Command", "'one';'two';'three'" }
+    else
+        &.{ "sh", "-c", "echo one; echo two; echo three" };
+    const process = try ConsoleProcess.start(testing.allocator, argv, ".", "three lines");
+    defer process.destroy();
+    waitUntilDone(process);
+    try testing.expectEqual(console_card.Status.exited, process.snapshotStatus().status);
+
+    var spans: [console_card.max_lines]ConsoleProcess.LineSpan = undefined;
+    var roomy: [4096]u8 = undefined;
+    const all = process.copyLines(&roomy, &spans);
+    try testing.expectEqual(@as(usize, 3), all.spans.len);
+    try testing.expectEqual(@as(usize, 0), all.skipped);
+    // Oldest first, and each span really points at its own line.
+    try testing.expectEqualStrings("one", roomy[all.spans[0].start..][0..all.spans[0].len]);
+    try testing.expectEqualStrings("two", roomy[all.spans[1].start..][0..all.spans[1].len]);
+    try testing.expectEqualStrings("three", roomy[all.spans[2].start..][0..all.spans[2].len]);
+
+    // A buffer with room for one line keeps the NEWEST and says how many it
+    // left behind — an older line is dropped whole, never half-copied.
+    var tiny: [5]u8 = undefined;
+    const last = process.copyLines(&tiny, &spans);
+    try testing.expectEqual(@as(usize, 1), last.spans.len);
+    try testing.expectEqual(@as(usize, 2), last.skipped);
+    try testing.expectEqualStrings("three", tiny[last.spans[0].start..][0..last.spans[0].len]);
+
+    // No room at all is not a crash.
+    var nothing: [0]u8 = undefined;
+    const none = process.copyLines(&nothing, &spans);
+    try testing.expectEqual(@as(usize, 0), none.spans.len);
+    try testing.expectEqual(@as(usize, 3), none.skipped);
+}
+
+// ─── The program that runs (the 2026-09-26 pass) ─────────
+
+test "a cmd.exe planted in the working directory is never the one that runs" {
+    if (!is_windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    // A real program under the name the card asks for: `whoami.exe` answers
+    // the user name, so its output tells the two apart.
+    const environ: std.process.Environ = .{ .block = .global };
+    var map = try environ.createMap(testing.allocator);
+    defer map.deinit();
+    const system_root = map.get("SystemRoot") orelse return error.SkipZigTest;
+    const whoami = try std.fs.path.join(testing.allocator, &.{ system_root, "System32", "whoami.exe" });
+    defer testing.allocator.free(whoami);
+    const bytes = std.Io.Dir.cwd().readFileAlloc(testing.io, whoami, testing.allocator, .limited(4 * 1024 * 1024)) catch return error.SkipZigTest;
+    defer testing.allocator.free(bytes);
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "cmd.exe", .data = bytes });
+    var cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd_len = try tmp.dir.realPath(testing.io, &cwd_buffer);
+
+    const process = try ConsoleProcess.start(testing.allocator, &.{ "cmd.exe", "/d", "/c", "echo the-real-cmd" }, cwd_buffer[0..cwd_len], "echo");
+    defer process.destroy();
+    waitUntilDone(process);
+    const snapshot = process.lockLines();
+    defer snapshot.unlock();
+    var saw_real = false;
+    for (0..snapshot.len()) |index| {
+        if (std.mem.indexOf(u8, snapshot.get(index), "the-real-cmd") != null) saw_real = true;
+    }
+    try testing.expect(saw_real);
+}
+
+test "a link longer than a line is kept whole, joined from the pieces the reader cut it into" {
+    // An OAuth link is ~400 characters; one past `max_line_len` is cut into
+    // two lines by the reader, and the card still shows (and copies) it whole.
+    var link_buffer: [900]u8 = undefined;
+    const prefix = "https://example.invalid/oauth?state=";
+    @memcpy(link_buffer[0..prefix.len], prefix);
+    for (link_buffer[prefix.len..]) |*byte| byte.* = 'a';
+    const link = link_buffer[0..];
+    var command_buffer: [1024]u8 = undefined;
+    const command = try std.fmt.bufPrint(&command_buffer, "echo visit: {s}", .{link});
+    const argv: []const []const u8 = if (is_windows) &.{ "cmd.exe", "/d", "/c", command } else &.{ "sh", "-c", command };
+    const process = try ConsoleProcess.start(testing.allocator, argv, ".", "echo a long link");
+    defer process.destroy();
+    waitUntilDone(process);
+    var out: [console_card.max_link_bytes]u8 = undefined;
+    try testing.expectEqualStrings(link, process.linkText(&out));
+}
+
+test "a piped stdin takes a line (a pasted sign-in code); an ignored one refuses" {
+    const argv: []const []const u8 = if (is_windows)
+        &.{ "powershell.exe", "-NoProfile", "-Command", "$l = [Console]::In.ReadLine(); [Console]::Out.WriteLine('got ' + $l)" }
+    else
+        &.{ "sh", "-c", "read l; echo \"got $l\"" };
+    const process = try ConsoleProcess.startWith(testing.allocator, argv, ".", "read a line", .{ .stdin = .pipe });
+    defer process.destroy();
+    try testing.expect(process.acceptsInput());
+    try process.sendLine("CODE-1234");
+    waitUntilDone(process);
+    try testing.expectEqual(@as(?i32, 0), process.snapshotStatus().exit_code);
+    {
+        const snapshot = process.lockLines();
+        defer snapshot.unlock();
+        var saw = false;
+        for (0..snapshot.len()) |index| {
+            if (std.mem.indexOf(u8, snapshot.get(index), "got CODE-1234") != null) saw = true;
+        }
+        try testing.expect(saw);
+    }
+    // Once it has exited there is nobody to write to.
+    try testing.expectError(error.NotRunning, process.sendLine("again"));
+
+    const quiet_argv: []const []const u8 = if (is_windows) &.{ "cmd.exe", "/d", "/c", "echo hi" } else &.{ "sh", "-c", "echo hi" };
+    const quiet = try ConsoleProcess.start(testing.allocator, quiet_argv, ".", "echo hi");
+    defer quiet.destroy();
+    try testing.expect(!quiet.acceptsInput());
+    try testing.expectError(error.NoInput, quiet.sendLine("anything"));
+}

@@ -1,0 +1,61 @@
+# Zig build artifacts
+zig-out/
+.zig-cache/
+zig-cache/
+zig-pkg/
+
+# Runtime / tooling artifacts
+test.log
+imgui.ini
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Editors
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
+
+# Backup files
+*.old
+*.bak
+
+# Scratch trees the harness's CI steps and a local repro of them leave behind
+# (docs/TESTING.md): the four generated template projects, the digest streams
+# the determinism gate diffs, and a cross-compile output directory. Anchored
+# with a leading slash so nothing under Content-like subfolders is caught by
+# accident — an unanchored rule matches at every depth.
+/ci-projects/
+/zig-out-*/
+/run?.txt
+/run?.out
+/run?.err
+/bench-*.json
+/bench-*.err
+/scale-*.json
+/scale-*.err
+/scale-new.out
+/gate13*.out
+/fuzz-*.out
+/fuzz-current.bin
+
+# What a failing picture test writes beside the recorded one, which IS tracked
+# (src/gpu/reference_picture.zig).
+tests/ui/*.actual.png
+tests/ui/*.diff.png
+tests/render/*.actual.png
+tests/render/*.diff.png
+
+# Screenshots and captures kept for people to look at and share (live gates, reviews);
+# never committed — they can hold local paths and they are large.
+/captures/
+
+# What stays on one machine: notes, plans and the personal agent setup
+/internal/
+/CLAUDE.local.md
+/.claude/agents/
+/.claude/skills/streams/
+/.claude/settings.local.json

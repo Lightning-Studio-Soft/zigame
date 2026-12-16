@@ -1,0 +1,140 @@
+//! `zig build fixtures -- <dir>`: write the sample assets (`assets/fixtures.zig`)
+//! into a directory — a textured crate GLB, a checker PNG, a two-node glTF and
+//! a triangle — for trying mesh and texture import in a project by hand — and a
+//! `sky.hdr` panorama for an `Environment`'s HDRI sky.
+//!
+//! `zig build fixtures -- --scale <project> [--static N] [--scripted N]
+//! [--asset-mb N]`: write the scale scene (`harness/scale_scene.zig`) into an
+//! existing project — `scenes/scale.json` with N static cubes and N scripted
+//! spheres (10,000 and 500 by default), its script, and N MB of textures the
+//! cubes wear (none by default; 45 makes the 50 MB project). What Phase 18's
+//! targets are measured on (docs/TESTING.md → "Targets"); CI's bench step
+//! builds one.
+//!
+//! `zig build fixtures -- --crowd <project>`: write the crowd demo
+//! (`crowd/demo.zig`, 100,000 units in a valley) as `scenes/crowd.json`
+//! (docs/SCALE.md).
+//!
+//! `zig build fixtures -- --dense <project>`: write the town and forest drawing is
+//! measured on (`harness/dense_scene.zig`) as `scenes/dense.json` (from a street) and
+//! `scenes/dense_high.json` (from a hill).
+const std = @import("std");
+const core = @import("zigame_core");
+const fixtures = core.assets.fixtures;
+const scale_scene = core.harness.scale_scene;
+const dense_scene = core.harness.dense_scene;
+const crowd_demo = core.crowd.demo;
+
+const usage =
+    \\usage: fixtures <dir>   (writes cube.glb, checker.png, two_nodes.gltf, triangle.gltf, sky.hdr)
+    \\       fixtures --scale <project> [--static N] [--scripted N] [--asset-mb N]
+    \\       fixtures --crowd <project>   (writes the 100,000-unit crowd demo as scenes/crowd.json, and the million as scenes/crowd_million.json)
+    \\       fixtures --dense <project>   (writes the town and forest drawing is measured on: scenes/dense.json and scenes/dense_high.json)
+    \\
+;
+
+pub fn main(init: std.process.Init) !u8 {
+    const arena = init.arena.allocator();
+    const raw = try init.minimal.args.toSlice(arena);
+    if (raw.len < 2) {
+        std.debug.print(usage, .{});
+        return 2;
+    }
+    if (std.mem.eql(u8, raw[1], "--scale")) return writeScale(init, raw[2..]);
+    if (std.mem.eql(u8, raw[1], "--crowd")) return writeCrowd(init, raw[2..]);
+    if (std.mem.eql(u8, raw[1], "--dense")) return writeDense(init, raw[2..]);
+    const dir = raw[1];
+    const cwd = std.Io.Dir.cwd();
+    try cwd.createDirPath(init.io, dir);
+    for (fixtures.samples) |sample| {
+        const bytes = try sample.build(arena);
+        const path = try std.fs.path.join(arena, &.{ dir, sample.name });
+        try cwd.writeFile(init.io, .{ .sub_path = path, .data = bytes });
+        std.debug.print("{s} ({d} bytes)\n", .{ path, bytes.len });
+    }
+    return 0;
+}
+
+fn writeCrowd(init: std.process.Init, args: []const [:0]const u8) !u8 {
+    if (args.len != 1) {
+        std.debug.print(usage, .{});
+        return 2;
+    }
+    const root = args[0];
+    if (!try isProject(init, root)) return 2;
+    try crowd_demo.writeProject(init.io, init.gpa, root);
+    std.debug.print("{s}/{s}: {d} units; open it with `zigame scenes {s} start {s}`\n", .{ root, crowd_demo.scene_path, crowd_demo.units, root, crowd_demo.scene_path });
+    std.debug.print("{s}/{s}: {d} units with {d} followers each, {d} drawn\n", .{ root, crowd_demo.million_path, crowd_demo.million_units, crowd_demo.million_followers, crowd_demo.million_units * (crowd_demo.million_followers + 1) });
+    return 0;
+}
+
+fn writeDense(init: std.process.Init, args: []const [:0]const u8) !u8 {
+    if (args.len != 1) {
+        std.debug.print(usage, .{});
+        return 2;
+    }
+    const root = args[0];
+    if (!try isProject(init, root)) return 2;
+    const written = try dense_scene.writeProject(init.io, init.gpa, root);
+    std.debug.print("{s}/{s} and {s}: {d} entities, {d} models, {d:.1} MB written\n", .{
+        root,
+        dense_scene.scene_path,
+        dense_scene.high_scene_path,
+        written.entities,
+        written.models,
+        @as(f64, @floatFromInt(written.bytes)) / 1_000_000.0,
+    });
+    return 0;
+}
+
+/// Whether `root` holds a project to write into; says so when it does not.
+fn isProject(init: std.process.Init, root: []const u8) !bool {
+    const manifest = try std.fs.path.join(init.arena.allocator(), &.{ root, "project.json" });
+    std.Io.Dir.cwd().access(init.io, manifest, .{}) catch {
+        std.debug.print("fixtures: {s} is not a zigame project (no project.json); `zigame new` it first\n", .{root});
+        return false;
+    };
+    return true;
+}
+
+fn writeScale(init: std.process.Init, args: []const [:0]const u8) !u8 {
+    if (args.len == 0) {
+        std.debug.print(usage, .{});
+        return 2;
+    }
+    const root = args[0];
+    var spec: scale_scene.Spec = .{};
+    var index: usize = 1;
+    while (index < args.len) : (index += 2) {
+        if (index + 1 >= args.len) {
+            std.debug.print("fixtures: {s} needs a value\n{s}", .{ args[index], usage });
+            return 2;
+        }
+        const value = std.fmt.parseInt(u32, args[index + 1], 10) catch {
+            std.debug.print("fixtures: {s} {s} is not a number\n", .{ args[index], args[index + 1] });
+            return 2;
+        };
+        if (std.mem.eql(u8, args[index], "--static")) {
+            spec.static = value;
+        } else if (std.mem.eql(u8, args[index], "--scripted")) {
+            spec.scripted = value;
+        } else if (std.mem.eql(u8, args[index], "--asset-mb")) {
+            spec.asset_bytes = @as(u64, value) * 1000 * 1000;
+        } else {
+            std.debug.print("fixtures: unknown option {s}\n{s}", .{ args[index], usage });
+            return 2;
+        }
+    }
+    if (!try isProject(init, root)) return 2;
+    const written = try scale_scene.writeProject(init.io, init.gpa, root, spec);
+    std.debug.print("{s}/{s}: {d} entities ({d} static, {d} scripted), {d} textures, {d:.1} MB written\n", .{
+        root,
+        scale_scene.scene_path,
+        written.entities,
+        spec.static,
+        spec.scripted,
+        written.textures,
+        @as(f64, @floatFromInt(written.bytes)) / 1_000_000.0,
+    });
+    return 0;
+}

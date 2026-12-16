@@ -1,0 +1,20 @@
+{
+  "generator": "music",
+  "version": 1,
+  "params": {
+    "mood": "heroic",
+    "key": "Eb dorian",
+    "tempo": 124,
+    "bars": 8,
+    "intro_bars": 2,
+    "seed": 5,
+    "melody": true,
+    "bass": true,
+    "pads": true,
+    "drums": true,
+    "arpeggio": true,
+    "lead": "triangle",
+    "volume": 0.7
+  },
+  "loop_start": 1e309
+}

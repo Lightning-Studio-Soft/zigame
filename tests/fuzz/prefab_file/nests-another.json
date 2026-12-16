@@ -1,0 +1,4 @@
+{"zigame_scene":1,"entities":[
+{"id":0,"name":"Cart","parent":null,"components":{"Transform":{},"RigidBody":{}}},
+{"id":1,"name":"Wheel","parent":0,"components":{"Transform":{"position":[0.5,0,0]}}},
+{"id":2,"name":"Cargo","parent":0,"prefab":"prefabs/crate.json","components":{"Transform":{"position":[0,1,0]}}}]}

@@ -1,0 +1,1287 @@
+//! Tests for the updater (`update.zig`, `manifest_sign.zig`): what the manifest
+//! means, what a signature proves, which version wins, what a check does to the
+//! disk, and the swap on the next start.
+//!
+//! Nothing here opens a socket. Everything the updater fetches comes through the
+//! `Fetcher` vtable, so a fake hands over bytes and the tests stay in the fast,
+//! core-only `zig build test`. `HttpFetcher` — the forty lines that do talk to
+//! `std.http.Client` — is served from a loopback socket in
+//! `http_fetcher_tests.zig` (the request head it writes, byte for byte).
+const std = @import("std");
+const builtin = @import("builtin");
+const update = @import("update.zig");
+const sign = @import("manifest_sign.zig");
+const launch = @import("launch.zig");
+const targz = @import("targz.zig");
+const bundle = @import("bundle.zig");
+const project_mod = @import("../project/project.zig");
+const manifest_mod = @import("../project/manifest.zig");
+
+const testing = std.testing;
+const io = std.testing.io;
+const allocator = std.testing.allocator;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+const expectError = std.testing.expectError;
+
+// ─── The canonical form ──────────────────────────────────────────────────────
+
+test "the canonical form sorts keys, drops the signature and keeps no whitespace" {
+    const text =
+        \\{ "zigame_update": 1, "signature": "AAAA", "version": "1.2.0",
+        \\  "targets": { "windows-x86_64": { "size": 12, "url": "u", "sha256": "d" } } }
+    ;
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, text, .{});
+    defer parsed.deinit();
+    const canonical = try update.canonicalize(allocator, parsed.value);
+    defer allocator.free(canonical);
+    try expectEqualStrings(
+        \\{"targets":{"windows-x86_64":{"sha256":"d","size":12,"url":"u"}},"version":"1.2.0","zigame_update":1}
+    , canonical);
+}
+
+test "two spellings of the same manifest canonicalise to the same bytes" {
+    const one =
+        \\{"zigame_update":1,"version":"2.0.0","notes":"a \"quoted\" note","targets":{}}
+    ;
+    const two =
+        \\{
+        \\  "targets": {},
+        \\  "notes": "a \"quoted\" note",
+        \\  "version": "2.0.0",
+        \\  "zigame_update": 1,
+        \\  "signature": "this is not part of it"
+        \\}
+    ;
+    const first = try canonicalOf(one);
+    defer allocator.free(first);
+    const second = try canonicalOf(two);
+    defer allocator.free(second);
+    try expectEqualStrings(first, second);
+}
+
+test "a manifest needs the format marker, and unknown members are still signed" {
+    try expectError(error.NotAManifest, update.parseManifest(allocator, "not json"));
+    try expectError(error.NotAManifest, update.parseManifest(allocator, "{}"));
+    try expectError(error.NotAManifest, update.parseManifest(allocator, "{\"zigame_update\":2}"));
+
+    // A member this engine does not know about is part of the canonical form,
+    // so it cannot be added or removed without breaking the signature.
+    var manifest = try update.parseManifest(allocator,
+        \\{"zigame_update":1,"version":"1.0.0","channel":"beta"}
+    );
+    defer manifest.deinit();
+    try expect(std.mem.indexOf(u8, manifest.canonical, "\"channel\":\"beta\"") != null);
+}
+
+// ─── Signing ─────────────────────────────────────────────────────────────────
+
+test "a signed manifest verifies, and one changed byte does not" {
+    const pair = sign.generate(io);
+    const public = sign.publicText(pair);
+    const body = try update.renderManifest(allocator, .{
+        .version = "1.2.0",
+        .notes = "Fixes the coin counter.",
+        .target_key = "windows-x86_64",
+        .url = "https://example.test/g-1.2.0-windows-x86_64.exe",
+        .size = 4242,
+        .sha256 = &hexDigestOf("the published build"),
+        .key = pair,
+    });
+    defer allocator.free(body);
+
+    var manifest = try update.parseManifest(allocator, body);
+    defer manifest.deinit();
+    try expectEqual(update.Signature.verified, update.checkSignature(&manifest, &public));
+
+    // The same manifest with one field edited: same signature, different bytes.
+    const tampered = try std.mem.replaceOwned(u8, allocator, body, "4242", "4243");
+    defer allocator.free(tampered);
+    var forged = try update.parseManifest(allocator, tampered);
+    defer forged.deinit();
+    try expectEqual(update.Signature.bad, update.checkSignature(&forged, &public));
+
+    // And against somebody else's key.
+    const other = sign.publicText(sign.generate(io));
+    try expectEqual(update.Signature.bad, update.checkSignature(&manifest, &other));
+}
+
+test "an unsigned manifest is missing, not verified, and no key checks nothing" {
+    const body = try update.renderManifest(allocator, .{
+        .version = "1.2.0",
+        .target_key = "windows-x86_64",
+        .url = "https://example.test/g.exe",
+        .size = 1,
+        .sha256 = &hexDigestOf("something else"),
+    });
+    defer allocator.free(body);
+    var manifest = try update.parseManifest(allocator, body);
+    defer manifest.deinit();
+    try expect(manifest.signature == null);
+
+    const public = sign.publicText(sign.generate(io));
+    try expectEqual(update.Signature.missing, update.checkSignature(&manifest, &public));
+    try expectEqual(update.Signature.unchecked, update.checkSignature(&manifest, null));
+    try expectEqual(update.Signature.unchecked, update.checkSignature(&manifest, ""));
+}
+
+test "the secret file round-trips and is never overwritten" {
+    const pair = sign.generate(io);
+    const contents = try sign.renderSecret(allocator, pair);
+    defer allocator.free(contents);
+    const restored = try sign.parseSecret(allocator, contents);
+    try expectEqualStrings(&sign.publicText(pair), &sign.publicText(restored));
+    try expectError(error.NotAKeyFile, sign.parseSecret(allocator, "{}"));
+
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    try sign.writeSecret(allocator, io, sandbox.path(), pair);
+    const loaded = (try sign.loadSecret(allocator, io, sandbox.path())).?;
+    try expectEqualStrings(&sign.publicText(pair), &sign.publicText(loaded));
+    // A second key would silently orphan every installed copy of the game.
+    try expectError(error.PathAlreadyExists, sign.writeSecret(allocator, io, sandbox.path(), sign.generate(io)));
+
+    // The seed IS the whole secret: the file must not be readable by every
+    // account on the machine. (Windows has no mode bits to check here; its
+    // permissions are ACLs this API cannot express.)
+    if (comptime @hasDecl(std.Io.File.Permissions, "toMode")) {
+        const secret_path = try std.fs.path.join(allocator, &.{ sandbox.path(), sign.secret_path });
+        defer allocator.free(secret_path);
+        const stat = try std.Io.Dir.cwd().statFile(io, secret_path, .{});
+        try expectEqual(@as(std.posix.mode_t, 0o600), stat.permissions.toMode() & 0o777);
+    }
+}
+
+test "a project without a key simply has none" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    try expect((try sign.loadSecret(allocator, io, sandbox.path())) == null);
+}
+
+// ─── Versions ────────────────────────────────────────────────────────────────
+
+test "version comparison is semver-ish and never promotes rubbish" {
+    const table = [_]struct { candidate: []const u8, current: []const u8, newer: bool }{
+        .{ .candidate = "0.2.0", .current = "0.1.9", .newer = true },
+        .{ .candidate = "1.0", .current = "0.9.9", .newer = true },
+        .{ .candidate = "1.0.1", .current = "1.0", .newer = true },
+        .{ .candidate = "1.10.0", .current = "1.9.0", .newer = true },
+        .{ .candidate = "0.1.0", .current = "0.1.0", .newer = false },
+        .{ .candidate = "1.0", .current = "1.0.0", .newer = false },
+        .{ .candidate = "0.0.9", .current = "0.1.0", .newer = false },
+        // A release beats its own pre-releases; a pre-release loses to it.
+        .{ .candidate = "1.0.0", .current = "1.0.0-rc.1", .newer = true },
+        .{ .candidate = "1.0.0-rc.1", .current = "1.0.0", .newer = false },
+        .{ .candidate = "1.0.0-rc.2", .current = "1.0.0-rc.1", .newer = true },
+        .{ .candidate = "1.0.0-beta", .current = "1.0.0-rc", .newer = false },
+        // Build metadata is not part of the comparison.
+        .{ .candidate = "1.2.0+build9", .current = "1.2.0", .newer = false },
+        // Rubbish reads as zero, so it can never look newer.
+        .{ .candidate = "garbage", .current = "0.1.0", .newer = false },
+        .{ .candidate = "", .current = "0.0.0", .newer = false },
+        .{ .candidate = "0.0.1", .current = "", .newer = true },
+    };
+    for (table) |row| {
+        const actual = update.isNewer(row.candidate, row.current);
+        if (actual != row.newer) {
+            std.debug.print("isNewer(\"{s}\", \"{s}\") = {}, expected {}\n", .{ row.candidate, row.current, actual, row.newer });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
+test "an artefact's kind comes from its URL" {
+    try expectEqual(update.Kind.bundle, update.kindFromUrl("https://x.dev/My_Game-1.0.0-linux-x86_64.tar.gz"));
+    try expectEqual(update.Kind.bundle, update.kindFromUrl("https://x.dev/g.tar?token=1"));
+    try expectEqual(update.Kind.single_file, update.kindFromUrl("https://x.dev/My_Game-1.0.0-windows-x86_64.exe"));
+}
+
+// ─── The Guarded writer ───────────────────────────────────────────────────────
+
+test "a guarded writer supports the direct-slice write path std.http.Client uses" {
+    // `std.http.Client.fetch` streams a response body by asking the
+    // destination writer for a real slice (`writableSliceGreedy`) and filling
+    // it directly — never `writeAll` — which is exactly what the fake
+    // fetcher's `sink.writeAll(body)` in every other test here does NOT
+    // exercise. `Guarded` shipped with an empty buffer once, which made this
+    // exact call `unreachable` in `std.Io.Writer.defaultRebase` the moment a
+    // real response arrived (found against a real local server, not by any
+    // test — docs/PACKAGING.md → "Updates"). A small buffer here forces
+    // several `drain` cycles, the same as a real streamed download would.
+    var sink: std.Io.Writer.Allocating = .init(allocator);
+    defer sink.deinit();
+    var guard_buffer: [16]u8 = undefined;
+    var guard = update.Guarded.init(&sink.writer, 100, &guard_buffer);
+
+    const message = "the quick brown fox jumps over the lazy dog";
+    var offset: usize = 0;
+    while (offset < message.len) {
+        const want = @min(7, message.len - offset);
+        const dest = try guard.writer.writableSliceGreedy(want);
+        @memcpy(dest[0..want], message[offset..][0..want]);
+        guard.writer.advance(want);
+        offset += want;
+    }
+    try guard.writer.flush();
+    try expectEqualStrings(message, sink.written());
+    try expectEqual(@as(u64, message.len), guard.written);
+}
+
+test "a guarded writer refuses once more bytes have passed through than the limit" {
+    var sink: std.Io.Writer.Allocating = .init(allocator);
+    defer sink.deinit();
+    var guard_buffer: [4]u8 = undefined;
+    var guard = update.Guarded.init(&sink.writer, 10, &guard_buffer);
+    try expectError(error.WriteFailed, guard.writer.writeAll("this is far more than ten bytes"));
+}
+
+// ─── The check, with a fake fetcher ──────────────────────────────────────────
+
+test "a newer version is downloaded, verified and left staged with a marker" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+
+    const outcome = world.run();
+    try expectEqual(update.Outcome.available, outcome);
+    // The manifest and the artefact: one request each, and no retries.
+    try expectEqual(@as(usize, 2), world.fetcher.calls);
+
+    const staged = try world.stagedPath();
+    defer allocator.free(staged);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, staged, allocator, .limited(1 << 20));
+    defer allocator.free(bytes);
+    try expectEqualStrings(new_executable, bytes);
+
+    var pending = (try update.readPending(allocator, io, world.exeDir())).?;
+    defer pending.deinit();
+    try expectEqualStrings("1.2.0", pending.value.version);
+    try expectEqualStrings("single-file", pending.value.kind);
+    try expect(std.mem.startsWith(u8, pending.value.path, update.dir_name ++ "/1.2.0/"));
+}
+
+test "the same version, and an older one, are left alone" {
+    var same = try World.init("1.2.0", "1.2.0");
+    defer same.deinit();
+    try expectEqual(update.Outcome.up_to_date, same.run());
+    try expectEqual(@as(usize, 1), same.fetcher.calls);
+    try expect(!same.has(&.{update.dir_name}));
+
+    var older = try World.init("2.0.0", "1.2.0");
+    defer older.deinit();
+    try expectEqual(update.Outcome.up_to_date, older.run());
+    try expect(!older.has(&.{update.dir_name}));
+}
+
+test "an artefact that does not hash to the manifest is refused and leaves nothing" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    // The manifest is published against `artefact` (unchanged); the network
+    // hands back something else, so the digest the manifest promised is not
+    // what arrives.
+    world.served = "a different build entirely";
+
+    try expectEqual(update.Outcome.not_staged, world.run());
+    try expect(!world.has(&.{ update.dir_name, update.pending_name }));
+    try expect(!world.has(&.{ update.dir_name, "1.2.0" }));
+}
+
+test "an artefact of the wrong size is refused before it is hashed" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    world.declared_size = new_executable.len + 1;
+
+    try expectEqual(update.Outcome.not_staged, world.run());
+    try expect(!world.has(&.{ update.dir_name, update.pending_name }));
+}
+
+test "an unsigned manifest is ignored when a public key is configured" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    world.signed = false;
+
+    try expectEqual(update.Outcome.unsigned, world.run());
+    // The artefact was never even asked for.
+    try expectEqual(@as(usize, 1), world.fetcher.calls);
+    try expect(!world.has(&.{update.dir_name}));
+}
+
+test "a manifest signed by somebody else is refused" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    world.publisher = sign.generate(io); // sign with a key the launch file does not name
+
+    try expectEqual(update.Outcome.bad_signature, world.run());
+    try expect(!world.has(&.{update.dir_name}));
+}
+
+test "a manifest with nothing for this platform is not an update" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    world.target_key = "haiku-m68k";
+
+    try expectEqual(update.Outcome.no_target, world.run());
+    try expect(!world.has(&.{update.dir_name}));
+}
+
+test "a manifest that cannot be fetched, or is not one, changes nothing" {
+    var missing = try World.init("1.0.0", "1.2.0");
+    defer missing.deinit();
+    missing.fetcher.offline = true;
+    try expectEqual(update.Outcome.unreachable_manifest, missing.run());
+    try expect(!missing.has(&.{update.dir_name}));
+
+    var rubbish = try World.init("1.0.0", "1.2.0");
+    defer rubbish.deinit();
+    rubbish.manifest_override = "<html>404</html>";
+    try expectEqual(update.Outcome.malformed, rubbish.run());
+    try expect(!rubbish.has(&.{update.dir_name}));
+}
+
+test "a launch file with no update block never touches the fetcher" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+
+    var config = world.config();
+    config.update = null;
+    const outcome = update.runForLaunch(allocator, io, world.fetcher.fetcher(), world.exeDir(), &config);
+    try expectEqual(update.Outcome.disabled, outcome);
+    try expectEqual(@as(usize, 0), world.fetcher.calls);
+    try expect(!world.has(&.{update.dir_name}));
+}
+
+test "an update block with an empty url is the same as none" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+
+    var config = world.config();
+    config.update = .{ .url = "", .public_key = "" };
+    try expectEqual(update.Outcome.disabled, update.runForLaunch(allocator, io, world.fetcher.fetcher(), world.exeDir(), &config));
+    try expectEqual(@as(usize, 0), world.fetcher.calls);
+}
+
+test "an update block with no public key is no updater, not an unchecked one" {
+    // With no key `checkSignature` answers `.unchecked` and ANY manifest that
+    // reaches the game is believed — the exact downgrade the signature exists
+    // to stop. So a launch file with an empty key must not check at all.
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+
+    var config = world.config();
+    config.update = .{ .url = World.manifest_url, .public_key = "" };
+    try expectEqual(update.Outcome.no_public_key, update.runForLaunch(allocator, io, world.fetcher.fetcher(), world.exeDir(), &config));
+    try expectEqual(@as(usize, 0), world.fetcher.calls);
+    try expect(!world.has(&.{update.dir_name}));
+}
+
+test "no public key means no check on EVERY path: run and check fetch nothing, even an unsigned manifest" {
+    // The launched game's worker (`commands.zig`) called `run` directly with
+    // an empty key turned into null — and `run` then checked nothing: an
+    // unsigned manifest was believed and its download staged. The rule now
+    // lives in `check`, under every door.
+    for ([_]?[]const u8{ null, "" }) |key| {
+        var world = try World.init("1.0.0", "1.2.0");
+        defer world.deinit();
+        world.signed = false;
+        try expectEqual(update.Outcome.no_public_key, world.runDirect(key));
+        try expectEqual(@as(usize, 0), world.fetcher.calls);
+        try expect(!world.has(&.{update.dir_name}));
+
+        var result = update.check(.{ .allocator = allocator, .fetcher = world.fetcher.fetcher(), .url = World.manifest_url, .public_key = key });
+        defer result.deinit();
+        try expectEqual(update.Outcome.no_public_key, result.outcome);
+        try expectEqual(@as(usize, 0), world.fetcher.calls);
+    }
+}
+
+test "run with a key still verifies: a signed manifest stages, a tampered one is refused" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    try expectEqual(update.Outcome.available, world.runDirect(&world.public));
+
+    var tampered = try World.init("1.0.0", "1.2.0");
+    defer tampered.deinit();
+    tampered.tamper = true;
+    try expectEqual(update.Outcome.bad_signature, tampered.runDirect(&tampered.public));
+    try expectEqual(@as(usize, 1), tampered.fetcher.calls);
+    try expect(!tampered.has(&.{update.dir_name}));
+}
+
+test "a launched game's background check with no public key starts nothing and fetches nothing" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    var config = world.config();
+    config.update = .{ .url = World.manifest_url, .public_key = "" };
+    try expect((try update.LaunchCheck.init(allocator, world.exeDir(), &config)) == null);
+    config.update = null;
+    try expect((try update.LaunchCheck.init(allocator, world.exeDir(), &config)) == null);
+    config.update = .{ .url = "", .public_key = &world.public };
+    try expect((try update.LaunchCheck.init(allocator, world.exeDir(), &config)) == null);
+    try expectEqual(@as(usize, 0), world.fetcher.calls);
+}
+
+test "a launched game's background check verifies: signed stages, tampered and unsigned are refused" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    try expectEqual(update.Outcome.available, try world.runBackground());
+    const staged = try world.stagedPath();
+    defer allocator.free(staged);
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, staged, allocator, .limited(1 << 20));
+    defer allocator.free(bytes);
+    try expectEqualStrings(new_executable, bytes);
+
+    var tampered = try World.init("1.0.0", "1.2.0");
+    defer tampered.deinit();
+    tampered.tamper = true;
+    try expectEqual(update.Outcome.bad_signature, try tampered.runBackground());
+    try expect(!tampered.has(&.{update.dir_name}));
+
+    var unsigned = try World.init("1.0.0", "1.2.0");
+    defer unsigned.deinit();
+    unsigned.signed = false;
+    try expectEqual(update.Outcome.unsigned, try unsigned.runBackground());
+    try expect(!unsigned.has(&.{update.dir_name}));
+
+    // The copies outlive the launch file they were made from.
+    var config = world.config();
+    var check = (try update.LaunchCheck.init(allocator, world.exeDir(), &config)).?;
+    defer check.deinit(allocator);
+    config.update = null;
+    try expectEqualStrings(World.manifest_url, check.url);
+}
+
+test "a plain-http manifest or artefact URL is refused before anything is fetched" {
+    var insecure_manifest = try World.init("1.0.0", "1.2.0");
+    defer insecure_manifest.deinit();
+    var config = insecure_manifest.config();
+    config.update = .{ .url = "http://example.test/mygame/latest.json", .public_key = &insecure_manifest.public };
+    try expectEqual(update.Outcome.insecure_url, update.runForLaunch(allocator, io, insecure_manifest.fetcher.fetcher(), insecure_manifest.exeDir(), &config));
+    try expectEqual(@as(usize, 0), insecure_manifest.fetcher.calls);
+
+    // The manifest can arrive over TLS and still NAME an http artefact.
+    var insecure_artefact = try World.init("1.0.0", "1.2.0");
+    defer insecure_artefact.deinit();
+    allocator.free(insecure_artefact.artefact_url);
+    insecure_artefact.artefact_url = try allocator.dupe(u8, "http://example.test/mygame/game-1.2.0.exe");
+    try expectEqual(update.Outcome.insecure_url, insecure_artefact.run());
+    // Only the manifest was fetched; the artefact never was.
+    try expectEqual(@as(usize, 1), insecure_artefact.fetcher.calls);
+    try expect(!insecure_artefact.has(&.{update.dir_name}));
+
+    try expect(update.isSecureUrl("https://x.dev/a"));
+    try expect(update.isSecureUrl("HTTPS://x.dev/a"));
+    try expect(!update.isSecureUrl("http://x.dev/a"));
+    try expect(!update.isSecureUrl("file:///x"));
+    try expect(!update.isSecureUrl("x.dev/a"));
+}
+
+test "a second copy staging at the same time is refused, not raced" {
+    // `stage` deletes `.update/<version>/` before it downloads; two copies of
+    // the game started together would delete each other's half-download.
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    const lock_path = try world.join(&.{ update.dir_name, update.stage_lock_name });
+    defer allocator.free(lock_path);
+    try writeUnder(world.dir, &.{ update.dir_name, update.stage_lock_name }, "held by another copy");
+
+    try expectEqual(update.Outcome.busy, world.run());
+    try expect(!world.has(&.{ update.dir_name, update.pending_name }));
+
+    // A stale lock (older than `stage_lock_stale_ms`) is taken over, so one
+    // crashed run cannot stop the game updating for good.
+    const now_ns = std.Io.Timestamp.now(io, .real).toNanoseconds();
+    const stale: std.Io.Timestamp = .fromNanoseconds(now_ns - @as(i96, update.stage_lock_stale_ms + 60_000) * std.time.ns_per_ms);
+    var file = try std.Io.Dir.cwd().openFile(io, lock_path, .{ .mode = .read_write });
+    try file.setTimestamps(io, .{ .access_timestamp = .{ .new = stale }, .modify_timestamp = .{ .new = stale } });
+    file.close(io);
+    try expectEqual(update.Outcome.available, world.run());
+    // And the lock is released after a successful run.
+    try expect(!world.has(&.{ update.dir_name, update.stage_lock_name }));
+}
+
+test "a deeply nested manifest is refused instead of exhausting the stack" {
+    // `canonicalize` runs BEFORE the signature can be checked (it is what the
+    // signature covers), so its recursion is reachable by anyone who can serve
+    // bytes at the manifest URL.
+    var nested: std.ArrayList(u8) = .empty;
+    defer nested.deinit(allocator);
+    try nested.appendSlice(allocator, "{\"zigame_update\":1,\"version\":\"9.9.9\",\"deep\":");
+    const depth = update.max_canonical_depth + 200;
+    for (0..depth) |_| try nested.appendSlice(allocator, "[");
+    try nested.appendSlice(allocator, "1");
+    for (0..depth) |_| try nested.appendSlice(allocator, "]");
+    try nested.appendSlice(allocator, "}");
+    try expectError(error.NotAManifest, update.parseManifest(allocator, nested.items));
+
+    // A real manifest is nowhere near the limit.
+    var fine = try update.parseManifest(allocator,
+        \\{"zigame_update":1,"version":"1.0.0","targets":{"windows-x86_64":{"url":"https://x.dev/g.exe","size":1,"sha256":"ab"}}}
+    );
+    defer fine.deinit();
+    try fine.readTargets();
+    try expect(fine.target("windows-x86_64") != null);
+}
+
+// ─── The swap ────────────────────────────────────────────────────────────────
+
+test "the next start renames the running executable aside and moves the new one in" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    try expectEqual(update.Outcome.available, world.run());
+
+    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+    try expect(swap.swapped);
+    try expectEqualStrings("1.2.0", swap.version());
+
+    try expectEqualStrings(new_executable, try world.read(&.{exe_name}));
+    // The old image is still running, so it is renamed, not deleted.
+    try expectEqualStrings(old_executable, try world.read(&.{exe_name ++ update.old_suffix}));
+    // The marker is spent, and so is the staging folder.
+    try expect(!world.has(&.{ update.dir_name, update.pending_name }));
+    try expect(!world.has(&.{ update.dir_name, "1.2.0" }));
+
+    // Nothing to do on the start after that, except sweep the old image away.
+    const again = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+    try expect(!again.swapped);
+    update.sweepIn(allocator, io, world.exeDir(), exe_name);
+    try expect(!world.has(&.{exe_name ++ update.old_suffix}));
+}
+
+test "the swap moves an executable that is really running" {
+    // The test above renames a text file. This one renames what the swap is
+    // for: an image Windows is executing right now. std's own rename asked for
+    // write access, which a running image refuses, so every staged update was
+    // `FileBusy` at the next start (the Phase 14 live gate, 2026-09-27).
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const program = "C:\\Windows\\System32\\sort.exe";
+    std.Io.Dir.cwd().access(io, program, .{}) catch return error.SkipZigTest;
+
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    try expectEqual(update.Outcome.available, world.run());
+    const live = try std.fs.path.join(allocator, &.{ world.exeDir(), exe_name });
+    defer allocator.free(live);
+    try std.Io.Dir.cwd().copyFile(program, std.Io.Dir.cwd(), live, io, .{});
+    const program_size = (try std.Io.Dir.cwd().statFile(io, live, .{})).size;
+
+    // sort.exe waits for the end of its input, so it runs until stdin closes.
+    var child = try std.process.spawn(io, .{ .argv = &.{live}, .stdin = .pipe, .stdout = .ignore, .stderr = .ignore, .create_no_window = true });
+    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+    if (child.stdin) |stdin| {
+        stdin.close(io);
+        child.stdin = null;
+    }
+    _ = try child.wait(io);
+
+    try expect(swap.swapped);
+    try expectEqualStrings(new_executable, try world.read(&.{exe_name}));
+    const aside = try std.fmt.allocPrint(allocator, "{s}{s}", .{ live, update.old_suffix });
+    defer allocator.free(aside);
+    try expectEqual(program_size, (try std.Io.Dir.cwd().statFile(io, aside, .{})).size);
+    // It has exited now, so the next start sweeps it away.
+    update.sweepIn(allocator, io, world.exeDir(), exe_name);
+    try expect(!world.has(&.{exe_name ++ update.old_suffix}));
+}
+
+test "a staged build edited after staging is refused at the swap, not run" {
+    // `.update/` sits on disk between the stage and the next start. Anything
+    // that can write there could otherwise put its own executable in the way of
+    // the rename, and the swap would run it.
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    try expectEqual(update.Outcome.available, world.run());
+
+    const staged = try world.stagedPath();
+    defer allocator.free(staged);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = staged, .data = "MZ someone else's build" });
+
+    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+    try expect(!swap.swapped);
+    try expectEqualStrings(old_executable, try world.read(&.{exe_name}));
+    // The marker and the tampered staging folder are both dropped.
+    try expect(!world.has(&.{ update.dir_name, update.pending_name }));
+    try expect(!world.has(&.{ update.dir_name, "1.2.0" }));
+}
+
+test "a marker with no size is not verifiable, so it is refused" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    try expectEqual(update.Outcome.available, world.run());
+
+    // A marker from a build before `size` existed: the swap cannot check what
+    // it is about to run, so it does not run it.
+    var pending = (try update.readPending(allocator, io, world.exeDir())).?;
+    const rewritten = try std.fmt.allocPrint(allocator,
+        \\{{"zigame_update_pending":{d},"version":"{s}","kind":"{s}","path":"{s}","sha256":"{s}"}}
+    , .{ update.format_version, pending.value.version, pending.value.kind, pending.value.path, pending.value.sha256 });
+    defer allocator.free(rewritten);
+    pending.deinit();
+    try writeUnder(world.dir, &.{ update.dir_name, update.pending_name }, rewritten);
+
+    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+    try expect(!swap.swapped);
+    try expectEqualStrings(old_executable, try world.read(&.{exe_name}));
+}
+
+test "a marker whose staged folder is gone is dropped instead of believed" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    try expectEqual(update.Outcome.available, world.run());
+
+    const staged_dir = try world.join(&.{ update.dir_name, "1.2.0" });
+    defer allocator.free(staged_dir);
+    try std.Io.Dir.cwd().deleteTree(io, staged_dir);
+
+    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+    try expect(!swap.swapped);
+    try expectEqualStrings(old_executable, try world.read(&.{exe_name}));
+    try expect(!world.has(&.{ update.dir_name, update.pending_name }));
+}
+
+test "no marker at all is not an error" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+    try expect(!swap.swapped);
+    try expectEqualStrings(old_executable, try world.read(&.{exe_name}));
+}
+
+test "a folder bundle is unpacked, staged and swapped in whole" {
+    var world = try World.init("1.0.0", "1.2.0");
+    defer world.deinit();
+    // The installed bundle: an executable, a launch file and the game.
+    try world.write(&.{launch.file_name}, "{\"zigame_launch\":1,\"project\":\"game\"}");
+    try world.write(&.{ "game", "project.json" }, "{\"name\":\"old\"}");
+    try world.makeBundleArtefact();
+
+    try expectEqual(update.Outcome.available, world.run());
+    var pending = (try update.readPending(allocator, io, world.exeDir())).?;
+    defer pending.deinit();
+    try expectEqualStrings("bundle", pending.value.kind);
+
+    const swap = update.applyPendingIn(allocator, io, world.exeDir(), exe_name);
+    try expect(swap.swapped);
+    try expectEqual(update.Kind.bundle, swap.kind);
+    try expectEqualStrings(new_executable, try world.read(&.{exe_name}));
+    try expectEqualStrings(old_executable, try world.read(&.{exe_name ++ update.old_suffix}));
+    try expectEqualStrings("{\"name\":\"new\"}", try world.read(&.{ "game", "project.json" }));
+    try expect(std.mem.indexOf(u8, try world.read(&.{launch.file_name}), "\"version\": \"1.2.0\"") != null);
+    // Nothing of the old game is left beside the new one.
+    try expect(!world.has(&.{"game.old"}));
+}
+
+// ─── Publishing ──────────────────────────────────────────────────────────────
+
+test "the emitted update folder holds the artefact and a manifest that verifies" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const artefact = try sandbox.sub("My Game.exe");
+    defer allocator.free(artefact);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = artefact, .data = new_executable });
+    const out_dir = try sandbox.sub("My Game-update");
+    defer allocator.free(out_dir);
+
+    const pair = sign.generate(io);
+    var emitted = try update.emit(.{
+        .allocator = allocator,
+        .io = io,
+        .out_dir = out_dir,
+        .name = "My Game",
+        .version = "1.2.0",
+        .notes = "First update.",
+        .base_url = "https://example.test/mygame/",
+        .artefact_path = artefact,
+        .kind = .single_file,
+        .key = pair,
+        .target_key = "windows-x86_64",
+    });
+    defer emitted.deinit();
+
+    // The base URL's trailing slash is not doubled, and the published name has
+    // no spaces in it (a URL would have to escape them).
+    try expectEqualStrings("https://example.test/mygame/latest.json", emitted.manifest_url);
+    // `.target_key` above is just the manifest's label; the artefact this
+    // machine actually builds keeps ITS OWN host's extension regardless of
+    // what that label says (`kind.extension()`, `.exe` only on Windows) —
+    // hardcoding ".exe" here passed on Windows and failed every non-Windows
+    // CI runner.
+    try expectEqualStrings("https://example.test/mygame/My_Game-1.2.0-windows-x86_64" ++ update.single_file_extension, emitted.artefact_url);
+    try expect(emitted.signed);
+
+    const body = try std.Io.Dir.cwd().readFileAlloc(io, emitted.manifest_path, allocator, .limited(1 << 20));
+    defer allocator.free(body);
+    var manifest = try update.parseManifest(allocator, body);
+    defer manifest.deinit();
+    try expectEqualStrings("1.2.0", manifest.version);
+    try expectEqualStrings("First update.", manifest.notes);
+    try expectEqual(update.Signature.verified, update.checkSignature(&manifest, &emitted.public_key.?));
+
+    // The targets table is only read once the signature has been checked.
+    try expect(manifest.target("windows-x86_64") == null);
+    try manifest.readTargets();
+    const target = manifest.target("windows-x86_64").?;
+    try expectEqualStrings(emitted.artefact_url, target.url);
+    try expectEqual(@as(u64, new_executable.len), target.size);
+    try expectEqualStrings(&(try update.hashFile(allocator, io, artefact)), target.sha256);
+}
+
+test "an unsigned publish says so, and a game with a key ignores it" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const artefact = try sandbox.sub("game.exe");
+    defer allocator.free(artefact);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = artefact, .data = "x" });
+    const out_dir = try sandbox.sub("out");
+    defer allocator.free(out_dir);
+
+    var emitted = try update.emit(.{
+        .allocator = allocator,
+        .io = io,
+        .out_dir = out_dir,
+        .name = "game",
+        .version = "0.2.0",
+        .base_url = "https://example.test",
+        .artefact_path = artefact,
+        .kind = .single_file,
+    });
+    defer emitted.deinit();
+    try expect(!emitted.signed);
+    try expect(emitted.public_key == null);
+}
+
+// ─── `zigame build --update` (bundle.zig) ────────────────────────────────────
+
+test "a plain build carries no update block, but still carries a version" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try buildProject(&sandbox, "My Game", "1.4.0");
+    defer allocator.free(project_dir);
+    const executable = try buildFakeExecutable(&sandbox);
+    defer allocator.free(executable);
+
+    var result = try bundle.build(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .executable = executable, .customize_windows_executable = false }, null);
+    defer result.deinit();
+    try expect(result.update == null);
+
+    var found = (try launch.findIn(allocator, io, result.root)).?;
+    defer found.deinit(allocator);
+    try expectEqualStrings("1.4.0", found.config().version);
+    try expect(found.config().update == null);
+}
+
+test "a project with no version publishes 0.0.0, the updater's default" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try buildProject(&sandbox, "My Game", null);
+    defer allocator.free(project_dir);
+    const executable = try buildFakeExecutable(&sandbox);
+    defer allocator.free(executable);
+
+    var result = try bundle.build(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .executable = executable, .customize_windows_executable = false }, null);
+    defer result.deinit();
+    var found = (try launch.findIn(allocator, io, result.root)).?;
+    defer found.deinit(allocator);
+    try expectEqualStrings(update.unknown_version, found.config().version);
+}
+
+test "--update with no signing key refuses to build, and nothing is published" {
+    // Publishing unsigned is not a lesser version of publishing: a game with
+    // the key ignores such a manifest, and a game without one accepts anybody's.
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try buildProject(&sandbox, "My Game", "2.0.0");
+    defer allocator.free(project_dir);
+    const executable = try buildFakeExecutable(&sandbox);
+    defer allocator.free(executable);
+
+    try expectError(bundle.Error.NoSigningKey, bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .executable = executable,
+        .customize_windows_executable = false,
+        .update_url = "https://example.test/mygame",
+    }, null));
+
+    // A build with no `--update` at all is unaffected: no key is needed.
+    var plain = try bundle.build(.{ .allocator = allocator, .io = io, .project_dir = project_dir, .executable = executable, .customize_windows_executable = false }, null);
+    defer plain.deinit();
+    try expect(plain.update == null);
+}
+
+test "--update refuses a plain-http base URL" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try buildProject(&sandbox, "My Game", "2.0.0");
+    defer allocator.free(project_dir);
+    const executable = try buildFakeExecutable(&sandbox);
+    defer allocator.free(executable);
+    try sign.writeSecret(allocator, io, project_dir, sign.generate(io));
+
+    try expectError(update.EmitError.InsecureUpdateUrl, bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .executable = executable,
+        .customize_windows_executable = false,
+        .update_url = "http://example.test/mygame",
+    }, null));
+}
+
+test "--new-update-key, then --update, publishes a manifest the launch file's own key verifies" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try buildProject(&sandbox, "My Game", "3.1.0");
+    defer allocator.free(project_dir);
+    const executable = try buildFakeExecutable(&sandbox);
+    defer allocator.free(executable);
+
+    const pair = sign.generate(io);
+    try sign.writeSecret(allocator, io, project_dir, pair);
+
+    var result = try bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .executable = executable,
+        .customize_windows_executable = false,
+        .update_url = "https://example.test/mygame/",
+    }, null);
+    defer result.deinit();
+
+    const published = &result.update.?;
+    try expect(published.signed);
+    try expectEqualStrings(&sign.publicText(pair), published.public_key.?[0..]);
+
+    var found = (try launch.findIn(allocator, io, result.root)).?;
+    defer found.deinit(allocator);
+    // The launch file's own public key is what the game will check its
+    // updates against — it must be the same key the manifest is signed with.
+    var manifest = try readManifest(published.manifest_path);
+    defer manifest.deinit();
+    try expectEqual(update.Signature.verified, update.checkSignature(&manifest, found.config().update.?.public_key));
+
+    // No `--single-file`: the published artefact is a `.tar.gz` of the folder
+    // bundle (entries prefixed with `<Name>/`, `targz.zig`'s convention), and
+    // it unpacks back to an equivalent bundle.
+    try expectEqual(update.Kind.bundle, update.kindFromUrl(published.artefact_url));
+    var unpack_sandbox = try Sandbox.init();
+    defer unpack_sandbox.deinit();
+    const unpacked = try unpack_sandbox.sub("unpacked");
+    defer allocator.free(unpacked);
+    const files = try update.unpackTarGz(allocator, io, published.artefact_path, unpacked);
+    try expect(files > 0);
+    const rooted = try std.fs.path.join(allocator, &.{ unpacked, "My Game" });
+    defer allocator.free(rooted);
+    var reopened = (try launch.findIn(allocator, io, rooted)).?;
+    defer reopened.deinit(allocator);
+    try expectEqualStrings("3.1.0", reopened.config().version);
+}
+
+test "--single-file --update publishes the single-file executable itself" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try buildProject(&sandbox, "My Game", "4.0.0");
+    defer allocator.free(project_dir);
+    const executable = try buildFakeExecutable(&sandbox);
+    defer allocator.free(executable);
+    try sign.writeSecret(allocator, io, project_dir, sign.generate(io));
+
+    var result = try bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .executable = executable,
+        .customize_windows_executable = false,
+        .single_file = true,
+        .update_url = "https://example.test/mygame",
+    }, null);
+    defer result.deinit();
+
+    const published = &result.update.?;
+    try expectEqual(update.Kind.single_file, update.kindFromUrl(published.artefact_url));
+    try expectEqual(result.single_file.?.total_bytes, published.size);
+    // The published artefact is a COPY under the published name (`update.emit`),
+    // not the `--single-file` build in place — a different path that hashes to
+    // what the manifest promises.
+    try expect(!std.mem.eql(u8, result.single_file.?.path, published.artefact_path));
+    const digest = try update.hashFile(allocator, io, published.artefact_path);
+    var manifest = try readManifest(published.manifest_path);
+    defer manifest.deinit();
+    try manifest.readTargets();
+    const target = manifest.target(update.hostTargetKey()).?;
+    try expectEqualStrings(&digest, target.sha256);
+    try expectEqual(result.single_file.?.total_bytes, target.size);
+}
+
+test "a corrupt signing key fails the build rather than publishing unsigned" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try buildProject(&sandbox, "My Game", "1.0.0");
+    defer allocator.free(project_dir);
+    const executable = try buildFakeExecutable(&sandbox);
+    defer allocator.free(executable);
+    try writeUnder(project_dir, &.{ sign.key_dir, sign.secret_file_name }, "not a key file");
+
+    try expectError(sign.ParseSecretError.NotAKeyFile, bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = project_dir,
+        .executable = executable,
+        .customize_windows_executable = false,
+        .update_url = "https://example.test/mygame",
+    }, null));
+}
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+/// A sandbox3d project for `bundle.build` tests. `version`, when given, is
+/// written as a literal `"version"` key in `project.json` — the typed
+/// `Manifest` (`project/manifest.zig`) does not carry one, so `bundle.zig`'s
+/// `readVersion` reads it as raw JSON, the same way `readWindow` reads
+/// `"window"`. Caller frees the returned directory.
+fn buildProject(sandbox: *Sandbox, name: []const u8, version: ?[]const u8) ![]u8 {
+    const dir = try sandbox.sub("project");
+    errdefer allocator.free(dir);
+    var created = try project_mod.Project.createWithOptions(allocator, dir, "sandbox3d", name, .{ .git = false });
+    created.deinit();
+    if (version) |v| {
+        const path = try std.fs.path.join(allocator, &.{ dir, manifest_mod.file_name });
+        defer allocator.free(path);
+        const contents = try std.fmt.allocPrint(allocator,
+            \\{{"name":"{s}","engine":"{s}","default_scene":"scenes/main.json","version":"{s}"}}
+        , .{ name, manifest_mod.engine_version, v });
+        defer allocator.free(contents);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = contents });
+    }
+    return dir;
+}
+
+/// The stand-in for the running binary (`bundle.build` tests must not copy
+/// the real, tens-of-megabytes engine executable). Caller frees the path.
+fn buildFakeExecutable(sandbox: *Sandbox) ![]u8 {
+    const path = try sandbox.sub("zigame.exe");
+    errdefer allocator.free(path);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "MZ stands in for the zigame binary" });
+    return path;
+}
+
+/// Read and parse a manifest `emit`/`bundle.build` wrote to disk.
+fn readManifest(path: []const u8) !update.Manifest {
+    const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1 << 20));
+    defer allocator.free(bytes);
+    return update.parseManifest(allocator, bytes);
+}
+
+const exe_name = "My Game" ++ update.single_file_extension;
+const old_executable = "MZ the installed build";
+const new_executable = "MZ the published build";
+
+fn canonicalOf(text: []const u8) ![]u8 {
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, text, .{});
+    defer parsed.deinit();
+    return update.canonicalize(allocator, parsed.value);
+}
+
+fn hexDigestOf(bytes: []const u8) [64]u8 {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    var hex: [64]u8 = undefined;
+    _ = std.fmt.bufPrint(&hex, "{x}", .{digest}) catch unreachable;
+    return hex;
+}
+
+/// A fetcher that answers from memory and counts what it was asked for.
+const FakeFetcher = struct {
+    manifest_url: []const u8,
+    manifest_body: []const u8,
+    artefact_url: []const u8,
+    artefact_body: []const u8,
+    calls: usize = 0,
+    /// Every request fails, the way a machine with no network answers.
+    offline: bool = false,
+
+    fn fetcher(self: *FakeFetcher) update.Fetcher {
+        return .{ .context = self, .vtable = &.{ .fetch = fetchImpl } };
+    }
+
+    fn fetchImpl(context: *anyopaque, url: []const u8, sink: *std.Io.Writer) update.FetchError!void {
+        const self: *FakeFetcher = @ptrCast(@alignCast(context));
+        self.calls += 1;
+        if (self.offline) return update.FetchError.FetchFailed;
+        const body = if (std.mem.eql(u8, url, self.manifest_url))
+            self.manifest_body
+        else if (std.mem.eql(u8, url, self.artefact_url))
+            self.artefact_body
+        else
+            return update.FetchError.FetchFailed;
+        sink.writeAll(body) catch return update.FetchError.WriteFailed;
+    }
+};
+
+/// An installed game, a published one, and the fake network between them.
+const World = struct {
+    sandbox: Sandbox,
+    dir: []u8,
+    /// The key the installed game trusts (its base64 form lives in `public`, so
+    /// the launch file can point at storage that outlives the call).
+    key: sign.Ed25519.KeyPair,
+    public: sign.PublicText,
+    /// The key the manifest is actually signed with; a test makes them differ.
+    publisher: sign.Ed25519.KeyPair,
+    installed_version: []const u8,
+    published_version: []const u8,
+    /// What the manifest is published against (its declared size and digest
+    /// both come from this).
+    artefact: []const u8 = new_executable,
+    /// What the artefact URL actually hands back, when it differs from
+    /// `artefact` — simulates a corrupted or substituted download without
+    /// changing what the manifest promised. Null serves `artefact` itself.
+    served: ?[]const u8 = null,
+    /// What the manifest promises (changed by a test to break the size).
+    declared_size: ?u64 = null,
+    /// Which key the manifest is published under; false publishes it unsigned.
+    signed: bool = true,
+    target_key: []const u8 = update.hostTargetKey(),
+    manifest_override: ?[]const u8 = null,
+    /// Edit the manifest after it was signed (a mirror rewriting its notes).
+    tamper: bool = false,
+    // NOT `undefined`: a few tests (the no-`update`-block ones, and any
+    // `offline`/other-field set on `world.fetcher` before the first `run()`)
+    // read this before `run()` ever assigns it a real value. `undefined` read
+    // as zero often enough on Windows to hide it; Zig's 0xAA debug fill on
+    // Linux CI turned `.calls` into 12297829382473034410 instead of 0, and
+    // `run()`'s own `.offline = self.fetcher.offline` carry-forward read
+    // uninitialised memory on every test's first call, occasionally reading
+    // "true" and failing every fetch with `FetchFailed` (Outcome.available
+    // never happened). Every field here is overwritten by `run()` anyway;
+    // these are just real, valid values to read before that.
+    fetcher: FakeFetcher = .{ .manifest_url = "", .manifest_body = "", .artefact_url = "", .artefact_body = "" },
+    manifest_body: ?[]u8 = null,
+    artefact_url: []u8 = &.{},
+    bundle_artefact: ?[]u8 = null,
+
+    const manifest_url = "https://example.test/mygame/latest.json";
+
+    fn init(installed: []const u8, published: []const u8) !World {
+        var sandbox = try Sandbox.init();
+        errdefer sandbox.deinit();
+        const dir = try sandbox.sub("install");
+        errdefer allocator.free(dir);
+        try std.Io.Dir.cwd().createDirPath(io, dir);
+        const key = sign.generate(io);
+        var world = World{
+            .sandbox = sandbox,
+            .dir = dir,
+            .key = key,
+            .public = sign.publicText(key),
+            .publisher = key,
+            .installed_version = installed,
+            .published_version = published,
+            .artefact_url = try std.fmt.allocPrint(allocator, "https://example.test/mygame/game-{s}{s}", .{ published, update.single_file_extension }),
+        };
+        try world.write(&.{exe_name}, old_executable);
+        return world;
+    }
+
+    fn exeDir(self: *const World) []const u8 {
+        return self.dir;
+    }
+
+    /// The launch file a bundle built with `--update` would carry.
+    fn config(self: *const World) launch.Config {
+        return .{
+            .zigame_launch = launch.format_version,
+            .version = self.installed_version,
+            .update = .{
+                .url = manifest_url,
+                .public_key = &self.public,
+            },
+        };
+    }
+
+    /// Publish the manifest, then run one whole check-and-stage.
+    fn run(self: *World) update.Outcome {
+        const body = self.manifest_override orelse self.publish() catch @panic("manifest");
+        self.fetcher = .{
+            .manifest_url = manifest_url,
+            .manifest_body = body,
+            .artefact_url = self.artefact_url,
+            .artefact_body = self.served orelse self.artefact,
+            .offline = self.fetcher.offline,
+        };
+        var launch_config = self.config();
+        return update.runForLaunch(allocator, io, self.fetcher.fetcher(), self.dir, &launch_config);
+    }
+
+    /// Serve the manifest and the artefact on the fake network.
+    fn serve(self: *World) void {
+        const body = self.manifest_override orelse self.publish() catch @panic("manifest");
+        self.fetcher = .{
+            .manifest_url = manifest_url,
+            .manifest_body = body,
+            .artefact_url = self.artefact_url,
+            .artefact_body = self.served orelse self.artefact,
+            .offline = self.fetcher.offline,
+        };
+    }
+
+    /// One whole check-and-stage through `update.run` with this key — the
+    /// call `commands.zig`'s launched-game worker used to make.
+    fn runDirect(self: *World, public_key: ?[]const u8) update.Outcome {
+        self.serve();
+        return update.run(.{
+            .allocator = allocator,
+            .io = io,
+            .fetcher = self.fetcher.fetcher(),
+            .exe_dir = self.dir,
+            .url = manifest_url,
+            .public_key = public_key,
+            .current_version = self.installed_version,
+        });
+    }
+
+    /// One whole check-and-stage the way a launched game's thread runs it.
+    fn runBackground(self: *World) !update.Outcome {
+        self.serve();
+        const launch_config = self.config();
+        var check = (try update.LaunchCheck.init(allocator, self.dir, &launch_config)) orelse return error.NothingToCheck;
+        defer check.deinit(allocator);
+        return check.run(allocator, io, self.fetcher.fetcher());
+    }
+
+    fn publish(self: *World) ![]const u8 {
+        const digest = hexDigestOf(self.artefact);
+        const body = try update.renderManifest(allocator, .{
+            .version = self.published_version,
+            .notes = "the published notes",
+            .target_key = self.target_key,
+            .url = self.artefact_url,
+            .size = self.declared_size orelse self.artefact.len,
+            .sha256 = &digest,
+            .key = if (self.signed) self.publisher else null,
+        });
+        if (self.manifest_body) |old| allocator.free(old);
+        self.manifest_body = body;
+        if (self.tamper) {
+            const edited = try std.mem.replaceOwned(u8, allocator, body, "the published notes", "a mirror's own notes");
+            allocator.free(body);
+            self.manifest_body = edited;
+            return edited;
+        }
+        return body;
+    }
+
+    /// Replace the published artefact with a real `.tar.gz` of a folder bundle.
+    fn makeBundleArtefact(self: *World) !void {
+        const source = try self.sandbox.sub("published");
+        defer allocator.free(source);
+        try writeUnder(source, &.{exe_name}, new_executable);
+        const launch_json = try launch.render(allocator, .{
+            .title = "My Game",
+            .version = self.published_version,
+        });
+        defer allocator.free(launch_json);
+        try writeUnder(source, &.{launch.file_name}, launch_json);
+        try writeUnder(source, &.{ "game", "project.json" }, "{\"name\":\"new\"}");
+
+        const tarball = try self.sandbox.sub("published.tar.gz");
+        defer allocator.free(tarball);
+        _ = try targz.write(allocator, io, source, tarball, .{ .prefix = "My Game", .executable_name = exe_name });
+        self.bundle_artefact = try std.Io.Dir.cwd().readFileAlloc(io, tarball, allocator, .limited(1 << 22));
+        self.artefact = self.bundle_artefact.?;
+        allocator.free(self.artefact_url);
+        self.artefact_url = try std.fmt.allocPrint(allocator, "https://example.test/mygame/game-{s}.tar.gz", .{self.published_version});
+    }
+
+    /// The staged artefact's absolute path. Caller frees.
+    fn stagedPath(self: *const World) ![]u8 {
+        return self.join(&.{ update.dir_name, self.published_version, update.Kind.single_file.stagedName() });
+    }
+
+    fn join(self: *const World, parts: []const []const u8) ![]u8 {
+        var joined: std.ArrayList([]const u8) = .empty;
+        defer joined.deinit(allocator);
+        try joined.append(allocator, self.dir);
+        try joined.appendSlice(allocator, parts);
+        return std.fs.path.join(allocator, joined.items);
+    }
+
+    fn has(self: *const World, parts: []const []const u8) bool {
+        const path = self.join(parts) catch return false;
+        defer allocator.free(path);
+        std.Io.Dir.cwd().access(io, path, .{}) catch return false;
+        return true;
+    }
+
+    /// File contents, kept alive until the world is torn down (so a test can
+    /// compare without juggling frees).
+    fn read(self: *World, parts: []const []const u8) ![]const u8 {
+        const path = try self.join(parts);
+        defer allocator.free(path);
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(io, path, allocator, .limited(1 << 22));
+        try self.sandbox.keep(bytes);
+        return bytes;
+    }
+
+    fn write(self: *const World, parts: []const []const u8, contents: []const u8) !void {
+        try writeUnder(self.dir, parts, contents);
+    }
+
+    fn deinit(self: *World) void {
+        if (self.manifest_body) |body| allocator.free(body);
+        if (self.bundle_artefact) |body| allocator.free(body);
+        allocator.free(self.artefact_url);
+        allocator.free(self.dir);
+        self.sandbox.deinit();
+    }
+};
+
+/// A fresh temp directory plus its absolute path, and a list of buffers to free
+/// when it goes away.
+const Sandbox = struct {
+    tmp: std.testing.TmpDir,
+    buffer: [std.Io.Dir.max_path_bytes]u8,
+    len: usize,
+    kept: std.ArrayList([]u8),
+
+    fn init() !Sandbox {
+        var sandbox: Sandbox = .{
+            .tmp = std.testing.tmpDir(.{}),
+            .buffer = undefined,
+            .len = 0,
+            .kept = .empty,
+        };
+        sandbox.len = try sandbox.tmp.dir.realPath(std.testing.io, &sandbox.buffer);
+        return sandbox;
+    }
+
+    fn path(self: *const Sandbox) []const u8 {
+        return self.buffer[0..self.len];
+    }
+
+    fn sub(self: *const Sandbox, relative: []const u8) ![]u8 {
+        return std.fs.path.join(allocator, &.{ self.path(), relative });
+    }
+
+    fn keep(self: *Sandbox, bytes: []u8) !void {
+        try self.kept.append(allocator, bytes);
+    }
+
+    fn deinit(self: *Sandbox) void {
+        for (self.kept.items) |bytes| allocator.free(bytes);
+        self.kept.deinit(allocator);
+        self.tmp.cleanup();
+    }
+};
+
+fn writeUnder(root: []const u8, parts: []const []const u8, contents: []const u8) !void {
+    var joined: std.ArrayList([]const u8) = .empty;
+    defer joined.deinit(allocator);
+    try joined.append(allocator, root);
+    try joined.appendSlice(allocator, parts);
+    const path = try std.fs.path.join(allocator, joined.items);
+    defer allocator.free(path);
+    if (std.fs.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(io, parent);
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = contents });
+}

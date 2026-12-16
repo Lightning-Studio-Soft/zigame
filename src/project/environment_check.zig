@@ -1,0 +1,140 @@
+//! `zigame check` for a scene's `Environment` (docs/RENDERING.md →
+//! "Environment"): one per scene, an HDRI that is really there and really a
+//! Radiance file, and fog whose end is past its start. The ranges of single
+//! numbers are the registry's (`FieldDescriptor.min`/`max`, refused on load);
+//! what is here is what no one field can say about itself.
+//!
+//! Called from `validate.zig`'s scene pass with its collector, so every
+//! finding is an ordinary `path: severity: message` diagnostic naming the
+//! entity.
+const std = @import("std");
+const components = @import("../components/mod.zig");
+const world_mod = @import("../ecs/world.zig");
+const asset_path = @import("../assets/asset_path.zig");
+const hdr = @import("../image/hdr.zig");
+const project_mod = @import("project.zig");
+const Severity = @import("../ops/api.zig").Severity;
+
+const World = world_mod.World;
+const Entity = world_mod.Entity;
+const Environment = components.Environment;
+
+/// The widest an HDRI is decoded to while checking it: every scanline is still
+/// read (a broken one is still found), the output stays a few kilobytes.
+const check_decode_width: u32 = 64;
+
+/// Check every `Environment` in `world`. `collector` has
+/// `add(severity, path, line, comptime fmt, args) error{OutOfMemory}!void`.
+pub fn check(
+    allocator: std.mem.Allocator,
+    collector: anytype,
+    project: *const project_mod.Project,
+    world: *const World,
+    rel: []const u8,
+) error{OutOfMemory}!void {
+    const count = components.environment_mod.count(world);
+    if (count == 0) return;
+    const owner = components.environment_mod.owner(world).?;
+    var label_buffer: [96]u8 = undefined;
+    if (count > 1) {
+        // Every one of them by name, so the person knows which to remove.
+        var names_buffer: [480]u8 = undefined;
+        var names = std.Io.Writer.fixed(&names_buffer);
+        var listed: usize = 0;
+        var iter = world.entityIterator();
+        while (iter.next()) |entity| {
+            if (world.getComponent(entity, Environment) == null) continue;
+            var one_buffer: [96]u8 = undefined;
+            names.print("{s}{s}", .{ if (listed == 0) "" else ", ", labelOf(world, entity, &one_buffer) }) catch break;
+            listed += 1;
+        }
+        try collector.add(.warn, rel, null, "this scene has {d} Environment components ({s}); only one draws the sky (the first, {s}) — remove the others", .{ count, names.buffered(), labelOf(world, owner, &label_buffer) });
+    }
+
+    for (world.entitiesWith(Environment)) |entity| {
+        const environment = world.getComponent(entity, Environment) orelse continue;
+        const label = labelOf(world, entity, &label_buffer);
+        const hdri = environment.getHdri();
+        if (environment.sky == .hdri and hdri.len == 0) {
+            try collector.add(.err, rel, null, "{s}: Environment.sky is hdri but hdri names no file (a .hdr panorama under assets/)", .{label});
+        } else if (hdri.len > 0) {
+            // A path that is set while the sky is something else is not used
+            // today, but it will be the moment someone switches: say so gently.
+            const severity: Severity = if (environment.sky == .hdri) .err else .warn;
+            try checkHdri(allocator, collector, project, rel, label, hdri, severity);
+        }
+        if (environment.fog == .linear and !(environment.fog_end > environment.fog_start)) {
+            try collector.add(.err, rel, null, "{s}: Environment.fog_end ({d}) must be past fog_start ({d}) for linear fog", .{ label, environment.fog_end, environment.fog_start });
+        }
+        if (environment.fog == .exponential and environment.fog_density == 0) {
+            try collector.add(.warn, rel, null, "{s}: Environment.fog is exponential with fog_density 0, so there is no fog", .{label});
+        }
+    }
+}
+
+/// The HDRI must stay in the project, exist, and decode.
+fn checkHdri(
+    allocator: std.mem.Allocator,
+    collector: anytype,
+    project: *const project_mod.Project,
+    rel: []const u8,
+    label: []const u8,
+    name: []const u8,
+    severity: Severity,
+) error{OutOfMemory}!void {
+    var buffer: [asset_path.max_path_len]u8 = undefined;
+    const path = asset_path.normalize(&buffer, name) orelse {
+        return collector.add(severity, rel, null, "{s}: Environment.hdri \"{s}\" is not a valid asset path", .{ label, name });
+    };
+    if (asset_path.escapesProject(path)) {
+        return collector.add(severity, rel, null, "{s}: Environment.hdri \"{s}\" leaves the project (..)", .{ label, name });
+    }
+    if (!std.ascii.endsWithIgnoreCase(path, ".hdr")) {
+        return collector.add(severity, rel, null, "{s}: Environment.hdri \"{s}\" is not a .hdr file (a Radiance RGBE panorama)", .{ label, name });
+    }
+    if (!project.exists(path)) {
+        return collector.add(severity, rel, null, "{s}: Environment.hdri \"{s}\" does not exist ({s})", .{ label, name, path });
+    }
+    const bytes = project.readFile(allocator, path, hdr.max_file_bytes) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.StreamTooLong => return collector.add(severity, rel, null, "{s}: Environment.hdri \"{s}\" is larger than {d} MiB", .{ label, name, hdr.max_file_bytes >> 20 }),
+        else => return collector.add(severity, rel, null, "{s}: Environment.hdri \"{s}\": cannot read {s} ({s})", .{ label, name, path, @errorName(err) }),
+    };
+    defer allocator.free(bytes);
+    var image = hdr.decode(allocator, bytes, .{ .max_output_width = check_decode_width }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return collector.add(severity, rel, null, "{s}: Environment.hdri \"{s}\" is not a Radiance file this engine can read ({s})", .{ label, name, describe(err) }),
+    };
+    defer image.deinit(allocator);
+    const header = hdr.parseHeader(bytes) catch unreachable;
+    // An equirectangular panorama is twice as wide as it is tall; anything
+    // else is stretched onto the sky and almost always a mistake.
+    if (header.width != header.height * 2) {
+        try collector.add(.warn, rel, null, "{s}: Environment.hdri \"{s}\" is {d}x{d}; a sky panorama is twice as wide as it is tall (it will be stretched)", .{ label, name, header.width, header.height });
+    }
+}
+
+/// What each decoder error means to the person reading `check`.
+fn describe(err: hdr.Error) []const u8 {
+    return switch (err) {
+        error.NotRadiance => "it does not start with #?RADIANCE",
+        error.UnsupportedFormat => "its FORMAT is not 32-bit_rle_rgbe",
+        error.UnsupportedOrientation => "it is rotated or mirrored; only -Y h +X w and +Y h +X w are read",
+        error.BadResolution => "its resolution line is not -Y <height> +X <width>",
+        error.TooLarge => "it is larger than 16384 x 8192",
+        error.Truncated => "the file ends too early",
+        error.Malformed => "a scanline contradicts itself",
+        error.OutOfMemory => "out of memory",
+    };
+}
+
+fn labelOf(world: *const World, entity: Entity, buffer: []u8) []const u8 {
+    if (world.getName(entity)) |name| {
+        return std.fmt.bufPrint(buffer, "\"{s}\" (id {d})", .{ name, entity }) catch "entity";
+    }
+    return std.fmt.bufPrint(buffer, "entity {d}", .{entity}) catch "entity";
+}
+
+test {
+    _ = @import("environment_check_tests.zig");
+}

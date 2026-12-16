@@ -1,0 +1,958 @@
+//! **From a prototype to a finished game: levels, progress and the player's
+//! options** (docs/PROJECT_FORMAT.md -> "Levels and progression", docs/UI.md
+//! -> "The level select").
+//!
+//! The Session's half of three things a finished game has and a one-room
+//! prototype does not:
+//!
+//!  - **levels in an order**: the start scene's `Levels` list (a component, so
+//!    the drawer, `set_component`, `check` and `rename_scene` know it), each
+//!    level a scene loaded UNDER the start scene. `start_level`,
+//!    `complete_level` and `leave_level` — reaction rows, `zigame.levels.*`,
+//!    and the `start_level` tool — are requests performed after the frame,
+//!    like a scene load;
+//!  - **progress that survives quitting**: which levels the player completed,
+//!    with the best time and the best score, in `progress.json` beside the
+//!    saves (`save/progress.zig`): `saves/` under a project somebody works on,
+//!    the per-user data directory for a packaged game;
+//!  - **the player's options**: each bus's volume as a share of the mix the
+//!    game was made with, and full screen or not, in the same file, applied
+//!    when the game starts (`applyPlayerSettings`).
+//!
+//! The progress is never part of the world: Stop does not undo it, the state
+//! digest never sees it, and a play test or a replay plays from a scratch copy
+//! that is never read from or written to disk (`beginScratch`), so a test
+//! that completes a level does not unlock it for the person running the tests.
+const std = @import("std");
+const api = @import("api.zig");
+const ops_mod = @import("ops.zig");
+const scene_ops = @import("scene_ops.zig");
+const components = @import("../components/mod.zig");
+const reactions = @import("../components/reactions.zig");
+const levels_mod = @import("../components/levels.zig");
+const variables = @import("../components/variables.zig");
+const progress_mod = @import("../save/progress.zig");
+const scene_set = @import("../scene/scene_set.zig");
+const audio_buses = @import("../audio/buses.zig");
+const scripting = @import("../scripting/scripting.zig");
+const ui = @import("../ui/mod.zig");
+const setting_mod = @import("../components/setting.zig");
+const credits_assets = @import("../assets/credits.zig");
+const log = @import("../util/log.zig").scoped(.gameflow);
+
+const Session = ops_mod.Session;
+const Entity = @import("../ecs/world.zig").Entity;
+const Allocator = std.mem.Allocator;
+const Progress = progress_mod.Progress;
+const LevelRequest = reactions.LevelRequest;
+
+/// How many level changes wait for the end of the frame at once: a button's,
+/// a row's and a script's in the same frame, with room to spare.
+pub const max_pending: usize = 4;
+
+/// **What the Session keeps about the game's flow.**
+pub const State = struct {
+    /// The level being played, by its index in the `Levels` list.
+    current: ?u8 = null,
+    /// Its scene, kept apart from the list so it is unloaded even when the
+    /// list changed under it.
+    scene: [scene_set.max_path_len + 1]u8 = @splat(0),
+    scene_len: u8 = 0,
+    /// Seconds of play in the level being played. A frame a menu froze does
+    /// not count: a pause is not part of anyone's time.
+    time: f64 = 0,
+    /// The level was completed; its time stands still.
+    finished: bool = false,
+    /// What the last completion changed, for a complete screen.
+    last: progress_mod.Completion = .{},
+    /// The player's progress and options, read from disk the first time it
+    /// is needed (`progressOf`).
+    progress: Progress = .{},
+    loaded: bool = false,
+    /// Never read from or written to disk: a play test's, a replay's.
+    scratch: bool = false,
+    /// Moves whenever something a level select or a setting shows changed.
+    revision: u32 = 1,
+    /// Moves whenever the player's full-screen choice changed: a host that
+    /// can switch follows it (`wantsFullscreen`).
+    display_revision: u32 = 0,
+    /// Requests made this frame, performed after it.
+    pending: [max_pending]LevelRequest = @splat(.{}),
+    pending_count: u8 = 0,
+
+    /// The level being played's scene ("" for none).
+    pub fn currentScene(self: *const State) []const u8 {
+        if (self.current == null) return "";
+        return self.scene[0..self.scene_len];
+    }
+};
+
+// ─── Requests ──────────────────────────────────────────────────────────────
+
+/// Remember a level change a row, a button or a script asked for; it is
+/// performed at the end of the frame (`endFrame`).
+pub fn queue(session: *Session, request: LevelRequest) void {
+    const state = &session.gameflow;
+    if (state.pending_count >= max_pending) {
+        log.warn("more than {d} level changes in one frame; one dropped", .{max_pending});
+        return;
+    }
+    state.pending[state.pending_count] = request;
+    state.pending_count += 1;
+}
+
+/// **The end of a frame**: the level's clock moves (unless a menu froze the
+/// world or the level is already won), then every level change the frame
+/// asked for is made, in order. The clock runs with no level started too: a
+/// level the editor's Play opened directly (a `SubScenes` row, a level file
+/// played on its own) is adopted with the time it has been played
+/// (`adoptLoaded`).
+pub fn endFrame(session: *Session, dt: f32, world_frozen: bool) void {
+    const state = &session.gameflow;
+    if (!state.finished and !world_frozen) state.time += dt;
+    if (state.pending_count == 0) return;
+    var requests: [max_pending]LevelRequest = undefined;
+    const count = state.pending_count;
+    @memcpy(requests[0..count], state.pending[0..count]);
+    state.pending_count = 0;
+    for (requests[0..count]) |*request| perform(session, request);
+}
+
+fn perform(session: *Session, request: *const LevelRequest) void {
+    switch (request.verb) {
+        .start => _ = startLevel(session, request.getTarget()) catch {},
+        .complete => completeLevel(session) catch {},
+        .leave => leaveLevel(session) catch {},
+    }
+}
+
+/// **A new world, or a Stop**: nothing is being played any more. The
+/// progress stays — it is the player's, not the world's.
+pub fn reset(session: *Session) void {
+    const state = &session.gameflow;
+    state.current = null;
+    state.scene_len = 0;
+    state.time = 0;
+    state.finished = false;
+    state.last = .{};
+    state.pending_count = 0;
+    state.revision +%= 1;
+}
+
+// ─── The progress file ─────────────────────────────────────────────────────
+
+/// `<save folder>/progress.json` (caller frees), through the saves' door:
+/// refused when `saves/` or the file is a symbolic link (`save_ops.saveFilePath`).
+pub fn progressPath(session: *Session, allocator: Allocator) api.Error![]u8 {
+    return @import("save_ops.zig").saveFilePath(session, allocator, progress_mod.file_name);
+}
+
+/// **The player's progress**, read from disk the first time it is asked for.
+/// A missing file is a first launch; one that does not read is one warning
+/// and nothing earned (it is replaced the next time something is).
+pub fn progressOf(session: *Session) *Progress {
+    const state = &session.gameflow;
+    if (state.loaded or state.scratch) return &state.progress;
+    state.loaded = true;
+    state.progress = .{};
+    const path = progressPath(session, session.allocator) catch return &state.progress;
+    defer session.allocator.free(path);
+    const text = std.Io.Dir.cwd().readFileAlloc(session.io, path, session.allocator, .limited(progress_mod.max_bytes)) catch |err| {
+        if (err != error.FileNotFound) log.warn("{s}: not read ({s}); the player starts with nothing earned", .{ progress_mod.file_name, @errorName(err) });
+        return &state.progress;
+    };
+    defer session.allocator.free(text);
+    state.progress = progress_mod.parse(session.allocator, text) catch |err| blk: {
+        log.warn("{s}: not read ({s}); the player starts with nothing earned", .{ progress_mod.file_name, @errorName(err) });
+        break :blk .{};
+    };
+    return &state.progress;
+}
+
+/// Write the progress back (never for a scratch copy).
+fn writeProgress(session: *Session) void {
+    const state = &session.gameflow;
+    state.revision +%= 1;
+    if (state.scratch) return;
+    const path = progressPath(session, session.allocator) catch |err| {
+        log.warn("progress not written ({s})", .{@errorName(err)});
+        return;
+    };
+    defer session.allocator.free(path);
+    const text = progress_mod.write(session.allocator, &state.progress) catch return;
+    defer session.allocator.free(text);
+    const cwd = std.Io.Dir.cwd();
+    if (std.fs.path.dirname(path)) |dir| cwd.createDirPath(session.io, dir) catch {};
+    cwd.writeFile(session.io, .{ .sub_path = path, .data = text }) catch |err| {
+        log.warn("progress not written ({s})", .{@errorName(err)});
+    };
+}
+
+/// What `beginScratch` put aside, for `endScratch` to put back.
+pub const Kept = struct {
+    progress: Progress,
+    loaded: bool,
+    scratch: bool,
+};
+
+/// **Play from nothing, and keep nothing**: a play test or a replay starts
+/// with no level completed and no option chosen, and what it earns is
+/// forgotten. The player's own progress is put back by `endScratch`.
+pub fn beginScratch(session: *Session) Kept {
+    const state = &session.gameflow;
+    const kept = Kept{ .progress = state.progress, .loaded = state.loaded, .scratch = state.scratch };
+    state.progress = .{};
+    state.scratch = true;
+    state.revision +%= 1;
+    return kept;
+}
+
+/// Put back what `beginScratch` set aside.
+pub fn endScratch(session: *Session, kept: Kept) void {
+    const state = &session.gameflow;
+    state.progress = kept.progress;
+    state.loaded = kept.loaded;
+    state.scratch = kept.scratch;
+    state.revision +%= 1;
+}
+
+// ─── The levels ────────────────────────────────────────────────────────────
+
+/// The game's level list (the start scene's) and the entity it is on.
+fn listOf(session: *Session) ?struct { list: *const components.Levels, owner: Entity } {
+    const owner = levels_mod.owner(&session.world) orelse return null;
+    const list = session.world.getComponent(owner, components.Levels) orelse return null;
+    return .{ .list = list, .owner = owner };
+}
+
+/// Whether level `index` may be started: every level for `all`; for
+/// `in_order` the first, one the player completed, and one whose previous
+/// level they completed.
+pub fn isUnlocked(list: *const components.Levels, progress: *const Progress, index: usize) bool {
+    if (list.unlock == .all) return true;
+    if (index == 0) return true;
+    const rows = list.rows();
+    if (index >= rows.len) return false;
+    if (progress.completed(rows[index].getScene())) return true;
+    return progress.completed(rows[index - 1].getScene());
+}
+
+/// **Continue**: the first level that is open and not yet completed — and the
+/// first level once every one of them is.
+pub fn continueIndex(list: *const components.Levels, progress: *const Progress) ?usize {
+    const rows = list.rows();
+    if (rows.len == 0) return null;
+    for (rows, 0..) |*row, index| {
+        if (progress.completed(row.getScene())) continue;
+        if (isUnlocked(list, progress, index)) return index;
+    }
+    return 0;
+}
+
+/// What a target resolves to.
+const Resolved = union(enum) {
+    level: usize,
+    /// `next` from the last level: there is none — back to the menu.
+    past_last,
+    none,
+};
+
+/// **A level that is being played though nobody started it** — the editor's
+/// Play on the start scene with its first level under it, a play test's
+/// `t.load` — becomes the level being played: the first level of the list
+/// that is loaded under the start scene. Nothing when one is current already
+/// or none is loaded.
+fn adoptLoaded(session: *Session, list: *const components.Levels) void {
+    const state = &session.gameflow;
+    if (state.current != null) return;
+    for (list.rows(), 0..) |*row, index| {
+        const loaded = session.scene_set.indexOf(row.getScene()) orelse continue;
+        if (loaded == 0) continue;
+        const scene = row.getScene();
+        state.current = @intCast(index);
+        @memcpy(state.scene[0..scene.len], scene);
+        state.scene_len = @intCast(scene.len);
+        state.finished = false;
+        return;
+    }
+}
+
+fn resolve(session: *Session, list: *const components.Levels, target: []const u8) Resolved {
+    const state = &session.gameflow;
+    if (target.len != 0) adoptLoaded(session, list);
+    const progress = progressOf(session);
+    if (std.mem.eql(u8, target, "next")) {
+        const current = state.current orelse return if (continueIndex(list, progress)) |index| .{ .level = index } else .none;
+        if (current + 1 < list.rows().len) return .{ .level = current + 1 };
+        return .past_last;
+    }
+    if (std.mem.eql(u8, target, "current") or std.mem.eql(u8, target, "restart")) {
+        if (state.current) |current| return .{ .level = current };
+        return if (continueIndex(list, progress)) |index| .{ .level = index } else .none;
+    }
+    if (target.len == 0) return if (continueIndex(list, progress)) |index| .{ .level = index } else .none;
+    return if (list.find(target)) |index| .{ .level = index } else .none;
+}
+
+/// **Start a level** (`start_level`): every level of the list that is loaded
+/// goes, the one asked for comes in under the start scene, the menus come
+/// down and the HUD goes up, the clock starts at 0 and `level_started` is
+/// emitted. `next` from the last level is `leave_level`. Answers the level's
+/// index.
+pub fn startLevel(session: *Session, target: []const u8) api.Error!usize {
+    const found = listOf(session) orelse return failWith("start_level", "this game has no Levels list (put one on the start scene's Game entity)", error.NotFound);
+    // Copied: unloading and loading below can move the component's store.
+    const list = found.list.*;
+    const owner = found.owner;
+    const index = switch (resolve(session, &list, target)) {
+        .level => |index| index,
+        .past_last => {
+            try leaveLevel(session);
+            return list.rows().len;
+        },
+        .none => {
+            log.warn("start_level: no level \"{s}\" (a name, a number from 1, next, current, or empty to continue)", .{target});
+            return error.NotFound;
+        },
+    };
+    if (!isUnlocked(&list, progressOf(session), index)) {
+        log.warn("start_level: \"{s}\" is locked (complete \"{s}\" first)", .{ list.rows()[index].getName(), list.rows()[index - 1].getName() });
+        return error.InvalidField;
+    }
+    const row = list.rows()[index];
+    unloadLevels(session, &list);
+    _ = scene_ops.loadAdditive(session, row.getScene()) catch |err| {
+        log.err("start_level: {s} did not load ({s})", .{ row.getScene(), @errorName(err) });
+        return err;
+    };
+    const state = &session.gameflow;
+    state.current = @intCast(index);
+    const scene = row.getScene();
+    @memcpy(state.scene[0..scene.len], scene);
+    state.scene_len = @intCast(scene.len);
+    state.time = 0;
+    state.finished = false;
+    state.last = .{};
+    state.revision +%= 1;
+
+    // The screens follow: every menu down, the HUD up.
+    hideCapturingScreens(session);
+    showListed(session, list.getHudScreen());
+
+    var event = components.GameEvent{ .kind = .custom, .source = owner, .number = @floatFromInt(index + 1) };
+    event.setName(levels_mod.started_event);
+    session.bus.emitNextFrame(event);
+    session.event_log.recordFmt(.level, owner, session.world.getName(owner) orelse "", "{{\"action\":\"start\",\"level\":{d},\"name\":{f},\"scene\":{f}}}", .{
+        index + 1,
+        std.json.fmt(row.getName(), .{}),
+        std.json.fmt(scene, .{}),
+    });
+    log.info("level {d} started: {s} ({s})", .{ index + 1, row.getName(), scene });
+    return index;
+}
+
+/// **The level being played is won** (`complete_level`): the progress records
+/// it — completed, the time if it is the best, the score variable's value if
+/// it is the highest — and is written; `level_completed` (and after the last
+/// level `game_completed`) is emitted; the complete screen comes up. A second
+/// completion of the same run is nothing.
+pub fn completeLevel(session: *Session) api.Error!void {
+    const state = &session.gameflow;
+    const found = listOf(session) orelse return failWith("complete_level", "this game has no Levels list", error.NotFound);
+    adoptLoaded(session, found.list);
+    const index = state.current orelse return failWith("complete_level", "no level is being played (start_level first)", error.NotFound);
+    if (state.finished) return;
+    const list = found.list.*;
+    const owner = found.owner;
+    state.finished = true;
+    const scene = state.currentScene();
+    const score_name = list.getScoreVariable();
+    const score: ?f64 = if (score_name.len == 0) null else variables.getNumber(&session.world, score_name);
+    const progress = progressOf(session);
+    state.last = progress.recordCompletion(scene, state.time, score) orelse .{};
+    writeProgress(session);
+
+    const rows = list.rows();
+    const name = if (index < rows.len) rows[index].getName() else "";
+    const last_level = index + 1 >= rows.len;
+    var event = components.GameEvent{ .kind = .custom, .source = owner, .number = @floatFromInt(@as(usize, index) + 1) };
+    event.setName(levels_mod.completed_event);
+    session.bus.emitNextFrame(event);
+    if (last_level) {
+        var finished = components.GameEvent{ .kind = .custom, .source = owner, .number = @floatFromInt(@as(usize, index) + 1) };
+        finished.setName(levels_mod.game_completed_event);
+        session.bus.emitNextFrame(finished);
+    }
+    session.event_log.recordFmt(.level, owner, session.world.getName(owner) orelse "", "{{\"action\":\"complete\",\"level\":{d},\"name\":{f},\"time\":{d:.3},\"score\":{f},\"first\":{f},\"best_time\":{f},\"best_score\":{f},\"last\":{f}}}", .{
+        @as(usize, index) + 1,
+        std.json.fmt(name, .{}),
+        state.time,
+        std.json.fmt(score, .{}),
+        std.json.fmt(state.last.first, .{}),
+        std.json.fmt(state.last.best_time, .{}),
+        std.json.fmt(state.last.best_score, .{}),
+        std.json.fmt(last_level, .{}),
+    });
+    log.info("level {d} complete: {s} in {d:.2} s{s}", .{ @as(usize, index) + 1, name, state.time, if (state.last.best_time) " (best)" else "" });
+    showListed(session, list.screenAfter(index));
+}
+
+/// **Back to the menu** (`leave_level`): the level goes, the start scene comes
+/// back as it opens (its `SubScenes` again), every screen comes down and the
+/// menu screen goes up.
+pub fn leaveLevel(session: *Session) api.Error!void {
+    const found = listOf(session) orelse return failWith("leave_level", "this game has no Levels list", error.NotFound);
+    const list = found.list.*;
+    const owner = found.owner;
+    const state = &session.gameflow;
+    const was = state.current;
+    unloadLevels(session, &list);
+    // The start scene as the game opened it: a level it shows behind its
+    // title comes back too.
+    scene_ops.loadSubScenes(session);
+    state.current = null;
+    state.scene_len = 0;
+    state.time = 0;
+    state.finished = false;
+    state.revision +%= 1;
+
+    while (session.screens.count > 0) {
+        const name = session.screens.shown()[session.screens.count - 1].name();
+        var copy: [64]u8 = undefined;
+        const length = @min(name.len, copy.len);
+        @memcpy(copy[0..length], name[0..length]);
+        if (!session.hideScreenNamed(copy[0..length])) break;
+    }
+    showListed(session, list.getMenuScreen());
+    session.event_log.recordFmt(.level, owner, session.world.getName(owner) orelse "", "{{\"action\":\"leave\",\"level\":{?d}}}", .{if (was) |index| @as(usize, index) + 1 else null});
+}
+
+/// Unload every scene of the list that is loaded (never the base).
+fn unloadLevels(session: *Session, list: *const components.Levels) void {
+    for (list.rows()) |*row| {
+        const index = session.scene_set.indexOf(row.getScene()) orelse continue;
+        if (index == 0) continue;
+        var path: [scene_set.max_path_len + 1]u8 = undefined;
+        const scene = row.getScene();
+        @memcpy(path[0..scene.len], scene);
+        scene_ops.unload(session, path[0..scene.len]) catch |err| {
+            log.warn("{s} not unloaded ({s})", .{ scene, @errorName(err) });
+        };
+    }
+    // The level being played, if the list no longer names it.
+    const state = &session.gameflow;
+    if (state.current != null and state.scene_len != 0) {
+        const scene = state.scene[0..state.scene_len];
+        if (session.scene_set.indexOf(scene)) |index| {
+            if (index != 0) scene_ops.unload(session, scene) catch {};
+        }
+    }
+}
+
+/// Take down every shown screen that takes input (the menus), keeping the
+/// overlays (a HUD).
+fn hideCapturingScreens(session: *Session) void {
+    var names: [8][64]u8 = undefined;
+    var lengths: [8]usize = undefined;
+    var count: usize = 0;
+    for (session.screens.shown()) |instance| {
+        if (!instance.captures_input or count == names.len) continue;
+        const name = instance.name();
+        const length = @min(name.len, names[count].len);
+        @memcpy(names[count][0..length], name[0..length]);
+        lengths[count] = length;
+        count += 1;
+    }
+    for (0..count) |index| _ = session.hideScreenNamed(names[index][0..lengths[index]]);
+}
+
+/// Show a screen the scene's `Screens` list has; a name it does not have (or
+/// none) is skipped without a word — `check` says so once, not every frame.
+fn showListed(session: *Session, name: []const u8) void {
+    if (name.len == 0) return;
+    const listed = components.screens_mod.find(&session.world) orelse return;
+    if (listed.find(name) == null) return;
+    if (session.screens.isShown(name)) return;
+    session.showScreenNamed(name, false) catch |err| {
+        log.warn("screen \"{s}\" not shown ({s})", .{ name, @errorName(err) });
+    };
+}
+
+/// **`ui_back` on a menu opened over another menu** (options over the title
+/// or the pause menu, the level select, the credits): the front one goes,
+/// and the one behind it has the input again. A menu with nothing behind it
+/// that takes input (the title, game over) stays — there is nowhere to go
+/// back to. Answers whether one went.
+pub fn backOutOfMenu(session: *Session) bool {
+    const front = session.screens.front() orelse return false;
+    var behind = false;
+    for (session.screens.shown()) |instance| {
+        if (instance == front) continue;
+        if (instance.captures_input) behind = true;
+    }
+    if (!behind) return false;
+    var name: [64]u8 = undefined;
+    const length = @min(front.name().len, name.len);
+    @memcpy(name[0..length], front.name()[0..length]);
+    return session.hideScreenNamed(name[0..length]);
+}
+
+fn failWith(comptime what: []const u8, detail: []const u8, mapped: api.Error) api.Error {
+    log.warn(what ++ ": {s}", .{detail});
+    return mapped;
+}
+
+// ─── The player's options ──────────────────────────────────────────────────
+
+/// A bus's volume as the project starts it (`project.json` → `audio.buses`).
+fn startingGain(session: *Session, bus: []const u8) ?f32 {
+    const table = audio_buses.fromSettings(session.project.manifest().audio orelse .{}) catch audio_buses.Table.init();
+    if (!table.knows(bus)) return null;
+    return table.volumeOf(bus);
+}
+
+/// Put a bus at the player's share of where the project starts it.
+fn applyVolume(session: *Session, bus: []const u8, share: f32) void {
+    const sound = session.audio orelse return;
+    const start = startingGain(session, bus) orelse return;
+    _ = sound.setBusVolume(bus, start * share);
+}
+
+/// **The game starts with the player's options**: every volume they set, and
+/// (for a host that can) their full-screen choice. Called by `startGame`.
+pub fn applyPlayerSettings(session: *Session) void {
+    const progress = progressOf(session);
+    for (progress.volumeList()) |*entry| applyVolume(session, entry.getBus(), entry.level);
+    session.gameflow.display_revision +%= 1;
+}
+
+/// The player's share of a bus, 0 … 1 (1 until they move it).
+pub fn volumeShare(session: *Session, bus: []const u8) f32 {
+    return progressOf(session).volume(bus);
+}
+
+/// **The player moved a volume**: the mixer follows at once and the choice
+/// is written to their progress. False for a bus the project does not have.
+pub fn setVolume(session: *Session, bus: []const u8, share: f32) bool {
+    if (startingGain(session, bus) == null) return false;
+    const progress = progressOf(session);
+    if (!progress.setVolume(bus, share)) return false;
+    applyVolume(session, bus, progress.volume(bus));
+    writeProgress(session);
+    return true;
+}
+
+/// Full screen as the player chose it, else as the project's window says.
+pub fn fullscreen(session: *Session) bool {
+    if (progressOf(session).fullscreen) |chosen| return chosen;
+    const window = session.project.manifest().window orelse return false;
+    return window.fullscreen;
+}
+
+/// **A window that follows the player's full-screen choice** — at the game's
+/// start and whenever it changes (the options screen). A host that has a
+/// window keeps one and calls `follow` once a frame with what switching
+/// means for it; `zigame run` and a packaged game switch their SDL window.
+pub const DisplayFollower = struct {
+    seen: u32 = 0,
+
+    /// Switch when the choice moved since the last call; answers whether it
+    /// did. `apply` is called with the choice.
+    pub fn follow(self: *DisplayFollower, session: *Session, ctx: *anyopaque, apply: *const fn (ctx: *anyopaque, fullscreen: bool) void) bool {
+        if (session.gameflow.display_revision == self.seen) return false;
+        self.seen = session.gameflow.display_revision;
+        apply(ctx, fullscreen(session));
+        return true;
+    }
+};
+
+/// **The player chose full screen or a window**: written to their progress,
+/// and a host that can switch follows (`display_revision`).
+pub fn setFullscreen(session: *Session, on: bool) void {
+    progressOf(session).fullscreen = on;
+    session.gameflow.display_revision +%= 1;
+    writeProgress(session);
+}
+
+// ─── What a widget shows: `{level.*}` ───────────────────────────────────────
+
+/// The names a `Text` or a `Button` may bind besides the game's variables
+/// (docs/UI.md -> "Bindings"), and the player's options: `{setting.fullscreen}`
+/// and `{setting.volume.<bus>}` for every bus.
+pub const binding_names = [_][]const u8{ "level.name", "level.number", "level.count", "level.time", "level.best_time", "level.best_score", "level.next" };
+
+/// Whether `name` is a binding the host answers (`{level.time}`,
+/// `{setting.volume.music}`): what `check` accepts beside the variables.
+pub fn isBindingName(name: []const u8) bool {
+    for (binding_names) |candidate| {
+        if (std.mem.eql(u8, candidate, name)) return true;
+    }
+    if (std.mem.startsWith(u8, name, "setting.")) return setting_mod.kindOf(name["setting.".len..]) != null;
+    return false;
+}
+
+/// **The text `{level.<x>}` or `{setting.<x>}` shows**, written into
+/// `buffer`; null for a name that is neither. Nothing playing reads as empty;
+/// a volume reads `70%`, the switch `On` or `Off`.
+pub fn bindingValue(session: *Session, name: []const u8, buffer: []u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, name, "setting.")) {
+        const kind = setting_mod.kindOf(name["setting.".len..]) orelse return null;
+        return switch (kind) {
+            .fullscreen => if (fullscreen(session)) "On" else "Off",
+            .volume => |bus| std.fmt.bufPrint(buffer, "{d}%", .{@as(u32, @intFromFloat(@round(volumeShare(session, bus) * 100)))}) catch "",
+        };
+    }
+    if (!std.mem.startsWith(u8, name, "level.")) return null;
+    const known = for (binding_names) |candidate| {
+        if (std.mem.eql(u8, candidate, name)) break true;
+    } else false;
+    if (!known) return null;
+    const found = listOf(session) orelse return "";
+    const list = found.list;
+    const rows = list.rows();
+    const key = name["level.".len..];
+    if (std.mem.eql(u8, key, "count")) return std.fmt.bufPrint(buffer, "{d}", .{rows.len}) catch "";
+    const state = &session.gameflow;
+    const index: usize = state.current orelse return "";
+    if (index >= rows.len) return "";
+    const row = &rows[index];
+    if (std.mem.eql(u8, key, "name")) return copyInto(buffer, row.getName());
+    if (std.mem.eql(u8, key, "number")) return std.fmt.bufPrint(buffer, "{d}", .{index + 1}) catch "";
+    if (std.mem.eql(u8, key, "time")) return progress_mod.formatTime(buffer, state.time);
+    if (std.mem.eql(u8, key, "next")) return if (index + 1 < rows.len) copyInto(buffer, rows[index + 1].getName()) else "";
+    const record = progressOf(session).level(row.getScene());
+    if (std.mem.eql(u8, key, "best_time")) {
+        const best = if (record) |found_record| found_record.best_time else null;
+        return if (best) |seconds| progress_mod.formatTime(buffer, seconds) else "-";
+    }
+    if (std.mem.eql(u8, key, "best_score")) {
+        const best = if (record) |found_record| found_record.best_score else null;
+        const value = best orelse return "-";
+        var writer: std.Io.Writer = .fixed(buffer);
+        variables.formatNumber(&writer, value) catch return "";
+        return writer.buffered();
+    }
+    return "";
+}
+
+fn copyInto(buffer: []u8, text: []const u8) []const u8 {
+    const length = @min(text.len, buffer.len);
+    @memcpy(buffer[0..length], text[0..length]);
+    return buffer[0..length];
+}
+
+/// **The number `{setting.<x>}` reads** for a `Bar`: a volume's share 0 … 1,
+/// the switch 1 or 0. Null for any other name.
+pub fn bindingNumber(session: *Session, name: []const u8) ?f64 {
+    if (!std.mem.startsWith(u8, name, "setting.")) return null;
+    const kind = setting_mod.kindOf(name["setting.".len..]) orelse return null;
+    return switch (kind) {
+        .fullscreen => if (fullscreen(session)) 1 else 0,
+        .volume => |bus| volumeShare(session, bus),
+    };
+}
+
+/// `bindingValue` as the bindings pass takes it (`ui.bindings.Sources.extra`).
+pub fn bindingSource(session: *Session) @import("../ui/bindings.zig").Extra {
+    return .{ .ctx = session, .lookup = lookupBinding, .number = lookupNumber };
+}
+
+fn lookupNumber(ctx: *anyopaque, name: []const u8) ?f64 {
+    const session: *Session = @ptrCast(@alignCast(ctx));
+    return bindingNumber(session, name);
+}
+
+// ─── The widgets a shown screen is filled in with ──────────────────────────
+
+/// **Fill a shown screen's level selects, settings and credits**: the level
+/// select from the `Levels` list and the progress whenever either changed
+/// (`State.revision`), a setting's widgets and the credits' lines once per
+/// shown screen. Free when nothing changed: a walk over three stores.
+pub fn refreshWidgets(session: *Session, instance: *ui.Instance) void {
+    const world = &instance.world;
+    if (ui.level_select.needsRefresh(world, session.gameflow.revision)) refreshLevelSelect(session, instance);
+    if (ui.setting_rows.needsBuild(world)) ui.setting_rows.build(world) catch |err| {
+        log.warn("settings not shown ({s})", .{@errorName(err)});
+    };
+    if (ui.credits_rows.needsBuild(world)) buildCredits(session, instance);
+}
+
+fn refreshLevelSelect(session: *Session, instance: *ui.Instance) void {
+    var levels: [levels_mod.capacity]ui.level_select.Level = undefined;
+    var count: usize = 0;
+    if (listOf(session)) |found| {
+        const progress = progressOf(session);
+        for (found.list.rows(), 0..) |*row, index| {
+            const record = progress.level(row.getScene());
+            levels[count] = .{
+                .name = row.getName(),
+                .scene = row.getScene(),
+                .locked = !isUnlocked(found.list, progress, index),
+                .completed = if (record) |known| known.completed else false,
+                .best_time = if (record) |known| known.best_time else null,
+                .best_score = if (record) |known| known.best_score else null,
+            };
+            count += 1;
+        }
+    }
+    instance.focus = ui.level_select.refresh(&instance.world, .{
+        .levels = levels[0..count],
+        .revision = session.gameflow.revision,
+        .strings = &session.strings,
+    }, instance.focus) catch |err| {
+        log.warn("levels not shown ({s})", .{@errorName(err)});
+        return;
+    };
+}
+
+fn buildCredits(session: *Session, instance: *ui.Instance) void {
+    var diag = credits_assets.Diag{};
+    var credits = credits_assets.read(session.allocator, &session.project, &diag) catch |err| {
+        log.warn("{s}: {s}; the credits screen lists nothing", .{ credits_assets.file_name, if (err == error.OutOfMemory) "out of memory" else diag.message() });
+        ui.credits_rows.build(&instance.world, &.{}, &session.strings) catch {};
+        return;
+    };
+    defer credits.deinit();
+    var records: [32]ui.credits_rows.Record = undefined;
+    var count: usize = 0;
+    for (credits.entries.items) |entry| {
+        if (count == records.len) break;
+        records[count] = .{
+            .title = entry.displayTitle(),
+            .author = entry.author,
+            .license = entry.license,
+            .source = entry.source,
+            .attribution = entry.attribution,
+        };
+        count += 1;
+    }
+    ui.credits_rows.build(&instance.world, records[0..count], &session.strings) catch |err| {
+        log.warn("credits not shown ({s})", .{@errorName(err)});
+    };
+}
+
+/// **A frame of a front screen's input, before the focus walk**: left and
+/// right on a focused setting change it, a click on a volume sets it where
+/// the pointer is, accept flips the full-screen switch. The press is taken
+/// out of `input` so the walk does not also act on it.
+pub fn settingInput(session: *Session, instance: *ui.Instance, nodes: []const ui.layout.Node, input: *ui.stack.Input) void {
+    const adjust = ui.setting_rows.input(&instance.world, nodes, &instance.focus, input) orelse return;
+    const widget = instance.world.getComponent(adjust.widget, components.Setting) orelse return;
+    const kind = setting_mod.kindOf(widget.getSetting()) orelse return;
+    switch (kind) {
+        .fullscreen => setFullscreen(session, !fullscreen(session)),
+        .volume => |bus| {
+            const share = switch (adjust.change) {
+                .step => |direction| ui.setting_rows.stepped(volumeShare(session, bus), widget.step, direction),
+                .set => |value| value,
+                .flip => return,
+            };
+            if (!setVolume(session, bus, share)) log.warn("setting {s}: the project has no bus \"{s}\"", .{ widget.getSetting(), bus });
+        },
+    }
+}
+
+fn lookupBinding(ctx: *anyopaque, name: []const u8, buffer: []u8) ?[]const u8 {
+    const session: *Session = @ptrCast(@alignCast(ctx));
+    return bindingValue(session, name, buffer);
+}
+
+// ─── The ops ───────────────────────────────────────────────────────────────
+
+/// `get_progress`: the levels with what the player earned in each, the level
+/// being played, and the options they chose — one JSON document (caller
+/// frees).
+pub fn opGetProgress(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
+    const session: *Session = @ptrCast(@alignCast(ctx));
+    const progress = progressOf(session);
+    const state = &session.gameflow;
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    var jws: std.json.Stringify = .{ .writer = &out.writer, .options = .{ .whitespace = .indent_2 } };
+    writeReport(session, &jws, progress, state) catch return error.OutOfMemory;
+    return out.toOwnedSlice() catch error.OutOfMemory;
+}
+
+fn writeReport(session: *Session, jws: *std.json.Stringify, progress: *const Progress, state: *const State) std.json.Stringify.Error!void {
+    try jws.beginObject();
+    try jws.objectField("file");
+    try jws.write(if (state.scratch) "" else progress_mod.file_name);
+    try jws.objectField("levels");
+    try jws.beginArray();
+    if (listOf(session)) |found| {
+        for (found.list.rows(), 0..) |*row, index| {
+            const record = progress.level(row.getScene());
+            try jws.beginObject();
+            try jws.objectField("number");
+            try jws.write(index + 1);
+            try jws.objectField("name");
+            try jws.write(row.getName());
+            try jws.objectField("scene");
+            try jws.write(row.getScene());
+            try jws.objectField("unlocked");
+            try jws.write(isUnlocked(found.list, progress, index));
+            try jws.objectField("completed");
+            try jws.write(if (record) |known| known.completed else false);
+            try jws.objectField("best_time");
+            try jws.write(if (record) |known| known.best_time else null);
+            try jws.objectField("best_score");
+            try jws.write(if (record) |known| known.best_score else null);
+            try jws.endObject();
+        }
+    }
+    try jws.endArray();
+    try jws.objectField("current");
+    try jws.write(if (state.current) |index| @as(?usize, @as(usize, index) + 1) else null);
+    try jws.objectField("level_time");
+    try jws.write(state.time);
+    try jws.objectField("finished");
+    try jws.write(state.finished);
+    try jws.objectField("volume");
+    try jws.beginObject();
+    for (progress.volumeList()) |*entry| {
+        try jws.objectField(entry.getBus());
+        try jws.write(entry.level);
+    }
+    try jws.endObject();
+    try jws.objectField("fullscreen");
+    try jws.write(progress.fullscreen);
+    try jws.endObject();
+}
+
+/// `reset_progress`: forget every level completed and every option chosen —
+/// the file goes — so the game plays as it does on a first launch.
+pub fn opResetProgress(ctx: *anyopaque) api.Error!void {
+    const session: *Session = @ptrCast(@alignCast(ctx));
+    const state = &session.gameflow;
+    state.progress = .{};
+    state.loaded = true;
+    state.revision +%= 1;
+    state.display_revision +%= 1;
+    if (state.scratch) return;
+    const path = try progressPath(session, session.allocator);
+    defer session.allocator.free(path);
+    std.Io.Dir.cwd().deleteFile(session.io, path) catch |err| switch (err) {
+        error.FileNotFound => {},
+        else => return failWith("reset_progress", @errorName(err), error.IoFailed),
+    };
+    // The mixer back where the project starts it.
+    if (session.audio) |sound| {
+        const table = audio_buses.fromSettings(session.project.manifest().audio orelse .{}) catch audio_buses.Table.init();
+        _ = sound.setBusVolume(audio_buses.master_name, table.master);
+        for (table.all()) |*bus| _ = sound.setBusVolume(bus.getName(), bus.volume);
+    }
+    log.info("progress reset: every level and option forgotten", .{});
+}
+
+/// `start_level`: start a level now, exactly as a `start_level` row does at
+/// the end of a frame.
+pub fn opStartLevel(ctx: *anyopaque, target: []const u8) api.Error!void {
+    const session: *Session = @ptrCast(@alignCast(ctx));
+    _ = try startLevel(session, target);
+}
+
+// ─── The play tests' view (`t.start_game`, `t.screen`, `t.level`, `t.progress`) ─
+
+const test_runner = @import("../harness/test_runner.zig");
+
+/// `t.start_game()`: what `zigame run` does at launch.
+pub fn hostStartGame(ctx: *anyopaque) anyerror!void {
+    try fromHook(ctx).startGame();
+}
+
+/// `t.screen(name)`: the focused widget's name when it is up, null when not.
+pub fn hostScreen(ctx: *anyopaque, name: []const u8, buffer: []u8) ?[]const u8 {
+    const session = fromHook(ctx);
+    const instance = session.screens.find(name) orelse return null;
+    const focus = instance.world.getName(instance.focus) orelse return buffer[0..0];
+    return copyInto(buffer, focus);
+}
+
+/// `t.level()`: the level being played.
+pub fn hostLevel(ctx: *anyopaque) ?test_runner.LevelState {
+    const session = fromHook(ctx);
+    const index = session.gameflow.current orelse return null;
+    const found = listOf(session) orelse return null;
+    const rows = found.list.rows();
+    return .{
+        .number = @as(u32, index) + 1,
+        .name = if (index < rows.len) rows[index].getName() else "",
+        .time = session.gameflow.time,
+        .finished = session.gameflow.finished,
+    };
+}
+
+/// `t.progress()`: the `get_progress` document.
+pub fn hostProgressJson(ctx: *anyopaque, allocator: Allocator) anyerror![]u8 {
+    return opGetProgress(ctx, allocator);
+}
+
+/// **Between two play-test cases**: a scratch copy starts from nothing again,
+/// so no case inherits what the one before it earned.
+pub fn newCase(session: *Session) void {
+    if (!session.gameflow.scratch) return;
+    session.gameflow.progress = .{};
+    session.gameflow.revision +%= 1;
+}
+
+// ─── `zigame.levels.*` ─────────────────────────────────────────────────────
+
+/// What the scripts reach (`scripting.ScriptRuntime.LevelHook`).
+pub fn scriptHook(session: *Session) scripting.ScriptRuntime.LevelHook {
+    return .{
+        .ctx = session,
+        .request = scriptRequest,
+        .count = scriptCount,
+        .level = scriptLevel,
+        .current = scriptCurrent,
+        .time = scriptTime,
+    };
+}
+
+fn fromHook(ctx: *anyopaque) *Session {
+    return @ptrCast(@alignCast(ctx));
+}
+
+fn scriptRequest(ctx: *anyopaque, verb: LevelRequest.Verb, target: []const u8) bool {
+    const session = fromHook(ctx);
+    if (listOf(session) == null) return false;
+    if (session.gameflow.pending_count >= max_pending) return false;
+    queue(session, LevelRequest.init(verb, target));
+    return true;
+}
+
+fn scriptCount(ctx: *anyopaque) usize {
+    const session = fromHook(ctx);
+    const found = listOf(session) orelse return 0;
+    return found.list.rows().len;
+}
+
+fn scriptLevel(ctx: *anyopaque, index: usize) ?scripting.ScriptRuntime.LevelInfo {
+    const session = fromHook(ctx);
+    const found = listOf(session) orelse return null;
+    const rows = found.list.rows();
+    if (index >= rows.len) return null;
+    const progress = progressOf(session);
+    const record = progress.level(rows[index].getScene());
+    return .{
+        .name = rows[index].getName(),
+        .scene = rows[index].getScene(),
+        .unlocked = isUnlocked(found.list, progress, index),
+        .completed = if (record) |known| known.completed else false,
+        .best_time = if (record) |known| known.best_time else null,
+        .best_score = if (record) |known| known.best_score else null,
+    };
+}
+
+fn scriptCurrent(ctx: *anyopaque) ?usize {
+    const session = fromHook(ctx);
+    return if (session.gameflow.current) |index| index else null;
+}
+
+fn scriptTime(ctx: *anyopaque) f64 {
+    return fromHook(ctx).gameflow.time;
+}
+
+test {
+    _ = @import("gameflow_ops_tests.zig");
+}

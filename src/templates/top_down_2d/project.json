@@ -1,0 +1,5 @@
+{
+  "name": "top_down_2d",
+  "engine": "0.1.0",
+  "default_scene": "scenes/main.json"
+}

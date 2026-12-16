@@ -1,0 +1,30 @@
+//! **Debug draw**:
+//! lines over the picture that show what the simulation thinks is
+//! there — colliders and triggers, character probes, the camera frustum, light
+//! and audio ranges, waypoints and the physics contact points.
+//!
+//! Core tier and pure. The editor's preview, `zigame screenshot --debug` and
+//! the MCP `screenshot` tool build the same `Batch` with `Builder.build` and
+//! draw it with the gizmo's overlay pass (`gpu/overlay_pipeline.zig`); the
+//! switches are `Toggles`, held by `ops.Session.debug_draw` and set through
+//! the `set_debug_draw` op.
+pub const toggles = @import("toggles.zig");
+pub const pen = @import("pen.zig");
+pub const builder = @import("builder.zig");
+
+pub const Toggles = toggles.Toggles;
+pub const Layer = toggles.Layer;
+pub const View = pen.View;
+pub const Builder = builder.Builder;
+pub const Input = builder.Input;
+pub const Stats = builder.Stats;
+pub const Batch = @import("../gpu/overlay_batch.zig").Batch;
+
+test {
+    @import("std").testing.refAllDecls(@This());
+    _ = @import("toggles.zig");
+    _ = @import("pen.zig");
+    _ = @import("builder.zig");
+    _ = @import("flow_field_draw_tests.zig");
+    _ = @import("../gpu/overlay_batch.zig");
+}

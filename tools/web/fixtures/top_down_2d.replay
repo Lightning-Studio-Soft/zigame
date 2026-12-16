@@ -1,0 +1,20 @@
+{"zigame_replay":1,"project":"top_down_2d","scene":"scenes/main.json","seed":1,"step":0.016666668,"viewport":[1280,720],"screens":["title"]}
+// The web build's digest fixture (tools/web/digest_check.mjs, docs/TESTING.md):
+// Play on the title, then walk: right, down, left while down, up, jump, right
+// again, then the left stick. Raw keys and a stick only: the page's ABI has no
+// `action` input. The header's scene and screens are how the web game starts.
+{"frame":10,"kind":"key","name":"Return","phase":"press","frames":1}
+{"frame":20,"kind":"key","name":"D","phase":"hold"}
+{"frame":80,"kind":"key","name":"D","phase":"release"}
+{"frame":85,"kind":"key","name":"S","phase":"hold"}
+{"frame":160,"kind":"key","name":"A","phase":"hold"}
+{"frame":170,"kind":"key","name":"S","phase":"release"}
+{"frame":200,"kind":"key","name":"A","phase":"release"}
+{"frame":220,"kind":"key","name":"W","phase":"hold"}
+{"frame":300,"kind":"key","name":"W","phase":"release"}
+{"frame":320,"kind":"key","name":"Space","phase":"press","frames":3}
+{"frame":330,"kind":"key","name":"Right","phase":"hold"}
+{"frame":500,"kind":"key","name":"Right","phase":"release"}
+{"frame":510,"kind":"gamepad_axis","name":"leftx","value":-1,"phase":"hold"}
+{"frame":560,"kind":"gamepad_axis","name":"leftx","phase":"release"}
+{"frame":600}

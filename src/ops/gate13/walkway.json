@@ -1,0 +1,7 @@
+{
+  "Transform": { "position": [19.5, -0.5, 2], "rotation": [0, 0, 0, 1], "scale": [9, 1, 3] },
+  "MeshRenderer": { "mesh": "cube", "material": "#7fb069", "visible": true, "cast_shadows": true, "receive_shadows": true },
+  "Tag": { "value": "platform" },
+  "RigidBody": { "motion": "static" },
+  "Collider": { "shape": "box", "size": [1.5, 0.5, 1.5], "offset": [0, 0, 0], "scaled": false }
+}

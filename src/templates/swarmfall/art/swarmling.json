@@ -1,0 +1,84 @@
+{
+  "name": "Swarmling",
+  "description": "Swarmfall's unit: a dog-sized six-legged drone, a gunmetal body under a burnt-orange shell, a glowing visor, a glowing seam down its back and a tail light, its knees above its back so the swarm reads as a spiky, glowing tide from the RTS camera.",
+  "triangle_budget": 800,
+  "fps": 30,
+  "crowd": {"unit_height": 0.7, "walk_cycle_metres": 1.2},
+  "materials": {
+    "steel": {"color": [0.16, 0.18, 0.22], "metallic": 0.55, "roughness": 0.34},
+    "dark": {"color": [0.05, 0.055, 0.07], "metallic": 0.4, "roughness": 0.45},
+    "shell": {"color": [0.62, 0.15, 0.035], "metallic": 0.25, "roughness": 0.38},
+    "glow": {"color": [1.0, 0.42, 0.12], "metallic": 0.0, "roughness": 0.5, "emission": [1.0, 0.36, 0.08], "strength": 6.0}
+  },
+  "parts": [
+    {"name": "thorax", "kind": "ellipsoid", "centre": [0, 0.0, 0.36], "radii": [0.15, 0.19, 0.105], "segments": 8, "rings": 5, "bone": "body", "material": "steel"},
+    {"name": "head", "kind": "ellipsoid", "centre": [0, -0.25, 0.335], "radii": [0.105, 0.12, 0.078], "segments": 8, "rings": 5, "rotate": [12, 0, 0], "bone": "head", "material": "steel"},
+    {"name": "abdomen", "kind": "ellipsoid", "centre": [0, 0.34, 0.4], "radii": [0.18, 0.27, 0.14], "segments": 10, "rings": 5, "rotate": [-14, 0, 0], "bone": "abdomen", "material": "dark"},
+    {"name": "seam", "kind": "ellipsoid", "centre": [0, 0.33, 0.4], "radii": [0.028, 0.245, 0.157], "segments": 4, "rings": 5, "rotate": [-14, 0, 0], "bone": "abdomen", "material": "glow"},
+    {"name": "tail", "kind": "ellipsoid", "centre": [0, 0.595, 0.462], "radii": [0.065, 0.035, 0.05], "segments": 6, "rings": 3, "rotate": [-14, 0, 0], "bone": "abdomen", "material": "glow"},
+    {"name": "visor", "kind": "ellipsoid", "centre": [0, -0.33, 0.37], "radii": [0.088, 0.032, 0.03], "segments": 8, "rings": 3, "rotate": [12, 0, 0], "bone": "head", "material": "glow"},
+    {"name": "mandible", "kind": "tube", "mirror": true, "from": [0.055, -0.32, 0.3], "to": [0.02, -0.44, 0.255], "radius": [0.022, 0.005], "segments": 3, "bone": "head", "material": "dark"}
+  ],
+  "legs": [
+    {"name": "1", "hip": [0.11, -0.1, 0.35], "knee": [0.27, -0.25, 0.57], "foot": [0.36, -0.42, 0.0]},
+    {"name": "2", "hip": [0.135, 0.0, 0.34], "knee": [0.33, 0.0, 0.59], "foot": [0.47, 0.03, 0.0]},
+    {"name": "3", "hip": [0.11, 0.1, 0.35], "knee": [0.27, 0.25, 0.57], "foot": [0.39, 0.44, 0.0]}
+  ],
+  "leg_shape": {"thigh_radius": [0.036, 0.026], "shin_radius": [0.028, 0.0], "segments": 4, "knee_cap": 0.034, "thigh_material": "steel", "shin_material": "dark"},
+  "paint": [
+    {"part": "abdomen", "up": 0.28, "material": "shell"},
+    {"part": "thorax", "up": 0.55, "material": "shell"},
+    {"part": "head", "up": 0.55, "behind": -0.29, "material": "shell"}
+  ],
+  "clips": [
+    {"name": "walk", "kind": "walk", "frames": 24, "periods": 2, "lift": 0.09, "bob": 0.012, "roll": 2.5, "pitch": 1.5, "head_yaw": 3, "abdomen_pitch": 3,
+     "groups": {"a": ["1.L", "2.R", "3.L"], "b": ["1.R", "2.L", "3.R"]}},
+    {"name": "idle", "kind": "keyed", "frames": 60, "keys": [
+      {"frame": 0},
+      {"frame": 15, "ease": "smooth", "body": {"loc": [0, 0, -0.012], "rot": [-2, 0, 4]}, "head": {"rot": [6, 0, 16]}, "abdomen": {"rot": [5, 0, -3]}},
+      {"frame": 30, "ease": "smooth", "body": {"loc": [0, 0, 0.004], "rot": [1, 0, 0]}, "head": {"rot": [-3, 0, 0]}, "abdomen": {"rot": [-3, 0, 0]}},
+      {"frame": 45, "ease": "smooth", "body": {"loc": [0, 0, -0.012], "rot": [-2, 0, -4]}, "head": {"rot": [6, 0, -16]}, "abdomen": {"rot": [5, 0, 3]}},
+      {"frame": 60, "ease": "smooth"}
+    ]},
+    {"name": "attack", "kind": "keyed", "frames": 30, "keys": [
+      {"frame": 0},
+      {"frame": 8, "ease": "out", "body": {"loc": [0, 0.04, 0.05], "rot": [22, 0, 0]}, "head": {"rot": [10, 0, 0]}, "abdomen": {"rot": [-12, 0, 0]}, "feet": {"1.L": [0.0, -0.06, 0.34], "1.R": [0.0, -0.06, 0.34]}},
+      {"frame": 11, "ease": "in", "body": {"loc": [0, -0.02, 0.0], "rot": [-6, 0, 0]}, "head": {"rot": [-12, 0, 0]}, "abdomen": {"rot": [6, 0, 0]}, "feet": {"1.L": [-0.03, -0.2, 0.12], "1.R": [0.03, -0.2, 0.12]}},
+      {"frame": 13, "ease": "in", "body": {"loc": [0, -0.03, -0.02], "rot": [-8, 0, 0]}, "head": {"rot": [-14, 0, 0]}, "abdomen": {"rot": [6, 0, 0]}, "feet": {"1.L": [-0.03, -0.2, 0.0], "1.R": [0.03, -0.2, 0.0]}},
+      {"frame": 19, "body": {"loc": [0, -0.03, -0.02], "rot": [-8, 0, 0]}, "head": {"rot": [-14, 0, 0]}, "abdomen": {"rot": [6, 0, 0]}, "feet": {"1.L": [-0.03, -0.2, 0.0], "1.R": [0.03, -0.2, 0.0]}},
+      {"frame": 21, "body": {"loc": [0, -0.02, -0.01], "rot": [-4, 0, 0]}, "feet": {"1.L": [-0.03, -0.2, 0.1], "1.R": [0.03, -0.2, 0.1]}},
+      {"frame": 28, "ease": "smooth", "feet": {"1.L": [0.0, 0.0, 0.08], "1.R": [0.0, 0.0, 0.08]}},
+      {"frame": 30, "ease": "in"}
+    ]},
+    {"name": "climb", "kind": "keyed", "frames": 24, "keys": [
+      {"frame": 0, "body": {"loc": [0, 0.0, 0.02], "rot": [14, 0, -3]}, "head": {"rot": [6, 0, 0]}, "abdomen": {"rot": [-8, 0, 0]}, "feet": {"1.L": [0.0, 0.0, 0.05], "1.R": [0.0, 0.0, 0.05]}},
+      {"frame": 1, "body": {"loc": [0, -0.004, 0.025], "rot": [15, 0, -2.2]}, "head": {"rot": [7, 0, 2.5]}, "abdomen": {"rot": [-8.6, 0, -0.6]}, "feet": {"1.L": [0.005, -0.03, 0.1075]}},
+      {"frame": 4, "ease": "out", "body": {"loc": [0, -0.015, 0.04], "rot": [18, 0, 0]}, "head": {"rot": [10, 0, 10]}, "abdomen": {"rot": [-10.3, 0, -2.3]}, "feet": {"1.L": [0.02, -0.12, 0.28]}},
+      {"frame": 7, "ease": "smooth", "body": {"loc": [0, -0.02, 0.045], "rot": [19, 0, 2]}, "head": {"rot": [8, 0, 7]}, "abdomen": {"rot": [-12, 0, -4]}, "feet": {"1.L": [0.01, -0.17, 0.2]}},
+      {"frame": 10, "ease": "smooth", "body": {"loc": [0, -0.01, 0.03], "rot": [16, 0, 3]}, "head": {"rot": [6, 0, 4]}, "abdomen": {"rot": [-10.4, 0, -2.3]}, "feet": {"1.L": [0.0, -0.07, 0.08]}},
+      {"frame": 11, "body": {"loc": [0, -0.005, 0.025], "rot": [15, 0, 3]}, "head": {"rot": [6, 0, 2]}, "abdomen": {"rot": [-9.2, 0, -1.2]}, "feet": {"1.L": [0.0, -0.035, 0.065]}},
+      {"frame": 12, "body": {"loc": [0, 0.0, 0.02], "rot": [14, 0, 3]}, "head": {"rot": [6, 0, 0]}, "abdomen": {"rot": [-8, 0, 0]}, "feet": {"1.L": [0.0, 0.0, 0.05], "1.R": [0.0, 0.0, 0.05]}},
+      {"frame": 13, "body": {"loc": [0, -0.004, 0.025], "rot": [15, 0, 2.2]}, "head": {"rot": [7, 0, -2.5]}, "abdomen": {"rot": [-8.6, 0, 0.6]}, "feet": {"1.R": [-0.005, -0.03, 0.1075]}},
+      {"frame": 16, "ease": "out", "body": {"loc": [0, -0.015, 0.04], "rot": [18, 0, 0]}, "head": {"rot": [10, 0, -10]}, "abdomen": {"rot": [-10.3, 0, 2.3]}, "feet": {"1.R": [-0.02, -0.12, 0.28]}},
+      {"frame": 19, "ease": "smooth", "body": {"loc": [0, -0.02, 0.045], "rot": [19, 0, -2]}, "head": {"rot": [8, 0, -7]}, "abdomen": {"rot": [-12, 0, 4]}, "feet": {"1.R": [-0.01, -0.17, 0.2]}},
+      {"frame": 22, "ease": "smooth", "body": {"loc": [0, -0.01, 0.03], "rot": [16, 0, -3]}, "head": {"rot": [6, 0, -4]}, "abdomen": {"rot": [-10.4, 0, 2.3]}, "feet": {"1.R": [0.0, -0.07, 0.08]}},
+      {"frame": 23, "body": {"loc": [0, -0.005, 0.025], "rot": [15, 0, -3]}, "head": {"rot": [6, 0, -2]}, "abdomen": {"rot": [-9.2, 0, 1.2]}, "feet": {"1.R": [0.0, -0.035, 0.065]}},
+      {"frame": 24, "body": {"loc": [0, 0.0, 0.02], "rot": [14, 0, -3]}, "head": {"rot": [6, 0, 0]}, "abdomen": {"rot": [-8, 0, 0]}, "feet": {"1.L": [0.0, 0.0, 0.05], "1.R": [0.0, 0.0, 0.05]}}
+    ]}
+  ],
+  "lods": {
+    "mid": {
+      "triangle_budget": 320,
+      "join": "pieces",
+      "drop": ["mandible"],
+      "parts": {
+        "thorax": {"segments": 6},
+        "head": {"segments": 6},
+        "abdomen": {"segments": 8},
+        "tail": {"segments": 4},
+        "visor": {"segments": 4}
+      },
+      "leg_shape": {"knee": "single"}
+    }
+  }
+}

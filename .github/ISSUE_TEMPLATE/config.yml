@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: A question, or a game to show
+    url: https://github.com/Lightning-Studio-Soft/zigame/discussions
+    about: Ask how to do something, or show what you made.
+  - name: A security problem
+    url: https://github.com/Lightning-Studio-Soft/zigame/security/advisories/new
+    about: Report it privately, please, not in an issue.

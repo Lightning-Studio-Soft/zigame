@@ -1,0 +1,99 @@
+const std = @import("std");
+const world_label = @import("world_label.zig");
+const math = @import("../math/vec.zig");
+const world_mod = @import("../ecs/world.zig");
+const components = @import("../components/mod.zig");
+
+const World = world_mod.World;
+const allocator = std.testing.allocator;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+
+/// A camera at (0, 0, 5) looking at the origin, and one thing to name.
+fn scene() !struct { world: World, camera: u32, subject: u32 } {
+    var world = World.init(allocator);
+    errdefer world.deinit();
+    const camera = try world.createEntity();
+    try world.setName(camera, "Camera");
+    try world.setComponent(camera, components.Transform, .{ .position = .{ 0, 0, 5, 1 } });
+    try world.setComponent(camera, components.CameraComponent, .{});
+    const subject = try world.createEntity();
+    try world.setName(subject, "Player");
+    try world.setComponent(subject, components.Transform, .{ .position = .{ 0, 0, 0, 1 } });
+    try world.setComponent(subject, components.Label, .{ .world = true });
+    return .{ .world = world, .camera = camera, .subject = subject };
+}
+
+test "a tag at the origin lands in the middle of the frame, a metre up" {
+    var built = try scene();
+    defer built.world.deinit();
+    const placed = world_label.place(&built.world, built.subject, 1280, 720).?;
+    try expect(placed.on_screen);
+    try expectEqual(@as(f32, 640), placed.x);
+    // The default offset is a metre up, so the tag is ABOVE the centre line.
+    try expect(placed.y < 360);
+    try expect(placed.distance > 4.9 and placed.distance < 5.1);
+}
+
+test "an entity off to the side is clamped to the edge and says it is off screen" {
+    var built = try scene();
+    defer built.world.deinit();
+    const transform = built.world.getComponentMut(built.subject, components.Transform).?;
+    transform.position = .{ 1000, 0, 0, 1 };
+    const placed = world_label.place(&built.world, built.subject, 1280, 720).?;
+    try expect(!placed.on_screen);
+    try expect(placed.x >= 0 and placed.x <= 1280);
+    try expect(placed.y >= 0 and placed.y <= 720);
+}
+
+test "behind the camera is nothing at all, not a mirrored tag on the far side" {
+    var built = try scene();
+    defer built.world.deinit();
+    const transform = built.world.getComponentMut(built.subject, components.Transform).?;
+    // The camera looks down -z from z = 5, so z = 20 is behind it.
+    transform.position = .{ 0, 0, 20, 1 };
+    try expect(world_label.place(&built.world, built.subject, 1280, 720) == null);
+}
+
+test "a scene with no camera places nothing" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const subject = try world.createEntity();
+    try world.setComponent(subject, components.Transform, .{});
+    try expect(world_label.place(&world, subject, 640, 360) == null);
+}
+
+test "the camera is the active one with the highest priority, lowest id on a tie" {
+    var built = try scene();
+    defer built.world.deinit();
+    // A second camera, further away and higher priority, wins.
+    const other = try built.world.createEntity();
+    try built.world.setComponent(other, components.Transform, .{ .position = .{ 0, 0, 20, 1 } });
+    try built.world.setComponent(other, components.CameraComponent, .{ .priority = 5 });
+    var view = world_label.activeCamera(&built.world).?;
+    try expectEqual(@as(f32, 20), view.position[2]);
+
+    // …unless it is switched off, when the first one takes it back.
+    built.world.getComponentMut(other, components.CameraComponent).?.active = false;
+    view = world_label.activeCamera(&built.world).?;
+    try expectEqual(@as(f32, 5), view.position[2]);
+
+    // A tie goes to the lower entity id, so two runs agree.
+    built.world.getComponentMut(other, components.CameraComponent).?.active = true;
+    built.world.getComponentMut(other, components.CameraComponent).?.priority = 0;
+    view = world_label.activeCamera(&built.world).?;
+    try expectEqual(@as(f32, 5), view.position[2]);
+}
+
+test "an orthographic camera places a tag too" {
+    var built = try scene();
+    defer built.world.deinit();
+    const camera = built.world.getComponentMut(built.camera, components.CameraComponent).?;
+    camera.mode = .orthographic;
+    camera.ortho_size = 10;
+    const placed = world_label.place(&built.world, built.subject, 1000, 1000).?;
+    try expect(placed.on_screen);
+    try expectEqual(@as(f32, 500), placed.x);
+    // A metre up out of ten is a twentieth of the frame above the middle.
+    try expectEqual(@as(f32, 450), placed.y);
+}

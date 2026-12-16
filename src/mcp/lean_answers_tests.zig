@@ -1,0 +1,608 @@
+//! **Lean answers** (round 16): what an engine tool
+//! answers stays in the agent's context for the rest of its turn, so the
+//! seven tools whose answers were largest in the fox runs (`import_assets`
+//! 28k–60k characters, `list_assets` 37k, `list_entities` 28k, `get_schema`
+//! 20k–24k, `run_tests` 9k–22k, `run_lua` 22k, `logs` 12k) answer a summary by
+//! default and the whole thing on request — and `get_art_style` (10k, fox run
+//! 5, read to name three looks) since 2026-10-18. Each test here calls one tool on a
+//! template or example project, made as big as a built game gets, the way the
+//! agent does (`tools.call` through `Session.agentOps`), holds the default
+//! answer under `answer_budget.ceiling`, and reads the detail back through the
+//! tool's own arguments. `get_schema` of ONE component is the one exception
+//! (`schema_ceiling`, the reason beside it).
+const std = @import("std");
+const tools = @import("tools.zig");
+const answer_budget = @import("answer_budget.zig");
+const ops_mod = @import("../ops/ops.zig");
+const log_buffer = @import("../ops/log_buffer.zig");
+const art_styles = @import("../project/art_styles.zig");
+const blocking_io = @import("../util/blocking_io.zig");
+
+const allocator = std.testing.allocator;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+
+const fox_bytes = @embedFile("../assets/fixtures/Fox.glb");
+
+test {
+    _ = answer_budget;
+    _ = @import("../schema/schema_summary.zig");
+}
+
+/// One component's schema, asked for by name, may pass the ceiling: it is
+/// the component's whole contract, the agent asks for it once to set its
+/// fields, and the largest of the built-ins (`Material`, 49 fields in ~10.1k
+/// characters minified with its derived titles dropped) is bounded by the
+/// registry, not by what a game holds. Everything else stays under 4,000.
+const schema_ceiling: usize = 10_500;
+
+const Reply = struct {
+    text: []const u8,
+    failed: bool,
+};
+
+const Fixture = struct {
+    tmp: std.testing.TmpDir,
+    root: []u8,
+    session: *ops_mod.Session,
+    arena_state: std.heap.ArenaAllocator,
+
+    fn init(template: []const u8) !Fixture {
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const length = try tmp.dir.realPath(std.testing.io, &buffer);
+        const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
+        errdefer allocator.free(root);
+        var project = try ops_mod.Project.createWithOptions(allocator, root, template, "proj", .{ .git = false });
+        project.deinit();
+        const session = try ops_mod.Session.open(allocator, std.testing.io, root);
+        errdefer session.deinit();
+        try session.loadDefaultScene();
+        return .{ .tmp = tmp, .root = root, .session = session, .arena_state = .init(allocator) };
+    }
+
+    fn deinit(self: *Fixture) void {
+        self.arena_state.deinit();
+        self.session.deinit();
+        allocator.free(self.root);
+        self.tmp.cleanup();
+    }
+
+    fn arena(self: *Fixture) std.mem.Allocator {
+        return self.arena_state.allocator();
+    }
+
+    /// A folder beside the project (a download the agent imports from).
+    fn outside(self: *Fixture, name: []const u8) ![]const u8 {
+        const parent = std.fs.path.dirname(self.root).?;
+        return std.fs.path.join(self.arena(), &.{ parent, name });
+    }
+
+    /// The tool as the agent calls it: through the mailbox's ops.
+    fn call(self: *Fixture, tool: []const u8, arguments_json: []const u8) !Reply {
+        const scratch = self.arena();
+        const arguments = try std.json.parseFromSliceLeaky(std.json.Value, scratch, arguments_json, .{});
+        var document: std.Io.Writer.Allocating = .init(scratch);
+        var out: std.json.Stringify = .{ .writer = &document.writer };
+        var problem: []const u8 = "";
+        const ctx: tools.Context = .{ .arena = scratch, .io = std.testing.io, .ops = self.session.agentOps(), .project_dir = self.root };
+        tools.call(ctx, tool, arguments.object, &out, &problem) catch |err| {
+            std.debug.print("{s} {s}: {s} ({s})\n", .{ tool, arguments_json, @errorName(err), problem });
+            return err;
+        };
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, scratch, document.written(), .{});
+        const content = parsed.object.get("content").?.array.items;
+        // A failed chunk's words come first; the answer is the last block.
+        const text = content[content.len - 1].object.get("text").?.string;
+        return .{ .text = text, .failed = parsed.object.get("isError") != null };
+    }
+
+    fn json(self: *Fixture, text: []const u8) !std.json.ObjectMap {
+        return (try std.json.parseFromSliceLeaky(std.json.Value, self.arena(), text, .{})).object;
+    }
+};
+
+/// The default answer is under `ceiling` characters (what the model reads).
+fn holdsBudget(tool: []const u8, text: []const u8, ceiling: usize) !void {
+    if (text.len < ceiling) return;
+    std.debug.print("\n{s} answered {d} characters by default; its budget is {d}. It begins:\n{s}\n", .{ tool, text.len, ceiling, text[0..@min(text.len, 600)] });
+    return error.OverBudget;
+}
+
+fn contains(text: []const u8, needle: []const u8) bool {
+    if (std.mem.indexOf(u8, text, needle) != null) return true;
+    std.debug.print("\n\"{s}\" is not in:\n{s}\n", .{ needle, text[0..@min(text.len, 2000)] });
+    return false;
+}
+
+fn integer(object: std.json.ObjectMap, key: []const u8) i64 {
+    const value = object.get(key) orelse {
+        std.debug.print("\nno \"{s}\" in the answer\n", .{key});
+        return -1;
+    };
+    return value.integer;
+}
+
+fn rows(object: std.json.ObjectMap, key: []const u8) []const std.json.Value {
+    const value = object.get(key) orelse return &.{};
+    return value.array.items;
+}
+
+/// A level as big as the fox runs built: the example's scene and 250 coins.
+fn buildLevel(fixture: *Fixture) !usize {
+    const built = try fixture.call("run_lua", "{\"code\":\"for i = 1, 250 do local coin = zigame.world.spawn('Coin ' .. i) coin:add('MeshRenderer', { mesh = 'sphere', material = 'gold' }) coin:add('Collider', { shape = 'sphere', radius = 0.3 }) end return 250\"}");
+    try expect(!built.failed);
+    return (try fixture.session.ops().listEntities(fixture.arena())).len;
+}
+
+test "list_entities answers a 300-entity level as a page and a count, and every row through offset, a filter or detail" {
+    var fixture = try Fixture.init("knockabout");
+    defer fixture.deinit();
+    const total = try buildLevel(&fixture);
+    try expect(total > 280);
+
+    const lean = try fixture.call("list_entities", "{}");
+    try holdsBudget("list_entities", lean.text, answer_budget.ceiling);
+    const page = try fixture.json(lean.text);
+    try expectEqual(@as(i64, @intCast(total)), integer(page, "total"));
+    const shown = rows(page, "entities");
+    try expect(shown.len >= 20 and shown.len < total);
+    try expect(contains(lean.text, "\"next\""));
+    // Each row is what it was: an id, a name and the component names.
+    try expect(shown[0].object.get("components").?.array.items.len > 0);
+
+    // The next page starts where this one stopped.
+    const next_json = try std.fmt.allocPrint(fixture.arena(), "{{\"offset\":{d}}}", .{shown.len});
+    const next = try fixture.json((try fixture.call("list_entities", next_json)).text);
+    const all_rows = try fixture.session.ops().listEntities(fixture.arena());
+    try expectEqual(@as(i64, @intCast(all_rows[shown.len].id)), rows(next, "entities")[0].object.get("id").?.integer);
+
+    // detail: every row.
+    const everything = try fixture.json((try fixture.call("list_entities", "{\"detail\":true}")).text);
+    try expectEqual(total, rows(everything, "entities").len);
+
+    // A filter narrows by name (any case), a component by what it holds.
+    const coins = try fixture.json((try fixture.call("list_entities", "{\"filter\":\"coin 25\"}")).text);
+    try expectEqual(@as(i64, 2), integer(coins, "matched")); // Coin 25 and Coin 250
+    try expectEqual(@as(usize, 2), rows(coins, "entities").len);
+    const cameras = try fixture.json((try fixture.call("list_entities", "{\"component\":\"Camera\"}")).text);
+    try expect(rows(cameras, "entities").len >= 1);
+    for (rows(cameras, "entities")) |row| {
+        var has_camera = false;
+        for (row.object.get("components").?.array.items) |name| has_camera = has_camera or std.mem.eql(u8, name.string, "Camera");
+        try expect(has_camera);
+    }
+}
+
+/// A Kenney-sized kit on disk: 150 sounds, a model, 30 FBX files the engine
+/// does not read, and the kit's licence.
+fn writeKit(fixture: *Fixture) ![]const u8 {
+    const kit = try fixture.outside("kenney_impact-sounds");
+    const io = blocking_io.io();
+    try std.Io.Dir.cwd().createDirPath(io, kit);
+    var kit_dir = try std.Io.Dir.cwd().openDir(io, kit, .{});
+    defer kit_dir.close(io);
+    try kit_dir.createDirPath(io, "Audio");
+    try kit_dir.createDirPath(io, "Models/FBX format");
+    try kit_dir.createDirPath(io, "Models/GLB format");
+    var index: usize = 0;
+    while (index < 150) : (index += 1) {
+        const name = try std.fmt.allocPrint(fixture.arena(), "Audio/impact_wood_heavy_{d:0>3}.ogg", .{index});
+        const bytes = try std.fmt.allocPrint(fixture.arena(), "OggS impact {d}", .{index});
+        try kit_dir.writeFile(io, .{ .sub_path = name, .data = bytes });
+    }
+    index = 0;
+    while (index < 30) : (index += 1) {
+        const name = try std.fmt.allocPrint(fixture.arena(), "Models/FBX format/crate_stack_large_{d:0>2}.fbx", .{index});
+        try kit_dir.writeFile(io, .{ .sub_path = name, .data = "Kaydara FBX Binary" });
+    }
+    try kit_dir.writeFile(io, .{ .sub_path = "Models/GLB format/fox.glb", .data = fox_bytes });
+    try kit_dir.writeFile(io, .{ .sub_path = "License.txt", .data = "Creative Commons Zero, CC0 http://creativecommons.org/publicdomain/zero/1.0/" });
+    return kit;
+}
+
+test "import_assets answers a 180-file kit as counts, grouped skips and a few paths, and every file on request" {
+    var fixture = try Fixture.init("platformer");
+    defer fixture.deinit();
+    const kit = try writeKit(&fixture);
+    const arguments = try std.fmt.allocPrint(fixture.arena(), "{{\"paths\":[{f}],\"author\":\"Kenney\"}}", .{std.json.fmt(kit, .{})});
+
+    const lean = try fixture.call("import_assets", arguments);
+    try expect(!lean.failed);
+    try holdsBudget("import_assets", lean.text, answer_budget.ceiling);
+    const answer = try fixture.json(lean.text);
+    try expectEqual(@as(i64, 151), integer(answer, "imported"));
+    try expectEqual(@as(i64, 150), answer.get("by_kind").?.object.get("sound").?.integer);
+    try expect(rows(answer, "files").len > 0 and rows(answer, "files").len < 151);
+    try expect(integer(answer, "more_files") > 0);
+    // The model comes first: it is what the agent places.
+    try expect(contains(lean.text, "\"path\":\"assets/kenney_impact-sounds/Models/GLB format/fox.glb\""));
+    // The thirty FBX files the engine cannot read are one group, named once.
+    const skipped = rows(answer, "skipped");
+    try expectEqual(@as(usize, 1), skipped.len);
+    try expect(skipped[0].object.get("names").?.array.items.len <= 3);
+    try expect(contains(lean.text, "30 *.fbx file(s)"));
+    // The licence the kit's own file names still reaches the agent.
+    try expect(contains(lean.text, "CC0-1.0"));
+    // How to read the rest.
+    try expect(contains(lean.text, "list_assets"));
+
+    // detail: every file and every skipped name (a second import of the same
+    // kit copies nothing: each file is already there).
+    const detail_arguments = try std.fmt.allocPrint(fixture.arena(), "{{\"paths\":[{f}],\"detail\":true}}", .{std.json.fmt(kit, .{})});
+    const full = try fixture.json((try fixture.call("import_assets", detail_arguments)).text);
+    try expectEqual(@as(usize, 151), rows(full, "files").len);
+    try expectEqual(@as(usize, 1), rows(full, "skipped").len);
+}
+
+test "list_assets answers a project holding a kit as counts and a page, and narrows by path and kind" {
+    var fixture = try Fixture.init("platformer");
+    defer fixture.deinit();
+    const kit = try writeKit(&fixture);
+    const arguments = try std.fmt.allocPrint(fixture.arena(), "{{\"paths\":[{f}],\"author\":\"Kenney\"}}", .{std.json.fmt(kit, .{})});
+    try expect(!(try fixture.call("import_assets", arguments)).failed);
+    const total = (try fixture.session.ops().listAssets(fixture.arena())).len;
+    try expect(total > 150);
+
+    const lean = try fixture.call("list_assets", "{}");
+    try holdsBudget("list_assets", lean.text, answer_budget.ceiling);
+    const page = try fixture.json(lean.text);
+    try expectEqual(@as(i64, @intCast(total)), integer(page, "total"));
+    try expect(rows(page, "assets").len >= 20 and rows(page, "assets").len < total);
+    try expect(page.get("by_kind").?.object.get("sound").?.integer >= 150);
+    try expect(contains(lean.text, "\"next\""));
+
+    // A path filter (any case) and a kind.
+    const tens = try fixture.json((try fixture.call("list_assets", "{\"filter\":\"IMPACT_WOOD_HEAVY_01\"}")).text);
+    try expectEqual(@as(i64, 10), integer(tens, "matched"));
+    try expectEqual(@as(usize, 10), rows(tens, "assets").len);
+    const models = try fixture.call("list_assets", "{\"kind\":\"model\"}");
+    try expect(contains(models.text, "assets/kenney_impact-sounds/Models/GLB format/fox.glb"));
+    try expect(!contains_quiet(models.text, "\"kind\":\"sound\""));
+
+    // detail: every file with its size and credits.
+    const everything = try fixture.call("list_assets", "{\"detail\":true}");
+    const all = try fixture.json(everything.text);
+    try expectEqual(total, rows(all, "assets").len);
+    try expect(contains(everything.text, "\"license\":\"CC0-1.0\""));
+    try expect(contains(everything.text, "\"bytes\":"));
+}
+
+fn contains_quiet(text: []const u8, needle: []const u8) bool {
+    return std.mem.indexOf(u8, text, needle) != null;
+}
+
+test "get_schema answers the component names when none is named, one component's schema when one is, and the scene file's on request" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+
+    const names = try fixture.call("get_schema", "{}");
+    try holdsBudget("get_schema", names.text, answer_budget.ceiling);
+    const listed = try fixture.json(names.text);
+    var saw_transform = false;
+    var count: usize = 0;
+    for (rows(listed, "components")) |name| {
+        saw_transform = saw_transform or std.mem.eql(u8, name.string, "Transform");
+        count += 1;
+    }
+    try expect(saw_transform and count > 50);
+    try expect(contains(names.text, "ImportSettings"));
+
+    // Every component's own schema, by name with full: the one exception, and minified.
+    var largest: usize = 0;
+    var largest_name: []const u8 = "";
+    for (rows(listed, "components")) |name| {
+        const arguments = try std.fmt.allocPrint(fixture.arena(), "{{\"component\":{f},\"full\":true}}", .{std.json.fmt(name.string, .{})});
+        const one = try fixture.call("get_schema", arguments);
+        try expect(!one.failed);
+        try holdsBudget(name.string, one.text, schema_ceiling);
+        try expect(std.mem.indexOfScalar(u8, one.text, '\n') == null);
+        const schema = try fixture.json(one.text);
+        try expect(std.mem.eql(u8, schema.get("title").?.string, name.string));
+        if (one.text.len > largest) {
+            largest = one.text.len;
+            largest_name = name.string;
+        }
+    }
+    std.debug.print("\nthe largest component schema: {s}, {d} characters\n", .{ largest_name, largest });
+    // A field's title the schema derives from its name says nothing more and
+    // is left out; one that says more stays.
+    const spinner = try fixture.call("get_schema", "{\"component\":\"Spinner\",\"full\":true}");
+    try expect(!contains_quiet(spinner.text, "\"title\":\"Degrees Per Second\""));
+    try expect(contains(spinner.text, "\"degrees_per_second\":{"));
+
+    // scene: the whole scene file's schema.
+    const scene = try fixture.call("get_schema", "{\"scene\":true}");
+    try expect(scene.text.len > 50_000);
+    try expect(contains(scene.text, "\"$defs\""));
+}
+
+// Run 6 (2026-11-13): the agent read `.zigame/schema/` with `python3 -c`
+// more than ten times, four to eight components a call, printing each
+// field's default, enum and description, because the tool answered one
+// component's whole JSON Schema (FollowCamera 3,516 characters). The
+// default is now a line per field, several components at once.
+test "get_schema's detail answers FollowCamera's whole text, a line per field, and eight components in one call" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+
+    const one = try fixture.call("get_schema", "{\"component\":\"FollowCamera\",\"detail\":true}");
+    try expect(!one.failed);
+    const whole = try fixture.call("get_schema", "{\"component\":\"FollowCamera\",\"full\":true}");
+    std.debug.print("\nFollowCamera: {d} characters a line per field, {d} as its JSON Schema\n", .{ one.text.len, whole.text.len });
+    try expect(one.text.len * 10 < whole.text.len * 8);
+    const answer = try fixture.json(one.text);
+    const follow = answer.get("components").?.object.get("FollowCamera").?.object;
+    try expect(contains(follow.get("about").?.string, "Keeps the camera on a target"));
+    const fields = follow.get("fields").?.object;
+    try expect(contains(fields.get("damping").?.string, "number 0..60; default 6. How quickly it catches up"));
+    try expect(contains(fields.get("target").?.string, "entity id or null; default null. The entity the camera watches."));
+    try expect(contains(fields.get("preset").?.string, "third_person|top_down|side_scroller|free; default third_person."));
+    try expect(contains(fields.get("offset").?.string, "[3 numbers]; default [0,0,0]."));
+    try expect(contains(fields.get("fade_occluders").?.string, "true|false; default"));
+
+    // The eight the agent summarised in one shell call, in one tool call.
+    const eight = try fixture.call("get_schema", "{\"components\":[\"PlayerController\",\"FollowCamera\",\"CharacterBody\",\"Mover\",\"Health\",\"Damage\",\"Respawn\",\"Collectible\"],\"detail\":true}");
+    try expect(!eight.failed);
+    var schemas: usize = 0;
+    for ([_][]const u8{ "PlayerController", "FollowCamera", "CharacterBody", "Mover", "Health", "Damage", "Respawn", "Collectible" }) |name| {
+        const arguments = try std.fmt.allocPrint(fixture.arena(), "{{\"component\":\"{s}\",\"full\":true}}", .{name});
+        schemas += (try fixture.call("get_schema", arguments)).text.len;
+    }
+    std.debug.print("eight components: {d} characters, {d} as eight schemas\n", .{ eight.text.len, schemas });
+    try expect(eight.text.len < schemas);
+    const named = (try fixture.json(eight.text)).get("components").?.object;
+    try expectEqual(@as(usize, 8), named.count());
+    // A row table is one line, then a line per row field.
+    try expect(contains(named.get("Health").?.object.get("fields").?.object.get("reactions[].do").?.string, "destroy|set_field|"));
+
+    // Single fields, across components; a name that matches nothing is said.
+    const narrow = try fixture.call("get_schema", "{\"components\":[\"Text.color\",\"Text.weight\",\"Button.reactions[].on\",\"Text.colour\"],\"detail\":true}");
+    try expect(!narrow.failed);
+    try holdsBudget("get_schema narrow", narrow.text, 1_500);
+    const picked = try fixture.json(narrow.text);
+    const text_fields = picked.get("components").?.object.get("Text").?.object.get("fields").?.object;
+    try expectEqual(@as(usize, 2), text_fields.count());
+    try expect(contains(text_fields.get("weight").?.string, "regular|bold"));
+    try expectEqual(@as(usize, 1), picked.get("components").?.object.get("Button").?.object.get("fields").?.object.count());
+    try expect(std.mem.eql(u8, rows(picked, "missing")[0].string, "Text.colour"));
+
+    // An unknown component is named back, not an error for the rest.
+    const unknown = try fixture.call("get_schema", "{\"components\":[\"Mover\",\"Wobbly\"],\"detail\":true}");
+    try expect(!unknown.failed);
+    try expect(std.mem.eql(u8, rows(try fixture.json(unknown.text), "missing")[0].string, "Wobbly"));
+}
+
+// The Lamplighter run (2026-12-13): twelve get_schema calls answered 128k
+// characters, about 10,700 each. The default is the short form; `detail` is
+// the one above.
+test "get_schema answers eight components within the ceiling, each field with its type, range and default" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+
+    const one = try fixture.call("get_schema", "{\"component\":\"FollowCamera\"}");
+    try expect(!one.failed);
+    try holdsBudget("get_schema FollowCamera", one.text, 2_600);
+    try expect(contains(one.text, "FollowCamera: Keeps the camera on a target"));
+    try expect(contains(one.text, "\n damping number 0..60 = 6: How quickly it catches up"));
+    try expect(contains(one.text, "\n target entity id or null = null: The entity the camera watches\n"));
+    try expect(contains(one.text, "\n preset third_person|top_down|side_scroller|free = third_person"));
+
+    // The largest component: every field is still there, each saying what it is.
+    const material = try fixture.call("get_schema", "{\"component\":\"Material\"}");
+    try holdsBudget("get_schema Material", material.text, answer_budget.ceiling);
+    const spelled = try fixture.call("get_schema", "{\"component\":\"Material\",\"detail\":true}");
+    try holdsBudget("get_schema Material, detail", spelled.text, 8_500);
+    std.debug.print("\nMaterial: {d} characters, {d} in full\n", .{ material.text.len, spelled.text.len });
+    for ([_][]const u8{ "\n roughness ", "\n occlusion_texture ", "\n clearcoat ", "\n transmission ", "\n iridescence_thickness " }) |field| try expect(contains(material.text, field));
+
+    const asked = [_][]const u8{ "PlayerController", "FollowCamera", "CharacterBody", "Mover", "Health", "Damage", "Respawn", "Collectible" };
+    const eight = try fixture.call("get_schema", "{\"components\":[\"PlayerController\",\"FollowCamera\",\"CharacterBody\",\"Mover\",\"Health\",\"Damage\",\"Respawn\",\"Collectible\"]}");
+    try expect(!eight.failed);
+    try holdsBudget("get_schema eight", eight.text, answer_budget.ceiling);
+    // What does not fit is named, never dropped.
+    for (asked) |name| try expect(contains(eight.text, name));
+    std.debug.print("eight components, short: {d} characters\n", .{eight.text.len});
+
+    // Fields by name answer whole, a table with its columns.
+    const narrow = try fixture.call("get_schema", "{\"components\":[\"Text.color\",\"Button.reactions\",\"Text.colour\",\"Wobbly\"]}");
+    try expect(!narrow.failed);
+    try holdsBudget("get_schema narrow, short", narrow.text, answer_budget.ceiling);
+    try expect(contains(narrow.text, "\n reactions[].do destroy|set_field|"));
+    try expect(contains(narrow.text, "no such component or field: Text.colour, Wobbly"));
+    try expect((try fixture.call("get_schema", "{\"component\":\"Wobbly\"}")).failed);
+}
+
+const failing_tests =
+    \\-- Eight cases that fail on purpose, each after a second of play.
+    \\for n = 1, 8 do
+    \\  test("case " .. n .. " fails on purpose after the player runs right", function(t)
+    \\    t.load("scenes/main.json")
+    \\    t.press("right", 0.5)
+    \\    t.press("jump", 0.2)
+    \\    t.step(20)
+    \\    t.expect(false, "case " .. n .. " expected the player at the flag, and it is not there")
+    \\  end)
+    \\end
+    \\
+;
+
+test "run_tests answers the failures in full and the passes as a count, and every case on request" {
+    var fixture = try Fixture.init("platformer");
+    defer fixture.deinit();
+
+    // The template's own play tests pass: a few numbers.
+    const passing = try fixture.call("run_tests", "{}");
+    try holdsBudget("run_tests", passing.text, answer_budget.ceiling);
+    const passed = try fixture.json(passing.text);
+    try expect(passed.get("ok").?.bool);
+    try expect(integer(passed, "passed") >= 5);
+    try expect(rows(passed, "cases").len == 0);
+
+    // Eight failures: each one's words and frame, the events before the first.
+    // They replace the template's own cases, whose `t.expect_frame_ms(50)` is
+    // a wall clock: on a loaded machine (or a Mac's Debug build) it made the
+    // count 9 (2026-11-11), and the count is what this test is about.
+    try fixture.session.project.writeFile("tests/play.lua", failing_tests);
+    const failing = try fixture.call("run_tests", "{}");
+    try holdsBudget("run_tests", failing.text, answer_budget.ceiling);
+    const failed = try fixture.json(failing.text);
+    try expect(!failed.get("ok").?.bool);
+    try expectEqual(@as(i64, 8), integer(failed, "failed"));
+    const failures = rows(failed, "failures");
+    try expect(failures.len >= 3);
+    try expect(contains(failing.text, "case 1 expected the player at the flag"));
+    try expect(failures[0].object.get("frame") != null);
+    try expect(failures[0].object.get("events") != null);
+    try expect(failures.len == 8 or integer(failed, "more_failures") + @as(i64, @intCast(failures.len)) == 8);
+
+    // detail: every case, passed or not, and each failure's events.
+    const everything = try fixture.json((try fixture.call("run_tests", "{\"detail\":true}")).text);
+    const cases = rows(everything, "cases");
+    try expectEqual(@as(i64, @intCast(cases.len)), integer(everything, "passed") + integer(everything, "failed") + integer(everything, "skipped"));
+    for (cases) |case| {
+        if (std.mem.eql(u8, case.object.get("outcome").?.string, "failed")) try expect(case.object.get("events") != null);
+    }
+}
+
+test "run_lua answers a chunk that touched 300 entities and returned them all as a capped value and counts, and all of it on request" {
+    var fixture = try Fixture.init("platformer");
+    defer fixture.deinit();
+    const chunk = "{\"code\":\"local made = {} for i = 1, 300 do made[i] = { entity = zigame.world.spawn('Marker ' .. i), label = 'marker number ' .. i } end return made\"}";
+
+    const lean = try fixture.call("run_lua", chunk);
+    try expect(!lean.failed);
+    try holdsBudget("run_lua", lean.text, answer_budget.ceiling);
+    const answer = try fixture.json(lean.text);
+    try expect(integer(answer, "value_chars") > 4_000);
+    try expect(answer.get("value") == null);
+    try expect(rows(answer, "touched").len < 300);
+    try expectEqual(@as(i64, 300), answer.get("touched_counts").?.object.get("spawned").?.integer);
+    try expect(contains(lean.text, "detail"));
+
+    // A small answer is the whole answer.
+    const small = try fixture.json((try fixture.call("run_lua", "{\"code\":\"return { coins = 3 }\"}")).text);
+    try expectEqual(@as(i64, 3), small.get("value").?.object.get("coins").?.integer);
+
+    // detail: the whole value and every entity touched.
+    const again = "{\"code\":\"local made = {} for i = 1, 300 do made[i] = zigame.world.spawn('Again ' .. i) end return made\",\"detail\":true}";
+    const full = try fixture.json((try fixture.call("run_lua", again)).text);
+    try expectEqual(@as(usize, 300), full.get("value").?.array.items.len);
+    try expectEqual(@as(usize, 300), rows(full, "touched").len);
+}
+
+test "logs answers the newest lines within the budget, repeats folded, and older ones through since, level and detail" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    // A full buffer: 170 lines of a script's chatter, then one error thirty times.
+    var index: usize = 0;
+    while (index < 170) : (index += 1) {
+        var buffer: [160]u8 = undefined;
+        const line = try std.fmt.bufPrint(&buffer, "spawned wave {d}: 12 enemies at the north gate, the player has 3 lives and 1200 points left", .{index});
+        log_buffer.pushScoped(.info, "script", line);
+    }
+    index = 0;
+    while (index < 30) : (index += 1) log_buffer.pushScoped(.err, "script", "scripts/enemy.lua:14: attempt to index a nil value (field 'target')");
+
+    const lean = try fixture.call("logs", "{}");
+    try holdsBudget("logs", lean.text, answer_budget.ceiling);
+    // The error is there once, with its count; the newest chatter before it too.
+    try expect(contains(lean.text, "attempt to index a nil value (field 'target') (x30)"));
+    try expectEqual(@as(usize, 1), std.mem.count(u8, lean.text, "attempt to index"));
+    try expect(contains(lean.text, "spawned wave 169:"));
+    try expect(contains(lean.text, "since"));
+
+    // since: only what came after a line.
+    const snapshot = log_buffer.lock();
+    const total = snapshot.len();
+    const tenth_last = snapshot.get(total - 11).seq;
+    snapshot.unlock();
+    const since_json = try std.fmt.allocPrint(fixture.arena(), "{{\"since\":{d}}}", .{tenth_last});
+    const newer = try fixture.call("logs", since_json);
+    try expect(!contains_quiet(newer.text, "spawned wave"));
+    try expect(contains(newer.text, "(x10)"));
+
+    // level: the errors and warnings alone.
+    const errors = try fixture.call("logs", "{\"level\":\"warning\"}");
+    try expect(!contains_quiet(errors.text, "spawned wave"));
+    try expect(contains(errors.text, "(x30)"));
+
+    // detail: every line asked for, none folded.
+    const everything = try fixture.call("logs", "{\"max\":200,\"detail\":true}");
+    try expectEqual(@as(usize, 30), std.mem.count(u8, everything.text, "attempt to index"));
+    try expect(contains(everything.text, "spawned wave 0:"));
+}
+
+test "get_art_style answers each look's name, label and summary and the project's own style, and what each writes on request" {
+    // Fox run 5 (2026-10-18): 10,322 characters of every style's full
+    // settings, read before the first question only to name three looks.
+    var fixture = try Fixture.init("platformer");
+    defer fixture.deinit();
+
+    const lean = try fixture.call("get_art_style", "{}");
+    try holdsBudget("get_art_style", lean.text, answer_budget.ceiling);
+    const brief = try fixture.json(lean.text);
+    try expect(brief.get("style").? == .null);
+    const styles = rows(brief, "styles");
+    try expectEqual(art_styles.looks.len, styles.len);
+    for (art_styles.looks, styles) |look, row| {
+        try std.testing.expectEqualStrings(@tagName(look.style.?), row.object.get("name").?.string);
+        try std.testing.expectEqualStrings(look.label, row.object.get("label").?.string);
+        try std.testing.expectEqualStrings(look.summary, row.object.get("summary").?.string);
+        // The values and the hints are the detail's.
+        try expect(row.object.get("material") == null);
+        try expect(row.object.get("hints") == null);
+    }
+    try expect(contains(lean.text, "detail: true"));
+
+    // detail: what each style writes, and its hints — the op's whole answer.
+    const whole = try fixture.call("get_art_style", "{\"detail\":true}");
+    const full = try fixture.json(whole.text);
+    try expectEqual(art_styles.looks.len, rows(full, "styles").len);
+    for (rows(full, "styles")) |row| {
+        try expect(row.object.get("material") != null);
+        try expect(row.object.get("hints").?.object.get("assets").?.string.len > 20);
+    }
+    try expect(full.get("owned") != null);
+
+    // The project's own style, once project.json names one.
+    try fixture.session.project.setManifestKey(allocator, "art_style", "{\"style\":\"toon\"}");
+    const styled = try fixture.json((try fixture.call("get_art_style", "{}")).text);
+    try std.testing.expectEqualStrings("toon", styled.get("style").?.string);
+}
+
+test "adversarial: history with many commits stays within answer_budget.ceiling by default" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &buffer);
+    const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "hist" });
+    defer allocator.free(root);
+    var project = try ops_mod.Project.createWithOptions(allocator, root, "empty", "hist", .{ .git = true });
+    project.deinit();
+    const session = try ops_mod.Session.open(allocator, std.testing.io, root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const scratch = arena_state.allocator();
+
+    var step: usize = 0;
+    while (step < 45) : (step += 1) {
+        const note = try std.fmt.allocPrint(scratch, "checkpoint step {d}: tuned camera, lighting, island scatter and enemy patrol timing", .{step});
+        try session.project.writeFile("notes.txt", note);
+        _ = try session.ops().checkpoint(scratch, .{ .summary = note });
+    }
+
+    const arguments = try std.json.parseFromSliceLeaky(std.json.Value, scratch, "{}", .{});
+    var document: std.Io.Writer.Allocating = .init(scratch);
+    var out: std.json.Stringify = .{ .writer = &document.writer };
+    var problem: []const u8 = "";
+    const ctx: tools.Context = .{ .arena = scratch, .io = std.testing.io, .ops = session.agentOps(), .project_dir = root };
+    try tools.call(ctx, "history", arguments.object, &out, &problem);
+    const parsed = try std.json.parseFromSliceLeaky(std.json.Value, scratch, document.written(), .{});
+    const content = parsed.object.get("content").?.array.items;
+    const text = content[content.len - 1].object.get("text").?.string;
+    try holdsBudget("history", text, answer_budget.ceiling);
+}

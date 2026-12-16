@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Run the Zig build pinned in .zigversion, wherever it is installed.
+#
+#   tools/zig build test        # same as `zig build test` with the pinned compiler
+#   tools/zig --where           # print the resolved zig executable
+#
+# Search order: $ZIG_PINNED (explicit path), then $ZIG_INSTALL_ROOT/zig-<ver>/*/zig,
+# then D:/Tools/zig-<ver>/*/zig and D:/Tools/zig-master/*<ver>*/zig (the owner's
+# Windows layout), then ~/.zig/<ver>/zig. Fails loudly if the pinned build is
+# missing; `tools/zig_bump.sh <ver>` installs it.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ver="$(tr -d '[:space:]' < "$root/.zigversion")"
+
+candidates=()
+[[ -n "${ZIG_PINNED:-}" ]] && candidates+=("$ZIG_PINNED")
+for base in "${ZIG_INSTALL_ROOT:-}" "/d/Tools" "$HOME/.zig"; do
+  [[ -n "$base" ]] || continue
+  for d in "$base/zig-$ver" "$base/zig-master" "$base/$ver"; do
+    [[ -d "$d" ]] || continue
+    for exe in "$d"/zig-*"$ver"*/zig.exe "$d"/zig-*"$ver"*/zig "$d/zig.exe" "$d/zig"; do
+      [[ -x "$exe" ]] && candidates+=("$exe")
+    done
+  done
+done
+
+for exe in "${candidates[@]:-}"; do
+  [[ -x "$exe" ]] || continue
+  if [[ "$("$exe" version 2>/dev/null)" == "$ver" ]]; then
+    if [[ "${1:-}" == "--where" ]]; then echo "$exe"; exit 0; fi
+    exec "$exe" "$@"
+  fi
+done
+
+echo "tools/zig: pinned Zig $ver not found." >&2
+echo "  install it with: tools/zig_bump.sh $ver   (or set ZIG_PINNED=/path/to/zig)" >&2
+exit 1

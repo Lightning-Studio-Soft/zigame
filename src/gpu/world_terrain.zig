@@ -1,0 +1,391 @@
+//! Generated ground in the frame: `Terrain` meshes from noise, a planet's
+//! streamed chunks (docs/PROCGEN.md) and `Water` surfaces from the clock — each
+//! built when its description changes and dropped when its entity goes. Methods
+//! of `WorldRenderer`, re-declared there.
+
+const std = @import("std");
+const wgpu = @import("wgpu");
+const zm = @import("zmath");
+const math = @import("../math/vec.zig");
+const World = @import("../ecs/world.zig").World;
+const Entity = @import("../ecs/sparse_set.zig").Entity;
+const components = @import("../components/mod.zig");
+const gpu_types = @import("gpu_types.zig");
+const forward = @import("forward_pipeline.zig");
+const mesh_mod = @import("../scene/mesh/mesh.zig");
+const procgen_terrain = @import("../procgen/terrain.zig");
+const culling = @import("culling.zig");
+const Vec = math.Vec;
+const Mat = math.Mat;
+const InstanceData = gpu_types.InstanceData;
+const log = @import("../util/log.zig").scoped(.render);
+
+const world_renderer = @import("world_renderer.zig");
+const world_camera = @import("world_camera.zig");
+const world_instances = @import("world_instances.zig");
+const Primitive = world_renderer.Primitive;
+const placedMatrix = world_renderer.placedMatrix;
+const WorldRenderer = world_renderer.WorldRenderer;
+const finite = world_camera.finite;
+const meshTriangles = world_instances.meshTriangles;
+
+/// One uploaded part of one streamed chunk (docs/PROCGEN.md → "Drawing").
+pub const ChunkBufferKey = struct {
+    entity: Entity,
+    chunk: u64,
+    part: u8,
+};
+
+/// The GPU copy of one chunk part, kept while the chunk stands at that
+/// version and dropped when it is rebuilt, evicted or its instance goes.
+pub const ChunkBuffer = struct {
+    version: u32,
+    material: u8,
+    buffer: forward.MeshBuffer,
+    bounds: ?culling.Box,
+    seen: u64,
+};
+
+/// What a `Terrain`'s mesh is built from: equal means the kept mesh is still
+/// right (docs/RENDERING.md → "Terrain and water").
+const TerrainKey = struct {
+    size: f32,
+    resolution: u32,
+    height: f32,
+    frequency: f32,
+    octaves: u32,
+    seed: i32,
+
+    pub fn of(terrain: *const components.Terrain) TerrainKey {
+        return .{
+            .size = terrain.size,
+            .resolution = std.math.clamp(terrain.resolution, 2, 256),
+            .height = terrain.height,
+            .frequency = terrain.frequency,
+            .octaves = std.math.clamp(terrain.octaves, 1, 8),
+            .seed = terrain.seed,
+        };
+    }
+};
+
+/// One `Terrain` entity's built mesh, kept across frames.
+pub const TerrainMesh = struct {
+    key: TerrainKey,
+    buffer: forward.MeshBuffer,
+    bounds: ?culling.Box,
+    seen: u64,
+};
+
+/// One `Water` entity's grid: its buffers (the vertices rewritten whenever
+/// the waves move) and what they were last written for.
+pub const WaterMesh = struct {
+    resolution: u32,
+    buffer: forward.MeshBuffer,
+    /// CPU copy of the grid, rewritten in place and uploaded.
+    vertices: []mesh_mod.Vertex,
+    /// Size, waves and clock the vertices hold (bit for bit).
+    written: [8]u32,
+    bounds: culling.Box,
+    seen: u64,
+};
+
+/// Every `Terrain` becomes one draw of its noise field (docs/RENDERING.md
+/// → "Terrain and water"), built by `procgen/terrain.zig` when first seen
+/// or when what shapes it changed, and kept otherwise. Its material is
+/// resolved like a `MeshRenderer`'s: the `material` name, then a
+/// `Material` component or file over it.
+pub fn collectTerrains(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    for (world.entitiesWith(components.Terrain)) |entity| {
+        const terrain = world.getComponent(entity, components.Terrain) orelse continue;
+        const key = TerrainKey.of(terrain);
+        var slot = try self.terrain_meshes.getOrPut(self.allocator, entity);
+        if (slot.found_existing and !std.meta.eql(slot.value_ptr.key, key)) {
+            slot.value_ptr.buffer.deinit();
+            slot.found_existing = false;
+        }
+        if (!slot.found_existing) {
+            var cpu = procgen_terrain.generateTerrain(self.allocator, .{
+                .size = key.size,
+                .resolution = key.resolution,
+                // `fbm2d` spans -1..1: half the height each way.
+                .height_scale = key.height * 0.5,
+                .frequency = key.frequency,
+                .octaves = key.octaves,
+                .seed = key.seed,
+            }) catch |err| {
+                _ = self.terrain_meshes.remove(entity);
+                return err;
+            };
+            defer cpu.deinit();
+            slot.value_ptr.* = .{ .key = key, .buffer = self.pipeline.uploadMesh(&cpu), .bounds = culling.boxOfVertices(cpu.vertices), .seen = self.frame_index };
+            self.terrain_builds_total +|= 1;
+        }
+        slot.value_ptr.seen = self.frame_index;
+        const choice = self.materialChoice(terrain.getMaterial());
+        const overrides = world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(terrain.getMaterial());
+        const material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+        const flags = InstanceData.Flags{ .receive_shadows = terrain.receive_shadows };
+        const model = self.world_matrices.worldOf(entity);
+        self.draw_scene_group = self.probeGroupFor(model);
+        if (try self.pushDraw(&slot.value_ptr.buffer, model, self.previousWorld(entity, model), material, flags, terrain.cast_shadows, camera_pos, null, 0, slot.value_ptr.bounds) == .drawn) {
+            self.noteHeaviest(entity, meshTriangles(slot.value_ptr.buffer));
+        }
+    }
+    self.pruneMeshes(TerrainMesh, &self.terrain_meshes);
+}
+
+/// Every visible chunk of every `Planet` / `TerrainVolume` in
+/// `chunk_source` becomes one draw per part — the biome's material, the
+/// entity's world matrix, the component's shadow flags — uploaded when the
+/// chunk's version changed and kept otherwise (docs/PROCGEN.md → "Drawing").
+pub fn collectChunks(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    const registry = self.chunk_source orelse return;
+    var instances = registry.iterator();
+    while (instances.next()) |entry| {
+        const instance = entry.*;
+        const entity = instance.entity;
+        if (!world.isAlive(entity)) continue;
+        const model = self.world_matrices.worldOf(entity);
+        if (self.chunk_stream_on_render) {
+            // The camera in the entity's local space: a screenshot streams
+            // what its own camera wants and builds all of it first.
+            const local = zm.mul(math.vec4(camera_pos[0], camera_pos[1], camera_pos[2], 1), zm.inverse(model));
+            instance.world.update(.{ local[0], local[1], local[2] }) catch |err| {
+                log.warn("entity {d}: chunk streaming failed ({s})", .{ entity, @errorName(err) });
+                continue;
+            };
+            instance.world.flush() catch |err| log.warn("entity {d}: chunk build failed ({s})", .{ entity, @errorName(err) });
+        }
+        const flags = InstanceData.Flags{ .receive_shadows = instance.receive_shadows };
+        const previous = self.previousWorld(entity, model);
+        self.draw_scene_group = self.probeGroupFor(model);
+        for (instance.world.visibleChunks()) |key| {
+            const chunk = instance.world.chunkAt(key) orelse continue;
+            const mesh = if (chunk.mesh) |*live| live else continue;
+            for (mesh.parts, 0..) |part, part_index| {
+                const buffer_key = ChunkBufferKey{ .entity = entity, .chunk = key.pack(), .part = @intCast(@min(part_index, 255)) };
+                var slot = try self.chunk_buffers.getOrPut(self.allocator, buffer_key);
+                if (slot.found_existing and slot.value_ptr.version != chunk.version) {
+                    slot.value_ptr.buffer.deinit();
+                    slot.found_existing = false;
+                }
+                if (!slot.found_existing) {
+                    const view = mesh.partView(part);
+                    slot.value_ptr.* = .{
+                        .version = chunk.version,
+                        .material = part.material,
+                        .buffer = self.pipeline.uploadMesh(view),
+                        .bounds = culling.boxOfVertices(view.vertices),
+                        .seen = self.frame_index,
+                    };
+                    self.chunk_uploads_total +|= 1;
+                }
+                slot.value_ptr.seen = self.frame_index;
+                const name = instance.materialFor(slot.value_ptr.material);
+                const choice = self.materialChoice(name);
+                const material = self.resolveMaterial(choice.material, choice.texture, self.materialFileFor(name), choice.filter);
+                if (try self.pushDraw(&slot.value_ptr.buffer, model, previous, material, flags, instance.cast_shadows, camera_pos, null, 0, slot.value_ptr.bounds) == .drawn) {
+                    self.noteHeaviest(entity, meshTriangles(slot.value_ptr.buffer));
+                }
+            }
+            // The chunk's scatter (docs/PROCGEN.md → "Scattering"): one
+            // primitive per instance, batched with its equals.
+            for (chunk.scatter) |placed| {
+                const rule = &instance.graph.scatter[placed.rule];
+                try self.pushPlaced(rule.meshName(), rule.materialName(), placedMatrix(placed.axis_x, placed.axis_y, placed.axis_z, placed.position), model, previous, flags, instance.cast_shadows, camera_pos);
+            }
+        }
+        // The structures placed by rule (docs/PROCGEN.md → "Structures by
+        // rule"): every piece a primitive in the world's frame.
+        if (instance.world.structures) |*placed_structures| {
+            if (instance.world.tileset) |tileset| {
+                for (placed_structures.pieces) |piece| {
+                    const tile_piece = &tileset.tiles[piece.tile].pieces[piece.piece];
+                    try self.pushPlaced(tile_piece.meshName(), tile_piece.materialName(), placedMatrix(piece.axis_x, piece.axis_y, piece.axis_z, piece.position), model, previous, flags, instance.cast_shadows, camera_pos);
+                }
+            }
+        }
+    }
+    self.draw_scene_group = null;
+    self.pruneChunkBuffers();
+}
+
+/// One primitive placed in a procedural world's frame (a scatter
+/// instance, a ruin's piece): `local` the instance's matrix in the
+/// world's local space, `model` the world entity's.
+pub fn pushPlaced(self: *WorldRenderer, mesh_name: []const u8, material_name: []const u8, local: Mat, model: Mat, previous: Mat, flags: InstanceData.Flags, cast_shadows: bool, camera_pos: Vec) !void {
+    const primitive = Primitive.fromName(mesh_name) orelse return;
+    const mesh = try self.meshBuffer(primitive);
+    const name = if (material_name.len > 0) material_name else "white";
+    const choice = self.materialChoice(name);
+    const material = self.resolveMaterial(choice.material, choice.texture, self.materialFileFor(name), choice.filter);
+    _ = try self.pushDraw(mesh, math.mul(local, model), math.mul(local, previous), material, flags, cast_shadows, camera_pos, null, 0, self.mesh_bounds[@backingInt(primitive)]);
+}
+
+/// Drop every chunk part not drawn this frame: its chunk was rebuilt,
+/// evicted, or its instance is gone.
+pub fn pruneChunkBuffers(self: *WorldRenderer) void {
+    var stale: std.ArrayList(ChunkBufferKey) = .empty;
+    defer stale.deinit(self.allocator);
+    var entries = self.chunk_buffers.iterator();
+    while (entries.next()) |entry| {
+        if (entry.value_ptr.seen == self.frame_index) continue;
+        stale.append(self.allocator, entry.key_ptr.*) catch break;
+    }
+    for (stale.items) |key| {
+        if (self.chunk_buffers.fetchRemove(key)) |removed| {
+            var value = removed.value;
+            value.buffer.deinit();
+        }
+    }
+}
+
+/// Release every chunk part (renderer teardown).
+pub fn dropChunkBuffers(self: *WorldRenderer) void {
+    var buffers = self.chunk_buffers.valueIterator();
+    while (buffers.next()) |buffer| buffer.buffer.deinit();
+    self.chunk_buffers.clearRetainingCapacity();
+}
+
+/// Every `Water` becomes one draw of its grid, the three waves of
+/// `components.water_mod` summed at this frame's clock — rewritten only
+/// when the clock or the water changed, so a stopped scene's water costs
+/// nothing (docs/RENDERING.md → "Terrain and water").
+pub fn collectWaters(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    for (world.entitiesWith(components.Water)) |entity| {
+        const water = world.getComponent(entity, components.Water) orelse continue;
+        const resolution = std.math.clamp(water.resolution, 2, 256);
+        var slot = try self.water_meshes.getOrPut(self.allocator, entity);
+        if (slot.found_existing and slot.value_ptr.resolution != resolution) {
+            self.dropWater(slot.value_ptr);
+            slot.found_existing = false;
+        }
+        if (!slot.found_existing) {
+            slot.value_ptr.* = self.buildWater(resolution) catch |err| {
+                _ = self.water_meshes.remove(entity);
+                return err;
+            };
+        }
+        const mesh = slot.value_ptr;
+        mesh.seen = self.frame_index;
+        const written = [8]u32{
+            @bitCast(water.size[0]),     @bitCast(water.size[1]),
+            @bitCast(water.wave_height), @bitCast(water.wave_length),
+            @bitCast(water.wave_speed),  @bitCast(water.direction),
+            @bitCast(self.frame_time),   resolution,
+        };
+        if (!std.mem.eql(u32, &written, &mesh.written)) {
+            self.writeWater(mesh, water, resolution);
+            mesh.written = written;
+        }
+        const params = InstanceData.Material{
+            .albedo = math.vec4(water.color[0], water.color[1], water.color[2], 1),
+            .alpha = std.math.clamp(finite(water.color[3], 1), 0.0, 1.0),
+            .roughness = std.math.clamp(finite(water.roughness, 0.08), 0.0, 1.0),
+            .metallic = 0,
+        };
+        const material = self.resolveMaterial(params, null, world.getComponent(entity, components.MaterialComponent), .linear);
+        const model = self.world_matrices.worldOf(entity);
+        self.draw_scene_group = self.probeGroupFor(model);
+        // The waves are vertex motion no model matrix carries: the water
+        // moves with its entity (and the camera) in the motion vectors.
+        if (try self.pushDraw(&mesh.buffer, model, self.previousWorld(entity, model), material, .{}, true, camera_pos, null, 0, mesh.bounds) == .drawn) {
+            self.noteHeaviest(entity, meshTriangles(mesh.buffer));
+        }
+    }
+    self.pruneMeshes(WaterMesh, &self.water_meshes);
+}
+
+/// A water grid's buffers at `resolution`, flat until `writeWater`.
+pub fn buildWater(self: *WorldRenderer, resolution: u32) !WaterMesh {
+    const count = @as(usize, resolution) * resolution;
+    const vertices = try self.allocator.alloc(mesh_mod.Vertex, count);
+    errdefer self.allocator.free(vertices);
+    @memset(vertices, mesh_mod.Vertex.new(math.vec3(0, 0, 0), math.vec3(0, 1, 0), math.vec2(0, 0)));
+    const indices = try self.allocator.alloc(u32, @as(usize, resolution - 1) * (resolution - 1) * 6);
+    defer self.allocator.free(indices);
+    var cursor: usize = 0;
+    for (0..resolution - 1) |row| {
+        for (0..resolution - 1) |col| {
+            // Counter-clockwise seen from above: the winding contract.
+            const top_left: u32 = @intCast(row * resolution + col);
+            const bottom_left = top_left + resolution;
+            indices[cursor..][0..6].* = .{ top_left, bottom_left, top_left + 1, top_left + 1, bottom_left, bottom_left + 1 };
+            cursor += 6;
+        }
+    }
+    const cpu = struct { vertices: []const mesh_mod.Vertex, indices: []const u32 }{ .vertices = vertices, .indices = indices };
+    return .{
+        .resolution = resolution,
+        .buffer = self.pipeline.uploadMesh(&cpu),
+        .vertices = vertices,
+        // Never a real state: the first frame always writes.
+        .written = @splat(std.math.maxInt(u32)),
+        .bounds = .{ .min = .{ 0, 0, 0 }, .max = .{ 0, 0, 0 } },
+        .seen = self.frame_index,
+    };
+}
+
+/// Sum the waves over the grid at this frame's clock and upload it.
+pub fn writeWater(self: *WorldRenderer, mesh: *WaterMesh, water: *const components.Water, resolution: u32) void {
+    const waves = components.water_mod.waves(water);
+    const span_x = finite(water.size[0], 1);
+    const span_z = finite(water.size[1], 1);
+    const last: f32 = @floatFromInt(resolution - 1);
+    for (0..resolution) |row| {
+        for (0..resolution) |col| {
+            const u = @as(f32, @floatFromInt(col)) / last;
+            const v = @as(f32, @floatFromInt(row)) / last;
+            const x = (u - 0.5) * span_x;
+            const z = (v - 0.5) * span_z;
+            const sample = components.water_mod.surfaceAt(&waves, x, z, self.frame_time);
+            mesh.vertices[row * resolution + col] = mesh_mod.Vertex.new(
+                math.vec3(x, sample.height, z),
+                math.vec3(sample.normal[0], sample.normal[1], sample.normal[2]),
+                math.vec2(u, v),
+            );
+        }
+    }
+    const reach = @max(finite(water.wave_height, 0), 0) * 0.5 + 0.01;
+    mesh.bounds = .{ .min = .{ -span_x * 0.5, -reach, -span_z * 0.5 }, .max = .{ span_x * 0.5, reach, span_z * 0.5 } };
+    const bytes = std.mem.sliceAsBytes(mesh.vertices);
+    wgpu.wgpuQueueWriteBuffer(self.queue, mesh.buffer.vertex_buffer, 0, bytes.ptr, bytes.len);
+}
+
+pub fn dropWater(self: *WorldRenderer, mesh: *WaterMesh) void {
+    mesh.buffer.deinit();
+    self.allocator.free(mesh.vertices);
+}
+
+/// Drop every kept terrain mesh or water grid not seen this frame (its
+/// entity lost the component, or the scene was replaced).
+pub fn pruneMeshes(self: *WorldRenderer, comptime T: type, map: *std.AutoHashMapUnmanaged(Entity, T)) void {
+    var stale: [16]Entity = undefined;
+    while (true) {
+        var count: usize = 0;
+        var iter = map.iterator();
+        while (iter.next()) |entry| {
+            if (entry.value_ptr.seen == self.frame_index) continue;
+            stale[count] = entry.key_ptr.*;
+            count += 1;
+            if (count == stale.len) break;
+        }
+        if (count == 0) return;
+        for (stale[0..count]) |entity| {
+            if (map.fetchRemove(entity)) |removed| {
+                var value = removed.value;
+                if (T == WaterMesh) self.dropWater(&value) else value.buffer.deinit();
+            }
+        }
+    }
+}
+
+/// Release every terrain mesh and water grid (renderer teardown).
+pub fn dropTerrainAndWater(self: *WorldRenderer) void {
+    var terrains = self.terrain_meshes.valueIterator();
+    while (terrains.next()) |mesh| mesh.buffer.deinit();
+    self.terrain_meshes.clearRetainingCapacity();
+    var waters = self.water_meshes.valueIterator();
+    while (waters.next()) |mesh| self.dropWater(mesh);
+    self.water_meshes.clearRetainingCapacity();
+}

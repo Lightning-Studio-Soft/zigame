@@ -1,0 +1,6 @@
+# The fuzz corpus is bytes, exactly as a stranger would send them: a CRLF
+# tilemap or a PNG that happens to contain no NUL must reach the test binary
+# unchanged, so git never converts line endings in here.
+* binary
+*.zig text eol=lf diff merge
+.gitattributes text eol=lf

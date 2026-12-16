@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  The macOS download's entitlements (tools/mac/sign_release.sh).
+  The hardened runtime's library validation loads only libraries signed by Apple or by the
+  same team; zigame loads a project's own native library (src/root.zig, DECISIONS D30), which
+  Zig signs ad hoc on the person's machine (.zigame/native/, game/.native/). Without this
+  one entitlement the editor and every game it packages refuse native code. Nothing else is
+  needed: no JIT (Lua is interpreted), no camera or microphone, no sandbox.
+-->
+<plist version="1.0">
+<dict>
+	<key>com.apple.security.cs.disable-library-validation</key>
+	<true/>
+</dict>
+</plist>

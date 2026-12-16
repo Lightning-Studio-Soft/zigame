@@ -1,0 +1,157 @@
+//! `zigame check` over the procedural worlds: a bad graph is named by file and
+//! node, a missing one by entity, a bad edit log by file, a relief taller than
+//! its planet by entity; a good project is quiet (docs/PROCGEN.md).
+const std = @import("std");
+const project_mod = @import("project.zig");
+const validate = @import("validate.zig");
+const registry_mod = @import("../ecs/component_registry.zig");
+const components = @import("../components/mod.zig");
+
+const Project = project_mod.Project;
+const allocator = std.testing.allocator;
+
+const Sandbox = struct {
+    tmp: std.testing.TmpDir,
+    buffer: [std.Io.Dir.max_path_bytes]u8 = undefined,
+    len: usize = 0,
+
+    fn init() !Sandbox {
+        var sandbox = Sandbox{ .tmp = std.testing.tmpDir(.{}) };
+        sandbox.len = try sandbox.tmp.dir.realPath(std.testing.io, &sandbox.buffer);
+        return sandbox;
+    }
+
+    fn path(self: *const Sandbox) []const u8 {
+        return self.buffer[0..self.len];
+    }
+
+    fn deinit(self: *Sandbox) void {
+        self.tmp.cleanup();
+    }
+};
+
+fn builtinRegistry() !registry_mod.ComponentRegistry {
+    var registry = registry_mod.ComponentRegistry.init(allocator);
+    errdefer registry.deinit();
+    try components.registerBuiltins(&registry);
+    return registry;
+}
+
+fn mentions(diagnostics: []const validate.Diagnostic, severity: validate.Severity, fragment: []const u8) bool {
+    for (diagnostics) |diagnostic| {
+        if (diagnostic.severity == severity and std.mem.indexOf(u8, diagnostic.message, fragment) != null) return true;
+    }
+    return false;
+}
+
+fn pathOf(diagnostics: []const validate.Diagnostic, fragment: []const u8) ?[]const u8 {
+    for (diagnostics) |diagnostic| {
+        if (std.mem.indexOf(u8, diagnostic.message, fragment) != null) return diagnostic.path;
+    }
+    return null;
+}
+
+const File = struct { path: []const u8, text: []const u8 };
+
+/// The diagnostics `zigame check` gives a project whose one scene holds
+/// `entities_json`, with `files` written first.
+fn checkScene(entities_json: []const u8, files: []const File) ![]validate.Diagnostic {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
+    defer allocator.free(root);
+    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
+    defer project.deinit();
+    for (files) |file| try project.writeFile(file.path, file.text);
+    const scene = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\": 1, \"entities\": [{{\"id\": 0, \"name\": \"Camera\", \"components\": {{\"Transform\": {{}}, \"Camera\": {{}}}}}}, {s}]}}", .{entities_json});
+    defer allocator.free(scene);
+    try project.writeFile("scenes/main.json", scene);
+    var registry = try builtinRegistry();
+    defer registry.deinit();
+    return validate.validateProject(allocator, &project, &registry);
+}
+
+fn hasErrors(diagnostics: []const validate.Diagnostic) bool {
+    for (diagnostics) |diagnostic| {
+        if (diagnostic.severity == .err) return true;
+    }
+    return false;
+}
+
+test "a planet over the default graph, and one over a good graph file, are quiet" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "World", "components": {"Transform": {}, "Planet": {"radius": 60, "max_height": 6}}},
+        \\{"id": 2, "name": "Moon", "components": {"Transform": {"position": [200, 0, 0]}, "Planet": {"radius": 20, "max_height": 2, "graph": "assets/moon.gen.json", "edits": "assets/moon.edits.json"}}},
+        \\{"id": 3, "name": "Ground", "components": {"Transform": {"position": [0, -100, 0]}, "TerrainVolume": {"size": [64, 32, 64], "max_height": 4}}}
+    , &.{
+        .{ .path = "assets/moon.gen.json", .text = "{\"surface\": \"a\", \"nodes\": [{\"name\": \"a\", \"kind\": \"fbm\", \"frequency\": 0.05}]}" },
+        .{ .path = "assets/moon.edits.json", .text = "{\"version\": 1, \"edits\": [{\"op\": \"dig\", \"shape\": \"sphere\", \"at\": [0, 21, 0], \"radius\": 1}]}" },
+    });
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(!hasErrors(diagnostics));
+    try std.testing.expect(!mentions(diagnostics, .warn, "Planet"));
+    try std.testing.expect(!mentions(diagnostics, .warn, "TerrainVolume"));
+}
+
+test "a graph with an unknown kind, a cycle or a bad parameter is an error against the graph file, naming the node and the entity" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Typo", "components": {"Transform": {}, "Planet": {"radius": 60, "max_height": 6, "graph": "assets/typo.gen.json"}}},
+        \\{"id": 2, "name": "Loop", "components": {"Transform": {}, "Planet": {"radius": 60, "max_height": 6, "graph": "assets/loop.gen.json"}}},
+        \\{"id": 3, "name": "Range", "components": {"Transform": {}, "TerrainVolume": {"max_height": 4, "graph": "assets/range.gen.json"}}}
+    , &.{
+        .{ .path = "assets/typo.gen.json", .text = "{\"surface\": \"a\", \"nodes\": [{\"name\": \"a\", \"kind\": \"perlin\"}]}" },
+        .{ .path = "assets/loop.gen.json", .text = "{\"surface\": \"a\", \"nodes\": [{\"name\": \"a\", \"kind\": \"abs\", \"input\": \"b\"}, {\"name\": \"b\", \"kind\": \"abs\", \"input\": \"a\"}]}" },
+        .{ .path = "assets/range.gen.json", .text = "{\"surface\": \"a\", \"nodes\": [{\"name\": \"a\", \"kind\": \"fbm\", \"octaves\": 40}]}" },
+    });
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .err, "node \"a\": unknown node kind \"perlin\""));
+    try std.testing.expect(mentions(diagnostics, .err, "(the graph of \"Typo\" (id 1))"));
+    try std.testing.expectEqualStrings("assets/typo.gen.json", pathOf(diagnostics, "unknown node kind \"perlin\"").?);
+    try std.testing.expect(mentions(diagnostics, .err, "a cycle"));
+    try std.testing.expectEqualStrings("assets/loop.gen.json", pathOf(diagnostics, "a cycle").?);
+    try std.testing.expect(mentions(diagnostics, .err, "node \"a\": \"octaves\" is 40"));
+    try std.testing.expectEqualStrings("assets/range.gen.json", pathOf(diagnostics, "\"octaves\" is 40").?);
+}
+
+test "a missing graph, a path outside assets, a bad edit log and a relief as tall as the planet are named" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Gone", "components": {"Transform": {}, "Planet": {"radius": 60, "max_height": 6, "graph": "assets/gone.gen.json"}}},
+        \\{"id": 2, "name": "Climber", "components": {"Transform": {}, "Planet": {"radius": 60, "max_height": 6, "graph": "../outside.gen.json"}}},
+        \\{"id": 3, "name": "Scribble", "components": {"Transform": {}, "Planet": {"radius": 60, "max_height": 6, "edits": "assets/scribble.edits.json"}}},
+        \\{"id": 4, "name": "Tall", "components": {"Transform": {}, "Planet": {"radius": 10, "max_height": 10}}},
+        \\{"id": 5, "name": "Both", "components": {"Transform": {}, "Planet": {"radius": 60, "max_height": 6}, "TerrainVolume": {}}},
+        \\{"id": 6, "name": "Overflow", "components": {"Transform": {}, "TerrainVolume": {"size": [64, 16, 64], "max_height": 12}}}
+    , &.{
+        .{ .path = "assets/scribble.edits.json", .text = "{\"version\": 1, \"edits\": [{\"op\": \"melt\"}]}" },
+    });
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .err, "\"Gone\" (id 1): graph \"assets/gone.gen.json\" cannot be read"));
+    try std.testing.expect(mentions(diagnostics, .err, "\"Climber\" (id 2): graph \"../outside.gen.json\" is not a project-relative path under assets/"));
+    try std.testing.expect(mentions(diagnostics, .err, "not a valid edit log (the edits of \"Scribble\" (id 3))"));
+    try std.testing.expectEqualStrings("assets/scribble.edits.json", pathOf(diagnostics, "not a valid edit log").?);
+    try std.testing.expect(mentions(diagnostics, .err, "\"Tall\" (id 4): Planet.max_height (10) reaches its radius (10)"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Both\" (id 5): a TerrainVolume beside a Planet does nothing"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Overflow\" (id 6): TerrainVolume.max_height (12) is half its height (16) or more"));
+}
+
+test "structures: a tile set that cannot tile, a broken one, a missing one and a lonely tile are named against their files" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Ruined", "components": {"Transform": {}, "Planet": {"radius": 60, "max_height": 6, "structures": "assets/stuck.wfc.json"}}},
+        \\{"id": 2, "name": "Broken", "components": {"Transform": {}, "Planet": {"radius": 60, "max_height": 6, "structures": "assets/broken.wfc.json"}}},
+        \\{"id": 3, "name": "Gone", "components": {"Transform": {}, "TerrainVolume": {"max_height": 4, "structures": "assets/gone.wfc.json"}}},
+        \\{"id": 4, "name": "Fine", "components": {"Transform": {}, "Planet": {"radius": 60, "max_height": 6, "structures": "assets/fine.wfc.json"}}}
+    , &.{
+        .{ .path = "assets/stuck.wfc.json", .text = "{\"size\": [4, 4], \"tiles\": [{\"name\": \"stubborn\", \"sockets\": [\"a\", \"a\", \"b\", \"b\"]}]}" },
+        .{ .path = "assets/broken.wfc.json", .text = "{\"tiles\": [{\"name\": \"pillar\", \"sockets\": [\"o\", \"o\", \"o\", \"o\"], \"pieces\": [{\"mesh\": \"teapot\"}]}]}" },
+        .{ .path = "assets/fine.wfc.json", .text = "{\"size\": [3, 3], \"tiles\": [{\"name\": \"ground\", \"sockets\": [\"o\", \"o\", \"o\", \"o\"]}, {\"name\": \"door\", \"weight\": 0.5, \"sockets\": [\"o\", \"o\", \"gate\", \"o\"]}]}" },
+    });
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .err, "the tiles cannot fill a 4 x 4 grid"));
+    try std.testing.expectEqualStrings("assets/stuck.wfc.json", pathOf(diagnostics, "cannot fill").?);
+    try std.testing.expect(mentions(diagnostics, .err, "tile \"pillar\": pieces[0].mesh is \"teapot\""));
+    try std.testing.expectEqualStrings("assets/broken.wfc.json", pathOf(diagnostics, "teapot").?);
+    try std.testing.expect(mentions(diagnostics, .err, "\"Gone\" (id 3): structures \"assets/gone.wfc.json\" cannot be read"));
+    // The door's "gate" side fits nothing: a warning, not an error.
+    try std.testing.expect(mentions(diagnostics, .warn, "tile \"door\": no tile fits its south side"));
+    try std.testing.expect(!mentions(diagnostics, .err, "fine.wfc.json"));
+}

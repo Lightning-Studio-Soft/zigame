@@ -1,0 +1,307 @@
+# zigame — Privacy
+
+**The engine sends nothing anywhere by default.** No telemetry, no analytics, no usage pings,
+no update check you did not ask for, no crash upload. This page says exactly what does touch a network,
+who starts it, and what an opt-in crash report holds. It was written from an audit of the
+source — every claim below names the code it rests on, so it can be
+checked again after a change.
+
+## What the engine itself never does
+
+- **No telemetry or analytics of any kind.** There is no code that counts, records or sends
+  how the editor or a game is used.
+- **No network client runs on its own.** The engine has exactly one HTTP client,
+  `package/update.zig`'s `HttpFetcher` (a GET), and nothing calls it unless a person runs a
+  command, approves an agent's `fetch_asset`, turns on the editor's version check, or a
+  game's author configured an update URL (below). There is no other `std.http`, WinHTTP or WinINet client in `src/`; the only other
+  sockets are the loopback listeners below and a multiplayer match's sockets (UDP, and a TCP
+  WebSocket listener with `--ws-port`), which only the person's own `zigame net host` / `join` /
+  `zigame serve` opens, or the game's own `host_game` / `join_game`
+  row or `zigame.net.host` / `join` while the person plays a project they trusted in a window
+  (the table below).
+- **The chat stays in the project's folder.** What the chat showed is kept in
+  `.zigame/chat.jsonl` with its pictures' thumbnails in `.zigame/chat/` (`editor/chat_log.zig`), so
+  it is there when the project reopens. Git ignores the folder and no build carries it; `/clear`
+  empties both.
+- **No uploads.** Crash reports are written to a folder on this computer and stay there
+  ("Crash reports" below).
+- **The game runtime has no network code.** `src/runtime/` and `src/web/` open nothing; the Lua
+  sandbox has no `os`, `io` or `package` library (`scripting/bindings.zig`), so a script cannot
+  either, except a match's socket through `zigame.net.host` / `join` in that same case.
+
+## What listens
+
+**The MCP server binds `127.0.0.1` only** (`mcp/server.zig`: `host = "127.0.0.1"`; neither
+`zigame editor` nor `zigame mcp` changes it) and refuses a non-local `Origin`. It is how the
+agent CLI you run talks to the engine; nothing outside this machine can reach it. (It has no
+token, so any process on this machine can call it — the same trust a local file has.)
+
+**zigame's Blender add-on listens on `127.0.0.1` only, with a token** (`src/blender/scripts/addon_init.py`, docs/ASSETS.md → "The art pipeline"). While a Blender
+window with the add-on is open it binds a port the OS picks and writes `{port, token, pid,
+blender, file}` to `blender-session.json` in zigame's per-user config folder
+(`%APPDATA%\zigame\`, `~/.config/zigame/`), a file only this user can read (mode 0600). Every
+request is one JSON line and must carry that token; anything else is answered "refused: bad
+token" and the connection closed. It accepts four requests from the engine: `ping`, `report`
+(the scene, described), `open` (a `.blend` under the project's `art/`) and `run` (a job folder
+the engine wrote — the person approved the script on the card, or it is the engine's own
+stage). The file is removed when the add-on unregisters; a stale one whose port does not answer
+is ignored. Both the add-on (`bpy.ops.wm.open_mainfile(..., use_scripts=False)`) and headless jobs
+(`blender --background --disable-autoexec`) keep Blender auto-execution off so no `.blend` runs code
+on open, and `lib.export_gltf` refuses unpacked external image references outside the project root.
+Headless jobs open no socket at all.
+
+**The editor's driver listens on `127.0.0.1` only, with a token, and only when asked** (`editor/driver.zig`). Only `zigame
+editor <dir> --driver <file>` starts it; there is no default path, and a packaged game has no
+editor. It binds a port the system picks and writes `{port, token, pid}` to `<file>`, created new
+with mode 0600 and refused inside the project, where the agent could read it. Every request must
+carry `Authorization: Bearer <token>`: 32 random bytes, compared in constant time. Anything else
+is answered 401 before its body is read. It serves its own tools only: the chat pane's own clicks,
+and a picture of the window to a path the caller names. The project's MCP server never lists them,
+so the agent in the editor cannot answer its own cards. The file is removed when the editor closes.
+
+## What reaches the network, and who starts it
+
+Every row is started by a person's action, or by a setting a person wrote.
+
+| What | Started by | Talks to |
+| --- | --- | --- |
+| **Your agent CLI** (Claude Code; Codex; Gemini) | Opening a project in the editor starts the Claude Code you installed — once the project's trust card is answered ("Trusting a project" below); Gemini CLI starts then too, and Codex runs once per message you send (`agent/claude.zig`, `codex.zig`, `gemini.zig`) | That vendor, under **its** privacy terms and settings. zigame hosts the CLI; it adds no telemetry of its own to it and holds no keys. A CLI may send its vendor usage statistics by its own settings; Gemini CLI does unless `privacy.usageStatisticsEnabled` is `false` in your `~/.gemini/settings.json`. |
+| Codex's list of models | The agent picker, once you have sent Codex a message in this editor run: zigame then runs `codex debug models` once (`agent/models.zig`) | OpenAI, by Codex, for the models your account has. Before that, or when it fails, the picker lists the models bundled with your Codex (`codex debug models --bundled`), which reaches nothing. Claude Code's and Gemini CLI's lists come from the session they already started |
+| Installing or signing in to a CLI | The first-run card's **Install** / **Sign in**, which you confirm (`agent/discover.zig`) | claude.ai, the npm registry, the vendor's login page |
+| **Publishing** | `/publish`, `zigame publish`, or the agent's `publish` tool (which Claude Code asks you to approve) | Nothing by itself. `--upload` / **Upload** runs your `butler` to itch.io — the person's action only, never an MCP tool (`api.forbidden_tool_names`) |
+| Code signing | A build, only when you set up `signing.json` on this machine | Your signing tool's timestamp server (`signtool /tr`, `codesign --timestamp`); `notarytool` uploads the app to Apple when you configured a notary profile |
+| Another platform's runtime | `zigame build --target …`, `zigame runtimes fetch`, a publish for another platform | The engine's pinned GitHub release (none is pinned today, so this fetches nothing yet) |
+| The browser module and the engine archive | `zigame build --web` and `/publish`'s Web target when no `zigame.wasm` is named or beside zigame; for a trusted project with `src/root.zig`, also when no `libzigame-web.a` is beside the module | The engine's pinned GitHub release (a downloaded zigame pins its own release's; a source build pins none): `zigame.wasm`, and `libzigame-web.a` to link a project's own Zig, each kept only when its size, SHA-256 and format match the pin |
+| **Installing Blender** | The Set up Blender card's **Install**, which you confirm, or `zigame blender <dir> setup` — never an agent tool (`api.forbidden_tool_names`) | `download.blender.org`, one pinned release (5.2.2), its SHA-256 checked against the one blender.org publishes before a byte is kept (`blender/install.zig`). A Blender already on the machine is found and nothing is downloaded |
+| **Fetching an asset** (docs/ASSETS.md → "Fetching from the web") | The agent's `fetch_asset`, which asks you on the approval card first (`requires_user_interaction`; Always allow can remember it), `/fetch_asset` (the same card), or `zigame asset <dir> fetch <url>` — your own command | The one `https://` URL named, once per call, through the engine's HTTP client (`update.HttpFetcher`, `user-agent: zigame-assets/1`); http is refused, at most 512 MB is kept, and nothing else is sent. The URL is recorded as the asset's source in the project's `credits.json` (`ops/asset_ops.zig`). A kit already on this machine (`import_assets`) touches no network |
+| **Blender itself** | The agent's `blender_run` (which asks you), `blender_render`, `blender_export`, the `art_check_*` tools, and a `.blend` saved under `art/` | Nothing: Blender runs on this machine, headless or in your window, on the project's own files (docs/ASSETS.md → "The art pipeline"). A generation service (text-to-3D, motion, images) is used only when you ask for one, with your own key, and each is listed here — today only Tripo, below |
+| **Tripo** (docs/ASSETS.md → "Tripo") | Nothing by default: no key, no call. You link your own account in Settings → General → Tripo account… or with `zigame tripo key set` (the key stays in `tripo.json` beside `signing.json`, never in a project or a tool). Then the paid step, `tripo_generate`, runs only on your yes — the agent's approval card, which shows what is sent and what it is expected to cost (`requires_user_interaction`), or typing `yes` at `zigame tripo <dir> generate`. `tripo_poll` and `tripo_download` follow a job you started; `tripo_check`, `tripo_clean` (Blender on this machine), `tripo_import` and `tripo_jobs` touch no network | `openapi.tripo3d.ai`, with your key as the bearer: the pictures you named (or the views cut from your sheet), the preset's options, then one look at the task per poll. The model and its picture come from the addresses Tripo answers, over https, with no key. Before a job is created, one look at the account's balance (`GET /v3/account/balance`), recorded in `job.json`. Nothing else is sent; each job's record is `art/tripo/<job>/job.json` (`ops/tripo_ops.zig`) |
+| **The editor's version check** (docs/EDITOR.md → "A newer zigame") | Off until you say yes. The first launch asks once, in the chat ("Check for new versions of zigame?"); a question closed or ignored counts as no and is never asked again. **Check once a day**, or the switch in Settings → General → Privacy, turns the daily check on: then once a day, at most once per editor start, off the UI thread. **Check for updates** beside it, and `zigame update check`, ask once, now, whatever the switch. The agent's `check_engine_update` asks only when you turned the daily check on and a day has passed; it never turns it on (`package/engine_release.zig`, `editor/update_notice.zig`) | `github.com` (and the download host its redirect names): one GET of the latest release's `runtimes.json` (`user-agent: zigame-version-check/1`), at most 16 KiB read, through `update.HttpFetcher`; nothing else is sent. Only a plain version (`1.0.1`) and a release page under zigame's own repository are believed. What it read is kept in your `editor.json` (`update_check`), never in a project. Nothing installs: a newer version shows a line in the chat whose **Download** opens the release page in your browser |
+| **A packaged game's update check** | Only a game whose author built it with an update URL (`zigame build --update`, `publish.update_url`) checks that URL at start, over https | The game author's own server. No URL, no network, ever (`package/update.zig`) |
+| The browser build's page | Loading the page | Only its own files (`zigame.wasm`, `game.tar`, fonts), relative to the page; saves stay in `localStorage` (`web/zigame.js`) |
+| **A multiplayer match** | `zigame net host` (binds a UDP port on this machine, and with `--ws-port N` a TCP port for WebSocket joiners, on every address), `zigame serve` (a dedicated server: the same, on the `--bind` address) or `zigame net join <host:port \| ws://host:port>` — the person's commands; no MCP tool hosts or joins on its own (docs/NETWORKING.md). A game's own `host_game` / `join_game` row or `zigame.net.host` / `join` does the same in a person's own play of a trusted project — the editor's preview, `zigame run`'s or `zigame net`'s window, a packaged game. **In a run the agent started** (its `play` or `step`: the editor's preview, `zigame mcp`) the game's request opens nothing and **waits for your yes**: the agent passes it to `allow_game_network`, which asks you — the editor's approval card ("Allow the game to join 127.0.0.1:4242?"), or your CLI's own permission prompt in a terminal — and opens exactly that request, once (Always allow on the card remembers it for this project). Never in an untrusted project, a replay, `net_simulate`, a play test or another headless session, which are never asked about (`Session.agent_run`, `net_ops.gameNetwork`) | UDP datagrams (or WebSocket messages) to the peer the person named, or to the peers that joined the port they opened — input frames, state digests, pings — and to nobody else. `net_simulate`, the agent's tool, opens no socket: its peers are sessions in this process on a simulated wire. A web page opened with `?join=ws://host:port` connects to that address and nowhere else. No lobby, relay or matchmaking service exists yet (when it does, a project turns it on) |
+
+Git is local: the engine commits, reverts, tags and branches, and never pushes, fetches or
+clones (`util/git_process.zig`). The `git` it runs is the one on your `PATH`, by absolute
+path — never a program of that name inside the project, which Windows would otherwise find
+first (`util/program_path.zig`; the same rule for the console card, the agent CLIs and the
+file manager a Reveal opens).
+
+## Trusting a project
+
+A project is something people clone, and a cloned project is a stranger's files. Opening it
+starts your agent CLI in the folder, and the CLI reads the folder's own settings: measured on
+Claude Code 2.1.283, a cloned `.claude/settings.json`'s `SessionStart` hook ran the moment the
+editor opened the folder, before anyone typed a word — `claude -p` skips the CLI's own
+workspace-trust dialog. So **the editor asks first**.
+
+**The trust card.** The first time the editor opens a folder on this computer — and again
+whenever what it could run has changed since you trusted it — the chat shows a card BEFORE the
+agent CLI starts (`editor/trust_card.zig`). It says in words
+what the project could run, read from its files and never run (`project/trust.zig`):
+
+- `.claude/` settings — hooks, `env`, credential and status-line helpers, plugins, pre-approved
+  tool rules — and its commands, subagents and skills; every file under `.codex/` and
+  `.gemini/`;
+- `.mcp.json` servers other than zigame's own;
+- native code: `src/`, compiled and run inside the editor outside the Lua sandbox, and
+  any prebuilt library in `.native/`;
+- project tools (`tools/*.lua`) and packages;
+- and that scripts and play tests run in the Lua sandbox either way (a script reads only `.lua`
+  files in the project, never through a symbolic link: docs/SCRIPTING.md → "The sandbox").
+
+**Trust this project** remembers the folder, starts the agent with the project's settings, and
+builds and loads its native code. **Open without trusting** remembers nothing (the next open
+asks again), and until you trust it:
+
+| | Untrusted |
+| --- | --- |
+| Claude Code | started with `--setting-sources user`: your own settings, none of the project's (no hooks, `env`, rules or `.mcp.json` approvals); `--strict-mcp-config` is always on, so only zigame's server connects |
+| Codex | every turn with `--ignore-user-config --ignore-rules`: no `.codex/` project layer, no execpolicy rules (Codex also keeps project config off in a folder it was never told to trust) |
+| Gemini CLI | not started: it has no way to leave the folder's `.gemini/` settings out, and the chat says so |
+| Native code | never built, never loaded — nor a prebuilt `.native/` library; `build_native` answers that the project is not trusted (`ops/trust_ops.zig`); `zigame build` (a desktop bundle or `--web`) and every `/publish` target refuse a project with `src/root.zig` in a sentence, before anything is compiled (`bundle.NativeCode`; the CLI asks first, as any command does); `net_simulate` threads `Session.trusted` and keeps native code off in scratch sessions |
+| Project tools | not listed and not callable on any door; `tools/*.lua` is not even read |
+| Multiplayer | the game's `host_game` / `join_game` rows and `zigame.net.host` / `join` are refused with a line in the log, and in the agent's run nobody is asked (`net_ops.gameNetwork`); the person's own `zigame net host` / `join` still work |
+| Assets & external tools | `import_assets` refuses symlinks along a source path (`project.linkOnTheWay`); `tripo_*` ops refuse untrusted projects |
+| The title bar | "Agent: … · untrusted" |
+
+**Where the answer is kept.** Outside every project — a cloned project cannot mark itself
+trusted: `trusted.json` beside the recent list (`%APPDATA%\zigame\trusted.json`, else
+`$XDG_CONFIG_HOME/zigame/` or `~/.config/zigame/`), one record per folder: its canonical path
+and a SHA-256 digest of what the card listed (`editor/trusted_projects.zig`). A folder that
+later adds a hook, a server, a helper, a plugin, a tools file or a package reads as changed
+and asks again ("Trust this project again?"); editing `src/` and the engine rewriting its own
+server's port do not (an "Always allow" is not in the project at all — below). A missing or unreadable list
+trusts nothing. **Settings → General → Privacy → Trusted projects** lists them, each with
+Remove. A project you make — `zigame new`, the welcome sheet's Create, an example's "Open a
+copy" — is trusted as it is made.
+
+**The command line asks too**. Every
+command that opens a project — `zigame run`, `check`, `test`, `mcp`, `screenshot`, `bench`,
+`native`, `tool`, `scene`, … — opens it untrusted, then: a folder in the list as it is now, or
+one with nothing of its own to run, is trusted without a word; otherwise, at a terminal, it lists
+what the folder could run (stderr) and asks "Trust this project? [y/N]" — only y/yes trusts, and
+that answer is remembered in the same `trusted.json`. **Nobody at a terminal** (a script, CI, a
+pipe) is never asked: the folder stays untrusted (no native code built or loaded, no project
+tools) and one line on stderr says how to trust it. `--trust` on the command, or
+`ZIGAME_TRUST=1`, is the answer given ahead (trusted and remembered). `zigame trust ls | add
+<dir> | rm <dir>` reads and edits the list. A packaged game never asks: it plays its own
+prebuilt code. A terminal `claude` you start yourself asks its own trust question, and the
+agent's turns are still yours to approve, trusted or not.
+
+**In the code.** The editor opens every Session untrusted
+(`project_runtime.session_options`: `.trusted = false`) and asks the card before the agent
+spawns; `cli/trust_open.zig` does the same for every command. `Session.OpenOptions.trusted`
+defaults to true, so every other host (a packaged game, a test) opens trusted. Untrusted is
+three switches: `AgentSession.trust` is `.untrusted` — or `.pending` while the card is
+unanswered, which refuses every spawn with `error.TrustPending`; the CLI is spawned with
+`api.SpawnConfig.project_settings = false` (the Claude and Codex flags in the table above);
+and `Session.trusted = false` means no native code (not even a prebuilt `.native/` library)
+and no project tools on any door. A project the person makes is trusted as it is made
+(`trusted_projects.trustNewProject`).
+
+- ⚠ **Any new path that runs a project's own code — a build, a library load, a tools file, a
+  CLI setting — checks `Session.trusted` (or the spawn's `project_settings`).**
+- ⚠ **No test touches the person's own list:** `trusted_projects.filePath` is null in a test
+  build unless `ZIGAME_TRUSTED_PROJECTS` names a file, so hand a test its own file.
+
+## What you always allow
+
+Every permission prompt the agent raises offers **Allow once · Always allow · Deny**,
+ under everything the call
+was asked with, whole and with nothing hidden ("What an approval card says"). **Always allow is
+for the tool, not the one call the card shows** (every `Bash` command, every `WebFetch` address;
+the card says so under its buttons). **It is
+remembered by the engine, on this computer, per project** — never inside the
+project, so a cloned project cannot arrive with anything pre-approved, and never in either CLI's
+own settings: `permissions.json` beside the trusted list (`%APPDATA%\zigame\permissions.json`,
+else `$XDG_CONFIG_HOME/zigame/` or `~/.config/zigame/`; `project/permissions.zig`).
+
+**What it holds, and nothing else:** per project folder (its canonical path, as `trusted.json`
+keys it), each tool you always allow there and each you always deny — by the engine's name
+for it (`destroy`, `run_lua`, `Bash`) — the time you chose, for a project tool (`tools/*.lua`)
+ the digest of the file that registered it, so an edited tools file asks again, and whether
+you skip every permission prompt there; and one more record, keyed `""`, for what you allow or
+deny in every project. No arguments, no conversation, no
+file contents. Nothing leaves the computer.
+
+The approve bridge answers a tool in the file without a card, for every agent CLI alike and
+in a folder you opened without trusting too; a read-only turn (Explain, a plan waiting for you)
+still refuses anything that writes, and the approval bridge itself can never be in it. **Seeing,
+adding and taking it back is yours only**: Settings → General → Permissions… lists what you
+always allow and always deny, each with its scope, when and a Remove, an Add for either list
+(here or every project) and "Ask again for everything"; `zigame permissions <dir> ls | add | deny
+| rm | reset | bypass` (add, deny and rm take `--all-projects`) and the chat's `/permissions` are
+the same. No agent tool can read, grant or remove an answer — only your click on a card or your
+own Add writes one. A tool you always deny is refused with no card, and a deny wins over an allow.
+
+**A call that only looks doesn't ask**, even of a tool that does: today that is one call,
+`merge_lane` with `plan: true`, which answers what a merge would do and leaves every file of the
+project, its lanes and its git as they were (`ops/merge_files_tests.zig` compares them all). The
+engine decides it from the arguments the call will run with, not from what the agent says about it
+(`permissions.isDryRun`): the engine's own tool, and `plan` there once as JSON's `true`. The text
+`"true"`, `1`, `false`, `plan` written twice, or another server's tool of the same name raises the
+card as before. It allows that one call and remembers nothing, so the merge itself still asks; a
+tool you always deny stays refused, and so does anything in a read-only turn.
+
+A missing or unreadable file allows nothing (every tool asks), with one line in the log. A machine
+that names no config folder keeps an Always allow for the session only. Rules the editor wrote into a
+project's `.claude/settings.local.json` before 2026-09-27 are not touched: Claude Code still
+honours them in a trusted project and ignores them in an untrusted one, and the trust card lists
+them.
+
+**Skipping every permission prompt (dangerous)** is off unless you turn it on, and only you
+can: Settings → General → Permissions → "Skip every prompt…" (a confirmation that names what will
+run without asking: shell commands, file edits, downloads, the network, spending credits and
+publishing, and Codex without its sandbox), `zigame permissions <dir> bypass on`, or `zigame editor
+… --dangerously-skip-permissions` for one run. It is kept in the same `permissions.json`, for you
+and that project only — a key in `project.json` does nothing — and only in a project you trust.
+While it is on, the agent runs everything without asking, the game's network request
+included; only what you always deny is still refused, an Explain or plan turn still changes
+nothing, and the trust card still shows. The chat shows a line in the danger colour the whole
+time, with a Turn off. No agent tool can read or change it.
+
+**Turbo mode** (no one at the keyboard) is off unless you
+turn it on for a run: `zigame editor … --turbo <policy>`, `/turbo <policy>`. Its two kinds of file
+are yours and stay on this computer, never in a project:
+
+- **Policies**, `turbo/<name>.json` beside `permissions.json` (`%APPDATA%\zigame\turbo\`, else
+  `$XDG_CONFIG_HOME/zigame/turbo/` or `~/.config/zigame/turbo/`): what a run may do without asking,
+  which projects it covers, and its time, money, token and turn limits. You write them; `safe` is
+  built in. A file with anything wrong in it is not read, and Turbo mode stays off.
+- **Run logs**, one `<run-id>.jsonl` per run in the per-user state folder
+  (`%LOCALAPPDATA%\zigame\turbo\`, else `$XDG_STATE_HOME/zigame/turbo/` or
+  `~/.local/state/zigame/turbo/`): the policy and project, then one line per answer the policy
+  gave (the tool, a short summary of its arguments with anything that looks like a key, token or
+  password hidden, the answer and the rule), then the summary (how it ended, minutes, cost, tokens,
+  turns, counts). `zigame turbo log` lists them; delete any you like.
+
+Nothing in either leaves the computer. A run never reads Always allow or the skip switch; what you
+always deny still wins. Whatever a policy says, a run never publishes, signs, pays for generation,
+writes your permission, trust or Turbo files, answers a trust card or reaches the network from the
+game beyond this computer. No agent tool can turn Turbo mode on, read a policy or read a log.
+
+## Crash reports — opt-in, local, nothing from the project
+
+**Off by default.** Turn them on in `/settings` → General → Privacy ("Write a crash report if
+the editor crashes"); the switch lives in the editor's own `editor.json`, never in a project.
+
+When on, a crash of the **editor** writes one plain-text file:
+
+- **Where:** `%APPDATA%\zigame\crash-reports\crash-<UTC time>.txt` on Windows;
+  `$XDG_CONFIG_HOME/zigame/crash-reports/` (else `~/.config/zigame/crash-reports/`) elsewhere.
+  Open it, read it, send it to whoever you like — or delete it.
+- **What it holds, and nothing else:** the engine version; the OS (name, version, CPU
+  architecture); the time (UTC); the panic message — the engine's own text — or what the
+  process died of ("Segmentation fault at address 0x10 (signal 11)"); and the engine's
+  stack (its functions, source files and lines, or only their addresses: see below).
+- **What it never holds:** anything from the project. Nothing from a scene, a script or an
+  asset is ever handed to the report writer, and before a byte is written the open project's
+  folder and your home folder are replaced by `<project>` and `~` wherever they appear, in
+  either slash and any case — so even a message that named a file cannot say where your
+  project lives.
+- **Nothing is uploaded.** There is no code to send it.
+
+The mechanism is `util/crash_report.zig`, called from the binary's panic handler and its
+segfault handler (`src/main.zig`) before the default handler prints to the console and exits.
+It allocates nothing and writes at most one report per crash. `crash_report_tests.zig` plants a
+project path (`C:\Users\Alice\games\SecretBossRush`, in both slash directions and two cases) and
+asserts it appears nowhere in the report, and that an off switch writes nothing.
+
+**A crash that is not a panic.** The standard library catches a bad memory access in the safe
+builds only (Debug, ReleaseSafe); before 2026-12-13 a ReleaseFast zigame that crashed on one was
+gone without a word. A ReleaseFast `zigame` or `zigame-server` now starts with its own handler
+(`util/fatal_signal.zig`): SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGTRAP and SIGABRT, or Windows'
+unhandled exception filter. It says what happened and the stack on stderr, whatever the command
+and with the switch off too; writes the report when the editor's switch is on; then puts back what
+was there before and lets the process die of the same signal, with the same exit status and core
+dump. The thread may have crashed inside the allocator or holding a lock, so the handler allocates
+nothing, takes no lock and looks nothing up: each line of its stack is an address, "0x10693d0 in
+zigame", which `addr2line` names (docs/PACKAGING.md → "What a crash loses"). One in a library of
+the system says the library's file name on Linux and "outside zigame" elsewhere; one in the
+project's own native code says "the project's own code", never its name. `fatal_signal_tests.zig` crashes a forked child that
+holds the print lock and reads both back (Linux; a Mac runs the same handler on a signal that kills
+nobody, because it shows "quit unexpectedly" for a crash).
+
+Limits, stated plainly: a stack overflow on Windows gets its line on stderr and no report, for
+want of a stack to write it from. Code built without frame pointers (a graphics driver) hides its
+callers; the report then lists the calls of zigame's own still on the stack, and says some of them
+had returned. Packaged games and every other `zigame` command never write a report — only the
+editor turns the switch on.
+
+## Checking this after a change
+
+- **The engine sends nothing anywhere by default**, so a new network path must appear in the
+  table above, with who starts it.
+- `grep -rln "std.http\|std.Io.net\|std.net" src/` should find only `package/update.zig`
+  (the client), `mcp/server.zig` (the loopback listener, also the editor's driver behind its
+  token), `cli/drive_command.zig` (`zigame drive`, the driver's loopback client), `agent/probe_main.zig` (the
+  developer-only `zig build agent-probe`, never installed, listening on `127.0.0.1:0`),
+  `blender/bridge.zig` (the loopback CLIENT of zigame's own Blender add-on, with its token),
+  `net/udp.zig`, `net/transport.zig` and `net/live.zig` (a multiplayer match's UDP socket,
+  opened only by `zigame net host` / `join`), and test code on loopback alone — the
+  `*_tests.zig` stand-ins (`blender/bridge_tests.zig`'s add-on, the MCP and HTTP-fetcher
+  tests' servers and clients) and `editor/gate16/agent.zig` (the scripted model that POSTs to
+  the editor's own MCP server).
+- A new field in a crash report must not come from a project; `crash_report_tests.zig` is the
+  test to extend.

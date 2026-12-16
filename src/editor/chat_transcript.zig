@@ -1,0 +1,762 @@
+//! **The transcript**: the message list, drawing only the entries in view
+//! (`transcript_window.zig`), each entry in its row, and the thinking, plan-checklist and
+//! error cards.
+//!
+//! Methods of `ChatPane`, re-declared on it (`chat_pane.zig`), so `pane.name()` works as before.
+
+const std = @import("std");
+const dvui = @import("dvui");
+const ds = @import("dvui_ds");
+const layout = @import("layout.zig");
+const conversation = @import("conversation.zig");
+const prompt_chips = @import("prompt_chips.zig");
+const trust_card = @import("trust_card.zig");
+const update_notice = @import("update_notice.zig");
+const approval_card = @import("approval_card.zig");
+const checkpoint_summary = @import("checkpoint_summary.zig");
+const transcript_window = @import("transcript_window.zig");
+const chat_links = @import("chat_links.zig");
+const chat_documents = @import("chat_documents.zig");
+const Context = @import("context.zig").Context;
+const chat_pane = @import("chat_pane.zig");
+const chat_subagents = @import("chat_subagents.zig");
+const ChatPane = chat_pane.ChatPane;
+const thinking_tag = chat_pane.thinking_tag;
+const messages_tag = chat_pane.messages_tag;
+const unstick_grace_seconds = chat_pane.unstick_grace_seconds;
+const drawWrapped = chat_pane.drawWrapped;
+const drawComparisonCard = ChatPane.drawComparisonCard;
+const drawEventsCard = ChatPane.drawEventsCard;
+const view_script_tag = ChatPane.view_script_tag;
+const slash_request_prefix = ChatPane.slash_request_prefix;
+const drawMentionChips = ChatPane.drawMentionChips;
+
+pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
+    const theme = ds.tokens.current;
+    // dvui's scroll container reports its whole content height as its minimum
+    // size; this box caps what the column sees so the composer keeps its room.
+    var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .both,
+        .max_size_content = .{ .w = dvui.max_float_safe, .h = 25 },
+        .tag = messages_tag,
+    });
+    defer viewport.deinit();
+    var scroll = ds.scrollArea(@src()).expand(.both).draw();
+    const info = scroll.sa.si;
+    const area = scroll.sa.data().rectScale().r;
+
+    for (dvui.events()) |*event| {
+        if (event.evt != .mouse) continue;
+        const mouse = event.evt.mouse;
+        switch (mouse.action) {
+            .wheel_y => |ticks| if (ticks > 0 and area.contains(mouse.p)) {
+                self.stick_to_bottom = false;
+                self.unstuck_until = ctx.now + unstick_grace_seconds;
+            },
+            else => {},
+        }
+    }
+    // â  **Snapped.** Everything in a scroll area is drawn at
+    // `position - offset`, so a fractional offset takes every card, row and
+    // border in the transcript off the physical pixel grid at once â one
+    // number, 0.29 of a pixel, and the whole column is soft at 175 %.
+    // DOWN, not to the nearest: the container clamps the offset to the
+    // content's own maximum on the way out, so rounding up would be clamped
+    // straight back to the fraction it started from.
+    // …except under the trust card, which is read from its top: at 175 %
+    // the bottom of a long card is its buttons, and the list above them is
+    // what the person must see before choosing.
+    if (self.stick_to_bottom and self.trust_prompt == null) info.scrollToOffset(.vertical, layout.snapDown(info.scrollMax(.vertical)));
+
+    const focused_before = dvui.lastFocusedIdInFrame();
+    {
+        var list = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{
+            .expand = .horizontal,
+            // ⚠ `ds.padding`, never a raw `dvui.Rect.all` — an inset is
+            // what positions everything after it, and a value that is a
+            // fraction of a physical pixel at 175 % is inherited by every
+            // child, every sibling and every edge below them (dvui-ds
+            // `12198d5` pins that as a test: the same button inside a box
+            // padded `Rect.all(5)` reports `snapped`, inside `ds.padding(5)`
+            // it does not).
+            .padding = ds.padding(theme.space_md),
+        });
+        defer list.deinit();
+        // The trust card comes first: nothing of the folder's runs, the
+        // agent included, until it is answered.
+        if (self.trust_prompt) |prompt| {
+            if (trust_card.draw(prompt)) |choice| self.queue(.{ .trust = choice });
+        }
+        // The first launch's one question about version checks: after the
+        // trust card is answered, never over or before it.
+        update_notice.drawQuestion(self);
+        self.drawFirstRun(ctx);
+        // The Set up Blender card, when something opened it.
+        switch (self.blender_card.draw(ctx.now)) {
+            .none => {},
+            .install => self.queue(.blender_install),
+            .check_again => self.queue(.blender_check_again),
+            .close => self.queue(.blender_close),
+        }
+        // The Tripo card: one per job whose steps run in the background.
+        self.tripo_card.draw(self.session);
+        // The project's example prompts, while nothing has been written —
+        // at the TOP of the list, where the empty state is read first. At
+        // the bottom they were the last child of a list that had just
+        // grown, which dvui squeezes for a frame while the scroll area
+        // catches up: a 23-pixel chip under the hit target
+        // (`provider_picker_tests.zig`, 2026-09-26).
+        // (Not under the trust card: nothing can be sent until it is answered.
+        // Nor under the setup card: no CLI to send them to yet, and there
+        // they sat between the card and the notes it writes.)
+        if (self.trust_prompt == null and !self.setupCardShown() and prompt_chips.shouldShow(self.example_prompts.count, self.hasUserMessage(), self.composerIsEmpty())) {
+            if (prompt_chips.draw(&self.example_prompts)) |index| self.fillComposer(self.example_prompts.get(index));
+        }
+        // The newest console and sign-in cards carry the tags (unique in a
+        // frame).
+        self.newest_console = null;
+        self.newest_sign_in = null;
+        for (self.convo.entries.items, 0..) |entry, index| switch (entry) {
+            .console => |console| {
+                self.newest_console = index;
+                if (console.purpose == .sign_in) self.newest_sign_in = index;
+            },
+            else => {},
+        };
+        self.drawEntries(area);
+        // The Blender steps under way, under the latest entry: where the
+        // agent is working.
+        self.blender_jobs_card.draw(self.session);
+    }
+
+    // **A keyboard in the transcript is a person reading it** (Phase 16):
+    // Tab onto an earlier card scrolls it into view, and following the
+    // stream would yank it away a frame later — the wheel's rule, for the
+    // key. The KEYBOARD leaving the transcript (Tab, F6) goes back to the
+    // live end. ⚠ A pointer press is not the keyboard leaving: it ends
+    // "the last input was a key" (`ds.focusVisible`) wherever it lands,
+    // and a click on a card the person had scrolled up to — the setup
+    // card's Install — snapped the chat to the bottom and took Confirm
+    // install off screen (the clean-account live gate, 2026-09-27).
+    const keyboard_here = ds.focusVisible() and dvui.lastFocusedIdInFrameSince(focused_before) != null;
+    if (keyboard_here) {
+        self.stick_to_bottom = false;
+        self.unstuck_until = ctx.now + unstick_grace_seconds;
+    } else if (self.keyboard_in_transcript and ds.focusVisible()) {
+        self.stick_to_bottom = true;
+    }
+    self.keyboard_in_transcript = keyboard_here;
+    const at_bottom = info.scrollMax(.vertical) - info.offset(.vertical) < 2.0;
+    if (!self.stick_to_bottom and at_bottom and ctx.now >= self.unstuck_until) self.stick_to_bottom = true;
+    scroll.deinit();
+}
+
+/// One entry of the transcript, in a row of its own.
+///
+/// ⚠ **The row box is what makes the transcript's rhythm the transcript's.**
+/// Some design-system cards carry a vertical margin of their own (the
+/// checkpoint's is `space_xs`), so the gap a person sees between two entries
+/// was the list's gap PLUS whichever margins met there — 14 px after a
+/// checkpoint, 8 px everywhere else, and no number the editor chose. With a
+/// row box the list's gap is the only spacing the editor owns, and a card's
+/// margin is the design system's business, inside the row.
+/// **A chat card on the pixel grid.**
+///
+/// A card's height is its content's, and its content's height is its fonts'
+/// — so at 175 % the bottom edge lands on a fraction of a physical pixel and
+/// every edge under it inherits the blur (`ui_lint.snapped`; the plan and
+/// the question card were the last two findings left in the editor's own
+/// files). The design system rounds a height it is GIVEN (`planCard.height`)
+/// but cannot round one it computes, so the pane hands it one: this cell
+/// asks for last frame's height rounded UP to a whole physical pixel, and
+/// the card `.expand(.both)`s into it.
+///
+/// Two frames to settle, which an immediate-mode layout pays anyway, and a
+/// fixed point after that: a snapped height rounds up to itself.
+///
+/// Under dvui's `snap_to_pixels` (the default) dvui rounds the measure
+/// itself and nothing is fed back: the measure includes the minimum it was
+/// given, so feeding it back could only grow, and a card that shrank kept
+/// its tallest height (`layout.snappedHeight`).
+pub fn snappedCell(src: std.builtin.SourceLocation, id_extra: usize) *dvui.BoxWidget {
+    const id = dvui.Id.extendId(dvui.parentGet().data().id, src, id_extra);
+    const wanted: f32 = if (dvui.snapToPixels()) 0 else if (dvui.minSizeGet(id)) |size| layout.snapUp(size.h) else 0;
+    return dvui.box(src, .{}, .{
+        .id_extra = id_extra,
+        .expand = .horizontal,
+        .min_size_content = .{ .w = 0, .h = wanted },
+    });
+}
+
+/// **The entries, drawing only the ones in view** (`transcript_window.zig`).
+/// `viewport` is
+/// the scroll area's rect on screen, physical.
+///
+/// The entries sit in a column of their own so its content top is where
+/// the first row starts; every row's height comes from dvui's measure of
+/// it on the pass before (`minSizeGet`), remembered for the passes it is
+/// not drawn, and a run of entries out of sight becomes one spacer exactly
+/// as tall as they were. The column's height, the scroll bar and every
+/// visible row's position are therefore what drawing all of them gives.
+pub fn drawEntries(self: *ChatPane, viewport: dvui.Rect.Physical) void {
+    const entries = self.convo.entries.items;
+    self.transcript_drawn = 0;
+    if (entries.len == 0) return;
+    // A reply's words are asked about again once anything new arrived (a
+    // file the agent just wrote becomes a link).
+    self.links_cache.follow(entries.len);
+    const theme = ds.tokens.current;
+    var column = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{ .expand = .horizontal });
+    defer column.deinit();
+    const content = column.data().contentRectScale();
+    const scale = if (content.s > 0) content.s else 1;
+    const windowed = !self.draw_whole_transcript and
+        self.transcript_heights.sync(self.allocator, entries.len, content.r.w / scale);
+    if (!windowed) {
+        for (entries, 0..) |*entry, index| self.drawEntry(entry, index);
+        self.transcript_drawn = entries.len;
+        return;
+    }
+    // What every row measured on the pass before; a row that was not
+    // drawn keeps the height it measured when it last was.
+    const column_id = column.data().id;
+    for (0..entries.len) |index| {
+        if (dvui.minSizeGet(column_id.extendId(entryRowSrc(), index))) |size| self.transcript_heights.note(index, size.h);
+    }
+    var walker: transcript_window.Walker = .{
+        .heights = self.transcript_heights.slice(),
+        .top = content.r.y,
+        .gap = theme.space_sm,
+        .scale = scale,
+        .band = .aroundBy(viewport.y, viewport.h, transcript_window.bandMargin(scale)),
+    };
+    const rows: TranscriptRows = .{ .pane = self };
+    while (walker.next(rows)) |step| switch (step) {
+        .draw => |index| {
+            self.drawEntry(&entries[index], index);
+            self.transcript_drawn += 1;
+        },
+        .spacer => |run| {
+            var spacer = dvui.box(@src(), .{}, .{
+                .id_extra = run.first,
+                .expand = .horizontal,
+                .min_size_content = .{ .w = 0, .h = run.height },
+            });
+            spacer.deinit();
+        },
+    };
+}
+
+/// Which entries may go undrawn while out of sight: the ones nothing is
+/// waiting on. A card a person answers (an approval, a question, a plan,
+/// a confirmation, a console, the Keep card, a test run, a recording, a
+/// perf warning), a reply still streaming, and the newest card that
+/// carries a tag a test or the tour aims at are always drawn.
+pub const TranscriptRows = struct {
+    pane: *const ChatPane,
+
+    pub fn canSkip(self: TranscriptRows, index: usize) bool {
+        const pane = self.pane;
+        return switch (pane.convo.entries.items[index]) {
+            .user, .system, .tool, .screenshot, .todo, .events, .comparison => true,
+            .assistant => |assistant| !assistant.streaming,
+            .thinking => pane.newest_thinking != index,
+            .err => pane.latest_script_card != index,
+            .checkpoint => pane.latest_checkpoint != index,
+            .approval, .question, .plan, .console, .play_changes, .test_run, .recording, .history_confirm, .perf_warning => false,
+        };
+    }
+};
+
+/// Where an entry's row is made: one location, so `drawEntries` can name
+/// the id dvui gives the row it is about to draw.
+pub fn entryRowSrc() std.builtin.SourceLocation {
+    return @src();
+}
+
+/// An entry's row, at the height it last measured when dvui has forgotten
+/// it (the entry was a spacer on the pass before): the rows after it then
+/// sit where the spacer said they would, on the very pass it comes back.
+pub fn entryRow(self: *const ChatPane, index: usize) *dvui.BoxWidget {
+    const src = entryRowSrc();
+    const remembered = self.transcript_heights.slice();
+    const forgotten = dvui.minSizeGet(dvui.parentGet().data().id.extendId(src, index)) == null;
+    const fallback: f32 = if (forgotten and index < remembered.len) remembered[index] else 0;
+    return dvui.box(src, .{ .dir = .vertical }, .{
+        .id_extra = index,
+        .expand = .horizontal,
+        .min_size_content = .{ .w = 0, .h = @max(layout.snappedHeight(src, index, 0), fallback) },
+    });
+}
+
+fn drawToolCard(self: *ChatPane, tool: *conversation.Tool, index: usize) void {
+    var card = ds.chat.toolCard(@src(), tool.name, tool.summary, tool.status)
+        .details(tool.details)
+        .expanded(&tool.expanded)
+        .idExtra(index);
+    // The file the call names opens in the document sheet.
+    var opened = false;
+    if (tool.path.len > 0) card = card.link(tool.path, &opened);
+    card.draw();
+    if (opened) self.queue(.{ .open_document = tool.path });
+}
+
+/// **A lane's group** (`chat_subagents.zig`):
+/// the lane's colour as the dot its view's label shows, the
+/// card, and **View**, which focuses its view (`chat_subagents.joinViews`).
+/// The design system's tool card has no colour and one link, so the row is
+/// put together here.
+fn drawLaneGroup(self: *ChatPane, tool: *conversation.Tool, index: usize, group: chat_subagents.Groups.LaneCard) void {
+    const theme = ds.tokens.current;
+    const scale = dvui.windowNaturalScale();
+    const gap = layout.snapAt(theme.space_xs, scale);
+    var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = gap }, .{ .expand = .horizontal, .padding = .{}, .id_extra = index });
+    defer line.deinit();
+    // The dot and View sit on the card's header line: its height is the
+    // card's own, collapsed, from the frame before (ds's tool card says it
+    // nowhere), so an opened card leaves them on its header.
+    const header = dvui.dataGet(null, line.data().id, "_zg_header", f32) orelse layout.control_height;
+    const dot = layout.snapAt(8, scale);
+    {
+        var mark = dvui.box(@src(), .{}, .{
+            .min_size_content = .{ .w = dot, .h = dot },
+            .max_size_content = .{ .w = dot, .h = dot },
+            .margin = .{ .y = layout.snapAt((header - dot) / 2, scale) },
+            .background = true,
+            .color_fill = .{ .color = self.subagents.colours.of(group.lane) },
+            .corners = dvui.CornerRect.round(dot / 2),
+            .gravity_y = 0,
+            .id_extra = index,
+        });
+        mark.deinit();
+    }
+    // The link before the card, at the row's end, so the card takes what is left.
+    {
+        var right = dvui.box(@src(), .{}, .{
+            .gravity_x = 1,
+            .margin = .{ .y = layout.snapAt(@max(0, header - layout.control_height) / 2, scale) },
+            .padding = .{},
+            .id_extra = index,
+        });
+        defer right.deinit();
+        var link = layout.button(@src(), "View", .ghost)
+            .icon("chat_lane_view", ds.icons.eye)
+            .iconFirst()
+            .idExtra(index);
+        if (group.view_tag) |tag| link = link.tag(tag);
+        if (link.draw()) self.subagents.wantView(self.allocator, group.lane);
+    }
+    {
+        var middle = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .{}, .id_extra = index });
+        defer middle.deinit();
+        drawToolCard(self, tool, index);
+        if (!tool.expanded and middle.data().rect.h > 0) dvui.dataSet(null, line.data().id, "_zg_header", middle.data().rect.h);
+    }
+}
+
+pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void {
+    var row = self.entryRow(index);
+    defer row.deinit();
+    switch (entry.*) {
+        .user => |user| {
+            ds.chat.message(@src(), .user, user.text).idExtra(index).draw();
+            drawMentionChips(user.text, index);
+        },
+        .assistant => |*assistant| {
+            // A project file the reply names is a link to the document
+            // sheet.
+            const links: chat_links.Links = .{ .project = &self.session.project, .cache = &self.links_cache };
+            var clicked: []const u8 = "";
+            ds.chat.message(@src(), .assistant, assistant.shown())
+                .streaming(assistant.streaming)
+                .paths(links.filter())
+                .clicked(&clicked)
+                .idExtra(index)
+                .draw();
+            if (clicked.len > 0) {
+                // Copied: a streaming reply's buffer may move before the
+                // click is applied.
+                if (self.convo.own(clicked)) |target| self.queue(.{ .open_document = target }) else |_| {}
+            }
+        },
+        .system => |system| {
+            const theme = ds.tokens.current;
+            drawWrapped(@src(), system.text, ds.font(theme.font_size_sm), theme.text_muted);
+        },
+        .tool => |*tool| {
+            if (self.subagents.laneOfCard(tool.id)) |group| {
+                drawLaneGroup(self, tool, index, group);
+            } else {
+                drawToolCard(self, tool, index);
+            }
+        },
+        .approval => |*approval| {
+            // A `/` command's own confirmation has nobody to tell "what
+            // you want instead": no note field under it.
+            const note = !std.mem.startsWith(u8, approval.request_id, slash_request_prefix);
+            const choice = approval_card.draw(@src(), self.convo.arena.allocator(), approval, .{ .id_extra = index, .note = note });
+            if (choice != .none and approval.choice == .none) {
+                approval.choice = choice;
+                self.queue(.{ .approval = .{ .index = index, .choice = choice } });
+            }
+        },
+        .question => |*question| {
+            var cell = snappedCell(@src(), index);
+            const submitted = ds.chat.questionCard(@src(), question.questions, question.selections[0..question.questions.len])
+                .other(question.words[0..question.questions.len])
+                .note(if (question.expired) ChatPane.expired_question_note else "")
+                .expand(.both)
+                .idExtra(index)
+                .draw();
+            cell.deinit();
+            if (submitted and !question.submitted) {
+                question.submitted = true;
+                self.queue(.{ .question = index });
+            }
+        },
+        .screenshot => |screenshot| {
+            // Never wider than the row: a picture at its natural size is
+            // narrowed to the column, never drawn past it.
+            const room = dvui.parentGet().data().contentRect().w;
+            if (ds.chat.screenshotCard(@src(), screenshot.caption, screenshot.image).maxWidth(chat_documents.cardWidth(room)).idExtra(index).draw()) {
+                self.queue(.{ .screenshot = index });
+            }
+        },
+        .plan => |*plan| {
+            var cell = snappedCell(@src(), index);
+            const choice = ds.chat.planCard(@src(), plan.title, plan.body).expand(.both).idExtra(index).draw();
+            cell.deinit();
+            // One verdict per card: the answer goes back to the CLI once.
+            if (choice != .none and plan.choice == .none) {
+                plan.choice = choice;
+                self.queue(.{ .plan = .{ .index = index, .choice = choice } });
+            }
+        },
+        .err => |*err| self.drawErrorCard(err, index),
+        .checkpoint => |*checkpoint| {
+            // One cell, so what changed sits directly under the row, 4 px
+            // below the box that holds the row AND its own 6 px margins —
+            // measured from the row itself, the gap was 6 + whatever was
+            // added, which is off the 4 px grid at one scale or the other.
+            var cell = dvui.box(@src(), .{ .dir = .vertical, .gap = ds.tokens.current.space_2xs }, .{ .id_extra = index, .expand = .horizontal });
+            defer cell.deinit();
+            var holder = dvui.box(@src(), .{}, .{ .expand = .horizontal });
+            const undo = ds.chat.checkpoint(@src(), checkpoint.label).idExtra(index).draw();
+            holder.deinit();
+            if (undo) self.queue(.{ .undo = index });
+            // What changed, in words, and the list it opens (empty: nothing drawn).
+            checkpoint_summary.draw(@src(), checkpoint.changes, &checkpoint.expanded, index, self.latest_checkpoint == index);
+        },
+        .console => |*console| self.drawConsoleCard(console, index),
+        .play_changes => |*card| self.drawPlayChangesCard(card, index),
+        .test_run => |*card| self.drawTestRunCard(card, index),
+        .events => |*card| drawEventsCard(card, index),
+        .recording => |*card| self.drawRecordingCard(card, index),
+        .history_confirm => |*card| self.drawHistoryConfirmCard(card, index),
+        .comparison => |*card| drawComparisonCard(card, index),
+        .perf_warning => |*card| self.drawPerfWarningCard(card, index),
+        .thinking => |*thinking| self.drawThinkingCard(thinking, index),
+        .todo => |*todo| drawTodoCard(todo, index),
+    }
+}
+
+/// The agent's reasoning, **collapsed to one row** by default — a brain
+/// icon, "Thinking", the reasoning's title and a chevron — because it is
+/// not the answer and the chat pane is narrow. A click anywhere on the card
+/// opens it to the whole text (markdown) and closes it again. Built from
+/// the design system's pieces the way `ds.chat.toolCard` is (its surface,
+/// its border, its row), not a tool card: a thinking step has no status.
+pub fn drawThinkingCard(self: *ChatPane, thinking: *conversation.Thinking, index: usize) void {
+    const theme = ds.tokens.current;
+    var card = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .id_extra = index,
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = .{ .color = theme.surface_1 },
+        .color_border = .{ .color = theme.border_subtle },
+        .border = dvui.Rect.all(theme.border_width),
+        .corners = dvui.CornerRect.round(theme.radius_sm),
+        .tag = if (self.newest_thinking == index) thinking_tag else null,
+    });
+    defer card.deinit();
+    if (dvui.clicked(card.data(), .{ .hover_cursor = .hand })) thinking.expanded = !thinking.expanded;
+
+    {
+        var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
+            .expand = .horizontal,
+            .padding = ds.paddingXY(theme.space_sm, theme.space_xs),
+        });
+        defer header.deinit();
+        ds.icon(@src(), ds.Source.namedIcon("brain", ds.icons.brain)).style(.muted).size(.sm).gravityY(0.5).draw();
+        dvui.labelNoFmt(@src(), "Thinking", .{}, .{
+            .color_text = .{ .color = theme.text_secondary },
+            .font = ds.fontMedium(theme.font_size_md),
+            .gravity_y = 0.5,
+        });
+        // The title takes the leftover width and ellipsizes (one line).
+        dvui.labelNoFmt(@src(), thinking.title, .{}, .{
+            .color_text = .{ .color = theme.text_muted },
+            .font = ds.font(theme.font_size_md),
+            .expand = .horizontal,
+            .gravity_y = 0.5,
+        });
+        if (thinking.expanded) {
+            ds.icon(@src(), ds.Source.namedIcon("chevron-down", ds.icons.chevron_down)).style(.muted).size(.sm).gravityY(0.5).draw();
+        } else {
+            ds.icon(@src(), ds.Source.namedIcon("chevron-right", ds.icons.chevron_right)).style(.muted).size(.sm).gravityY(0.5).draw();
+        }
+    }
+    if (!thinking.expanded) return;
+    var body = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .horizontal,
+        .padding = ds.paddingEach(0, theme.space_sm, theme.space_sm, theme.space_sm),
+    });
+    defer body.deinit();
+    ds.chat.markdown(@src(), thinking.body).idExtra(index).draw();
+}
+
+/// The agent's plan as a **checklist**: "Plan", how many steps are done,
+/// then one row per step — a filled check for a done step (and its text
+/// muted: finished work recedes), an empty circle for one still to do.
+/// Read-only on purpose: the plan is the agent's, and ticking a box here
+/// would change nothing it does. The same card follows every update.
+pub fn drawTodoCard(todo: *conversation.Todo, index: usize) void {
+    const theme = ds.tokens.current;
+    var card = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{
+        .id_extra = index,
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = .{ .color = theme.surface_1 },
+        .color_border = .{ .color = theme.border_subtle },
+        .border = dvui.Rect.all(theme.border_width),
+        .corners = dvui.CornerRect.round(theme.radius_sm),
+        .padding = ds.paddingXY(theme.space_sm, theme.space_xs),
+    });
+    defer card.deinit();
+
+    {
+        var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
+        defer header.deinit();
+        ds.icon(@src(), ds.Source.namedIcon("list-checks", ds.icons.list_checks)).style(.muted).size(.sm).gravityY(0.5).draw();
+        dvui.labelNoFmt(@src(), "Plan", .{}, .{
+            .color_text = .{ .color = theme.text_secondary },
+            .font = ds.fontMedium(theme.font_size_md),
+            .gravity_y = 0.5,
+            .expand = .horizontal,
+        });
+        var count_buffer: [40]u8 = undefined;
+        const count = std.fmt.bufPrint(&count_buffer, "{d} of {d} done", .{ todo.doneCount(), todo.items.len }) catch "";
+        dvui.labelNoFmt(@src(), count, .{}, .{
+            .color_text = .{ .color = theme.text_muted },
+            .font = ds.font(theme.font_size_sm),
+            .gravity_y = 0.5,
+        });
+    }
+    for (todo.items, 0..) |item, row| {
+        var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .id_extra = row, .expand = .horizontal });
+        defer line.deinit();
+        if (item.done) {
+            ds.icon(@src(), ds.Source.namedIcon("circle-check", ds.icons.circle_check)).style(.accent).size(.sm).draw();
+        } else {
+            ds.icon(@src(), ds.Source.namedIcon("circle", ds.icons.circle)).style(.muted).size(.sm).draw();
+        }
+        var text = dvui.textLayout(@src(), .{ .break_lines = true }, .{
+            .id_extra = row,
+            .expand = .horizontal,
+            .background = false,
+            .padding = dvui.Rect.all(0),
+            .margin = dvui.Rect.all(0),
+            .font = ds.font(theme.font_size_md),
+            .color_text = .{ .color = if (item.done) theme.text_muted else theme.text_primary },
+        });
+        defer text.deinit();
+        text.addText(item.text, .{});
+    }
+}
+
+/// One failure, as a card in the `ds.chat.errorCard` family (destructive
+/// tint and border, alert icon, mono location, "Fix it" in destructive
+/// outline). The design-system widget draws message + location + Fix it
+/// only; a script failure also carries an entity, a phase, a traceback to
+/// expand and a Copy button, so the pane composes those from the same
+/// tokens until `dvui-ds`'s `error_card` grows them.
+/// The leading icon column of an error card: the alert icon and the details
+/// chevron share it, so the card reads as two rows of one grid rather than
+/// as two rows that happen to start with a picture.
+pub const error_lead_width: f32 = 20;
+
+pub fn drawErrorCard(self: *ChatPane, entry: *conversation.Error, index: usize) void {
+    const theme = ds.tokens.current;
+    const grouped = entry.grouped > 0;
+
+    var card = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{
+        .id_extra = index,
+        // `.both`, so the card fills the transcript row it is in: the row
+        // rounds its content up to a whole physical pixel (`snappedRow`) and
+        // a card that only expands sideways stops a fraction short of it,
+        // which is its own bottom edge off the grid.
+        .expand = .both,
+        .background = true,
+        // The wash, not the chip-sized mix: a column with two error cards
+        // in it was the loudest thing on screen (dvui-ds `8fa44bc`,
+        // `danger_wash_mix`). The border stays the base red, so the card is
+        // a calm tint inside a red hairline.
+        .color_fill = .{ .color = theme.dangerWash() },
+        .color_border = .{ .color = theme.destructive },
+        .border = dvui.Rect.all(layout.snap(theme.border_width)),
+        .corners = dvui.CornerRect.round(theme.radius_md),
+        .padding = ds.padding(layout.snap(theme.space_sm)),
+    });
+    defer card.deinit();
+
+    // The card's body: the message row and the details toggle share ONE
+    // leading column (`error_lead_width`), so the chevron sits under the
+    // alert icon and the text under the text. The footer is not part of
+    // that grid, which is why it is a sibling of this box rather than of
+    // these rows (`ui_lint.column` compares every stacked row of a
+    // container, and a row of buttons has no column to share).
+    const body_src = @src();
+    var body = dvui.box(body_src, .{ .dir = .vertical, .gap = theme.space_2xs }, .{
+        .id_extra = index,
+        .expand = .horizontal,
+        // Rounded up to a physical pixel, so the footer under it starts on
+        // one: the message inside is as tall as its font says.
+        .min_size_content = .{ .w = 0, .h = layout.snappedHeight(body_src, index, 0) },
+    });
+    {
+        const row_src = @src();
+        var row = dvui.box(row_src, .{ .dir = .horizontal, .gap = theme.space_2xs }, .{
+            .id_extra = index,
+            .expand = .horizontal,
+            // The message is as many lines as it is; the row rounds that up
+            // to a physical pixel so the details toggle under it starts on
+            // one.
+            .min_size_content = .{ .w = 0, .h = layout.snappedHeight(row_src, index, 0) },
+        });
+        defer row.deinit();
+        {
+            // A box the full height of the row, with the icon at ITS top:
+            // the icon belongs beside the first line of the message, not on
+            // the centre line of a five-line traceback, and a child that
+            // fills its row is not asked to be centred in it.
+            var lead = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .expand = .vertical,
+                .min_size_content = .{ .w = error_lead_width, .h = 0 },
+                .max_size_content = .{ .w = error_lead_width, .h = dvui.max_float_safe },
+            });
+            defer lead.deinit();
+            ds.icon(@src(), ds.Source.namedIcon("circle-alert", ds.icons.circle_alert)).style(.danger).size(.md).gravityY(0).draw();
+        }
+
+        var text = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+        defer text.deinit();
+        if (entry.location) |location| {
+            dvui.labelNoFmt(@src(), location, .{}, .{
+                .color_text = .{ .color = theme.text_primary },
+                .font = ds.fontMonoMedium(theme.font_size_md),
+            });
+            if (entry.context.len > 0) {
+                dvui.labelNoFmt(@src(), entry.context, .{}, .{
+                    .color_text = .{ .color = theme.text_muted },
+                    .font = ds.font(theme.font_size_sm),
+                });
+            }
+            drawWrapped(@src(), entry.message, ds.font(theme.font_size_md), theme.text_secondary);
+        } else {
+            dvui.labelNoFmt(@src(), entry.message, .{}, .{
+                .color_text = .{ .color = theme.text_primary },
+                .font = ds.fontMedium(theme.font_size_md),
+            });
+        }
+    }
+
+    if (entry.details.len > 0) {
+        var toggle = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_2xs }, .{
+            .expand = .horizontal,
+            .min_size_content = .{ .w = 0, .h = layout.control_height },
+            .padding = ds.paddingXY(0, theme.space_2xs),
+        });
+        if (dvui.clicked(toggle.data(), .{ .hover_cursor = .hand })) entry.expanded = !entry.expanded;
+        {
+            // The same leading column as the message row above it.
+            var lead = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .min_size_content = .{ .w = error_lead_width, .h = 0 },
+                .max_size_content = .{ .w = error_lead_width, .h = dvui.max_float_safe },
+                .gravity_y = 0.5,
+            });
+            defer lead.deinit();
+            if (entry.expanded) {
+                ds.icon(@src(), ds.Source.namedIcon("chevron-down", ds.icons.chevron_down)).style(.muted).size(.sm).gravityY(0.5).draw();
+            } else {
+                ds.icon(@src(), ds.Source.namedIcon("chevron-right", ds.icons.chevron_right)).style(.muted).size(.sm).gravityY(0.5).draw();
+            }
+        }
+        dvui.labelNoFmt(@src(), if (grouped) "The failures" else entry.details_label, .{}, .{
+            .color_text = .{ .color = theme.text_muted },
+            .font = ds.font(theme.font_size_sm),
+            .expand = .horizontal,
+            .gravity_y = 0.5,
+        });
+        toggle.deinit();
+
+        if (entry.expanded) {
+            var block = dvui.box(@src(), .{ .dir = .vertical }, .{
+                .expand = .horizontal,
+                .background = true,
+                .color_fill = .{ .color = theme.surface_0 },
+                .corners = dvui.CornerRect.round(theme.radius_sm),
+                .padding = ds.padding(theme.space_sm),
+            });
+            defer block.deinit();
+            drawWrapped(@src(), entry.details, ds.fontMono(theme.font_size_sm), theme.text_secondary);
+        }
+    }
+    body.deinit();
+
+    var footer = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
+        .id_extra = index,
+        .expand = .horizontal,
+        .min_size_content = .{ .w = 0, .h = layout.control_height },
+    });
+    defer footer.deinit();
+    if (entry.script != null) {
+        // The read-only script view on the failing line,
+        // in a snapped cell like Fix it.
+        var view_cell = layout.snappedCell(@src(), index);
+        var view = layout.button(@src(), "View script", .ghost).expand(.horizontal);
+        if (self.latest_script_card == index) view = view.tag(view_script_tag);
+        const view_pressed = view.draw();
+        view_cell.deinit();
+        if (view_pressed) self.queue(.{ .view_script = index });
+    }
+    ds.spacer(@src());
+    if (!grouped) {
+        if (self.agentIsRunning()) {
+            // In a cell of its own: a label button is as wide as its text,
+            // and a fractional width puts every button after it in the row
+            // off the pixel grid. The cell rounds the width up and the
+            // button fills it.
+            var cell = layout.snappedCell(@src(), index);
+            const fix = layout.button(@src(), if (entry.fix_requested) "Sent to the agent" else "Fix it", .outlined)
+                .textColor(theme.onDangerSoft())
+                .disabled(entry.fix_requested)
+                .expand(.horizontal)
+                .draw();
+            cell.deinit();
+            if (fix) {
+                entry.fix_requested = true;
+                self.queue(.{ .fix = index });
+            }
+        } else {
+            // No agent to send it to: the button says so and the pane's own
+            // "Restart agent" affordance sits next to it.
+            _ = layout.button(@src(), "Fix it", .outlined).disabled(true).draw();
+            if (self.mode == .live and self.mode.live.available()) {
+                if (layout.button(@src(), "Restart agent", .ghost).draw()) self.queue(.restart);
+            }
+        }
+    }
+    if (layout.button(@src(), if (grouped) "Copy all" else "Copy", .ghost).draw()) {
+        self.queue(.{ .copy_error = index });
+    }
+}

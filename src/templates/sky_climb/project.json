@@ -1,0 +1,5 @@
+{
+  "name": "sky_climb",
+  "engine": "0.1.0",
+  "default_scene": "scenes/main.json"
+}

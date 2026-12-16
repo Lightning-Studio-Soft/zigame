@@ -1,0 +1,36 @@
+{
+  "zigame_bench_baseline": 1,
+  "recorded": "2026-12-10T02:10:03Z",
+  "reason": "fixes10: Lua calls got cheaper (set_many, the budget counted in Lua's own loop) and the new sprites_batch scenario; every baseline recorded together",
+  "machine": {
+    "engine": "1.0.0",
+    "build": "ReleaseFast",
+    "os": "Windows 10.0.26300",
+    "cpu": "AMD Ryzen 9 7950X3D 16-Core Processor",
+    "cores": 32,
+    "gpu": "NVIDIA GeForce RTX 4080 SUPER",
+    "driver": "Vulkan: 621.01"
+  },
+  "scenario": {
+    "scene": "scenes/main.json",
+    "frames": 600,
+    "render": null,
+    "runs": 3
+  },
+  "ms_per_frame": 0.058211500000000006,
+  "entities": 25,
+  "frames": 600,
+  "allocations_per_frame": 376.08166666666665,
+  "draw_calls": 0,
+  "systems": {
+    "physics": 0.005836166666666667,
+    "behaviours": 0.0006516666666666667,
+    "scripts": 0.04480833333333334,
+    "animation": 0.00010733333333333333,
+    "particles": 0.0002911666666666667,
+    "audio": 0.000047,
+    "render": 0,
+    "ui": 0.00019583333333333331,
+    "crowd": 0.000046166666666666666
+  }
+}

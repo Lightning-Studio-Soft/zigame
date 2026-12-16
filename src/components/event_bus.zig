@@ -1,0 +1,207 @@
+//! **The event bus** — what a behaviour component says happened, and what a
+//! reaction row reacts to (docs/ARCHITECTURE.md → the tick order).
+//!
+//! An event is a fixed struct with inline buffers: emitting one never
+//! allocates, never fails and never reorders anything, which is what lets a
+//! `Trigger` emit from inside its own tick and a reaction emit from inside the
+//! drain. Two queues:
+//!
+//! - `queue` is what this frame's behaviours emitted; `run` drains it in
+//!   emission order, so the order is entity id then row order and two runs of
+//!   the same game agree on it;
+//! - `next` is what the drain itself emitted (an `emit_event` reaction, a
+//!   script's `zigame.emit`), delivered at the START of the next frame. That is
+//!   the same rule the Lua bus follows, and it is what makes a reaction that
+//!   emits the event it reacts to cost one frame per hop instead of hanging.
+//!
+//! The engine's own trace (`harness/events.zig`) and the Lua bus both watch the
+//! drain through `Watch`, so `zigame events`, `t.events{}` and `zigame.on` see
+//! exactly the events the reactions saw.
+const std = @import("std");
+const sparse_set = @import("../ecs/sparse_set.zig");
+
+pub const Entity = sparse_set.Entity;
+pub const null_entity = sparse_set.null_entity;
+
+/// Longest custom event or variable name an event carries.
+pub const max_name_len: usize = 31;
+
+/// What happened. The names are the strings a `Reactions` row's `on` column
+/// holds, the strings `zigame.on` subscribes to, and the strings the trace
+/// shows — one vocabulary, spelled once.
+pub const Kind = enum(u8) {
+    /// Something entered a `Trigger`'s volume.
+    enter = 0,
+    /// Something left it.
+    exit = 1,
+    /// Something is still inside it (every frame).
+    stay = 2,
+    /// A hit landed: a `Hitbox` (or a `Projectile`) applied `Damage` to this
+    /// entity's `Health`. `other` is what hit it, `number` the amount.
+    hit = 3,
+    /// A `Timer` reached its interval.
+    timer = 4,
+    /// A `Lifetime` ran out, or something else died.
+    death = 5,
+    /// A `Collectible` was picked up.
+    collect = 6,
+    /// A game variable changed (`event.name` is the variable).
+    variable = 7,
+    /// Anything a script or a reaction named itself (`event.name`).
+    custom = 8,
+    /// A `Mover` reached a waypoint (`number` is which one).
+    arrived = 9,
+    /// A `Mover` finished its path and started over, or turned round.
+    loop = 10,
+    /// A `Spawner` made something (`other` is the new entity).
+    spawned = 11,
+    /// A `Shooter` let one go (`other` is the projectile).
+    fire = 12,
+    /// A `SpriteAnimator` reached the last frame of its clip.
+    clip_end = 13,
+    /// A `Button` was pressed - by the mouse, by `ui_accept` or by the
+    /// gamepad's south button (docs/UI.md).
+    click = 14,
+    /// The focus landed on a `Button` (the keyboard walk, the gamepad walk, or
+    /// the pointer moving over it).
+    focus = 15,
+
+    /// The name used in reaction rows, in `zigame.on` and in the trace.
+    pub fn eventName(self: Kind) []const u8 {
+        return @tagName(self);
+    }
+
+    /// The kind a name spells, or null.
+    pub fn parse(text: []const u8) ?Kind {
+        return std.meta.stringToEnum(Kind, text);
+    }
+};
+
+/// One thing that happened.
+pub const Event = struct {
+    kind: Kind = .custom,
+    /// The custom event's name, or the variable's name. Empty otherwise.
+    name_buffer: [max_name_len]u8 = @splat(0),
+    name_len: u8 = 0,
+    /// The entity the event is about: the trigger, the timer, the collectible.
+    /// A reaction row on THIS entity is the one that runs.
+    source: Entity = null_entity,
+    /// The other party: who entered the trigger, who picked the coin up.
+    other: Entity = null_entity,
+    /// One number: the variable's new value, the collectible's amount.
+    number: f64 = 0,
+    /// True when a script emitted it (`zigame.emit`), so the forwarder does not
+    /// hand it back to Lua a second time.
+    from_script: bool = false,
+
+    /// The custom event or variable name ("" when the kind carries none).
+    pub fn name(self: *const Event) []const u8 {
+        return self.name_buffer[0..self.name_len];
+    }
+
+    /// Set the name, cut at `max_name_len` bytes.
+    pub fn setName(self: *Event, text: []const u8) void {
+        const copy_len = @min(text.len, max_name_len);
+        @memcpy(self.name_buffer[0..copy_len], text[0..copy_len]);
+        @memset(self.name_buffer[copy_len..], 0);
+        self.name_len = @intCast(copy_len);
+    }
+
+    /// The name a listener matches on: the custom name when there is one, else
+    /// the kind's own name (`"timer"`, `"collect"`).
+    pub fn topic(self: *const Event) []const u8 {
+        if (self.name_len != 0) return self.name();
+        return self.kind.eventName();
+    }
+};
+
+/// Most events one frame may carry. Past this the newest are dropped with one
+/// log line: a runaway emitter must not grow the queue without bound.
+pub const max_events_per_frame: usize = 512;
+
+/// The queue behaviours emit into and reactions drain.
+pub const Bus = struct {
+    allocator: std.mem.Allocator,
+    /// Emitted this frame, drained this frame.
+    queue: std.ArrayList(Event) = .empty,
+    /// Emitted DURING the drain, delivered at the start of the next frame.
+    next: std.ArrayList(Event) = .empty,
+    /// Events dropped because the frame's queue was full.
+    dropped: u32 = 0,
+
+    pub fn init(allocator: std.mem.Allocator) Bus {
+        return .{ .allocator = allocator };
+    }
+
+    pub fn deinit(self: *Bus) void {
+        self.queue.deinit(self.allocator);
+        self.next.deinit(self.allocator);
+    }
+
+    /// Queue an event for THIS frame's drain.
+    pub fn emit(self: *Bus, event: Event) void {
+        if (self.queue.items.len >= max_events_per_frame) {
+            self.dropped += 1;
+            return;
+        }
+        self.queue.append(self.allocator, event) catch {
+            self.dropped += 1;
+        };
+    }
+
+    /// Queue an event for the NEXT frame (what a reaction or a script emits).
+    pub fn emitNextFrame(self: *Bus, event: Event) void {
+        if (self.next.items.len >= max_events_per_frame) {
+            self.dropped += 1;
+            return;
+        }
+        self.next.append(self.allocator, event) catch {
+            self.dropped += 1;
+        };
+    }
+
+    /// Move what was emitted during the last drain into this frame's queue.
+    /// Called once at the start of the behaviour phase.
+    pub fn beginFrame(self: *Bus) void {
+        self.queue.clearRetainingCapacity();
+        std.mem.swap(std.ArrayList(Event), &self.queue, &self.next);
+        self.next.clearRetainingCapacity();
+    }
+
+    /// Everything queued for this frame.
+    pub fn events(self: *const Bus) []const Event {
+        return self.queue.items;
+    }
+
+    /// Drop everything (Stop, a scene load).
+    pub fn clear(self: *Bus) void {
+        self.queue.clearRetainingCapacity();
+        self.next.clearRetainingCapacity();
+        self.dropped = 0;
+    }
+
+    /// A convenience for the components: emit `kind` about `source`.
+    pub fn emitAbout(self: *Bus, kind: Kind, source: Entity, other: Entity, number: f64) void {
+        self.emit(.{ .kind = kind, .source = source, .other = other, .number = number });
+    }
+
+    /// A convenience for named events (`custom`, `variable`).
+    pub fn emitNamed(self: *Bus, kind: Kind, name: []const u8, source: Entity, number: f64) void {
+        var event = Event{ .kind = kind, .source = source, .number = number };
+        event.setName(name);
+        self.emit(event);
+    }
+};
+
+/// The host's window onto the drain: every event the reactions saw, in the
+/// order they saw it. The Session points this at its event trace and at the Lua
+/// bus, so nothing else in the engine has to know either exists.
+pub const Watch = struct {
+    ctx: *anyopaque,
+    /// Runs on the owner thread inside the drain: it must not fail.
+    call: *const fn (ctx: *anyopaque, event: *const Event) void,
+};
+
+test {
+    _ = @import("event_bus_tests.zig");
+}

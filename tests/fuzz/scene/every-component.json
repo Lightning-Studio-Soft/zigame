@@ -1,0 +1,948 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Transform",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "MeshRenderer",
+      "parent": null,
+      "components": {
+        "MeshRenderer": {
+          "mesh": "",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Camera",
+      "parent": null,
+      "components": {
+        "Camera": {
+          "mode": "perspective",
+          "fov": 60,
+          "ortho_size": 10,
+          "near": 0.1,
+          "far": 1000,
+          "priority": 0,
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Light",
+      "parent": null,
+      "components": {
+        "Light": {
+          "kind": "directional",
+          "color": [1, 1, 1, 1],
+          "intensity": 1,
+          "range": 10,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": true
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Tag",
+      "parent": null,
+      "components": {
+        "Tag": {
+          "value": ""
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Script",
+      "parent": null,
+      "components": {
+        "Script": {
+          "path": "",
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Spinner",
+      "parent": null,
+      "components": {
+        "Spinner": {
+          "axis": [0, 1, 0],
+          "degrees_per_second": 90,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "RigidBody",
+      "parent": null,
+      "components": {
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Collider",
+      "parent": null,
+      "components": {
+        "Collider": {
+          "shape": "box",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "AudioSource",
+      "parent": null,
+      "components": {
+        "AudioSource": {
+          "clip": "",
+          "bus": "sfx",
+          "load": "decode",
+          "volume": 1,
+          "pitch": 1,
+          "pan": 0,
+          "looping": false,
+          "play_on_start": true,
+          "spatial": false,
+          "attenuation": "inverse",
+          "min_distance": 1,
+          "max_distance": 100,
+          "rolloff": 1,
+          "doppler_factor": 0
+        }
+      }
+    },
+    {
+      "id": 10,
+      "name": "AudioListener",
+      "parent": null,
+      "components": {
+        "AudioListener": {
+          "active": true,
+          "master_volume": 1
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "Label",
+      "parent": null,
+      "components": {
+        "Label": {
+          "text": "",
+          "size": 28,
+          "color": [1, 1, 1, 1],
+          "anchor": "top_left",
+          "offset": [0, 0],
+          "visible": true,
+          "world": false,
+          "world_offset": [0, 1, 0],
+          "font": "",
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": [0, 0, 0, 1],
+          "shadow": 0,
+          "shadow_color": [0, 0, 0, 0.6]
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "CharacterBody",
+      "parent": null,
+      "components": {
+        "CharacterBody": {
+          "radius": 0.4,
+          "height": 1.8,
+          "max_slope_deg": 45,
+          "step_height": 0.3,
+          "gravity_scale": 1,
+          "mass": 70,
+          "lock_2d": false,
+          "collide_characters": true,
+          "layer": ""
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "Material",
+      "parent": null,
+      "components": {
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": ""
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "Animator",
+      "parent": null,
+      "components": {
+        "Animator": {
+          "clip": "",
+          "speed": 1,
+          "playing": true,
+          "loop": true,
+          "time": 0
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "ParticleEmitter",
+      "parent": null,
+      "components": {
+        "ParticleEmitter": {
+          "rate": 8,
+          "burst": 0,
+          "lifetime": 1.5,
+          "lifetime_jitter": 0,
+          "speed": 2,
+          "speed_jitter": 0.5,
+          "direction": [0, 1, 0],
+          "spread_deg": 15,
+          "gravity": [0, -9.81, 0],
+          "drag": 0,
+          "size_start": 0.15,
+          "size_end": 0,
+          "color_start": [1, 1, 1, 1],
+          "color_end": [1, 1, 1, 0],
+          "shape": "point",
+          "shape_size": [0.3, 0.3, 0.3],
+          "local_space": false,
+          "looping": true,
+          "playing": true,
+          "max_particles": 256,
+          "blend": "alpha",
+          "texture": "",
+          "seed": 0
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "Sprite",
+      "parent": null,
+      "components": {
+        "Sprite": {
+          "texture": "",
+          "size": [1, 1],
+          "pivot": [0.5, 0.5],
+          "color": [1, 1, 1, 1],
+          "flip_x": false,
+          "flip_y": false,
+          "frame": 0,
+          "frames": [1, 1],
+          "layer": 0,
+          "billboard": false,
+          "filter": "auto"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "Tilemap",
+      "parent": null,
+      "components": {
+        "Tilemap": {
+          "tileset": "",
+          "tile_size": [16, 16],
+          "columns": 1,
+          "width": 1,
+          "height": 1,
+          "cell_size": [1, 1],
+          "layer": 0,
+          "map": "",
+          "filter": "auto",
+          "solid": "none",
+          "solid_first": 0,
+          "solid_last": 0,
+          "solid_depth": 1,
+          "auto_tile": false,
+          "auto_base": 0,
+          "solid_layer": ""
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "PostProcess",
+      "parent": null,
+      "components": {
+        "PostProcess": {
+          "enabled": true,
+          "exposure": 0,
+          "tonemap": "aces",
+          "bloom": 0,
+          "bloom_threshold": 1,
+          "vignette": 0,
+          "saturation": 1,
+          "contrast": 1,
+          "color_tint": [1, 1, 1, 1],
+          "chromatic_aberration": 0,
+          "film_grain": 0,
+          "grain_seed": 0,
+          "fxaa": false
+        }
+      }
+    },
+    {
+      "id": 19,
+      "name": "Variables",
+      "parent": null,
+      "components": {
+        "Variables": {
+          "vars": []
+        }
+      }
+    },
+    {
+      "id": 20,
+      "name": "Timer",
+      "parent": null,
+      "components": {
+        "Timer": {
+          "duration": 1,
+          "mode": "once",
+          "running": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 21,
+      "name": "Lifetime",
+      "parent": null,
+      "components": {
+        "Lifetime": {
+          "seconds": 1,
+          "destroy_on_end": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 22,
+      "name": "Trigger",
+      "parent": null,
+      "components": {
+        "Trigger": {
+          "size": [0.5, 0.5, 0.5],
+          "offset": [0, 0, 0],
+          "filter_tag": "",
+          "enabled": true,
+          "once": false,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 23,
+      "name": "Collectible",
+      "parent": null,
+      "components": {
+        "Collectible": {
+          "collector_tag": "player",
+          "radius": 1,
+          "variable": "coins",
+          "amount": 1,
+          "sound": "",
+          "destroy_on_collect": true,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 24,
+      "name": "Mover",
+      "parent": null,
+      "components": {
+        "Mover": {
+          "mode": "waypoints",
+          "enabled": true,
+          "speed": 2,
+          "wait": 0,
+          "loop": "loop",
+          "axis": [0, 1, 0],
+          "amplitude": 1,
+          "period": 2,
+          "degrees_per_second": 90,
+          "target": null,
+          "turn_speed": 180,
+          "points": [],
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 25,
+      "name": "FollowCamera",
+      "parent": null,
+      "components": {
+        "FollowCamera": {
+          "target": null,
+          "preset": "third_person",
+          "offset": [0, 0, 0],
+          "damping": 6,
+          "dead_zone": 0,
+          "look_ahead": 0,
+          "use_bounds": false,
+          "bounds_min": [-100, -100, -100],
+          "bounds_max": [100, 100, 100],
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 26,
+      "name": "Health",
+      "parent": null,
+      "components": {
+        "Health": {
+          "max": 100,
+          "current": 100,
+          "invulnerable": 0.5,
+          "destroy_on_death": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 27,
+      "name": "Damage",
+      "parent": null,
+      "components": {
+        "Damage": {
+          "amount": 10,
+          "cooldown": 0.5,
+          "tag_filter": "",
+          "knockback": 0,
+          "destroy_on_hit": false
+        }
+      }
+    },
+    {
+      "id": 28,
+      "name": "Hitbox",
+      "parent": null,
+      "components": {
+        "Hitbox": {
+          "size": [0.5, 0.5, 0.5],
+          "offset": [0, 0, 0],
+          "from_collider": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 29,
+      "name": "Spawner",
+      "parent": null,
+      "components": {
+        "Spawner": {
+          "prefab": null,
+          "interval": 2,
+          "count": 0,
+          "max_alive": 5,
+          "lifetime": 0,
+          "area": [0, 0, 0],
+          "offset": [0, 0, 0],
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 30,
+      "name": "Projectile",
+      "parent": null,
+      "components": {
+        "Projectile": {
+          "speed": 10,
+          "direction": [0, 0, -1],
+          "lifetime": 3,
+          "damage": 10,
+          "radius": 0.3,
+          "hit_tag": "",
+          "gravity": false,
+          "destroy_on_hit": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 31,
+      "name": "Shooter",
+      "parent": null,
+      "components": {
+        "Shooter": {
+          "projectile": null,
+          "rate": 3,
+          "muzzle": [0, 0, -1],
+          "action": "fire",
+          "auto": false,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 32,
+      "name": "Checkpoint",
+      "parent": null,
+      "components": {
+        "Checkpoint": {
+          "size": [0.5, 1, 0.5],
+          "offset": [0, 0, 0],
+          "respawn_offset": [0, 0, 0],
+          "filter_tag": "player",
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 33,
+      "name": "Respawn",
+      "parent": null,
+      "components": {
+        "Respawn": {
+          "delay": 1,
+          "reset_health": true,
+          "point": [0, 0, 0],
+          "has_point": false,
+          "lives": 0,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 34,
+      "name": "Door",
+      "parent": null,
+      "components": {
+        "Door": {
+          "link": "",
+          "open": false,
+          "move": [0, 3, 0],
+          "speed": 2,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 35,
+      "name": "Switch",
+      "parent": null,
+      "components": {
+        "Switch": {
+          "link": "",
+          "trigger": "enter",
+          "size": [0.5, 0.5, 0.5],
+          "offset": [0, 0, 0],
+          "filter_tag": "player",
+          "action": "interact",
+          "toggle": true,
+          "state": false,
+          "momentary": false,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 36,
+      "name": "SceneLoader",
+      "parent": null,
+      "components": {
+        "SceneLoader": {
+          "scene": "",
+          "fade": 0.5,
+          "fade_in": 0.5,
+          "fade_color": [0, 0, 0, 1],
+          "mode": "replace",
+          "on_enter": true,
+          "size": [0.5, 0.5, 0.5],
+          "offset": [0, 0, 0],
+          "filter_tag": "player",
+          "load_now": false,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 37,
+      "name": "SpriteAnimator",
+      "parent": null,
+      "components": {
+        "SpriteAnimator": {
+          "state": "",
+          "playing": true,
+          "speed": 1,
+          "clips": [],
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 38,
+      "name": "Music",
+      "parent": null,
+      "components": {
+        "Music": {
+          "track": "",
+          "volume": 1,
+          "looping": true,
+          "fade_in": 1,
+          "fade_out": 1,
+          "playing": true,
+          "bus": "music"
+        }
+      }
+    },
+    {
+      "id": 39,
+      "name": "PlayerController",
+      "parent": null,
+      "components": {
+        "PlayerController": {
+          "preset": "platformer",
+          "speed": 6,
+          "acceleration": 40,
+          "air_control": 0.6,
+          "jump_height": 1.4,
+          "coyote_time": 0.12,
+          "jump_buffer": 0.12,
+          "variable_jump": true,
+          "jump_cut": 0.4,
+          "rotate_to_move": false,
+          "turn_speed": 720,
+          "look_sensitivity": 180,
+          "pitch_min": -80,
+          "pitch_max": 80,
+          "enabled": true,
+          "horizontal_action": "Horizontal",
+          "vertical_action": "Vertical",
+          "jump_action": "jump",
+          "look_x_action": "LookX",
+          "look_y_action": "LookY",
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 40,
+      "name": "Persist",
+      "parent": null,
+      "components": {
+        "Persist": {
+          "key": "",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 41,
+      "name": "SaveTrigger",
+      "parent": null,
+      "components": {
+        "SaveTrigger": {
+          "slot": "quick",
+          "mode": "save",
+          "size": [0.5, 1, 0.5],
+          "offset": [0, 0, 0],
+          "filter_tag": "player",
+          "cooldown": 2,
+          "now": false,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 42,
+      "name": "Panel",
+      "parent": null,
+      "components": {
+        "Panel": {
+          "color": "",
+          "border_color": "",
+          "border": 0,
+          "radius": -1,
+          "padding": -1,
+          "layout": "absolute",
+          "gap": 8,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [100, 100],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 43,
+      "name": "Bar",
+      "parent": null,
+      "components": {
+        "Bar": {
+          "source": "",
+          "min": 0,
+          "max": 100,
+          "fill_color": "",
+          "color": "",
+          "direction": "left_to_right",
+          "radius": -1,
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [24, 24],
+          "size": [320, 24],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 44,
+      "name": "Image",
+      "parent": null,
+      "components": {
+        "Image": {
+          "texture": "",
+          "fit": "contain",
+          "tint": "",
+          "radius": 0,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [256, 256],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 45,
+      "name": "Button",
+      "parent": null,
+      "components": {
+        "Button": {
+          "label": "",
+          "text_size": 0,
+          "text_color": "",
+          "color": "",
+          "radius": -1,
+          "enabled": true,
+          "focusable": true,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [260, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 46,
+      "name": "Text",
+      "parent": null,
+      "components": {
+        "Text": {
+          "text": "",
+          "text_size": 0,
+          "color": "",
+          "text_align": "center",
+          "wrap": true,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [80, 20],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 47,
+      "name": "Screen",
+      "parent": null,
+      "components": {
+        "Screen": {
+          "name": "",
+          "pauses_world": true,
+          "captures_input": true,
+          "order": 0,
+          "dim": 0,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 48,
+      "name": "Screens",
+      "parent": null,
+      "components": {
+        "Screens": {
+          "pause_screen": "",
+          "pause_action": "",
+          "screens": []
+        }
+      }
+    },
+    {
+      "id": 49,
+      "name": "SaveSlots",
+      "parent": null,
+      "components": {
+        "SaveSlots": {
+          "mode": "list",
+          "row_text": "{slot} · {playtime}",
+          "empty_text": "No saved games",
+          "delete_text": "Delete",
+          "confirm_text": "Confirm",
+          "prompt_text": "Delete {slot}?",
+          "max_rows": 4,
+          "row_height": 0,
+          "gap": 12,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [720, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 50,
+      "name": "Prefab",
+      "parent": null,
+      "components": {
+        "Prefab": {
+          "source": "",
+          "root": null,
+          "local": 0
+        }
+      }
+    },
+    {
+      "id": 51,
+      "name": "Environment",
+      "parent": null,
+      "components": {
+        "Environment": {
+          "sky": "gradient",
+          "sky_color": [0.3, 0.45, 0.7, 1],
+          "zenith_color": [0.06, 0.16, 0.45, 1],
+          "horizon_color": [0.32, 0.4, 0.52, 1],
+          "ground_color": [0.1, 0.09, 0.08, 1],
+          "hdri": "",
+          "hdri_rotation": 0,
+          "sky_intensity": 1,
+          "ambient_intensity": 1,
+          "reflection_intensity": 1,
+          "fog": "none",
+          "fog_color": [0.32, 0.4, 0.52, 1],
+          "fog_start": 10,
+          "fog_end": 80,
+          "fog_density": 0.02,
+          "fog_height": 0,
+          "fog_height_falloff": 0,
+          "shadow_quality": "high"
+        }
+      }
+    },
+    {
+      "id": 52,
+      "name": "SubScenes",
+      "parent": null,
+      "components": {
+        "SubScenes": {
+          "scenes": []
+        }
+      }
+    }
+  ]
+}

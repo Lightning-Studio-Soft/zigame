@@ -1,0 +1,250 @@
+//! Skinned and morphed meshes in the frame: the pose cache's key, the joint
+//! matrices uploaded once per pose, and the morph targets' vertex buffers
+//! (docs/RENDERING.md -> "Animation"). Methods of `WorldRenderer`, re-declared
+//! there.
+
+const std = @import("std");
+const wgpu = @import("wgpu");
+const math = @import("../math/vec.zig");
+const Entity = @import("../ecs/sparse_set.zig").Entity;
+const constants = @import("constants.zig");
+const forward = @import("forward_pipeline.zig");
+const mesh_mod = @import("../scene/mesh/mesh.zig");
+const asset_cache = @import("../assets/cache.zig");
+const gltf = @import("../assets/gltf.zig");
+const animation = @import("../animation/animation.zig");
+const log = @import("../util/log.zig").scoped(.render);
+
+const world_renderer = @import("world_renderer.zig");
+const WorldRenderer = world_renderer.WorldRenderer;
+
+/// One skinned draw's evaluated pose, waiting for the single
+/// `ForwardPipeline.ensureJointCapacity` + `uploadJoints` batch `render` runs
+/// once the frame's skinned-draw count is final. `joints` points into the
+/// frame arena (`evaluateSkin` allocated it there), which is only reset at the
+/// top of the NEXT `render`, so it is still live when the batch runs.
+pub const JointUpload = struct {
+    /// Byte offset of this draw's `constants.JOINT_DRAW_STRIDE_BYTES` slot.
+    offset: u32,
+    joints: []const math.Mat,
+};
+
+/// What one evaluated skin pose is: which model, which of its skins, and
+/// the recipe (`animation.Recipe`) it was evaluated for. Plain bytes.
+const PoseCacheKey = extern struct {
+    model: usize,
+    skin: u32,
+    /// Explicit, so no padding byte of the key is ever uninitialised: the key
+    /// is compared and hashed as bytes.
+    reserved: u32 = 0,
+    recipe: animation.Recipe,
+    /// The foot-IK targets the pose was bent toward (all zero without IK):
+    /// part of the key, so the primitives of one planted character share a
+    /// pose and two characters on different ground never do.
+    ik: IkKey = .{},
+
+    pub fn eql(self: *const PoseCacheKey, other: *const PoseCacheKey) bool {
+        return std.mem.eql(u8, std.mem.asBytes(self), std.mem.asBytes(other));
+    }
+
+    fn digest(self: *const PoseCacheKey) u64 {
+        return std.hash.Wyhash.hash(0x9057_CAC4E, std.mem.asBytes(self));
+    }
+};
+
+/// `animation.foot_ik.Targets` as plain bytes.
+const IkKey = extern struct {
+    positions: [animation.foot_ik.max_feet][4]f32 = @splat(.{ 0, 0, 0, 0 }),
+    active: [animation.foot_ik.max_feet]u32 = @splat(0),
+    chains: [animation.foot_ik.max_feet][3]u32 = @splat(.{ 0, 0, 0 }),
+    weight: f32 = 0,
+    reserved: u32 = 0,
+
+    pub fn of(targets: ?*const animation.foot_ik.Targets) IkKey {
+        const ik = targets orelse return .{};
+        var key = IkKey{ .weight = ik.weight };
+        for (0..animation.foot_ik.max_feet) |foot| {
+            if (!ik.active[foot]) continue;
+            key.active[foot] = 1;
+            key.positions[foot] = .{ ik.positions[foot][0], ik.positions[foot][1], ik.positions[foot][2], 0 };
+            key.chains[foot] = .{ ik.chains[foot].hip, ik.chains[foot].knee, ik.chains[foot].foot };
+        }
+        return key;
+    }
+};
+
+comptime {
+    std.debug.assert(@sizeOf(IkKey) == 72);
+    std.debug.assert(@sizeOf(PoseCacheKey) == @sizeOf(usize) + 8 + @sizeOf(animation.Recipe) + @sizeOf(IkKey));
+}
+
+pub const PoseCacheEntry = struct {
+    key: PoseCacheKey,
+    /// The slot's byte offset in the shared joint buffer.
+    offset: u32,
+};
+
+/// Which morphed copy: the entity, and the primitive of its model.
+pub const MorphKey = struct {
+    entity: Entity,
+    primitive: u32,
+};
+
+pub const MorphBuffer = struct {
+    buffer: wgpu.WGPUBuffer,
+    /// Vertices the buffer holds.
+    capacity: u32,
+    view: forward.MeshBuffer,
+    /// The frame it was last written; older ones are released.
+    frame: u64,
+};
+
+/// The joint matrices of `recipe` for one skinned primitive, staged for
+/// the shared joint buffer; returns the byte offset of their slot, or null
+/// when there is nothing to animate: the skin has no joints, or more than
+/// `constants.MAX_JOINTS_PER_DRAW`, which draws unskinned at its rest pose
+/// and is warned about once per model and skin (`warnOverJointCap`).
+/// **Cached for the frame** by model, skin and recipe: a second
+/// primitive of the same skin, or another entity in the same state, gets
+/// the same slot and nothing is evaluated or uploaded twice.
+pub fn skinnedJointOffset(
+    self: *WorldRenderer,
+    arena: std.mem.Allocator,
+    model_path: []const u8,
+    asset: *const asset_cache.MeshAsset,
+    skin_index: u32,
+    recipe: *const animation.Recipe,
+    ik: ?*const animation.foot_ik.Targets,
+) ?u32 {
+    if (skin_index >= asset.model.skins.len) return null;
+    const skin = &asset.model.skins[skin_index];
+    if (skin.joints.len == 0) return null;
+    if (skin.joints.len > constants.MAX_JOINTS_PER_DRAW) {
+        warnOverJointCap(self, model_path, skin, skin_index);
+        return null;
+    }
+
+    const key = PoseCacheKey{ .model = @intFromPtr(&asset.model), .skin = skin_index, .recipe = recipe.*, .ik = IkKey.of(ik) };
+    const digest = key.digest();
+    if (self.pose_cache.get(digest)) |entry| {
+        // A digest collision with another state is not a hit: evaluate.
+        if (entry.key.eql(&key)) return entry.offset;
+    }
+
+    // Loop/clamp against the clip's duration happened when the recipe
+    // was built (`animation.motion.clipTime`).
+    const joints = animation.motion.evaluateSkinWithIk(arena, &asset.model, recipe, skin, ik) catch |err| {
+        log.warn("skin evaluation failed ({s}); drawing at rest pose", .{@errorName(err)});
+        return null;
+    };
+    self.pose_evaluations += 1;
+    // Staged, never uploaded here: `ensureJointCapacity` releases the
+    // buffer, so growing it mid-loop would throw away every pose written
+    // before this draw (see `joint_uploads`). `render` sizes the buffer
+    // once and flushes the whole batch.
+    const offset: u32 = self.joint_draw_count * @as(u32, @intCast(constants.JOINT_DRAW_STRIDE_BYTES));
+    self.joint_uploads.append(self.allocator, .{ .offset = offset, .joints = joints }) catch {
+        log.warn("out of memory staging a skinned pose; drawing at rest pose", .{});
+        return null;
+    };
+    self.joint_draw_count += 1;
+    self.pose_cache.put(self.allocator, digest, .{ .key = key, .offset = offset }) catch {};
+    return offset;
+}
+
+/// The key `WorldRenderer.skins_over_cap` keeps for skin `skin_index` of the
+/// model at `model_path`: the path, not the model's address, so a model the
+/// cache let go of and another loaded at the same place are told apart.
+pub fn overCapKey(model_path: []const u8, skin_index: u32) u64 {
+    return std.hash.Wyhash.hash(skin_index, model_path);
+}
+
+/// Says that `skin` has more joints than one draw can pose and draws
+/// unskinned, at its rest pose: once per model and skin for the renderer's
+/// life, the first time it falls back. `zigame check` names it as an error
+/// before that (`project/skin_check.zig`).
+fn warnOverJointCap(self: *WorldRenderer, model_path: []const u8, skin: *const gltf.Skin, skin_index: u32) void {
+    const entry = self.skins_over_cap.getOrPut(self.allocator, overCapKey(model_path, skin_index)) catch return;
+    if (entry.found_existing) return;
+    const named = skin.name.len > 0;
+    log.warn("{s}: skin {d}{s}{s}{s} has {d} joints, more than the {d} one draw can pose; it draws unskinned, at its rest pose", .{ model_path, skin_index, if (named) " (\"" else "", skin.name, if (named) "\")" else "", skin.joints.len, constants.MAX_JOINTS_PER_DRAW });
+}
+
+/// This entity's morphed copy of `primitive`: its rest vertices moved by
+/// `weights` on the CPU (`animation.morph.apply`) and written into a
+/// vertex buffer of its own, (re)made when it is missing or too small.
+/// The view shares the shared buffer's indices and skin influences, so a
+/// skinned, morphed primitive is morphed first and skinned on the GPU as
+/// usual. The returned pointer is good until the next call.
+pub fn morphedBuffer(
+    self: *WorldRenderer,
+    arena: std.mem.Allocator,
+    entity: Entity,
+    primitive_index: u32,
+    primitive: *const gltf.Primitive,
+    shared: *const forward.MeshBuffer,
+    weights: animation.morph.Weights,
+) !?*const forward.MeshBuffer {
+    const count: u32 = @intCast(primitive.mesh.vertices.len);
+    if (count == 0) return null;
+    const slot = try self.morph_buffers.getOrPut(self.allocator, .{ .entity = entity, .primitive = primitive_index });
+    if (!slot.found_existing or slot.value_ptr.capacity < count) {
+        if (slot.found_existing) wgpu.wgpuBufferRelease(slot.value_ptr.buffer);
+        const desc = wgpu.WGPUBufferDescriptor{
+            .nextInChain = null,
+            .label = wgpu.WGPUStringView{ .data = "morph_verts", .length = 11 },
+            .usage = wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_CopyDst,
+            .size = @as(u64, count) * @sizeOf(mesh_mod.Vertex),
+            .mappedAtCreation = @intFromBool(false),
+        };
+        slot.value_ptr.* = .{
+            .buffer = wgpu.wgpuDeviceCreateBuffer(self.device, &desc),
+            .capacity = count,
+            .view = undefined,
+            .frame = 0,
+        };
+    }
+    const vertices = try arena.alloc(mesh_mod.Vertex, count);
+    animation.morph.apply(primitive.mesh.vertices, primitive.morph.?, weights, vertices);
+    const bytes = std.mem.sliceAsBytes(vertices);
+    wgpu.wgpuQueueWriteBuffer(self.queue, slot.value_ptr.buffer, 0, bytes.ptr, bytes.len);
+    slot.value_ptr.frame = self.frame_index;
+    slot.value_ptr.view = .{
+        .vertex_buffer = slot.value_ptr.buffer,
+        .vertex_count = count,
+        .index_buffer = shared.index_buffer,
+        .index_count = shared.index_count,
+        .skin_vertex_buffer = shared.skin_vertex_buffer,
+        .levels = shared.levels,
+        .level_count = shared.level_count,
+        .uv_pair_buffer = shared.uv_pair_buffer,
+    };
+    return &slot.value_ptr.view;
+}
+
+/// Release every morphed copy not written this frame (its entity is gone,
+/// or its weights went back to zero).
+pub fn pruneMorphBuffers(self: *WorldRenderer) void {
+    var stale: [16]MorphKey = undefined;
+    while (true) {
+        var found: usize = 0;
+        var entries = self.morph_buffers.iterator();
+        while (entries.next()) |entry| {
+            if (entry.value_ptr.frame == self.frame_index) continue;
+            stale[found] = entry.key_ptr.*;
+            found += 1;
+            if (found == stale.len) break;
+        }
+        if (found == 0) return;
+        for (stale[0..found]) |key| {
+            const removed = self.morph_buffers.fetchRemove(key) orelse continue;
+            wgpu.wgpuBufferRelease(removed.value.buffer);
+        }
+    }
+}
+
+pub fn dropMorphBuffers(self: *WorldRenderer) void {
+    var entries = self.morph_buffers.valueIterator();
+    while (entries.next()) |entry| wgpu.wgpuBufferRelease(entry.buffer);
+    self.morph_buffers.clearRetainingCapacity();
+}

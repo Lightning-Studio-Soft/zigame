@@ -1,0 +1,142 @@
+# The editor
+
+The editor has two panes: a chat with your coding agent, and your game running live.
+
+```bash
+zigame editor my-game
+```
+
+The first time you open a project, a card lists the code of its own it could run, and asks whether
+you trust it ([why](PRIVACY.md#trusting-a-project)).
+
+## The chat
+
+Type what you want. Your own Claude Code, Codex or Gemini CLI does the work. The agent changes the
+project's files, plays the game, looks at screenshots and runs the tests through zigame's tools.
+
+- **Approval cards** ask before anything that needs your yes, and show the whole request. *Always
+  allow* remembers your answer on this computer, and Settings → General → Permissions… lists them.
+- **`/`** opens every command zigame has, so a small change doesn't need the agent: `/place`, `/undo`,
+  `/test`, `/publish`.
+- **`@`** mentions a file, an entity or a copy of the project.
+- **The paperclip** opens your system's file picker; the files you pick go into your message as paths.
+  On Linux it needs the desktop portal (`xdg-desktop-portal`) or `zenity`.
+- **Every turn is a checkpoint.** `Ctrl+Z` takes the last one back. The row over the chat has Undo,
+  Redo and the history button, whose list shows the latest checkpoints with their pictures: click an
+  older one to go back to it. `/history` shows them all, with named versions and a comparison
+  ([history](HISTORY.md)).
+- **Close the project and open it again**, and the chat is where you left it: the messages, the tool
+  calls, the pictures and the checkpoints, with the agent going on with the same conversation. `/clear`
+  empties the chat.
+
+### Choosing the agent and model
+
+Click the agent in the title bar, or the model under the message box, or press `Ctrl+Shift+M`:
+
+- **The agent**: Claude Code, Codex or Gemini CLI. One you haven't installed shows how to install it.
+- **The model**: the ones your CLI offers. Type to search; *Show more* lists the ones it hides.
+- **Reasoning**: how hard the model thinks, for the models that let you choose.
+- **Ask first** or **Skip prompts**: skipping asks you to confirm it first, in Settings.
+
+A change applies from the next turn, on the same conversation. It is saved for the project in
+`.zigame/agent.json`, and `zigame agent-model` sets it from a terminal
+([commands](COMMANDS.md)).
+
+## The preview
+
+Click something in the picture to select it. Double-click to open its fields in the drawer.
+
+| Key | Does |
+| --- | --- |
+| `W` `E` `R` `Q` | move, rotate or scale handles, or none |
+| `Ctrl` while dragging | snap to steps |
+| Right-drag | look around; `W A S D E Q` fly while you hold it |
+| `Alt` + drag, middle-drag, wheel | orbit, pan, zoom |
+| `F`, `Home` | frame the selection, the whole scene |
+| `Ctrl+1…9`, `Ctrl+Shift+1…9` | go to a saved camera view, save one |
+| `Ctrl+D`, `Delete` | duplicate, delete |
+| `End` | drop the selection onto what is below it |
+| `I` | the drawer: the scene tree and the fields of what is selected |
+
+On a Mac, `Ctrl` is `Cmd`, except in `` Ctrl+` ``, `Ctrl+F5` and `Ctrl+Shift+1…9`, which macOS keeps for
+itself. `F1` shows every key.
+
+The tool bar starts with the open scene: click its name to switch to another. When the bar is narrow,
+the least-used buttons go into **⋯** before the name gets shorter.
+
+Drop a picture, model, sound, font or `.hdr` sky on the preview to import it ([assets](ASSETS.md)).
+
+## Play and test
+
+| Key | Does |
+| --- | --- |
+| `Ctrl+P`, `Ctrl+Shift+P` | play or pause, stop |
+| `Ctrl+.` | one frame forward |
+| `Ctrl+F5` | play from where the editor's camera is |
+| `Ctrl+Shift+F5` | restart from the last checkpoint |
+| `Ctrl+Shift+,`, `Ctrl+Shift+.` | slower, faster |
+| `Ctrl+Shift+R` | record a replay |
+| `F3` | frame times, and what costs the most |
+| `F11`, `Shift+F11` | photo mode, a 4K picture |
+
+Stop puts the world back as it was. A card offers to keep what you tuned while playing. `/test` runs
+the project's play tests ([testing](TESTING.md)).
+
+While the game plays it has the keyboard, the mouse buttons and the controllers, wherever the pointer
+is. A click on the chat or in a text field gives the keys back to the editor, and a click on the picture
+hands them to the game again. The keys in this table, `Ctrl+S` and `F1` work wherever the pointer is.
+
+A game that captures the mouse gets it when you click the picture. `Esc` gives it back, and the game
+doesn't see that press; switching to another window or stopping gives it back too.
+
+The strip under the picture shows the frame rate averaged over the last second, the entities and this
+run's errors. `` Ctrl+` `` opens the log drawer. It follows new lines while you are at the bottom;
+scroll up and it stays where you are, and **Jump to latest** follows again.
+
+## Several agents at once
+
+A **lane** is a copy of your project in its own git branch, with its own agent and its own live view.
+With Claude Code, each subagent the agent starts gets one by itself.
+
+- Watch them side by side. Enlarge one, play it, or edit inside it.
+- Write `@` and its name to steer one.
+- **Merge into main…** brings its work back. Changes to different things join by themselves, and where
+  both copies changed the same field you choose.
+- A removed copy is kept as a branch.
+
+`zigame lanes <project>` does the same from a terminal.
+
+## Working without you
+
+Turbo mode lets the agent work with no one at the keyboard, under rules you write once. What the
+rules don't name is refused. Publishing, signing and spending money never pass. It's in Settings →
+Permissions, or `/turbo`.
+
+## A newer zigame
+
+The editor never checks for a newer zigame until you say so. The first launch asks once, in the
+chat: **Check once a day** or **No thanks**. Closing or ignoring the question counts as no, and it
+is not asked again. Settings → General → Privacy turns the daily check on or off later, and has
+**Check for updates** (asks GitHub now, whatever the switch, and says "zigame 1.0.1 is out", "zigame
+1.0.0 is the newest" or "Couldn't reach GitHub") and **Release notes** (the latest release's page).
+`zigame update check` does the same from a terminal.
+
+With the daily check on, a newer version shows a line over the conversation: **Download** opens its
+release page in your browser, **Dismiss** hides that version. Nothing installs itself. The agent's
+`check_engine_update` reports the setting and the last result. What is sent is in
+docs/PRIVACY.md.
+
+## Sheets
+
+| Command | What |
+| --- | --- |
+| `/assets`, `/prefabs`, `/scenes` | what is in the project |
+| `/style`, `/sounds` | the art style, the sound designer |
+| `/input` | the game's actions and keys, and whether a key arrived |
+| `/publish` | build, sign and upload |
+| `/settings` | preferences, permissions and the project's settings |
+
+## Accessibility
+
+The whole editor works from the keyboard: `Tab` moves between controls and `F6` between panels.
+Settings has an interface size from 80 to 200 % and a high-contrast theme.

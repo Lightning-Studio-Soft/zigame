@@ -1,0 +1,516 @@
+//! **The fuzz tests** (docs/TESTING.md -> "Fuzzing"). For every target in
+//! `targets.zig` two tests:
+//!
+//! - **corpus mode** — the seeds in `tests/fuzz/<target>/` as they are, then
+//!   `ZIGAME_FUZZ_ITERATIONS` deterministic variants (default 200) from
+//!   `ZIGAME_FUZZ_SEED` (default below). This is what `zig build test` runs on
+//!   every build and CI runs longer with a fresh seed.
+//! - **coverage-guided** — the same target through `std.testing.fuzz`. In a
+//!   plain run it replays the seeds once; under `zig build fuzz --fuzz=<n>`
+//!   (64-bit Linux on this Zig pin) the fuzzer drives it.
+//!
+//! Plus the harness's own checks: that it catches each kind of finding, that
+//! the corpus on disk and `corpus.zig` agree, and that every seed reaches the
+//! parser's far side (a seed refused on its first byte explores nothing).
+const std = @import("std");
+const fuzz = @import("fuzz.zig");
+const targets = @import("targets.zig");
+const corpus = @import("fuzz_corpus");
+const fuzz_paths = @import("fuzz_paths");
+const png = @import("../image/png.zig");
+
+const allocator = std.testing.allocator;
+
+/// Variants per target in a plain `zig build test`.
+const default_iterations: usize = 200;
+/// Where a plain run starts. CI's `zig build fuzz` passes its own.
+const default_seed: u64 = 0x2160_F022;
+
+/// What the environment asks of a corpus run.
+const Settings = struct {
+    iterations: usize = default_iterations,
+    seed: u64 = default_seed,
+    /// Run only this target (`ZIGAME_FUZZ_ONLY`).
+    only: ?[]const u8 = null,
+    /// `ZIGAME_FUZZ_CURRENT`: each input is written here before it runs.
+    current_path: ?[]const u8 = null,
+    /// `ZIGAME_FUZZ_REPRO`: run only this iteration (and write it out).
+    repro_iteration: ?usize = null,
+    /// Print a line per target (set whenever the environment chose anything).
+    verbose: bool = false,
+
+    fn deinit(self: Settings) void {
+        if (self.only) |text| allocator.free(text);
+        if (self.current_path) |text| allocator.free(text);
+    }
+};
+
+fn environment(name: []const u8) ?[]u8 {
+    return std.testing.environ.getAlloc(allocator, name) catch null;
+}
+
+fn readSettings() Settings {
+    var settings = Settings{};
+    if (environment("ZIGAME_FUZZ_ITERATIONS")) |text| {
+        defer allocator.free(text);
+        settings.iterations = std.fmt.parseInt(usize, std.mem.trim(u8, text, " \r\n"), 0) catch default_iterations;
+        settings.verbose = true;
+    }
+    if (environment("ZIGAME_FUZZ_SEED")) |text| {
+        defer allocator.free(text);
+        settings.seed = std.fmt.parseInt(u64, std.mem.trim(u8, text, " \r\n"), 0) catch default_seed;
+        settings.verbose = true;
+    }
+    if (environment("ZIGAME_FUZZ_REPRO")) |text| {
+        defer allocator.free(text);
+        settings.repro_iteration = std.fmt.parseInt(usize, std.mem.trim(u8, text, " \r\n"), 0) catch null;
+        settings.verbose = true;
+    }
+    settings.only = environment("ZIGAME_FUZZ_ONLY");
+    settings.current_path = environment("ZIGAME_FUZZ_CURRENT");
+    return settings;
+}
+
+fn limits() fuzz.Limits {
+    return .{ .io = std.testing.io };
+}
+
+/// `tests/fuzz/<target>/` as the harness's seed type, built at compile time.
+fn seedsOf(comptime name: []const u8) []const fuzz.Seed {
+    const converted = comptime blk: {
+        const source = corpus.seedsOf(name);
+        var out: [source.len]fuzz.Seed = undefined;
+        for (source, 0..) |seed, index| out[index] = .{ .name = seed.name, .bytes = seed.bytes };
+        const final = out;
+        break :blk final;
+    };
+    return &converted;
+}
+
+/// Parsers log what they refuse (a warning per bad field), which is the point
+/// in a project and thousands of lines here: the fuzz tests print only what
+/// they find. The test runner puts the level back before the next test.
+fn quietLogs() void {
+    std.testing.log_level = .err;
+}
+
+/// The corpus-mode test body for one target.
+fn corpusMode(comptime name: []const u8) !void {
+    quietLogs();
+    const target = targets.byName(name) orelse return error.UnknownTarget;
+    const settings = readSettings();
+    defer settings.deinit();
+    if (settings.only) |only| {
+        if (!std.mem.eql(u8, only, name)) return error.SkipZigTest;
+    }
+    const summary = try fuzz.runCorpus(target, allocator, seedsOf(name), .{
+        .iterations = settings.iterations,
+        .seed = settings.seed,
+        .limits = limits(),
+        .current_path = settings.current_path,
+        .repro_iteration = settings.repro_iteration,
+    });
+    if (settings.verbose) {
+        std.debug.print("fuzz: {s}: {d} cases ({d} accepted, {d} refused), seed 0x{x}; the most one case held {d} KiB, the slowest took {d} ms\n", .{ name, summary.cases, summary.accepted, summary.refused, settings.seed, summary.peak_bytes / 1024, summary.slowest_ms });
+    }
+}
+
+/// The coverage-guided test body for one target.
+fn coverageGuided(comptime name: []const u8) !void {
+    quietLogs();
+    const target = targets.byName(name) orelse return error.UnknownTarget;
+    const seeds = try fuzz.smithCorpus(allocator, seedsOf(name));
+    defer fuzz.freeSmithCorpus(allocator, seeds);
+    try std.testing.fuzz(fuzz.SmithContext{ .target = target, .limits = limits(), .parent = std.testing.allocator }, fuzz.smithOne, .{ .corpus = seeds });
+}
+
+// ─── The corpus and the targets agree ──────────────────────────────────────
+
+test "fuzz: every target has a corpus folder, and every file on disk is in corpus.zig" {
+    for (targets.all) |target| {
+        try std.testing.expect(corpus.seedsOf(target.name).len > 0);
+    }
+    for (corpus.folders) |folder| {
+        if (targets.byName(folder.target) == null) {
+            std.debug.print("tests/fuzz/{s}/ is a folder no target reads\n", .{folder.target});
+            return error.TestUnexpectedResult;
+        }
+    }
+    // Walk the folders on disk: a file dropped in but not listed never runs.
+    const root = std.fs.path.dirname(fuzz_paths.corpus_file) orelse return error.TestUnexpectedResult;
+    const io = std.testing.io;
+    var dir = try std.Io.Dir.cwd().openDir(io, root, .{ .iterate = true });
+    defer dir.close(io);
+    var walker = try dir.walk(allocator);
+    defer walker.deinit();
+    var missing: usize = 0;
+    while (try walker.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        const folder = std.fs.path.dirname(entry.path) orelse continue;
+        const listed = for (corpus.seedsOf(folder)) |seed| {
+            if (std.mem.eql(u8, seed.name, entry.basename)) break true;
+        } else false;
+        if (!listed) {
+            std.debug.print("tests/fuzz/{s} is on disk but not in tests/fuzz/corpus.zig\n", .{entry.path});
+            missing += 1;
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), missing);
+}
+
+test "fuzz: every seed reaches the parser's far side (refused- seeds excepted)" {
+    quietLogs();
+    var wrong: usize = 0;
+    for (targets.all) |target| {
+        for (corpus.seedsOf(target.name)) |seed| {
+            const verdict = fuzz.runOne(target, allocator, seed.bytes, limits());
+            const expect_refusal = std.mem.startsWith(u8, seed.name, "refused-");
+            const is_repro = std.mem.startsWith(u8, seed.name, "repro-");
+            const ok = switch (verdict) {
+                .accepted => !expect_refusal,
+                .refused => expect_refusal or is_repro,
+                else => false,
+            };
+            if (!ok) {
+                wrong += 1;
+                fuzz.report(.{ .target = target.name, .seed_name = seed.name }, verdict, seed.bytes);
+            }
+        }
+    }
+    try std.testing.expectEqual(@as(usize, 0), wrong);
+}
+
+// ─── The harness catches what it claims to ─────────────────────────────────
+
+fn greedy(child: std.mem.Allocator, input: []const u8) anyerror!void {
+    // A parser that believes a length field: four bytes decide the size.
+    if (input.len < 4) return error.Short;
+    const claimed = std.mem.readInt(u32, input[0..4], .little);
+    const memory = try child.alloc(u8, claimed);
+    child.free(memory);
+}
+
+fn leaky(child: std.mem.Allocator, input: []const u8) anyerror!void {
+    const memory = try child.alloc(u8, 16);
+    if (input.len == 0) {
+        child.free(memory);
+        return;
+    }
+    // The error path forgets its allocation.
+    return error.Refused;
+}
+
+fn broken(child: std.mem.Allocator, input: []const u8) anyerror!void {
+    _ = child;
+    if (input.len > 0) return error.FuzzOracle;
+}
+
+fn slow(child: std.mem.Allocator, input: []const u8) anyerror!void {
+    _ = child;
+    _ = input;
+    const started = std.Io.Timestamp.now(std.testing.io, .awake);
+    while (started.durationTo(std.Io.Timestamp.now(std.testing.io, .awake)).toNanoseconds() < 5 * std.time.ns_per_ms) {}
+}
+
+test "fuzz harness: a parser that trusts a length field is caught past the budget" {
+    const target = fuzz.Target{ .name = "greedy", .format = .binary, .run = greedy, .budget = .{ .base = 1024, .per_input_byte = 0 } };
+    try std.testing.expectEqual(fuzz.Verdict.accepted, fuzz.runOne(&target, allocator, &.{ 16, 0, 0, 0 }, limits()));
+    const verdict = fuzz.runOne(&target, allocator, &.{ 0, 0, 0, 0x80 }, limits());
+    try std.testing.expect(verdict == .over_budget);
+    try std.testing.expectEqual(@as(usize, 0x8000_0000), verdict.over_budget.requested);
+}
+
+test "fuzz harness: a leak on an error path is caught" {
+    const target = fuzz.Target{ .name = "leaky", .format = .binary, .run = leaky };
+    try std.testing.expectEqual(fuzz.Verdict.accepted, fuzz.runOne(&target, allocator, "", limits()));
+    // Run it under an arena: the leak is the harness's finding, not the test's.
+    var arena = std.heap.ArenaAllocator.init(allocator);
+    defer arena.deinit();
+    const verdict = fuzz.runOne(&target, arena.allocator(), "x", limits());
+    try std.testing.expect(verdict == .leaked);
+}
+
+test "fuzz harness: a broken property and a slow input are findings; a refusal is not" {
+    const oracle_target = fuzz.Target{ .name = "broken", .format = .binary, .run = broken };
+    try std.testing.expect(fuzz.runOne(&oracle_target, allocator, "x", limits()) == .oracle);
+    const refusing = fuzz.Target{ .name = "greedy", .format = .binary, .run = greedy };
+    const refused = fuzz.runOne(&refusing, allocator, "", limits());
+    try std.testing.expect(refused == .refused and !refused.failed());
+    const slow_target = fuzz.Target{ .name = "slow", .format = .binary, .run = slow };
+    var tight = limits();
+    tight.max_input_ms = 1;
+    try std.testing.expect(fuzz.runOne(&slow_target, allocator, "", tight) == .slow);
+}
+
+test "fuzz harness: a corpus run with a finding fails" {
+    const target = fuzz.Target{ .name = "greedy", .format = .binary, .run = greedy, .budget = .{ .base = 1 << 20, .per_input_byte = 0 } };
+    const seeds = [_]fuzz.Seed{.{ .name = "small", .bytes = &.{ 8, 0, 0, 0 } }};
+    // Variants of a four-byte length field reach 0xffffffff quickly.
+    try std.testing.expectError(error.FuzzFindings, fuzz.runCorpus(&target, allocator, &seeds, .{ .iterations = 300, .seed = 1, .limits = limits(), .report_limit = 0 }));
+}
+
+// ─── Per target: corpus mode and coverage-guided (one block per target) ────
+// generated-targets-begin
+
+test "fuzz: png, corpus mode" {
+    try corpusMode("png");
+}
+test "fuzz: png, coverage-guided" {
+    try coverageGuided("png");
+}
+test "fuzz harness: the PNG repair puts back every CRC an edit broke" {
+    const seed = corpus.seedsOf("png")[0].bytes;
+    const edited = try allocator.dupe(u8, seed);
+    defer allocator.free(edited);
+    edited[png.signature.len + 8 + 3] ^= 0x40; // a byte of IHDR's width
+    var broken_chunks = try png.ChunkIterator.init(edited);
+    try std.testing.expectError(error.BadCrc, broken_chunks.next());
+    targets.png.target.repair.?(edited);
+    var chunks = try png.ChunkIterator.init(edited);
+    while (try chunks.next()) |_| {}
+}
+
+test "fuzz: jpeg, corpus mode" {
+    try corpusMode("jpeg");
+}
+test "fuzz: jpeg, coverage-guided" {
+    try coverageGuided("jpeg");
+}
+
+test "fuzz: hdr, corpus mode" {
+    try corpusMode("hdr");
+}
+test "fuzz: hdr, coverage-guided" {
+    try coverageGuided("hdr");
+}
+
+test "fuzz: gltf, corpus mode" {
+    try corpusMode("gltf");
+}
+test "fuzz: gltf, coverage-guided" {
+    try coverageGuided("gltf");
+}
+
+test "fuzz: scene, corpus mode" {
+    try corpusMode("scene");
+}
+test "fuzz: scene, coverage-guided" {
+    try coverageGuided("scene");
+}
+
+test "fuzz: prefab_scene, corpus mode" {
+    try corpusMode("prefab_scene");
+}
+test "fuzz: prefab_scene, coverage-guided" {
+    try coverageGuided("prefab_scene");
+}
+
+test "fuzz: prefab_file, corpus mode" {
+    try corpusMode("prefab_file");
+}
+test "fuzz: prefab_file, coverage-guided" {
+    try coverageGuided("prefab_file");
+}
+
+test "fuzz: tilemap, corpus mode" {
+    try corpusMode("tilemap");
+}
+test "fuzz: tilemap, coverage-guided" {
+    try coverageGuided("tilemap");
+}
+
+test "fuzz: update_manifest, corpus mode" {
+    try corpusMode("update_manifest");
+}
+test "fuzz: update_manifest, coverage-guided" {
+    try coverageGuided("update_manifest");
+}
+
+test "fuzz: replay, corpus mode" {
+    try corpusMode("replay");
+}
+test "fuzz: replay, coverage-guided" {
+    try coverageGuided("replay");
+}
+
+test "fuzz: project_json, corpus mode" {
+    try corpusMode("project_json");
+}
+test "fuzz: project_json, coverage-guided" {
+    try coverageGuided("project_json");
+}
+
+test "fuzz: import_sidecar, corpus mode" {
+    try corpusMode("import_sidecar");
+}
+test "fuzz: import_sidecar, coverage-guided" {
+    try coverageGuided("import_sidecar");
+}
+
+test "fuzz: material, corpus mode" {
+    try corpusMode("material");
+}
+test "fuzz: material, coverage-guided" {
+    try coverageGuided("material");
+}
+
+test "fuzz: strings, corpus mode" {
+    try corpusMode("strings");
+}
+test "fuzz: strings, coverage-guided" {
+    try coverageGuided("strings");
+}
+
+test "fuzz: save, corpus mode" {
+    try corpusMode("save");
+}
+test "fuzz: save, coverage-guided" {
+    try coverageGuided("save");
+}
+
+test "fuzz: tar, corpus mode" {
+    try corpusMode("tar");
+}
+test "fuzz: tar, coverage-guided" {
+    try coverageGuided("tar");
+}
+
+test "fuzz: pe_header, corpus mode" {
+    try corpusMode("pe_header");
+}
+test "fuzz: pe_header, coverage-guided" {
+    try coverageGuided("pe_header");
+}
+
+test "fuzz: net_packet, corpus mode" {
+    try corpusMode("net_packet");
+}
+test "fuzz: net_packet, coverage-guided" {
+    try coverageGuided("net_packet");
+}
+
+test "fuzz: zip, corpus mode" {
+    try corpusMode("zip");
+}
+test "fuzz: zip, coverage-guided" {
+    try coverageGuided("zip");
+}
+
+test "fuzz: credits, corpus mode" {
+    try corpusMode("credits");
+}
+test "fuzz: credits, coverage-guided" {
+    try coverageGuided("credits");
+}
+
+test "fuzz: moves, corpus mode" {
+    try corpusMode("moves");
+}
+test "fuzz: moves, coverage-guided" {
+    try coverageGuided("moves");
+}
+
+test "fuzz: procgen_graph, corpus mode" {
+    try corpusMode("procgen_graph");
+}
+test "fuzz: procgen_graph, coverage-guided" {
+    try coverageGuided("procgen_graph");
+}
+
+test "fuzz: wfc, corpus mode" {
+    try corpusMode("wfc");
+}
+test "fuzz: wfc, coverage-guided" {
+    try coverageGuided("wfc");
+}
+
+test "fuzz: procgen_edits, corpus mode" {
+    try corpusMode("procgen_edits");
+}
+test "fuzz: procgen_edits, coverage-guided" {
+    try coverageGuided("procgen_edits");
+}
+
+test "fuzz: sound_recipe, corpus mode" {
+    try corpusMode("sound_recipe");
+}
+test "fuzz: sound_recipe, coverage-guided" {
+    try coverageGuided("sound_recipe");
+}
+
+test "fuzz: progress, corpus mode" {
+    try corpusMode("progress");
+}
+test "fuzz: progress, coverage-guided" {
+    try coverageGuided("progress");
+}
+
+test "fuzz: cube_lut, corpus mode" {
+    try corpusMode("cube_lut");
+}
+test "fuzz: cube_lut, coverage-guided" {
+    try coverageGuided("cube_lut");
+}
+
+test "fuzz: model_picture, corpus mode" {
+    try corpusMode("model_picture");
+}
+test "fuzz: model_picture, coverage-guided" {
+    try coverageGuided("model_picture");
+}
+
+test "fuzz: draco, corpus mode" {
+    try corpusMode("draco");
+}
+test "fuzz: draco, coverage-guided" {
+    try coverageGuided("draco");
+}
+
+test "fuzz: meshopt, corpus mode" {
+    try corpusMode("meshopt");
+}
+test "fuzz: meshopt, coverage-guided" {
+    try coverageGuided("meshopt");
+}
+
+test "fuzz: ktx2, corpus mode" {
+    try corpusMode("ktx2");
+}
+test "fuzz: ktx2, coverage-guided" {
+    try coverageGuided("ktx2");
+}
+
+test "fuzz: webp, corpus mode" {
+    try corpusMode("webp");
+}
+test "fuzz: webp, coverage-guided" {
+    try coverageGuided("webp");
+}
+
+test "fuzz: packed_model, corpus mode" {
+    try corpusMode("packed_model");
+}
+test "fuzz: packed_model, coverage-guided" {
+    try coverageGuided("packed_model");
+}
+
+test "fuzz: garment, corpus mode" {
+    try corpusMode("garment");
+}
+test "fuzz: garment, coverage-guided" {
+    try coverageGuided("garment");
+}
+test "fuzz: crowd_state, corpus mode" {
+    try corpusMode("crowd_state");
+}
+test "fuzz: crowd_state, coverage-guided" {
+    try coverageGuided("crowd_state");
+}
+test "fuzz: engine_release, corpus mode" {
+    try corpusMode("engine_release");
+}
+test "fuzz: engine_release, coverage-guided" {
+    try coverageGuided("engine_release");
+}
+
+// generated-targets-end

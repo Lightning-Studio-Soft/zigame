@@ -1,0 +1,153 @@
+{
+  "name": "afterimage",
+  "engine": "0.1.0",
+  "default_scene": "scenes/main.json",
+  "input": {
+    "local_players": 2,
+    "left": {
+      "keys": [
+        "A"
+      ],
+      "buttons": [
+        "dpleft"
+      ],
+      "axes": [
+        "-leftx"
+      ],
+      "dead_zone": 0.5,
+      "description": "Player one: left"
+    },
+    "right": {
+      "keys": [
+        "D"
+      ],
+      "buttons": [
+        "dpright"
+      ],
+      "axes": [
+        "leftx"
+      ],
+      "dead_zone": 0.5,
+      "description": "Player one: right"
+    },
+    "up": {
+      "keys": [
+        "W"
+      ],
+      "buttons": [
+        "dpup"
+      ],
+      "axes": [
+        "-lefty"
+      ],
+      "dead_zone": 0.5,
+      "description": "Player one: jump (up)"
+    },
+    "down": {
+      "keys": [
+        "S"
+      ],
+      "buttons": [
+        "dpdown"
+      ],
+      "axes": [
+        "lefty"
+      ],
+      "dead_zone": 0.5,
+      "description": "Player one: crouch (down)"
+    },
+    "light": {
+      "keys": [
+        "J"
+      ],
+      "buttons": [
+        "west"
+      ],
+      "description": "Player one: light attack (L)"
+    },
+    "medium": {
+      "keys": [
+        "K"
+      ],
+      "buttons": [
+        "north"
+      ],
+      "description": "Player one: medium attack (M)"
+    },
+    "heavy": {
+      "keys": [
+        "L"
+      ],
+      "buttons": [
+        "east"
+      ],
+      "description": "Player one: heavy attack (H)"
+    },
+    "special": {
+      "keys": [
+        "I"
+      ],
+      "buttons": [
+        "south"
+      ],
+      "description": "Player one: special (S) \u2014 supers"
+    },
+    "p2_left": {
+      "keys": [
+        "Left"
+      ],
+      "description": "Player two: left"
+    },
+    "p2_right": {
+      "keys": [
+        "Right"
+      ],
+      "description": "Player two: right"
+    },
+    "p2_up": {
+      "keys": [
+        "Up"
+      ],
+      "description": "Player two: jump (up)"
+    },
+    "p2_down": {
+      "keys": [
+        "Down"
+      ],
+      "description": "Player two: crouch (down)"
+    },
+    "p2_light": {
+      "keys": [
+        "Keypad 1"
+      ],
+      "description": "Player two: light attack"
+    },
+    "p2_medium": {
+      "keys": [
+        "Keypad 2"
+      ],
+      "description": "Player two: medium attack"
+    },
+    "p2_heavy": {
+      "keys": [
+        "Keypad 3"
+      ],
+      "description": "Player two: heavy attack"
+    },
+    "p2_special": {
+      "keys": [
+        "Keypad 5"
+      ],
+      "description": "Player two: special"
+    },
+    "pause": {
+      "keys": [
+        "Escape"
+      ],
+      "buttons": [
+        "start"
+      ],
+      "description": "Pause"
+    }
+  }
+}

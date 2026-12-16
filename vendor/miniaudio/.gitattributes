@@ -1,0 +1,7 @@
+# Upstream bytes, verbatim: the README records a sha256 for each vendored file,
+# and the root `* text=auto eol=lf` rule would rewrite miniaudio.h's CRLF line
+# endings and break that check. Never reformat these; a bump is a re-import.
+miniaudio.h -text
+stb_vorbis.c -text
+LICENSE -text
+LICENSE.stb_vorbis -text

@@ -1,0 +1,696 @@
+//! A chat entry that runs one command as a child process and streams its
+//! stdout/stderr into a capped ring of lines (Install / Sign in).
+//!
+//! Heap-allocated (`start`/`destroy`): two reader threads keep this struct's
+//! address, the same pattern as `agent/claude.zig`'s `ClaudeHost`. Lines are
+//! pushed straight into the ring under a plain mutex — no event queue, no
+//! per-frame `poll` — so the chat pane just reads a locked snapshot at draw
+//! time (`lockLines`/`Snapshot`). Nothing allocates while idle or while
+//! drawing; a line longer than `max_line_len` is cut, and the oldest line is
+//! dropped once `max_lines` is exceeded.
+//!
+//! `stop()` kills the process by its OS handle/PID (`std.process.Child.kill`,
+//! which blocks until the OS confirms termination) and joins the reader
+//! threads — the same short, deterministic block `ClaudeHost.stop` /
+//! `CodexHost.stop` already accept as a teardown cost, not a per-frame one.
+//! **The order matters:** `Child.kill` closes stdout and stderr as part of its
+//! cleanup, and both reader threads are blocked *inside* those two handles, so
+//! `stop` takes the pipe ends out of the `Child` first (see `terminate`), kills,
+//! waits for the readers to see EOF, joins them, and closes the pipes last.
+const std = @import("std");
+const discover = @import("../agent/discover.zig");
+const agent_api = @import("../agent/api.zig");
+const program_path = @import("../util/program_path.zig");
+const blocking_io = @import("../util/blocking_io.zig");
+const log = @import("../util/log.zig").scoped(.chat);
+
+const Allocator = std.mem.Allocator;
+
+/// Output lines kept; the oldest is dropped once this is exceeded.
+pub const max_lines = 400;
+/// Longest line kept. It is also the reader's whole line buffer: output that
+/// runs past it is pushed as one line and the rest continues as the next, so a
+/// `\r`-only progress bar (npm, curl — output that never sends a `\n` at all)
+/// costs a fixed 512 bytes instead of growing the heap for as long as it runs.
+pub const max_line_len = 512;
+
+/// How long `stop` waits for the reader threads to see EOF after the child was
+/// killed, before it closes the pipes under them anyway. The child is dead by
+/// then, so this only expires when a **grandchild** inherited the write end
+/// (`npm` on Windows is `npm.cmd` → `cmd.exe` → `node.exe`): closing the read
+/// end is then the only thing that can unblock the reader, and it is what this
+/// code used to do unconditionally, race and all.
+pub const reader_exit_budget_ms: i64 = 2_000;
+
+/// Longest link a console card keeps (the first `https://…` its output
+/// printed): an OAuth link with a PKCE challenge and a state is ~400
+/// characters, and one longer than a line (`max_line_len`) is joined back from
+/// the pieces the reader cut it into.
+pub const max_link_bytes = 2048;
+
+/// What the child's stdin is.
+pub const StdinMode = enum {
+    /// Nothing is ever written: the child reads EOF at once.
+    ignore,
+    /// A pipe the card writes lines into (`ConsoleProcess.sendLine`) — a
+    /// sign-in that waits for "Paste code here if prompted >".
+    pipe,
+};
+
+/// How `ConsoleProcess.startWith` runs its child.
+pub const StartOptions = struct {
+    stdin: StdinMode = .ignore,
+};
+
+/// Where a console process is in its life.
+pub const Status = enum {
+    running,
+    /// Exited on its own; `exit_code` is set.
+    exited,
+    /// `stop()` ended it before it exited on its own.
+    stopped,
+    /// The process could not even be started (bad executable, no reader
+    /// thread could be spawned, ...); the one line explains why.
+    failed_to_start,
+};
+
+/// A point-in-time read of a process's state, cheap to copy and draw from.
+pub const StatusInfo = struct {
+    status: Status,
+    exit_code: ?i32,
+    /// Milliseconds since `start()`; frozen once the process is no longer running.
+    elapsed_ms: i64,
+};
+
+const Line = struct {
+    len: u16 = 0,
+    text: [max_line_len]u8 = undefined,
+
+    fn slice(self: *const Line) []const u8 {
+        return self.text[0..self.len];
+    }
+};
+
+/// The child's stdout/stderr read ends while they are owned by this struct
+/// rather than by the `std.process.Child` (see `ConsoleProcess.terminate`).
+const Pipes = struct {
+    stdout: ?std.Io.File = null,
+    stderr: ?std.Io.File = null,
+};
+
+pub const ConsoleProcess = struct {
+    allocator: Allocator,
+    /// Own blocking `Io`: the reader threads and the caller thread (`stop`)
+    /// touch it concurrently, so it must not be the process-wide
+    /// single-caller-thread one in `util/blocking_io.zig`.
+    threaded: std.Io.Threaded,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
+    lines: [max_lines]Line = undefined,
+    /// Ring buffer bookkeeping (the same shape as `ops/log_buffer.zig`).
+    head: usize = 0,
+    count: usize = 0,
+    dropped: u64 = 0,
+    status: Status = .running,
+    exit_code: ?i32 = null,
+    child: ?std.process.Child = null,
+    /// The pipe read ends, moved out of `child` by `terminate` so that
+    /// `Child.kill`'s cleanup cannot close them while a reader thread is
+    /// blocked inside one; `closePipes` releases them after the join.
+    pipes: Pipes = .{},
+    stdout_thread: ?std.Thread = null,
+    stderr_thread: ?std.Thread = null,
+    stdout_eof: bool = false,
+    stderr_eof: bool = false,
+    start_ms: i64 = 0,
+    /// Set once the process is no longer running, so `elapsedMs` freezes.
+    end_ms: ?i64 = null,
+    /// Owned copy shown as the card's header.
+    command: []u8,
+    /// The child's stdin is a pipe the card writes to (`sendLine`).
+    accepts_input: bool = false,
+    /// **The first link the output printed** (`https://…` up to whitespace),
+    /// under `mutex`: what the sign-in card shows whole, with Open and Copy
+    /// link, however narrow the card is.
+    link_buffer: [max_link_bytes]u8 = undefined,
+    link_len: usize = 0,
+    /// The link ran to the end of a line the reader CUT (`max_line_len`): the
+    /// next piece continues it.
+    link_continues: bool = false,
+    /// The link is whole: later output is not looked at.
+    link_done: bool = false,
+
+    /// Spawn `argv` in `cwd` with nothing on its stdin (`startWith`).
+    pub fn start(allocator: Allocator, argv: []const []const u8, cwd: []const u8, display: []const u8) Allocator.Error!*ConsoleProcess {
+        return startWith(allocator, argv, cwd, display, .{});
+    }
+
+    /// Spawn `argv` in `cwd`. `display` is copied for the card's header (the
+    /// caller's buffer need not outlive this call). Never fails except
+    /// `OutOfMemory`: a spawn error still returns a live pointer with
+    /// `.status = .failed_to_start` and the error as its one line, so the
+    /// caller always has a card to draw rather than a special case to handle.
+    pub fn startWith(allocator: Allocator, argv: []const []const u8, cwd: []const u8, display: []const u8, options: StartOptions) Allocator.Error!*ConsoleProcess {
+        const self = try allocator.create(ConsoleProcess);
+        errdefer allocator.destroy(self);
+        self.* = .{
+            .allocator = allocator,
+            .threaded = .init_single_threaded,
+            .io = undefined,
+            .command = try allocator.dupe(u8, display),
+        };
+        self.threaded.allocator = allocator;
+        blocking_io.inheritProcessEnviron(&self.threaded);
+        self.io = self.threaded.io();
+        self.start_ms = nowMs(self.io);
+
+        // The program comes from PATH, never from `cwd` (the project), and a
+        // `cmd.exe` child is told not to search `cwd` either
+        // (`util/program_path.zig`).
+        if (argv.len == 0) {
+            self.failStart("could not start: nothing to run", .{});
+            return self;
+        }
+        const program = (try program_path.find(allocator, self.io, argv[0])) orelse {
+            self.failStart("could not start: {s} is not on PATH", .{argv[0]});
+            return self;
+        };
+        defer allocator.free(program);
+        const resolved = try allocator.dupe([]const u8, argv);
+        defer allocator.free(resolved);
+        resolved[0] = program;
+        var environ = try program_path.childEnviron(allocator);
+        defer if (environ) |*map| map.deinit();
+
+        var child = std.process.spawn(self.io, .{
+            .argv = resolved,
+            .cwd = .{ .path = cwd },
+            .environ_map = if (environ) |*map| map else null,
+            .stdin = if (options.stdin == .pipe) .pipe else .ignore,
+            .stdout = .pipe,
+            .stderr = .pipe,
+            .create_no_window = true,
+        }) catch |err| {
+            if (err == error.OutOfMemory) return error.OutOfMemory;
+            self.failStart("could not start: {s}", .{@errorName(err)});
+            return self;
+        };
+        self.accepts_input = options.stdin == .pipe and child.stdin != null;
+
+        self.stdout_thread = std.Thread.spawn(.{}, readerThread, .{ self, child.stdout.?, StreamKind.stdout }) catch {
+            // No reader thread exists yet, so `kill` closing both pipes is safe.
+            child.kill(self.io);
+            self.failStart("could not start a reader thread", .{});
+            return self;
+        };
+        self.stderr_thread = std.Thread.spawn(.{}, readerThread, .{ self, child.stderr.?, StreamKind.stderr }) catch {
+            // The stdout reader IS running and is blocked in `child.stdout`:
+            // same order as `stop` — take the pipes out, kill, let the reader
+            // reach EOF, join, close.
+            self.mutex.lockUncancelable(self.io);
+            self.stderr_eof = true; // nobody will ever report it
+            self.mutex.unlock(self.io);
+            self.terminate(&child);
+            self.awaitReaderEof();
+            self.joinReaders();
+            self.closePipes();
+            self.failStart("could not start a reader thread", .{});
+            return self;
+        };
+        self.child = child;
+        return self;
+    }
+
+    fn failStart(self: *ConsoleProcess, comptime fmt: []const u8, args: anytype) void {
+        var buffer: [160]u8 = undefined;
+        const message = std.fmt.bufPrint(&buffer, fmt, args) catch "could not start the process";
+        self.status = .failed_to_start;
+        self.end_ms = nowMs(self.io);
+        self.pushLine(message);
+    }
+
+    /// Stop the process (if running) and free everything, including the
+    /// reader threads. Safe to call on a process that already exited.
+    pub fn destroy(self: *ConsoleProcess) void {
+        self.stop();
+        self.allocator.free(self.command);
+        self.allocator.destroy(self);
+    }
+
+    /// Kill the process (by its OS handle/PID) if it is still running, then
+    /// wait for both reader threads to finish. A no-op once already stopped
+    /// or exited, except that it still joins the reader threads the first
+    /// time it is called after a natural exit (`destroy` always calls this).
+    pub fn stop(self: *ConsoleProcess) void {
+        // A process that already finished on its own but was never polled
+        // (the card was never drawn again after it exited) still needs its
+        // handles closed; this reaps it as `.exited` rather than falling
+        // through to a `kill()` on a handle that may already be gone.
+        self.maybeReap();
+        self.mutex.lockUncancelable(self.io);
+        const was_running = self.status == .running;
+        if (was_running) self.status = .stopped;
+        self.mutex.unlock(self.io);
+        if (was_running) {
+            if (self.child) |*child| self.terminate(child);
+            self.awaitReaderEof();
+        }
+        self.joinReaders();
+        self.closePipes();
+        if (was_running) {
+            self.mutex.lockUncancelable(self.io);
+            self.end_ms = nowMs(self.io);
+            self.mutex.unlock(self.io);
+        }
+    }
+
+    /// Kill the child **without** closing the pipes its readers are inside.
+    ///
+    /// `std.process.Child.kill` terminates the process, waits for the OS to
+    /// confirm it, and then closes every handle the `Child` owns — stdout and
+    /// stderr included. Both reader threads are blocked reading exactly those
+    /// two handles, so calling it while they run closes a handle out from
+    /// under a blocked read (and on Windows frees the handle *value* for the
+    /// next `CreateFile` to be given, which is how a reader ends up reading
+    /// somebody else's file). Moving the two read ends into `self.pipes` first
+    /// leaves them open: killing the process closes the WRITE ends, which the
+    /// child owned, so the readers see EOF and finish on their own.
+    fn terminate(self: *ConsoleProcess, child: *std.process.Child) void {
+        self.pipes = .{ .stdout = child.stdout, .stderr = child.stderr };
+        child.stdout = null;
+        child.stderr = null;
+        child.kill(self.io);
+    }
+
+    /// Wait (bounded by `reader_exit_budget_ms`) for both readers to report
+    /// EOF, so `joinReaders` cannot block behind a read that will never end.
+    fn awaitReaderEof(self: *ConsoleProcess) void {
+        const deadline = nowMs(self.io) + reader_exit_budget_ms;
+        while (true) {
+            self.mutex.lockUncancelable(self.io);
+            const done = self.stdout_eof and self.stderr_eof;
+            self.mutex.unlock(self.io);
+            if (done) return;
+            if (nowMs(self.io) >= deadline) {
+                log.warn("a console reader did not end within {d} ms of the kill; closing its pipe under it", .{reader_exit_budget_ms});
+                self.closePipes();
+                return;
+            }
+            std.Io.sleep(self.io, .fromMilliseconds(2), .awake) catch return;
+        }
+    }
+
+    /// Release the read ends `terminate` took over. Safe to call twice, and a
+    /// no-op when the child was reaped normally (`child.wait` closed them).
+    fn closePipes(self: *ConsoleProcess) void {
+        if (self.pipes.stdout) |file| file.close(self.io);
+        if (self.pipes.stderr) |file| file.close(self.io);
+        self.pipes = .{};
+    }
+
+    fn joinReaders(self: *ConsoleProcess) void {
+        if (self.stdout_thread) |thread| {
+            thread.join();
+            self.stdout_thread = null;
+        }
+        if (self.stderr_thread) |thread| {
+            thread.join();
+            self.stderr_thread = null;
+        }
+    }
+
+    pub fn isRunning(self: *ConsoleProcess) bool {
+        self.maybeReap();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.status == .running;
+    }
+
+    /// A snapshot cheap enough to call every frame while drawing.
+    pub fn snapshotStatus(self: *ConsoleProcess) StatusInfo {
+        self.maybeReap();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const end = self.end_ms orelse nowMs(self.io);
+        return .{ .status = self.status, .exit_code = self.exit_code, .elapsed_ms = end - self.start_ms };
+    }
+
+    /// The command shown in the card's header.
+    pub fn commandText(self: *const ConsoleProcess) []const u8 {
+        return self.command;
+    }
+
+    /// Whether the child reads a pipe the card can write to (`sendLine`).
+    pub fn acceptsInput(self: *const ConsoleProcess) bool {
+        return self.accepts_input;
+    }
+
+    /// Why `sendLine` wrote nothing.
+    pub const SendError = error{
+        /// The child reads no pipe (`StdinMode.ignore`).
+        NoInput,
+        /// It is not running any more.
+        NotRunning,
+        /// The pipe refused the bytes (the child closed its end).
+        WriteFailed,
+    };
+
+    /// **Write `text` and a newline to the child's stdin** — a pasted sign-in
+    /// code. The owning thread only (it reaps first, like every entry point).
+    pub fn sendLine(self: *ConsoleProcess, text: []const u8) SendError!void {
+        if (!self.accepts_input) return error.NoInput;
+        if (!self.isRunning()) return error.NotRunning;
+        const child = if (self.child) |*value| value else return error.NotRunning;
+        const stdin = child.stdin orelse return error.NotRunning;
+        stdin.writeStreamingAll(self.io, text) catch return error.WriteFailed;
+        stdin.writeStreamingAll(self.io, "\n") catch return error.WriteFailed;
+    }
+
+    /// The first link the output printed, copied into `out` ("" until one
+    /// has; cut to `out`'s length).
+    pub fn linkText(self: *ConsoleProcess, out: []u8) []const u8 {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const length = @min(self.link_len, out.len);
+        @memcpy(out[0..length], self.link_buffer[0..length]);
+        return out[0..length];
+    }
+
+    /// Keep the first link in the output. `cut` says the reader cut this line
+    /// at `max_line_len` (the rest arrives as the next piece). Under `mutex`.
+    fn noteLink(self: *ConsoleProcess, text: []const u8, cut: bool) void {
+        if (self.link_done) return;
+        var piece: []const u8 = undefined;
+        if (self.link_continues) {
+            var end: usize = 0;
+            while (end < text.len and !isLinkEnd(text[end])) end += 1;
+            piece = text[0..end];
+            // The link ends inside this piece unless it fills a cut line too.
+            self.link_continues = cut and end == text.len;
+        } else {
+            const from = std.mem.indexOf(u8, text, "https://") orelse return;
+            var end = from;
+            while (end < text.len and !isLinkEnd(text[end])) end += 1;
+            piece = text[from..end];
+            self.link_continues = cut and end == text.len;
+        }
+        const room = self.link_buffer.len - self.link_len;
+        const count = @min(piece.len, room);
+        @memcpy(self.link_buffer[self.link_len..][0..count], piece[0..count]);
+        self.link_len += count;
+        if (!self.link_continues) self.link_done = true;
+    }
+
+    /// Read access to the output lines, oldest first. Holds the lock: read
+    /// what you need, then `unlock()`. No allocation.
+    pub const Snapshot = struct {
+        process: *ConsoleProcess,
+
+        /// Number of lines currently kept (at most `max_lines`).
+        pub fn len(self: Snapshot) usize {
+            return self.process.count;
+        }
+
+        /// Line `index`, where 0 is the oldest kept line.
+        pub fn get(self: Snapshot, index: usize) []const u8 {
+            return self.process.lines[(self.process.head + index) % max_lines].slice();
+        }
+
+        /// Lines dropped because more than `max_lines` arrived.
+        pub fn droppedCount(self: Snapshot) u64 {
+            return self.process.dropped;
+        }
+
+        /// Release the lock.
+        pub fn unlock(self: Snapshot) void {
+            self.process.mutex.unlock(self.process.io);
+        }
+    };
+
+    /// Lock the output lines for reading.
+    pub fn lockLines(self: *ConsoleProcess) Snapshot {
+        self.mutex.lockUncancelable(self.io);
+        return .{ .process = self };
+    }
+
+    /// One copied line, as an offset into the caller's byte buffer.
+    pub const LineSpan = struct { start: u32, len: u32 };
+
+    /// What `copyLines` wrote.
+    pub const LineCopy = struct {
+        /// Oldest first, and only as many as `bytes`/`spans` had room for.
+        spans: []const LineSpan,
+        /// Lines the ring still holds that did not fit (the oldest ones).
+        skipped: usize,
+        /// Lines dropped because more than `max_lines` arrived.
+        dropped: u64,
+    };
+
+    /// Copy the newest lines that fit into the caller's buffers, **holding the
+    /// lock only for the copy**.
+    ///
+    /// `lockLines` is the cheaper API but it hands out a live view: the caller
+    /// holds the mutex for as long as it reads, and the chat pane read it while
+    /// building widgets — a whole card's layout with both reader threads
+    /// blocked behind it, and the unlock written after the loop rather than
+    /// `defer`red, so an early return would have left it locked for good.
+    pub fn copyLines(self: *ConsoleProcess, bytes: []u8, spans: []LineSpan) LineCopy {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        // Newest first, until one of the two buffers runs out.
+        var kept: usize = 0;
+        var total: usize = 0;
+        while (kept < self.count and kept < spans.len) {
+            const line = &self.lines[(self.head + self.count - 1 - kept) % max_lines];
+            if (total + line.len > bytes.len) break;
+            total += line.len;
+            kept += 1;
+        }
+        const first = self.count - kept;
+        var at: usize = 0;
+        for (0..kept) |index| {
+            const line = &self.lines[(self.head + first + index) % max_lines];
+            @memcpy(bytes[at..][0..line.len], line.slice());
+            spans[index] = .{ .start = @intCast(at), .len = line.len };
+            at += line.len;
+        }
+        return .{ .spans = spans[0..kept], .skipped = first, .dropped = self.dropped };
+    }
+
+    fn pushLine(self: *ConsoleProcess, text: []const u8) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        const slot = (self.head + self.count) % max_lines;
+        if (self.count == max_lines) {
+            self.head = (self.head + 1) % max_lines;
+            self.dropped += 1;
+        } else {
+            self.count += 1;
+        }
+        const line = &self.lines[slot];
+        const len = @min(text.len, max_line_len);
+        @memcpy(line.text[0..len], text[0..len]);
+        line.len = @intCast(len);
+    }
+
+    // ─── Reader threads ─────────────────────────────────────────────────
+
+    const StreamKind = enum { stdout, stderr };
+
+    fn readerThread(self: *ConsoleProcess, file: std.Io.File, kind: StreamKind) void {
+        var buffer: [4096]u8 = undefined;
+        var reader = file.readerStreaming(self.io, &buffer);
+        // One fixed line buffer, exactly as long as a kept line: this thread
+        // allocates nothing at all. It used to stream into an `Allocating`
+        // writer with no limit, so a child that printed forever without a
+        // newline grew the heap for as long as it ran.
+        var line_bytes: [max_line_len]u8 = undefined;
+        while (true) {
+            var line: std.Io.Writer = .fixed(&line_bytes);
+            var cut = false;
+            const streamed = reader.interface.streamDelimiterLimit(&line, '\n', .limited(max_line_len)) catch |err| switch (err) {
+                // Longer than a kept line: push what fits and let the rest
+                // continue as the next line, rather than buffering it.
+                error.StreamTooLong => blk: {
+                    cut = true;
+                    break :blk max_line_len;
+                },
+                error.ReadFailed => {
+                    log.debug("console {t} read ended: {s}", .{ kind, @errorName(reader.err orelse error.Unknown) });
+                    break;
+                },
+                // Unreachable in practice: the limit is the buffer's length.
+                error.WriteFailed => break,
+            };
+            const at_delimiter = !cut and reader.interface.bufferedLen() > 0;
+            if (at_delimiter) reader.interface.toss(1);
+            if (!cut and !at_delimiter and streamed == 0) break;
+            const text = std.mem.trimEnd(u8, line.buffered(), "\r");
+            self.pushLine(text);
+            self.mutex.lockUncancelable(self.io);
+            self.noteLink(text, cut);
+            self.mutex.unlock(self.io);
+        }
+        self.mutex.lockUncancelable(self.io);
+        switch (kind) {
+            .stdout => self.stdout_eof = true,
+            .stderr => self.stderr_eof = true,
+        }
+        self.mutex.unlock(self.io);
+        // Reaping happens on the OWNING thread (`isRunning`/`snapshotStatus`/
+        // `stop`), never here — see `maybeReap`'s doc comment for why.
+    }
+
+    /// Reap the child if both pipes are closed and it has not been reaped
+    /// yet. Callable only from the thread that owns this process (the frame
+    /// loop, or a test's single thread): `child.wait`/`child.kill` are NOT
+    /// safe to call from a different OS thread than the one `start()` ran on
+    /// — an earlier version called this straight from a reader thread and
+    /// Windows raised `error.Unexpected NTSTATUS=0xc0000008 (INVALID_HANDLE)`
+    /// inside `std.Io.Threaded`'s child-wait implementation the first time
+    /// two output streams closed (verified 2026-09-03). The reader threads
+    /// only flip `stdout_eof`/`stderr_eof`; every owning-thread entry point
+    /// (`isRunning`, `snapshotStatus`, `stop`) calls this first so the reap
+    /// happens lazily, on the right thread, wherever the pane next asks.
+    fn maybeReap(self: *ConsoleProcess) void {
+        self.mutex.lockUncancelable(self.io);
+        const ready = self.status == .running and self.stdout_eof and self.stderr_eof;
+        self.mutex.unlock(self.io);
+        if (!ready) return;
+
+        var code: i32 = -1;
+        var got_code = false;
+        if (self.child) |*child| {
+            if (child.id != null) {
+                const term = child.wait(self.io) catch |err| blk: {
+                    log.warn("waiting for the console process failed: {s}", .{@errorName(err)});
+                    break :blk std.process.Child.Term{ .unknown = 0 };
+                };
+                code = switch (term) {
+                    .exited => |exit| @intCast(exit),
+                    else => -1,
+                };
+                got_code = true;
+            }
+        }
+        self.mutex.lockUncancelable(self.io);
+        if (self.status == .running) self.status = .exited;
+        if (got_code) self.exit_code = code;
+        self.end_ms = nowMs(self.io);
+        self.mutex.unlock(self.io);
+    }
+};
+
+fn nowMs(io: std.Io) i64 {
+    return std.Io.Timestamp.now(io, .awake).toMilliseconds();
+}
+
+/// Where a link printed in plain text stops: whitespace or a closing quote.
+fn isLinkEnd(byte: u8) bool {
+    return std.ascii.isWhitespace(byte) or byte == '"' or byte == '\'';
+}
+
+// ─── One-shot background questions ──────────────────────────────────────────
+
+/// What a `Probe` was asked.
+pub const ProbeRequest = union(enum) {
+    /// Is `npm` on this machine's PATH? (`discover.hasNpmOn` — a stat per
+    /// directory per candidate name.)
+    npm,
+    /// Is this provider signed in? (`discover.checkSignedIn` — a child process
+    /// with a 20-second budget.)
+    sign_in: struct { provider: agent_api.Provider, executable: []const u8 },
+};
+
+/// What it answered.
+pub const ProbeAnswer = union(enum) {
+    npm: bool,
+    sign_in: discover.SignInStatus,
+};
+
+/// One blocking question, asked on its own thread.
+///
+/// Both questions this runs used to be asked straight from the draw path: the
+/// npm scan from the Install button's own click handler, and the sign-in probe
+/// — `std.process.run` with a **20-second** timeout — from the followup that
+/// runs right after the conversation is drawn. Either could freeze the window
+/// mid-frame. The rule is the same one `ConsoleProcess` follows: the frame loop
+/// starts the work and polls for it (`poll`, once per frame in
+/// `ChatPane.pumpAgent`); the draw path never spawns a process.
+///
+/// Same shape as `ConsoleProcess`: heap-allocated (`start`/`destroy`, the
+/// thread keeps this address), its own `std.Io.Threaded` because the process-
+/// wide blocking `Io` is single-caller-thread, and `destroy` joins.
+pub const Probe = struct {
+    allocator: Allocator,
+    threaded: std.Io.Threaded,
+    io: std.Io,
+    mutex: std.Io.Mutex = .init,
+    thread: ?std.Thread = null,
+    request: ProbeRequest,
+    /// Owned copy of `request.sign_in.executable` (the caller's discovery list
+    /// can be rebuilt while this runs).
+    executable: []u8 = &.{},
+    answer: ?ProbeAnswer = null,
+
+    /// Ask `request` on a new thread. `OutOfMemory` or a thread that cannot be
+    /// spawned is reported as `error.SpawnFailed`, so a caller can say so
+    /// rather than silently never getting an answer.
+    pub fn start(allocator: Allocator, request: ProbeRequest) error{ OutOfMemory, SpawnFailed }!*Probe {
+        const self = try allocator.create(Probe);
+        errdefer allocator.destroy(self);
+        self.* = .{
+            .allocator = allocator,
+            .threaded = .init_single_threaded,
+            .io = undefined,
+            .request = request,
+        };
+        self.threaded.allocator = allocator;
+        blocking_io.inheritProcessEnviron(&self.threaded);
+        self.io = self.threaded.io();
+        switch (request) {
+            .npm => {},
+            .sign_in => |ask| self.executable = try allocator.dupe(u8, ask.executable),
+        }
+        errdefer allocator.free(self.executable);
+        self.thread = std.Thread.spawn(.{}, run, .{self}) catch return error.SpawnFailed;
+        return self;
+    }
+
+    /// The answer, or null while the probe is still running. Cheap enough to
+    /// call every frame.
+    pub fn poll(self: *Probe) ?ProbeAnswer {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.answer;
+    }
+
+    /// Join the thread and free everything. Called on an unanswered probe (a
+    /// pane closing mid-question) this waits for it — the same bounded teardown
+    /// cost as `ConsoleProcess.stop`, at most one `checkSignedIn` timeout.
+    pub fn destroy(self: *Probe) void {
+        if (self.thread) |thread| {
+            thread.join();
+            self.thread = null;
+        }
+        if (self.executable.len > 0) self.allocator.free(self.executable);
+        self.allocator.destroy(self);
+    }
+
+    fn run(self: *Probe) void {
+        const answer: ProbeAnswer = switch (self.request) {
+            .npm => .{ .npm = discover.hasNpmOn(self.allocator, self.io) catch |err| blk: {
+                log.warn("npm check failed: {s}", .{@errorName(err)});
+                break :blk false;
+            } },
+            .sign_in => |ask| .{ .sign_in = discover.checkSignedIn(self.allocator, self.io, self.executable, ask.provider) },
+        };
+        self.mutex.lockUncancelable(self.io);
+        self.answer = answer;
+        self.mutex.unlock(self.io);
+    }
+};
+
+test {
+    _ = @import("console_card_tests.zig");
+}

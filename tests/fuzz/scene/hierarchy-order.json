@@ -1,0 +1,12 @@
+{
+  "zigame_scene": 1,
+  "roots": [4, 0, 2],
+  "entities": [
+    { "id": 0, "name": "Level", "parent": null, "children": [3, 1], "components": { "Transform": { "position": [0, 0, 0], "rotation": [0, 0.7071068, 0, 0.7071068], "scale": [2, 2, 2] } } },
+    { "id": 1, "name": "Door", "parent": 0, "components": { "Transform": { "position": [1.5, -2, 0.1] }, "Door": {}, "Tag": { "value": "door" } } },
+    { "id": 2, "name": "Camera", "parent": null, "components": { "Transform": { "position": [0, 2, 8] }, "Camera": { "fov": 60 }, "FollowCamera": { "target": 3 } } },
+    { "id": 3, "name": "Player", "parent": 0, "components": { "Transform": {}, "RigidBody": { "mass": 2 }, "Collider": {}, "CharacterBody": {}, "Health": {}, "Mover": { "mode": "look_at", "target": 2 } } },
+    { "id": 4, "name": "Game", "parent": null, "components": { "Variables": { "vars": [ { "name": "coins", "number": 3 }, { "name": "lives", "number": 1 } ] }, "Timer": {} } },
+    { "id": 9, "name": null, "parent": 3, "components": null }
+  ]
+}

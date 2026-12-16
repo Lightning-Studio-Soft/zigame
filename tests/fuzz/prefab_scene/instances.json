@@ -1,0 +1,13 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    { "id": 0, "name": "Camera", "parent": null, "components": { "Transform": { "position": [0, 2, 8] }, "Camera": {}, "FollowCamera": { "target": 5 } } },
+    { "id": 5, "name": "Crate", "parent": null, "prefab": "prefabs/crate.json", "components": { "Transform": { "position": [3, 0, 0] } } },
+    { "id": 10, "name": "Crate B", "parent": null,
+      "prefab": { "source": "prefabs/crate.json", "ids": { "0": 10, "1": 11, "2": null },
+                  "overrides": { "1": { "name": "Open lid", "components": { "MeshRenderer": { "material": "blue" }, "Spinner": {} } } } },
+      "components": { "Transform": { "position": [-3, 0, 0] }, "Tag": null } },
+    { "id": 12, "name": "Added", "parent": 11, "components": { "Transform": { "position": [0, 1, 0] } } },
+    { "id": 20, "name": "Stack", "parent": null, "prefab": "prefabs/stack.json", "components": { "Transform": { "position": [0, 0, -4] } } }
+  ]
+}

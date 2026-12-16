@@ -1,0 +1,93 @@
+//! **Every reader of a stranger's file, as a fuzz target** (docs/TESTING.md ->
+//! "Fuzzing"). Each target (one file under `targets/`) parses its input the
+//! way the engine reads that file, USES the result the way the engine would (a
+//! model's indices are walked, a scene is saved again, a replay is written back
+//! out), frees everything, and returns. Where the engine also WRITES the
+//! format, the target checks the property that matters most to a person —
+//! **what the engine wrote, it reads back, byte for byte** — and answers
+//! `error.FuzzOracle` when it does not.
+//!
+//! The seed corpus for each is `tests/fuzz/<name>/` (listed in
+//! `tests/fuzz/corpus.zig`). A new target is a file here, a line in `all`, a
+//! corpus folder, and its two tests in `fuzz_tests.zig`.
+const std = @import("std");
+const fuzz = @import("fuzz.zig");
+
+pub const png = @import("targets/png.zig");
+pub const jpeg = @import("targets/jpeg.zig");
+pub const hdr = @import("targets/hdr.zig");
+pub const gltf = @import("targets/gltf.zig");
+pub const scene = @import("targets/scene.zig");
+pub const prefab = @import("targets/prefab.zig");
+pub const tilemap = @import("targets/tilemap.zig");
+pub const update_manifest = @import("targets/update_manifest.zig");
+pub const replay = @import("targets/replay.zig");
+pub const project_json = @import("targets/project_json.zig");
+pub const import_sidecar = @import("targets/import_sidecar.zig");
+pub const material = @import("targets/material.zig");
+pub const strings = @import("targets/strings.zig");
+pub const save = @import("targets/save.zig");
+pub const tar = @import("targets/tar.zig");
+pub const pe_header = @import("targets/pe_header.zig");
+pub const net_packet = @import("targets/net_packet.zig");
+pub const zip = @import("targets/zip.zig");
+pub const credits = @import("targets/credits.zig");
+pub const moves = @import("targets/moves.zig");
+pub const procgen_graph = @import("targets/procgen_graph.zig");
+pub const wfc = @import("targets/wfc.zig");
+pub const procgen_edits = @import("targets/procgen_edits.zig");
+pub const sound_recipe = @import("targets/sound_recipe.zig");
+pub const progress = @import("targets/progress.zig");
+pub const cube_lut = @import("targets/cube_lut.zig");
+pub const model_picture = @import("targets/model_picture.zig");
+pub const compressed = @import("targets/compressed.zig");
+pub const garment = @import("targets/garment.zig");
+pub const engine_release = @import("targets/engine_release.zig");
+
+/// Every target, in the order the tests run them.
+pub const all = [_]*const fuzz.Target{
+    &png.target,
+    &jpeg.target,
+    &hdr.target,
+    &gltf.target,
+    &scene.target,
+    &prefab.scene_target,
+    &prefab.file_target,
+    &tilemap.target,
+    &update_manifest.target,
+    &replay.target,
+    &project_json.target,
+    &import_sidecar.target,
+    &material.target,
+    &strings.target,
+    &save.target,
+    &tar.target,
+    &pe_header.target,
+    &net_packet.target,
+    &zip.target,
+    &credits.target,
+    &moves.target,
+    &procgen_graph.target,
+    &wfc.target,
+    &procgen_edits.target,
+    &sound_recipe.target,
+    &progress.target,
+    &cube_lut.target,
+    &model_picture.target,
+    &compressed.draco,
+    &compressed.meshopt,
+    &compressed.ktx2,
+    &compressed.webp,
+    &compressed.packed_model,
+    &garment.target,
+    &@import("targets/crowd_state.zig").target,
+    &engine_release.target,
+};
+
+/// The target called `name`, or null.
+pub fn byName(name: []const u8) ?*const fuzz.Target {
+    for (all) |target| {
+        if (std.mem.eql(u8, target.name, name)) return target;
+    }
+    return null;
+}

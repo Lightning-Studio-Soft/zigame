@@ -1,0 +1,84 @@
+//! Physics (Phase 5). Two engines, one seam:
+//!
+//! - **`jolt_world.JoltWorld`** — 3D, Jolt Physics 5.3.1 through the vendored
+//!   `zphysics` binding. The default, and what most projects run.
+//! - **`box2d_world.Box2dWorld`** — 2D, Box2D v3.2, for side-view games.
+//! - **`PhysicsWorld`** — the seam: one type over either engine, chosen by
+//!   `"physics": "3d" | "2d"` in `project.json`. `ops.Session` and the Lua
+//!   bindings only ever see this one.
+//!
+//! Both engines are built from C/C++ source for whatever target Zig is building,
+//! like Lua, so this module lives inside the core tree and `zig build test`
+//! covers physics without a GPU or a prebuilt library.
+//!
+//! `docs/PHYSICS.md` is the reference: components, units, the system order
+//! inside a tick, collision events, the Lua surface and what is left.
+const std = @import("std");
+
+pub const types = @import("types.zig");
+pub const jolt_world = @import("jolt_world.zig");
+pub const box2d_world = @import("box2d_world.zig");
+pub const world = @import("world.zig");
+pub const layers = @import("layers.zig");
+pub const mesh_shapes = @import("mesh_shapes.zig");
+pub const tile_colliders = @import("tile_colliders.zig");
+pub const ragdoll = @import("ragdoll.zig");
+/// The physics kit (docs/PHYSICS.md -> "The physics kit"): destruction,
+/// ropes and impact audio over either engine, one `Kit` per host.
+pub const kit = @import("kit.zig");
+pub const active_ragdoll = @import("active_ragdoll.zig");
+pub const ragdoll_pose = @import("ragdoll_pose.zig");
+pub const state = @import("state.zig");
+
+/// The simulation the engine talks to, over whichever backend the project picked.
+pub const PhysicsWorld = world.PhysicsWorld;
+/// Which engine a project runs.
+pub const Engine = types.Engine;
+/// One contact starting or ending between two entities.
+pub const CollisionEvent = types.CollisionEvent;
+/// What a ray hit.
+pub const RaycastHit = types.RaycastHit;
+/// What a spatial query may hit.
+pub const QueryFilter = types.QueryFilter;
+/// What a character is standing on.
+pub const GroundInfo = types.GroundInfo;
+/// What wall a character is pressing against.
+pub const WallInfo = types.WallInfo;
+/// The project's collision layers and the pairs that ignore each other.
+pub const LayerMatrix = layers.Matrix;
+/// The 3D simulation.
+pub const JoltWorld = jolt_world.JoltWorld;
+/// The 2D simulation.
+pub const Box2dWorld = box2d_world.Box2dWorld;
+
+/// The fixed timestep physics is stepped at, matching `ops.Session.fixed_dt`.
+pub const fixed_dt: f32 = 1.0 / 60.0;
+
+test {
+    std.testing.refAllDecls(@This());
+    _ = @import("physics_tests.zig");
+    _ = @import("tile_colliders.zig");
+    _ = @import("phase10_tests.zig");
+    _ = @import("jolt_glue.zig");
+    _ = @import("joints_tests.zig");
+    _ = @import("upgrades_tests.zig");
+    _ = @import("water.zig");
+    _ = @import("buoyancy_tests.zig");
+    _ = @import("crouch_tests.zig");
+    _ = @import("vehicle_tests.zig");
+    _ = @import("vehicle_layout_tests.zig");
+    _ = @import("ragdoll_tests.zig");
+    _ = @import("cross_platform_tests.zig");
+    _ = @import("reset_tests.zig");
+    // Streamed terrain chunks as static mesh bodies (docs/PROCGEN.md).
+    _ = @import("static_mesh_tests.zig");
+    _ = @import("state.zig");
+    _ = @import("active_ragdoll.zig");
+    _ = @import("ragdoll_pose.zig");
+    _ = @import("kit.zig");
+    _ = @import("gate26a_tests.zig");
+    _ = @import("limits_tests.zig");
+    _ = @import("shift_body_tests.zig");
+    _ = @import("moving_platform_tests.zig");
+    _ = @import("review_phys_tests.zig");
+}

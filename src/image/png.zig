@@ -1,0 +1,314 @@
+//! Dependency-free PNG codec for the engine's screenshots: 8-bit RGBA, one IDAT,
+//! zlib via `std.compress.flate`, CRC-32 via `std.hash.Crc32`. The decoder is the
+//! encoder's mirror (8-bit gray / gray+alpha / RGB / RGBA, non-interlaced, every
+//! filter type), enough to verify screenshots in tests and to load them back.
+//!
+//! Layout of a file we write (PNG 1.2, ISO/IEC 15948):
+//!   signature · IHDR(13) · IDAT(zlib(filter byte + row, per row)) · IEND
+const std = @import("std");
+const flate = std.compress.flate;
+const span = @import("../util/span.zig");
+
+/// The eight-byte file signature.
+pub const signature = [_]u8{ 0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n' };
+
+/// Per-row filter (PNG 1.2 §6). `paeth` is the usual best trade-off for renders.
+pub const Filter = enum(u8) {
+    none = 0,
+    sub = 1,
+    up = 2,
+    average = 3,
+    paeth = 4,
+};
+
+pub const EncodeOptions = struct {
+    filter: Filter = .paeth,
+    /// Deflate effort; `.default` (level 6) unless the caller trades size for speed.
+    compression: flate.Compress.Options = .default,
+};
+
+pub const EncodeError = error{ InvalidSize, OutOfMemory, WriteFailed };
+
+/// A decoded image; `rgba` is `width * height * 4` bytes, rows top to bottom.
+pub const Image = struct {
+    width: u32,
+    height: u32,
+    rgba: []u8,
+
+    pub fn deinit(self: *Image, allocator: std.mem.Allocator) void {
+        allocator.free(self.rgba);
+        self.* = undefined;
+    }
+};
+
+/// Encode tightly packed RGBA8 pixels (rows top to bottom) into a PNG file image.
+/// Caller owns the returned bytes.
+pub fn encodeRgba(allocator: std.mem.Allocator, width: u32, height: u32, rgba: []const u8) EncodeError![]u8 {
+    return encodeRgbaOptions(allocator, width, height, rgba, .{});
+}
+
+/// `encodeRgba` with an explicit filter and compression level.
+pub fn encodeRgbaOptions(allocator: std.mem.Allocator, width: u32, height: u32, rgba: []const u8, options: EncodeOptions) EncodeError![]u8 {
+    if (width == 0 or height == 0) return error.InvalidSize;
+    const stride = @as(usize, width) * 4;
+    if (rgba.len != stride * height) return error.InvalidSize;
+
+    // zlib stream of the filtered scanlines.
+    const window = try allocator.alloc(u8, flate.max_window_len);
+    defer allocator.free(window);
+    var zlib: std.Io.Writer.Allocating = try .initCapacity(allocator, @max(64, rgba.len / 4));
+    defer zlib.deinit();
+    var compress = try flate.Compress.init(&zlib.writer, window, .zlib, options.compression);
+
+    const filtered = try allocator.alloc(u8, stride);
+    defer allocator.free(filtered);
+    var row: usize = 0;
+    while (row < height) : (row += 1) {
+        const line = rgba[row * stride ..][0..stride];
+        const above: ?[]const u8 = if (row == 0) null else rgba[(row - 1) * stride ..][0..stride];
+        filterRow(options.filter, 4, line, above, filtered);
+        try compress.writer.writeByte(@backingInt(options.filter));
+        try compress.writer.writeAll(filtered);
+    }
+    try compress.finish();
+
+    // The file.
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    errdefer out.deinit();
+    try out.writer.writeAll(&signature);
+    var ihdr: [13]u8 = undefined;
+    std.mem.writeInt(u32, ihdr[0..4], width, .big);
+    std.mem.writeInt(u32, ihdr[4..8], height, .big);
+    ihdr[8] = 8; // bit depth
+    ihdr[9] = 6; // colour type: RGBA
+    ihdr[10] = 0; // compression: deflate
+    ihdr[11] = 0; // filter method: adaptive
+    ihdr[12] = 0; // no interlace
+    try writeChunk(&out.writer, "IHDR", &ihdr);
+    try writeChunk(&out.writer, "IDAT", zlib.written());
+    try writeChunk(&out.writer, "IEND", &.{});
+    return out.toOwnedSlice();
+}
+
+fn writeChunk(writer: *std.Io.Writer, kind: *const [4]u8, data: []const u8) error{WriteFailed}!void {
+    try writer.writeInt(u32, @intCast(data.len), .big);
+    try writer.writeAll(kind);
+    try writer.writeAll(data);
+    var crc = std.hash.Crc32.init();
+    crc.update(kind);
+    crc.update(data);
+    try writer.writeInt(u32, crc.final(), .big);
+}
+
+/// Apply `filter` to one scanline (`bpp` bytes per pixel) into `out`.
+fn filterRow(filter: Filter, bpp: usize, line: []const u8, above: ?[]const u8, out: []u8) void {
+    for (line, 0..) |byte, index| {
+        const left: u8 = if (index >= bpp) line[index - bpp] else 0;
+        const up: u8 = if (above) |prev| prev[index] else 0;
+        const up_left: u8 = if (above != null and index >= bpp) above.?[index - bpp] else 0;
+        out[index] = byte -% predict(filter, left, up, up_left);
+    }
+}
+
+fn predict(filter: Filter, left: u8, up: u8, up_left: u8) u8 {
+    return switch (filter) {
+        .none => 0,
+        .sub => left,
+        .up => up,
+        .average => @intCast((@as(u16, left) + @as(u16, up)) / 2),
+        .paeth => paeth(left, up, up_left),
+    };
+}
+
+fn paeth(left: u8, up: u8, up_left: u8) u8 {
+    const estimate = @as(i16, left) + @as(i16, up) - @as(i16, up_left);
+    const to_left = @abs(estimate - @as(i16, left));
+    const to_up = @abs(estimate - @as(i16, up));
+    const to_up_left = @abs(estimate - @as(i16, up_left));
+    if (to_left <= to_up and to_left <= to_up_left) return left;
+    if (to_up <= to_up_left) return up;
+    return up_left;
+}
+
+/// The most decoded bytes one image may need, for either buffer (the filtered
+/// scanlines or the RGBA output). A screenshot of a 16k × 16k display is 1 GiB;
+/// anything past this is a hostile or broken IHDR, not a picture.
+pub const max_pixel_bytes: usize = 2 << 30;
+
+/// Deflate's ceiling: no stream inflates to more than 1032 bytes per byte (a
+/// 258-byte match costs at least two bits). An IHDR claiming more filtered
+/// bytes than `1032 x` the IDAT is lying, and is refused before its buffer is
+/// allocated — an 86-byte file used to claim 34 MB this way (found by the fuzz
+/// harness, docs/TESTING.md -> "Fuzzing").
+pub const max_deflate_ratio: usize = 1032;
+
+pub const DecodeError = error{
+    NotPng,
+    /// Truncated or mis-sized chunk, or IHDR/IEND missing.
+    BadChunk,
+    BadCrc,
+    /// The IHDR's dimensions need more memory than `max_pixel_bytes` (or than
+    /// a `usize` can even count), or more pixels than the compressed data
+    /// could possibly hold (`max_deflate_ratio`).
+    TooLarge,
+    /// Bit depth, colour type or interlacing this decoder does not handle.
+    Unsupported,
+    /// The pixel stream uses an unknown filter.
+    BadData,
+    OutOfMemory,
+    ReadFailed,
+    EndOfStream,
+} || flate.Decompress.Error;
+
+/// One chunk as `ChunkIterator` walks them.
+pub const Chunk = struct {
+    kind: [4]u8,
+    data: []const u8,
+};
+
+/// Iterate the chunks of a PNG file image, verifying each CRC.
+pub const ChunkIterator = struct {
+    bytes: []const u8,
+    pos: usize,
+
+    pub fn init(bytes: []const u8) DecodeError!ChunkIterator {
+        if (bytes.len < signature.len or !std.mem.eql(u8, bytes[0..signature.len], &signature)) return error.NotPng;
+        return .{ .bytes = bytes, .pos = signature.len };
+    }
+
+    /// The next chunk, or null after IEND / at the end of the bytes.
+    pub fn next(self: *ChunkIterator) DecodeError!?Chunk {
+        if (self.pos >= self.bytes.len) return null;
+        if (self.pos + 8 > self.bytes.len) return error.BadChunk;
+        const len: usize = std.mem.readInt(u32, self.bytes[self.pos..][0..4], .big);
+        const kind = self.bytes[self.pos + 4 ..][0..4];
+        // The length (plus the 4-byte CRC) against what is LEFT of the file,
+        // never `pos + 12 + len`: on wasm32 that sum wraps for a length near
+        // 4 GiB and the check passed (`png_wasm32_tests.zig`).
+        if (!span.fits(usize, self.pos, 12, self.bytes.len) or !span.fits(usize, self.pos + 12, len, self.bytes.len)) return error.BadChunk;
+        const data = self.bytes[self.pos + 8 ..][0..len];
+        const expected = std.mem.readInt(u32, self.bytes[self.pos + 8 + len ..][0..4], .big);
+        var crc = std.hash.Crc32.init();
+        crc.update(kind);
+        crc.update(data);
+        if (crc.final() != expected) return error.BadCrc;
+        self.pos += 12 + len;
+        if (std.mem.eql(u8, kind, "IEND")) self.pos = self.bytes.len;
+        return .{ .kind = kind.*, .data = data };
+    }
+};
+
+/// Decode a PNG file image into RGBA8. Caller owns the result (`Image.deinit`).
+pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) DecodeError!Image {
+    var chunks = try ChunkIterator.init(bytes);
+    var width: u32 = 0;
+    var height: u32 = 0;
+    var bit_depth: u8 = 0;
+    var color_type: u8 = 0;
+    var interlace: u8 = 0;
+    var seen_ihdr = false;
+    var seen_iend = false;
+    var idat: std.ArrayList(u8) = .empty;
+    defer idat.deinit(allocator);
+
+    while (try chunks.next()) |chunk| {
+        if (std.mem.eql(u8, &chunk.kind, "IHDR")) {
+            if (chunk.data.len != 13) return error.BadChunk;
+            width = std.mem.readInt(u32, chunk.data[0..4], .big);
+            height = std.mem.readInt(u32, chunk.data[4..8], .big);
+            bit_depth = chunk.data[8];
+            color_type = chunk.data[9];
+            interlace = chunk.data[12];
+            seen_ihdr = true;
+        } else if (std.mem.eql(u8, &chunk.kind, "IDAT")) {
+            try idat.appendSlice(allocator, chunk.data);
+        } else if (std.mem.eql(u8, &chunk.kind, "IEND")) {
+            seen_iend = true;
+        }
+    }
+    if (!seen_ihdr or !seen_iend) return error.BadChunk;
+    if (width == 0 or height == 0) return error.BadChunk;
+    if (bit_depth != 8 or interlace != 0) return error.Unsupported;
+    const channels: usize = switch (color_type) {
+        0 => 1,
+        2 => 3,
+        4 => 2,
+        6 => 4,
+        else => return error.Unsupported,
+    };
+
+    // Checked: `width` and `height` are `u32` straight out of a hostile IHDR,
+    // so `(width * channels + 1) * height` reaches 7e19 — past a 64-bit
+    // `usize`, and past a 32-bit one (wasm32, the browser-clean tier) with room
+    // to spare. An overflow here wrapped into a small allocation the row loop
+    // then walked off the end of.
+    const stride = std.math.mul(usize, width, channels) catch return error.TooLarge;
+    const row_bytes = std.math.add(usize, stride, 1) catch return error.TooLarge;
+    const raw_len = std.math.mul(usize, row_bytes, height) catch return error.TooLarge;
+    if (raw_len > max_pixel_bytes) return error.TooLarge;
+    if (raw_len / max_deflate_ratio > idat.items.len) return error.TooLarge;
+    const raw = try allocator.alloc(u8, raw_len);
+    defer allocator.free(raw);
+    {
+        var input = std.Io.Reader.fixed(idat.items);
+        const window = try allocator.alloc(u8, flate.max_window_len);
+        defer allocator.free(window);
+        var inflate = flate.Decompress.init(&input, .zlib, window);
+        inflate.reader.readSliceAll(raw) catch |err| {
+            if (inflate.err) |inner| return inner;
+            return err;
+        };
+    }
+
+    const row_out = std.math.mul(usize, width, 4) catch return error.TooLarge;
+    const rgba_len = std.math.mul(usize, row_out, height) catch return error.TooLarge;
+    if (rgba_len > max_pixel_bytes) return error.TooLarge;
+    const rgba = try allocator.alloc(u8, rgba_len);
+    errdefer allocator.free(rgba);
+    var above: ?[]const u8 = null;
+    var row: usize = 0;
+    while (row < height) : (row += 1) {
+        const filter: Filter = switch (raw[row * (stride + 1)]) {
+            0 => .none,
+            1 => .sub,
+            2 => .up,
+            3 => .average,
+            4 => .paeth,
+            else => return error.BadData,
+        };
+        const line = raw[row * (stride + 1) + 1 ..][0..stride];
+        unfilterRow(filter, channels, line, above);
+        expandRow(channels, line, rgba[row * row_out ..][0..row_out]);
+        above = line;
+    }
+    return .{ .width = width, .height = height, .rgba = rgba };
+}
+
+/// Reverse `filter` in place on one scanline.
+fn unfilterRow(filter: Filter, bpp: usize, line: []u8, above: ?[]const u8) void {
+    for (line, 0..) |*byte, index| {
+        const left: u8 = if (index >= bpp) line[index - bpp] else 0;
+        const up: u8 = if (above) |prev| prev[index] else 0;
+        const up_left: u8 = if (above != null and index >= bpp) above.?[index - bpp] else 0;
+        byte.* +%= predict(filter, left, up, up_left);
+    }
+}
+
+fn expandRow(channels: usize, line: []const u8, out: []u8) void {
+    const pixels = out.len / 4;
+    for (0..pixels) |index| {
+        const src = line[index * channels ..][0..channels];
+        const dst = out[index * 4 ..][0..4];
+        switch (channels) {
+            1 => dst.* = .{ src[0], src[0], src[0], 255 },
+            2 => dst.* = .{ src[0], src[0], src[0], src[1] },
+            3 => dst.* = .{ src[0], src[1], src[2], 255 },
+            else => dst.* = .{ src[0], src[1], src[2], src[3] },
+        }
+    }
+}
+
+test {
+    _ = @import("png_tests.zig");
+    _ = @import("png_wasm32_tests.zig");
+}

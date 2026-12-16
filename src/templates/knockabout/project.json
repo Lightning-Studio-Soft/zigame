@@ -1,0 +1,119 @@
+{
+  "name": "knockabout",
+  "engine": "0.1.0",
+  "default_scene": "scenes/main.json",
+  "input": {
+    "left": {
+      "keys": [
+        "A"
+      ],
+      "buttons": [
+        "dpleft"
+      ],
+      "axes": [
+        "-leftx"
+      ],
+      "dead_zone": 0.4,
+      "description": "Walk left"
+    },
+    "right": {
+      "keys": [
+        "D"
+      ],
+      "buttons": [
+        "dpright"
+      ],
+      "axes": [
+        "leftx"
+      ],
+      "dead_zone": 0.4,
+      "description": "Walk right"
+    },
+    "up": {
+      "keys": [
+        "W"
+      ],
+      "buttons": [
+        "dpup"
+      ],
+      "axes": [
+        "-lefty"
+      ],
+      "dead_zone": 0.4,
+      "description": "Walk away from the camera"
+    },
+    "down": {
+      "keys": [
+        "S"
+      ],
+      "buttons": [
+        "dpdown"
+      ],
+      "axes": [
+        "lefty"
+      ],
+      "dead_zone": 0.4,
+      "description": "Walk toward the camera"
+    },
+    "grab": {
+      "keys": [
+        "Space"
+      ],
+      "buttons": [
+        "south"
+      ],
+      "description": "Hold to grab the nearest cargo; let go to drop it"
+    },
+    "p2_left": {
+      "keys": [
+        "Left"
+      ],
+      "description": "Player two on the same keyboard: walk left"
+    },
+    "p2_right": {
+      "keys": [
+        "Right"
+      ],
+      "description": "Player two on the same keyboard: walk right"
+    },
+    "p2_up": {
+      "keys": [
+        "Up"
+      ],
+      "description": "Player two on the same keyboard: walk away"
+    },
+    "p2_down": {
+      "keys": [
+        "Down"
+      ],
+      "description": "Player two on the same keyboard: walk toward the camera"
+    },
+    "p2_grab": {
+      "keys": [
+        "Return"
+      ],
+      "description": "Player two on the same keyboard: grab"
+    },
+    "pause": {
+      "keys": [
+        "Escape"
+      ],
+      "buttons": [
+        "start"
+      ],
+      "description": "Pause"
+    }
+  },
+  "collision": {
+    "layers": [
+      "default",
+      "workers"
+    ],
+    "ignore": [
+      [
+        "workers",
+        "workers"
+      ]
+    ]
+  }
+}

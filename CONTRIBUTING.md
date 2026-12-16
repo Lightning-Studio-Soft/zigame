@@ -1,0 +1,91 @@
+# Contributing to zigame
+
+Bug reports, fixes and improvements are welcome. For anything bigger than a fix, open an issue
+first, so nobody builds something that can't be merged. Questions go to
+[Discussions](https://github.com/Lightning-Studio-Soft/zigame/discussions), and a security problem is
+[reported privately](.github/SECURITY.md). Everyone here follows the
+[code of conduct](.github/CODE_OF_CONDUCT.md).
+
+## Report a bug
+
+Open an [issue](https://github.com/Lightning-Studio-Soft/zigame/issues) with:
+
+- your system, graphics card and zigame version (`zigame --version`);
+- what you did, what happened and what you expected;
+- for a bug in a running game, a **replay**: `Ctrl+Shift+R` records one, and it plays back step for
+  step on our side ([replays](docs/TESTING.md#replays--the-bug-report-format)).
+
+Look through a replay, log or project before you attach it: it can hold file paths from your
+machine.
+
+## Build it
+
+zigame is written in Zig and needs one exact Zig build, named in `.zigversion`. `tools/zig` always
+runs that one, so use it instead of the `zig` on your `PATH`.
+
+```bash
+git clone https://github.com/Lightning-Studio-Soft/zigame && cd zigame
+tools/zig_bump.sh                                                # installs the pinned Zig
+tools/zig build                                                  # a Debug build, for tests
+tools/zig build -Doptimize=ReleaseFast --prefix zig-out-release  # the one to play or measure
+zig-out-release/bin/zigame
+```
+
+On Linux, `nix develop` gives you a shell with everything else it needs. A Debug editor is 6 to 8
+times slower, so judge speed only on the ReleaseFast build.
+
+## Test it
+
+```bash
+tools/zig build test                          # the core tests: no graphics card needed
+tools/zig build test:all -Dtest-filter=name   # only the tests whose name has that word
+tools/zig build test:all                      # everything; needs a graphics card
+tools/zig fmt --check build.zig src/ game/ tools/
+tools/verify.sh                               # all of it, as we run it before a merge
+```
+
+- **A fix comes with a test that fails without it.**
+- **A change to how something looks** comes with a before and after picture
+  (`zigame screenshot <project>`).
+- **Tests never touch your machine:** no network, no sound device, no files outside the test's own
+  folder.
+
+[docs/TESTING.md](docs/TESTING.md) has the rest.
+
+## Find your way around
+
+| Where | What |
+| --- | --- |
+| `src/` | the engine and the editor; `core.zig` has no C dependencies, `engine.zig` is the public API |
+| `src/ops/` | what zigame can do: each capability is one function behind a click, a command and an MCP tool |
+| `src/editor/` | the editor's panes |
+| `src/templates/` | the templates and example games |
+| `tests/` | recorded pictures, fuzz inputs and the UI lint baseline |
+| `docs/` | one page per subsystem |
+
+Start with [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md). `tools/graph` finds code faster than a text
+search: `tools/graph show Session.advance`, `tools/graph callers Session.advance`. The design
+system is its own repo, [dvui-ds](https://github.com/Lightning-Studio-Soft/dvui-ds). If you work
+with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
+
+## Rules that matter most
+
+1. **The same input gives the same game, on every machine.** Replays and multiplayer depend on it. A
+   field that only changes what is drawn is marked `.presentation = true`.
+2. **A new capability goes through `src/ops/`**, so a person, the command line and an agent all get it.
+3. **A project is plain files.** Nothing a game needs lives only in the editor.
+4. **Nothing goes to the network by itself**, and a project's own code runs only after the person
+   trusts the project ([privacy](docs/PRIVACY.md)).
+5. **A file from someone else may be hostile.** Check sizes and paths before using them.
+6. **The docs change with the code**, in the same pull request.
+
+## Send a pull request
+
+- Branch from `master`, and keep one change per pull request.
+- A pull request is merged as one commit and its title is that commit's, so name it like the ones
+  already here: `fix(physics): …`, `feat(editor): …`, `docs: …`.
+- Say what changed, why, and how you tested it. CI has no graphics card: it runs the core tests and
+  the templates' play tests, so run `test:all` yourself if you can.
+- AI-written code is fine. You answer for it, so read it and run it first.
+
+By contributing, you agree that your work is released under the [MIT licence](LICENSE).

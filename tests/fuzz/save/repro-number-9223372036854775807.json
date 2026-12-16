@@ -1,0 +1,62 @@
+{
+  "zigame_save": 1,
+  "engine": "0.1.0",
+  "project": "My Game",
+  "scene": "scenes/main.json",
+  "playtime": 91.4,
+  "variables": {
+    "vars": [
+      {
+        "name": "coins",
+        "number": 7
+      },
+      {
+        "name": "lives",
+        "number": 9223372036854775807
+      }
+    ]
+  },
+  "entities": [
+    {
+      "id": 1,
+      "key": "player",
+      "name": "Player",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [
+            4,
+            1,
+            -2
+          ]
+        },
+        "Health": {
+          "current": 2
+        },
+        "Persist": {
+          "key": "player"
+        }
+      }
+    },
+    {
+      "id": 7,
+      "key": "coin",
+      "name": "Dropped coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [
+            1,
+            0,
+            0
+          ]
+        },
+        "Collectible": {},
+        "Persist": {
+          "key": "coin"
+        },
+        "NotAComponent": {}
+      }
+    }
+  ]
+}

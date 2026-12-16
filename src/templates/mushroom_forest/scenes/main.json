@@ -1,0 +1,1106 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Camera",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 14, 0],
+          "rotation": [-0.70710677, 0, 0, 0.70710677],
+          "scale": [1, 1, 1]
+        },
+        "Camera": {
+          "mode": "orthographic",
+          "fov": 50,
+          "ortho_size": 7,
+          "near": 0.1,
+          "far": 1000,
+          "priority": 0,
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Sun",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 10, 0],
+          "rotation": [-0.4082, 0.2346, 0.1094, 0.8754],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "directional",
+          "color": [1, 0.96, 0.9, 1],
+          "intensity": 2,
+          "range": 10,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": true,
+          "shadow_cascades": 1,
+          "shadow_distance": 40,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Ground",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3, 1, 3]
+        },
+        "MeshRenderer": {
+          "mesh": "plane",
+          "material": "#4f7d3a",
+          "visible": true,
+          "cast_shadows": false,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "ground"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [15, 0.5, 15],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, -0.5, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Player",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0.45, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.7, 0.9, 0.7]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "player"
+        },
+        "CharacterBody": {
+          "radius": 0.3,
+          "height": 0.9,
+          "max_slope_deg": 45,
+          "step_height": 0.2,
+          "gravity_scale": 1,
+          "mass": 70,
+          "lock_2d": false,
+          "collide_characters": true,
+          "layer": ""
+        },
+        "Health": {
+          "max": 1,
+          "current": 1,
+          "invulnerable": 1,
+          "destroy_on_death": false,
+          "reactions": []
+        },
+        "Respawn": {
+          "delay": 0.4,
+          "reset_health": true,
+          "point": [0, 0, 0],
+          "has_point": false,
+          "lives": 0,
+          "reactions": []
+        },
+        "PlayerController": {
+          "preset": "top_down",
+          "speed": 6,
+          "acceleration": 50,
+          "air_control": 0.6,
+          "jump_height": 1.4,
+          "coyote_time": 0.12,
+          "jump_buffer": 0.12,
+          "variable_jump": true,
+          "jump_cut": 0.4,
+          "rotate_to_move": true,
+          "turn_speed": 900,
+          "look_sensitivity": 180,
+          "pitch_min": -80,
+          "pitch_max": 80,
+          "enabled": true,
+          "horizontal_action": "Horizontal",
+          "vertical_action": "Vertical",
+          "jump_action": "jump",
+          "look_x_action": "LookX",
+          "look_y_action": "LookY",
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Mushroom",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0.35, 3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.5, 0.5, 0.5]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "red",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "pickup"
+        },
+        "Script": {
+          "path": "packages/pickups/scripts/pickup.lua",
+          "enabled": true,
+          "bob_height": 0.15,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "spin_speed": 90,
+          "value": 1
+        },
+        "Persist": {
+          "key": "mushroom",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Mushroom",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4.5, 0.35, -5.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.5, 0.5, 0.5]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "red",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "pickup"
+        },
+        "Script": {
+          "path": "packages/pickups/scripts/pickup.lua",
+          "enabled": true,
+          "bob_height": 0.15,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "spin_speed": 90,
+          "value": 1
+        },
+        "Persist": {
+          "key": "mushroom",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Mushroom",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [4.5, 0.35, 5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.5, 0.5, 0.5]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "red",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "pickup"
+        },
+        "Script": {
+          "path": "packages/pickups/scripts/pickup.lua",
+          "enabled": true,
+          "bob_height": 0.15,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "spin_speed": 90,
+          "value": 1
+        },
+        "Persist": {
+          "key": "mushroom",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Mushroom",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5.5, 0.35, 4],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.5, 0.5, 0.5]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "red",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "pickup"
+        },
+        "Script": {
+          "path": "packages/pickups/scripts/pickup.lua",
+          "enabled": true,
+          "bob_height": 0.15,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "spin_speed": 90,
+          "value": 1
+        },
+        "Persist": {
+          "key": "mushroom",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Mushroom",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [2.5, 0.35, -4.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.5, 0.5, 0.5]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "red",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "pickup"
+        },
+        "Script": {
+          "path": "packages/pickups/scripts/pickup.lua",
+          "enabled": true,
+          "bob_height": 0.15,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "spin_speed": 90,
+          "value": 1
+        },
+        "Persist": {
+          "key": "mushroom",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "Counter",
+      "parent": null,
+      "components": {
+        "Script": {
+          "path": "packages/pickups/scripts/counter.lua",
+          "enabled": true,
+          "win_text": "That is all of them!"
+        },
+        "Label": {
+          "text": "Mushrooms: {coins} / {total}",
+          "size": 36,
+          "color": [1, 0.85, 0.4, 1],
+          "anchor": "top_left",
+          "offset": [24, 24],
+          "visible": true,
+          "world": false,
+          "world_offset": [0, 1, 0],
+          "max_distance": 0,
+          "hide_offscreen": false,
+          "font": "mono",
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": [0, 0, 0, 1],
+          "shadow": 0,
+          "shadow_color": [0, 0, 0, 0.6]
+        }
+      }
+    },
+    {
+      "id": 10,
+      "name": "Hint",
+      "parent": null,
+      "components": {
+        "Label": {
+          "text": "Find the five mushrooms, keep clear of the wolves, then head home to the den.",
+          "size": 24,
+          "color": [1, 1, 1, 0.8],
+          "anchor": "bottom",
+          "offset": [0, -24],
+          "visible": true,
+          "world": false,
+          "world_offset": [0, 1, 0],
+          "max_distance": 0,
+          "hide_offscreen": false,
+          "font": "sans",
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": [0, 0, 0, 1],
+          "shadow": 0,
+          "shadow_color": [0, 0, 0, 0.6]
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "Game",
+      "parent": null,
+      "components": {
+        "Variables": {
+          "vars": [
+            {
+              "name": "coins",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "How many mushrooms the fox has picked"
+            },
+            {
+              "name": "total",
+              "kind": "number",
+              "number": 5,
+              "text": "",
+              "flag": false,
+              "description": "How many mushrooms grow in the forest"
+            }
+          ]
+        },
+        "Screens": {
+          "pause_screen": "pause",
+          "pause_action": "pause",
+          "screens": [
+            {
+              "name": "title",
+              "path": "ui/title.json",
+              "show_on_start": true
+            },
+            {
+              "name": "hud",
+              "path": "ui/hud.json",
+              "show_on_start": false
+            },
+            {
+              "name": "pause",
+              "path": "ui/pause.json",
+              "show_on_start": false
+            },
+            {
+              "name": "game_over",
+              "path": "ui/game_over.json",
+              "show_on_start": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "Wolf",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-1, 0.5, -3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 0.8, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#8c8f96",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "wolf"
+        },
+        "Mover": {
+          "mode": "waypoints",
+          "enabled": true,
+          "speed": 2,
+          "wait": 0.5,
+          "loop": "ping_pong",
+          "axis": [0, 1, 0],
+          "amplitude": 1,
+          "period": 2,
+          "degrees_per_second": 90,
+          "target": 0,
+          "turn_speed": 180,
+          "points": [
+            {
+              "position": [1.5, 0.5, -3]
+            },
+            {
+              "position": [-5.5, 0.5, -3]
+            }
+          ],
+          "reactions": []
+        },
+        "Damage": {
+          "amount": 1,
+          "cooldown": 0.5,
+          "tag_filter": "player",
+          "knockback": 0,
+          "destroy_on_hit": false
+        },
+        "Hitbox": {
+          "size": [0.4, 0.4, 0.4],
+          "offset": [0, 0, 0],
+          "from_collider": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "Wolf",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [5.5, 0.5, 3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 0.8, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#8c8f96",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "wolf"
+        },
+        "Mover": {
+          "mode": "waypoints",
+          "enabled": true,
+          "speed": 2.5,
+          "wait": 0.5,
+          "loop": "ping_pong",
+          "axis": [0, 1, 0],
+          "amplitude": 1,
+          "period": 2,
+          "degrees_per_second": 90,
+          "target": 0,
+          "turn_speed": 180,
+          "points": [
+            {
+              "position": [1.5, 0.5, 3]
+            },
+            {
+              "position": [5.5, 0.5, 3]
+            }
+          ],
+          "reactions": []
+        },
+        "Damage": {
+          "amount": 1,
+          "cooldown": 0.5,
+          "tag_filter": "player",
+          "knockback": 0,
+          "destroy_on_hit": false
+        },
+        "Hitbox": {
+          "size": [0.4, 0.4, 0.4],
+          "offset": [0, 0, 0],
+          "from_collider": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "Wolf",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5, 0.5, 4],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 0.8, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#8c8f96",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "wolf"
+        },
+        "Mover": {
+          "mode": "waypoints",
+          "enabled": true,
+          "speed": 2.5,
+          "wait": 0.5,
+          "loop": "ping_pong",
+          "axis": [0, 1, 0],
+          "amplitude": 1,
+          "period": 2,
+          "degrees_per_second": 90,
+          "target": 0,
+          "turn_speed": 180,
+          "points": [
+            {
+              "position": [-5, 0.5, -5.5]
+            },
+            {
+              "position": [-5, 0.5, 5.5]
+            }
+          ],
+          "reactions": []
+        },
+        "Damage": {
+          "amount": 1,
+          "cooldown": 0.5,
+          "tag_filter": "player",
+          "knockback": 0,
+          "destroy_on_hit": false
+        },
+        "Hitbox": {
+          "size": [0.4, 0.4, 0.4],
+          "offset": [0, 0, 0],
+          "from_collider": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "Den",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [5.5, 0.4, -5.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#6b4a2b",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "SceneLoader": {
+          "scene": "scenes/win.json",
+          "fade": 0.6,
+          "fade_in": 0.5,
+          "fade_color": [0, 0, 0, 1],
+          "mode": "replace",
+          "on_enter": true,
+          "size": [0.75, 1, 0.75],
+          "offset": [0, 0, 0],
+          "filter_tag": "player",
+          "load_now": false,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "Wall",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [7, 1, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.5, 2, 8],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "Wall",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-7, 1, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.5, 2, 8],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "Wall",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 1, 7],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [8, 2, 0.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 19,
+      "name": "Wall",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 1, -7],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [8, 2, 0.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 20,
+      "name": "Old Oak",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-3, 0.75, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.2, 1.5, 1.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2f6b35",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "tree"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.6, 0.75, 0.6],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 21,
+      "name": "Tree",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2.5, 0.75, 2.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.2, 1.5, 1.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2f6b35",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "tree"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.6, 0.75, 0.6],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 22,
+      "name": "Tree",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [2.5, 0.75, 1.3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.2, 1.5, 1.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2f6b35",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "tree"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.6, 0.75, 0.6],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 23,
+      "name": "Tree",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-1.5, 0.75, 5.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.2, 1.5, 1.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2f6b35",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "tree"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.6, 0.75, 0.6],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 24,
+      "name": "Tree",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [3.5, 0.75, -2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.2, 1.5, 1.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2f6b35",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "tree"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.6, 0.75, 0.6],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 25,
+      "name": "Tree",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2.5, 0.75, -5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.2, 1.5, 1.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2f6b35",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "tree"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.6, 0.75, 0.6],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 26,
+      "name": "Start",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0.45, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Checkpoint": {
+          "size": [1, 1, 1],
+          "offset": [0, 0, 0],
+          "respawn_offset": [0, 0, 0],
+          "filter_tag": "player",
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "name": "My Game",
+  "version": "1.2.3-beta.1+build.2",
+  "author": "Someone",
+  "icon": "assets/icon.png",
+  "engine": "0.1.0",
+  "default_scene": "scenes/main.json",
+  "window": { "title": "My Game", "width": 1280, "height": 720, "fullscreen": false, "vsync": true },
+  "agent": { "allow": ["mcp__zigame__spawn"] },
+  "fonts": { "Pixel": "assets/fonts/Pixel.ttf" },
+  "theme": { "accent": "#528df1ff", "radius": 8, "button_height": 56 },
+  "physics": "3d",
+  "gravity": [0, -9.81, 0],
+  "collision": {
+    "layers": ["default", "player", "enemy", "pickup"],
+    "ignore": [["player", "pickup"], ["enemy", "enemy"]]
+  },
+  "audio": { "buses": { "music": 0.6, "ambience": 0.8 } },
+  "rendering": {
+    "post_process": { "enabled": true, "exposure": 1.5, "tonemap": "aces", "fxaa": true }
+  },
+  "perf": { "budget_ms": 33.3 },
+  "publish": {
+    "targets": ["windows", "installer"],
+    "itch": "someone/my-game",
+    "channels": { "installer": "windows-setup" },
+    "update_url": "https://example.com/my-game"
+  },
+  "seed": 42,
+  "editor": {
+    "snap": { "grid": 0.25, "angle_degrees": 45, "scale_step": 0.05 },
+    "cameras": [
+      { "slot": 1, "name": "Overview", "position": [4.2, 3, 5.2], "yaw": 38.94, "pitch": -25.7, "projection": "perspective" },
+      { "slot": 2, "name": "Top", "position": [0, 20, 0], "yaw": 0, "pitch": -90, "projection": "orthographic", "ortho_size": 12 }
+    ],
+    "tag_colors": { "enemy": "red", "loot": "#c0c0c0" }
+  },
+  "input": {
+    "Horizontal": { "kind": "axis", "keys": ["D", "Right"], "negative_keys": ["A", "Left"],
+                    "buttons": ["dpright"], "negative_buttons": ["dpleft"],
+                    "axes": ["leftx"], "dead_zone": 0.15, "description": "Left and right" },
+    "LookX":      { "kind": "axis", "axes": ["rightx", "mousedx"], "dead_zone": 0.2 },
+    "jump":       { "keys": ["Space"], "buttons": ["south"] },
+    "fire":       { "keys": ["Left Ctrl"], "mouse": ["left"], "axes": ["righttrigger"], "dead_zone": 0.3, "invert": true, "scale": 2 },
+    "haptics": false
+  }
+}

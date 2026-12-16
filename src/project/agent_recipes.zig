@@ -1,0 +1,1213 @@
+//! **The recipe sections of the project's agent guide** ("The
+//! project teaches the agent"; docs/PROJECT_FORMAT.md → "The agent guide").
+//!
+//! One recipe per feature — behaviours, screens, prefabs, publish — each saying
+//! what the feature IS, the doors that drive it (MCP tool and command line),
+//! one worked example in call order, and how to verify it. The words come from
+//! the engine itself wherever the engine already has them, so they cannot
+//! drift from what the person sees:
+//!
+//! - a component group is the registry's `ComponentMeta.category` — the
+//!   drawer's Add-component groups;
+//! - a reaction row's columns are the row descriptor's own dropdown values and
+//!   tooltips, and what `target` and `value` hold per action is
+//!   `components/reaction_columns.zig` — the drawer's row editor's answers;
+//! - a tool's line is the first sentence of its own `api.tools` description,
+//!   and its command-line door is its row in `cli/args.zig`'s usage table;
+//! - a publish target is `publish_settings.Target` with its label and itch.io
+//!   channel.
+//!
+//! What is hand-written is the concept prose and the examples, and every name
+//! in them is checked: `agent_recipes_tests.zig` fails when a tool, a command,
+//! a component or a field named here does not exist, when an example's JSON
+//! is not what the tool or the registry accepts, and when the recipes outgrow
+//! their budget; `mcp/agent_recipes_tool_tests.zig` runs every example through
+//! the real tool handlers on a fresh project.
+//!
+//! Pure: no I/O, no allocation beyond the writer's (the web tier compiles it).
+const std = @import("std");
+const components = @import("../components/mod.zig");
+const component_meta = @import("../ecs/component_meta.zig");
+const reactions = @import("../components/reactions.zig");
+const reaction_columns = @import("../components/reaction_columns.zig");
+const ops_api = @import("../ops/api.zig");
+const cli_args = @import("../cli/args.zig");
+const publish_settings = @import("publish_settings.zig");
+const agent_files = @import("agent_files.zig");
+const moves_format = @import("../fighting/moves_format.zig");
+
+/// One call in an example: a tool and its arguments.
+pub const Step = struct {
+    /// An MCP tool (`api.tools`).
+    tool: []const u8,
+    /// Its arguments as JSON; empty means none.
+    args: []const u8 = "",
+    /// A few words on what the step is for, printed after it.
+    note: []const u8 = "",
+    /// Whether the end-to-end test runs this step on a fresh project. False only
+    /// for a step that needs what a test does not have (a GPU for `screenshot`)
+    /// or that must not happen in one (`publish` builds a release).
+    runs: bool = true,
+};
+
+/// A file an example writes whole: a screen (a scene file of its own), a
+/// fighter's moves, a script, a play test. Its tests load each as what its path
+/// says it is.
+pub const FileExample = struct {
+    /// Project-relative path.
+    path: []const u8,
+    /// The whole file.
+    text: []const u8,
+    /// The file the engine writes into every project that this is a copy of:
+    /// the recipe names it in place of printing the text.
+    copy_of: []const u8 = "",
+};
+
+/// A generated part a recipe carries besides its doors.
+pub const Extra = enum {
+    none,
+    /// The reaction row table: the columns and what `target`/`value` hold per action.
+    reactions,
+    /// The publish targets with their labels and itch.io channels.
+    publish_targets,
+};
+
+/// Bytes a recipe file may take unless its entry says otherwise
+/// (`Recipe.budget`; `agent_recipes_tests` holds every file to its own).
+pub const default_budget_bytes: usize = 5 * 1024;
+
+/// One feature, as the guide teaches it.
+pub const Recipe = struct {
+    /// A stable key: `behaviours`, `screens`, `prefabs`, `publish`. Also the
+    /// recipe's file name (`.zigame/recipes/<key>.md`).
+    key: []const u8,
+    /// The heading.
+    title: []const u8,
+    /// The guide index's line on when to read it: one line, no full stop
+    /// needed ("before a title, a HUD or a pause menu").
+    when: []const u8 = "",
+    /// Bytes this recipe's file may take: read in full when a step needs it.
+    budget: usize = default_budget_bytes,
+    /// What the feature is, in a few sentences.
+    intro: []const u8,
+    /// The Add-component category whose components this recipe is about.
+    category: ?[]const u8 = null,
+    /// The generated part, if any.
+    extra: Extra = .none,
+    /// The tools that drive it, listed with their own words and CLI door.
+    tools: []const []const u8,
+    /// Command lines with no tool of their own (each parses as `zigame` argv).
+    commands: []const []const u8 = &.{},
+    /// Files the example writes, before its first call.
+    files: []const FileExample = &.{},
+    /// The worked example, in call order. Ids are what a fresh `empty`
+    /// project answers; the text says to use the ones the calls answer.
+    example: []const Step,
+    /// How to verify it, in call order.
+    verify: []const Step,
+    /// Anything the recipe must still say, after the verification.
+    outro: []const u8 = "",
+};
+
+/// Where an example's file from outside the project sits: the folder the
+/// agent downloaded a kit into. `mcp/agent_recipes_tool_tests.zig` fills it
+/// with a scratch folder holding stand-ins of the files the steps name.
+pub const download_placeholder = "<download>";
+
+/// The import sidecar the real-game recipe shows for a model exported in
+/// centimetres (docs/ASSETS.md -> "Import settings"); its test parses it.
+pub const model_sidecar_example = "{\"scale\": 0.01}";
+
+/// The native recipe's `src/root.zig`: a component and the system that moves
+/// every entity carrying it (`mcp/agent_recipes_tool_tests.zig` builds it).
+pub const native_example =
+    \\const zigame = @import("zigame");
+    \\
+    \\pub const Drift = struct {
+    \\    velocity: zigame.Vec = .{ 0, 0, 1, 0 },
+    \\
+    \\    pub const component = zigame.describe(@This(), .{
+    \\        .name = "Drift",
+    \\        .category = "Motion",
+    \\        .description = "Moves the entity at a steady velocity while playing.",
+    \\    }, &.{
+    \\        .{ .name = "velocity", .display_name = "Velocity", .field_type = .vec3, .tooltip = "Metres per second." },
+    \\    });
+    \\};
+    \\
+    \\pub const components = .{Drift};
+    \\pub const systems = .{zigame.system("drift", drift)};
+    \\
+    \\fn drift(ctx: *zigame.Context) void {
+    \\    const dt: zigame.Vec = @splat(ctx.dt());
+    \\    for (ctx.query(Drift)) |entity| {
+    \\        const state = ctx.get(entity, Drift) orelse continue;
+    \\        const transform = ctx.get(entity, zigame.Transform) orelse continue;
+    \\        transform.position += state.velocity * dt;
+    \\    }
+    \\}
+    \\
+;
+
+/// The recipes, in the order the guide prints them.
+pub const all = [_]Recipe{
+    .{
+        // The first
+        // hour's first turn ("a top-down game where I'm a fox collecting
+        // mushrooms in a forest") asked two cards of questions, planned for
+        // 15 minutes, raised about 40 approval cards (curl, unzip, Python, web
+        // searches and fetches) and showed its first look after 25 min 55 s
+        // and $7.68. Every call here raises no card (`agent_recipes_tests`
+        // holds it to `agent/api.zig`'s allowlist) but the one question.
+        .key = "first_look",
+        .title = "A first look in minutes, from a first idea",
+        .when = "first, for a first idea in a fresh project: a playable first version, then one question",
+        .budget = 6 * 1024,
+        .intro =
+        \\For a first idea ("a fox collecting mushrooms in a forest"): a playable first version
+        \\in two or three minutes, shown, then ONE question. The person sees the game before they
+        \\answer anything, so do not ask first — unless the idea is too vague to start; then one
+        \\`ask_person` card with one question.
+        \\
+        \\1. **Only the engine's own pieces.** No web search, downloads, shell, Python or Blender
+        \\   scripts: those ask. `list_entities` shows what the template has: retune its player,
+        \\   camera, ground, walls, pickups and counter with `set_component` (a `Transform` moves
+        \\   one, a `MeshRenderer` recolours it); `destroy` a piece the idea has no use for (an
+        \\   enemy, a finish). `spawn` the rest from primitives (`cube`, `sphere`, `cylinder`,
+        \\   `cone`, `plane`) in a preset or `#rrggbb` colour, a copy each:
+        \\   several `spawn` calls in one message. Project edits (`destroy`, `rename`,
+        \\   `transform`, `place`, `make_prefab`, `save_scene`) raise no card: Undo takes them
+        \\   back. The look (`set_art_style`, `set_environment`) waits for the full pass.
+        \\2. **The loop, in one go**: the player (`PlayerController`, `CharacterBody`, a `Tag` the
+        \\   pickups name), pickups (`Collectible` with a `variable` and a `sound`), a count on
+        \\   screen (`Variables`, a `Label` showing `{mushrooms}`), a camera that follows
+        \\   (`FollowCamera`); `make_sound` for the pickup, `make_music` for a loop.
+        \\3. **Check it**: play, press, step and read `events`; look at a `screenshot`; `check`;
+        \\   `checkpoint`.
+        \\4. **Show it** in three lines: what it is, the keys, what is a stand-in.
+        \\5. **Then ONE `ask_person` card, "What next?"**: the full art and asset pass first and
+        \\   recommended (the recipe "A real game, from a description": its questions, then real
+        \\   models, sky and sound), more gameplay, or their own direction (Other). End the turn
+        \\   there.
+        ,
+        .tools = &.{ "list_entities", "spawn", "make_sound", "make_music", "ask_person" },
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Ground\",\"components\":{\"Transform\":{\"scale\":[2,1,2]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"#4a7a3a\"},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"shape\":\"box\",\"size\":[10,0.5,10],\"offset\":[0,-0.5,0]}}}", .note = "a forest floor: id 2" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Fox\",\"components\":{\"Transform\":{\"position\":[0,0.45,0],\"scale\":[0.6,0.9,0.6]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"orange\"},\"Tag\":{\"value\":\"player\"},\"CharacterBody\":{\"radius\":0.3,\"height\":0.9},\"PlayerController\":{\"preset\":\"top_down\",\"speed\":5}}}", .note = "the player: id 3" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Tree\",\"components\":{\"Transform\":{\"position\":[-3,1,-2],\"scale\":[1,2,1]},\"MeshRenderer\":{\"mesh\":\"cone\",\"material\":\"green\"},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"shape\":\"box\",\"size\":[0.5,1,0.5]}}}", .note = "a few of these" },
+            .{ .tool = "make_sound", .args = "{\"preset\":\"pickup\"}", .note = "assets/sounds/pickup.wav" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Mushroom\",\"components\":{\"Transform\":{\"position\":[2.5,0.3,0],\"scale\":[0.4,0.4,0.4]},\"MeshRenderer\":{\"mesh\":\"sphere\",\"material\":\"red\"},\"Collectible\":{\"variable\":\"mushrooms\",\"sound\":\"assets/sounds/pickup.wav\"}}}", .note = "a few of these too" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Game\",\"components\":{\"Variables\":{\"vars\":[{\"name\":\"mushrooms\",\"kind\":\"number\",\"number\":0}]},\"Label\":{\"text\":\"Mushrooms: {mushrooms}\",\"size\":32,\"offset\":[24,24]}}}", .note = "the count on screen" },
+            .{ .tool = "make_music", .args = "{\"mood\":\"playful\",\"bars\":8}", .note = "assets/music/playful.wav" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Music\",\"components\":{\"Music\":{\"track\":\"assets/music/playful.wav\",\"volume\":0.5}}}" },
+            .{ .tool = "set_component", .args = "{\"entity\":0,\"component\":\"Transform\",\"fields\":{\"position\":[0,10,6],\"rotation\":[-0.5,0,0,0.8660254]}}", .note = "the camera, looking down" },
+            .{ .tool = "set_component", .args = "{\"entity\":0,\"component\":\"FollowCamera\",\"fields\":{\"target\":3,\"preset\":\"top_down\"}}" },
+        },
+        .verify = &.{
+            .{ .tool = "play" },
+            .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"right\",\"frames\":30}" },
+            .{ .tool = "step", .args = "{\"frames\":45}" },
+            .{ .tool = "events", .args = "{\"kind\":\"variable_changed\"}", .note = "mushrooms went to 1: the loop works" },
+            .{ .tool = "screenshot", .note = "the player's view: is it readable?", .runs = false },
+            .{ .tool = "stop" },
+            .{ .tool = "check" },
+            .{ .tool = "checkpoint", .args = "{\"summary\":\"First look: a fox collecting mushrooms\"}" },
+            .{ .tool = "ask_person", .args = "{\"questions\":[{\"question\":\"What next?\",\"header\":\"Next\",\"options\":[{\"label\":\"Full art pass\",\"description\":\"Real models, sky, sound and screens; a few questions first\",\"recommended\":true},{\"label\":\"More gameplay\",\"description\":\"Enemies, a goal, a timer, more levels\"}]}]}", .note = "the one question; Other is their own direction", .runs = false },
+        },
+        .outro =
+        \\The full pass replaces every stand-in; this layout can be its greybox.
+        ,
+    },
+    .{
+        // The process every other recipe is a step of (docs/GAME_QUALITY.md,
+        // the 2026-10-10 baseline's shortfall 9), and the person directs it.
+        // The standing
+        // instructions (`editor/agent_session.renderSystemPrompt`) point here
+        // by title. The Look pass (fox run 5, 2026-10-18): asked for cel anime
+        // made in Blender, the agent scored 24 sounds and showed a primitive
+        // greybox before one model, and it was stopped there — so the
+        // hero and one piece of the world come first, shown and agreed, and
+        // the passes run in the plan's order. Ask names every art style (a
+        // test holds it to `art_styles.looks`), Score names the made sounds.
+        .key = "real_game",
+        .title = "A real game, from a description",
+        .when = "after the first look: the full art pass, a level or a big change — the passes, in order, and the bar",
+        .budget = 7 * 1024,
+        .intro =
+        \\The person directs the build; the bar is a game a player would choose, set beside shipped
+        \\games in its genre — never a scene that renders. Build in passes, **in the plan's order**;
+        \\each ends playable, with a `checkpoint`, so a turn that stops early still leaves a game.
+        \\No sound, screens or level before the look is approved.
+        \\
+        \\1. **Ask** first, before reading the project, with `ask_person`: four questions a card,
+        \\   the one you recommend first, on what the description left open that changes the
+        \\   result: one level or several, and how long; the art style (realistic, low poly, toon,
+        \\   cel anime, comic, pixel art, painterly, retro CRT); the assets: made for this game
+        \\   (Blender, synthesised sound), a CC0 kit or a mix; the music; the camera and controls.
+        \\   Never assume a choice that matters; decide the small things and say so. If they say
+        \\   "just build it", don't ask.
+        \\2. **Design**, in `DESIGN.md`: their answers under "Decisions" (theirs to edit), the core
+        \\   loop, what makes it fun, how it is won and lost; an art direction — 4–6 colours, 2–3
+        \\   real games as references; these passes as the plan. Show the plan and ask to start.
+        \\3. **Look**, before any layout: the hero (the player character) and ONE piece of the world
+        \\   (a platform, a tree, a house) in their style (`set_art_style` first: what follows wears
+        \\   it) and from their source — made (the Art recipe), from the kit, or both. Look at them:
+        \\   `blender_render` with `views` three_quarter and turntable, or a `screenshot` in the
+        \\   engine. Judge them beside your references, show them, and `ask_person` "Is this the
+        \\   look?" Change them until the answer is yes.
+        \\4. **Greybox** the play space only after that yes: the approved pieces where they exist,
+        \\   primitives elsewhere, many at once with `place` (a `group` a kind; placing it again
+        \\   replaces it); play it start to finish. A greybox you show is labelled
+        \\   "layout only — the art comes in pass N" (N: Dress in your plan).
+        \\5. **Dress**: everything else, in the approved look — a CC0 kit (Kenney, Quaternius,
+        \\   KayKit, Poly Haven) or models you make (the Art recipe); every primitive's `mesh` becomes
+        \\   a model; props and depth. One call per kit: `fetch_asset` with its URL or
+        \\   `import_assets` for files and zips on disk, with `license` and `source` (`CREDITS.md` is
+        \\   made from them). To size a model's every use, pass `fit_height` or set
+        \\   `assets/models/<file>.import.json` to `
+        ++ model_sidecar_example ++
+            \\`.
+            \\6. **Light**: the `Environment` — an HDRI sky, the sun matched to it (`hdri_rotation`),
+            \\   fog for depth; a restrained `PostProcess` (`ssr` where a floor, water or metal is
+            \\   glossy: it mirrors the screen).
+            \\7. **Score**: `Music`; a sound for every action, pickup, hit and failure (`play_sound`
+            \\   rows, `AudioSource`); made ones from `make_sound` and `make_music`.
+            \\8. **Feel**: `FollowCamera` (a fixed camera or a light: `aim` it); `PlayerController`
+            \\   tuned by playing; `HitFlash`, a sound and `rumble` on every hit; a `ParticleEmitter`
+            \\   where it happens (its spark or puff from `make_texture`); `Animator` clips.
+            \\9. **The loop**: menus, levels, progress (the finished-game recipe); keys and pad.
+            \\
+            \\**After every pass**: a `screenshot` from the player's view, what changed and what is
+            \\next, then `ask_person` whether to go on; they may redirect at any pass.
+            \\A pass tried in a lane (`lane_new`, calls with `lane`) comes back with `merge_lane`: one
+            \\checkpoint Undo takes back; a conflict writes nothing and is named, for `take` or `choices`.
+        ,
+        // The question and the render are the doors this process adds; every
+        // other tool it names is in its steps, its example and the bar.
+        .tools = &.{ "ask_person", "blender_render" },
+        // In pass order: the look (the style, the hero, one piece, a look at
+        // them, the question), then the light, the score and the feel.
+        .example = &.{
+            .{ .tool = "set_art_style", .args = "{\"style\":\"anime\"}", .note = "Look: the style they picked; what follows wears it" },
+            .{ .tool = "import_assets", .args = "{\"paths\":[\"" ++ download_placeholder ++ "/fox.glb\",\"" ++ download_placeholder ++ "/island.glb\",\"" ++ download_placeholder ++ "/sunset_puresky_2k.hdr\",\"" ++ download_placeholder ++ "/hurt.wav\",\"" ++ download_placeholder ++ "/theme.ogg\"],\"license\":\"CC0\",\"source\":\"Kenney\"}", .note = download_placeholder ++ ": the kit on disk, in one call" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Player\",\"components\":{\"Transform\":{\"position\":[0,0.5,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/fox.glb\"},\"HitFlash\":{}}}", .note = "the hero: id 2" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Island\",\"components\":{\"Transform\":{\"position\":[0,-1,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/island.glb\"}}}", .note = "one piece of the world" },
+            .{ .tool = "screenshot", .note = "the hero on the piece, in the look", .runs = false },
+            .{ .tool = "ask_person", .args = "{\"questions\":[{\"question\":\"Is this the look?\",\"header\":\"Look\",\"options\":[{\"label\":\"Yes, lay out the level\",\"description\":\"Build on these pieces\",\"recommended\":true},{\"label\":\"Change it\",\"description\":\"Say what to change\"}]}]}", .note = "nothing more is built before a yes", .runs = false },
+            .{ .tool = "set_environment", .args = "{\"preset\":\"sunset\",\"environment\":{\"sky\":\"hdri\",\"hdri\":\"assets/skies/sunset_puresky_2k.hdr\",\"fog\":\"linear\",\"fog_start\":30,\"fog_end\":120}}", .note = "Light: a low warm sun, haze for depth" },
+            .{ .tool = "set_component", .args = "{\"entity\":0,\"component\":\"PostProcess\",\"fields\":{\"bloom\":0.15,\"vignette\":0.2,\"fxaa\":true}}" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Music\",\"components\":{\"Music\":{\"track\":\"assets/sounds/theme.ogg\",\"volume\":0.6,\"fade_in\":2}}}", .note = "Score" },
+            .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"Health\",\"fields\":{\"reactions\":[{\"on\":\"hit\",\"do\":\"set_field\",\"target\":\"HitFlash.strength\",\"value\":\"1\"},{\"on\":\"hit\",\"do\":\"play_sound\",\"target\":\"assets/sounds/hurt.wav\"}]}}", .note = "Feel: a hit flashes and sounds" },
+            .{ .tool = "set_component", .args = "{\"entity\":0,\"component\":\"FollowCamera\",\"fields\":{\"target\":2,\"damping\":6,\"look_ahead\":1.5}}" },
+        },
+        .verify = &.{
+            .{ .tool = "play" },
+            .{ .tool = "step", .args = "{\"frames\":30}" },
+            .{ .tool = "screenshot", .note = "judge it against the bar", .runs = false },
+            .{ .tool = "stop" },
+            .{ .tool = "check", .note = "names a missing model or sky" },
+            .{ .tool = "checkpoint", .args = "{\"summary\":\"Dressed, lit and scored\"}" },
+        },
+        .outro =
+        \\**The bar.** Before done, tick every line with its evidence; say which fall short.
+        \\
+        \\- [ ] **Looks made**: one style, palette and scale; textured models, no primitive in view;
+        \\  props and depth; light with a mood; characters animate; effects where things happen.
+        \\  Evidence: a `screenshot` from the player's view beside your references.
+        \\- [ ] **Sounds made**: music; a sound on every action, pickup, hit and failure. Evidence:
+        \\  `events` with kind `audio_play` after a playthrough.
+        \\- [ ] **A whole game**: title, a goal clear in seconds, win or lose, play again; keys and
+        \\  pad. Evidence: a `tests/*.lua` play test walking the loop (`run_tests`).
+        \\- [ ] **Feels good**: the camera frames the action; feedback on every hit, pickup and
+        \\  failure. Evidence: `inject_input`, `step`, a `screenshot` mid-action.
+        \\- [ ] **Holds attention** for its length, and ramps. Evidence: a full run's time in frames.
+        \\- [ ] **Runs**: `check` clean, `get_perf` within budget (many things moving: one
+        \\  `zigame.world.set_many` a step, not a `set` each). Evidence: both answers.
+        ,
+    },
+    .{
+        // A person after run 4 (2026-10-14): "this tool needs to help a
+        // player get to a finished game, not just a prototype". The standing
+        // instructions point here by title.
+        .key = "finished_game",
+        .title = "A finished game: menus, levels, progression",
+        .when = "before the menus, levels, progress, options and credits (the last pass)",
+        .intro =
+        \\A game a person plays through has a title (Play, Levels, Options, Credits, Quit), a pause
+        \\menu (Resume, Restart, Options, Quit to menu), game over (Retry, Menu), level complete
+        \\(Next, Retry, Menu) and an end. The engine carries the flow, so each button is ONE row:
+        \\
+        \\- The start scene holds what lasts: `Variables`, `Screens`, a camera, and a `Levels` list.
+        \\  Each level is a scene loaded under it (`create_scene`) with its own player, camera and a
+        \\  goal `Trigger` whose row is `complete_level`.
+        \\- `start_level` (a name, a number, `next`, `current`; empty continues) swaps the level in,
+        \\  takes the menus down and shows `hud_screen`; `complete_level` records the time and the
+        \\  `score_variable`, opens the next level and shows `complete_screen` (`finished_screen`
+        \\  after the last); `leave_level` shows `menu_screen`. `Levels` rows on the custom event
+        \\  `level_started` reset a level's variables.
+        \\- Progress (open levels, best time, best score) and the player's options live beside the
+        \\  saves and survive quitting; a play test starts from none.
+        \\- `LevelSelect`, `Setting` (`volume.<bus>`, `fullscreen`) and `Credits` (from
+        \\  `credits.json`) fill themselves in; `{level.name}`, `{level.time}`, `{level.best_time}`
+        \\  show in any text. `ui_back` closes a menu opened over another.
+        \\- The `platformer_game` template starts with all of it.
+        ,
+        .category = "Game",
+        .tools = &.{ "start_level", "get_progress", "reset_progress", "create_scene", "show_screen", "run_tests" },
+        .commands = &.{ "zigame progress . ls", "zigame new my-game --template platformer_game" },
+        .files = &.{.{
+            .path = "ui/levels.json",
+            .text =
+            \\{"zigame_scene": 1, "entities": [
+            \\  {"id": 0, "name": "Levels", "parent": null, "components": {"Screen": {"name": "levels", "order": 300}}},
+            \\  {"id": 1, "name": "Column", "parent": 0, "components": {"Panel": {"layout": "column", "gap": 24,
+            \\    "size": [100, 100], "width_mode": "percent", "height_mode": "percent"}}},
+            \\  {"id": 2, "name": "List", "parent": 1, "components": {"LevelSelect": {"size": [560, 0]}}},
+            \\  {"id": 3, "name": "Back", "parent": 1, "components": {"Button": {"label": "Back",
+            \\    "reactions": [{"on": "click", "do": "hide_screen"}]}}}
+            \\]}
+            ,
+        }},
+        .example = &.{
+            .{ .tool = "create_scene", .args = "{\"path\":\"scenes/level1.json\"}" },
+            .{ .tool = "create_scene", .args = "{\"path\":\"scenes/level2.json\"}", .note = "then a player, a camera and a goal in each" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Game\",\"components\":{\"Variables\":{\"vars\":[{\"name\":\"coins\",\"number\":0}]},\"Screens\":{\"screens\":[{\"name\":\"levels\",\"path\":\"ui/levels.json\"}]},\"Levels\":{\"levels\":[{\"name\":\"Meadow\",\"scene\":\"scenes/level1.json\"},{\"name\":\"Canyon\",\"scene\":\"scenes/level2.json\"}],\"score_variable\":\"coins\"}}}" },
+            .{ .tool = "show_screen", .args = "{\"name\":\"levels\"}", .note = "Meadow open, Canyon locked" },
+        },
+        .verify = &.{
+            .{ .tool = "play" },
+            .{ .tool = "start_level", .args = "{\"level\":\"1\"}" },
+            .{ .tool = "run_lua", .args = "{\"code\":\"zigame.levels.complete()\"}", .note = "what the goal's row does" },
+            .{ .tool = "step", .args = "{\"frames\":1}" },
+            .{ .tool = "get_progress", .note = "Meadow completed with its time; Canyon open" },
+            .{ .tool = "stop" },
+            .{ .tool = "check", .note = "a Levels row naming a missing scene is an error" },
+            .{ .tool = "checkpoint", .args = "{\"summary\":\"Two levels with a level select\"}" },
+        },
+        .outro =
+        \\Play-test the whole loop: `t.start_game()`, `t.press("ui_accept")`, `t.level()`,
+        \\`t.progress()`, `t.screen("hud")` (`.zigame/TESTING.md`).
+        ,
+    },
+    .{
+        .key = "behaviours",
+        .title = "Behaviours: things that act with no script",
+        .when = "before a pickup, door, timer, spawner, moving platform or any reaction row",
+        // The reaction table is generated (every action's target and value): 5.2 KB.
+        .budget = 6 * 1024,
+        .intro =
+        \\A behaviour is a component that acts while the scene plays: a pickup, a door, a timer,
+        \\a spawner, a moving platform. Add one with `set_component` (or in
+        \\`spawn`'s `components`) and tune its fields; what happens NEXT is its `reactions`
+        \\table. Script only what the rows cannot say (`zigame.on` hears the same events). Many
+        \\entities or a formula (a row of coins, every enemy twice as fast): one `run_lua` chunk.
+        \\A `CharacterBody` rides a `Mover` platform (kinematic `RigidBody` + `Collider`) by
+        \\itself: never add its motion in a script.
+        ,
+        .category = "Behaviour",
+        .extra = .reactions,
+        .tools = &.{ "set_component", "spawn", "get_schema", "set_variable", "get_variables", "events", "eval" },
+        .commands = &.{ "zigame events . --kind variable_changed", "zigame test ." },
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Game\",\"components\":{\"Variables\":{\"vars\":[{\"name\":\"score\",\"number\":0,\"description\":\"Points from goals\"}]}}}", .note = "one Variables per scene; if get_variables lists some, set_variable with declare adds a row" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Banner\",\"components\":{\"Label\":{\"text\":\"\",\"size\":48,\"anchor\":\"top\"}}}", .note = "where show_text writes" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Goal\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"Trigger\":{\"size\":[1,1,1],\"once\":true,\"reactions\":[{\"on\":\"enter\",\"do\":\"add_to_variable\",\"target\":\"score\",\"value\":\"10\"},{\"on\":\"enter\",\"do\":\"show_text\",\"target\":\"Banner\",\"value\":\"Goal!\"}]}}}" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Ball\",\"components\":{\"Transform\":{\"position\":[0,3,0]},\"MeshRenderer\":{\"mesh\":\"sphere\",\"material\":\"red\"},\"RigidBody\":{},\"Collider\":{\"shape\":\"sphere\"}}}", .note = "something to fall through it" },
+        },
+        .verify = &.{
+            .{ .tool = "play" },
+            .{ .tool = "step", .args = "{\"frames\":60}" },
+            .{ .tool = "events", .args = "{\"kind\":\"variable_changed\"}", .note = "score 0 -> 10, with its frame" },
+            .{ .tool = "eval", .args = "{\"expression\":\"vars.score\"}", .note = "10" },
+            .{ .tool = "stop" },
+            .{ .tool = "check", .note = "reaction rows are validated here" },
+            .{ .tool = "checkpoint", .args = "{\"summary\":\"A goal that scores 10\"}" },
+        },
+    },
+    .{
+        .key = "screens",
+        .title = "Screens: a title, a HUD, a pause menu",
+        .when = "before a title, a HUD, a pause menu or any other screen",
+        .intro =
+        \\A screen is `ui/<name>.json`: an ordinary scene file whose root carries a `Screen`, with
+        \\widgets under it laid out against the window (pixels at 1080p, or percent of the
+        \\parent). The scene lists its screens in ONE `Screens` component; if `get_screens`
+        \\already lists some, add your row to that entity's list (`set_component` replaces the
+        \\whole `screens` list, so send every row). A `Button` emits `click` into its own
+        \\reaction rows: `show_screen`, `hide_screen` (empty target: the screen the row is on),
+        \\`load_scene`, `quit_game`, or any other action, which reaches the GAME's variables and
+        \\entities. `set_theme` restyles every screen; `set_string` and `@key` translate them.
+        \\A look used twice is a theme style: `set_theme {"theme":{"styles":{"neon":{"font":"Monoton",
+        \\"glow":20,"glow_color":"accent"}}}}`, then `"style":"neon"` on a `Text`, `Button` or `Panel`
+        \\(glow, outline, a panel's `image` and `image_slice`); styles `text` and `button` restyle
+        \\every one that names none. A font may be one zigame bundles, named exactly (`list_fonts`:
+        \\Monoton neon, Press Start 2P, Bungee, Bebas Neue, Lilita One, Orbitron, Patrick Hand, Cinzel,
+        \\Creepster, Black Ops One); naming it copies it in. A screen `join` in `Screens` replaces the
+        \\engine's join screen, any widget kinds: it fills `Seat1`..`Seat8`, `Seat1Name`, `Seat1Taken`,
+        \\`Seat1Empty`, `Hint`, `Leave`. Back on it with nobody seated is the event `join_cancelled`: show
+        \\the title again.
+        \\Write a screen whole with ONE `place` call: its file as `scene`, `clear`, the `Screen` root
+        \\a row whose `children` are the widgets. Never write `ui/*.json` with a script.
+        \\A screen that `pauses_world` stops the game's scripts; a script that animates or runs the
+        \\menu sets `runs_while_paused` on its `Script`.
+        ,
+        .category = "UI",
+        .tools = &.{ "place", "get_screens", "show_screen", "hide_screen", "screen_layout", "set_theme", "set_string", "list_fonts" },
+        .commands = &.{ "zigame screen . ls", "zigame screen . layout help --size 800x600", "zigame theme . set pixel" },
+        .example = &.{
+            .{ .tool = "place", .args = "{\"scene\":\"ui/help.json\",\"clear\":true,\"entities\":[{\"name\":\"Help\",\"components\":{\"Screen\":{\"name\":\"help\",\"dim\":0.6}},\"children\":[{\"name\":\"Card\",\"components\":{\"Panel\":{\"layout\":\"column\",\"gap\":24,\"size\":[720,360],\"width_mode\":\"pixels\",\"height_mode\":\"pixels\"}},\"children\":[{\"name\":\"Heading\",\"components\":{\"Text\":{\"text\":\"How to play\",\"text_size\":56,\"weight\":\"bold\",\"size\":[100,30]}}},{\"name\":\"Close\",\"components\":{\"Button\":{\"label\":\"Close\",\"size\":[260,72],\"reactions\":[{\"on\":\"click\",\"do\":\"hide_screen\"}]}}}]}]}]}", .note = "the help screen, a Screen root over a Card" },
+            .{ .tool = "get_screens", .note = "a fresh project lists none" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Game\",\"components\":{\"Screens\":{\"screens\":[{\"name\":\"help\",\"path\":\"ui/help.json\"}]}}}" },
+            .{ .tool = "show_screen", .args = "{\"name\":\"help\"}" },
+        },
+        .verify = &.{
+            .{ .tool = "screen_layout", .args = "{\"screen\":\"help\",\"width\":800,\"height\":600}", .note = "every rectangle, and no findings" },
+            .{ .tool = "screenshot", .runs = false },
+            .{ .tool = "play" },
+            .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"ui_accept\"}", .note = "presses the focused Close" },
+            .{ .tool = "step", .args = "{\"frames\":2}" },
+            .{ .tool = "get_screens", .note = "help is down again" },
+            .{ .tool = "stop" },
+            .{ .tool = "check", .note = "screens, the theme and the strings are validated here" },
+        },
+    },
+    .{
+        .key = "prefabs",
+        .title = "Prefabs: one thing, used many times",
+        .when = "before anything used more than once (the player, a crate, an enemy)",
+        .intro =
+        \\A thing used more than once (the player, a crate, an enemy and its parts) is a prefab:
+        \\`prefabs/<name>.json`, an ordinary scene file with exactly one root. A scene uses it
+        \\through an INSTANCE entry that names the file and keeps only what differs:
+        \\
+        \\```json
+        \\{ "id": 12, "name": "Player", "parent": null,
+        \\  "prefab": { "source": "prefabs/player.json", "ids": {"1": 13, "2": 14},
+        \\              "overrides": { "2": { "components": { "MeshRenderer": { "material": "gold" } } } } },
+        \\  "components": { "Transform": { "position": [3, 0, 0] } } }
+        \\```
+        \\
+        \\- Many at once: ONE `place` call with `prefab` rows (`position`, `rotation`, `standing`,
+        \\  `components` as overrides), one checkpoint; a `group` replaces its own last run.
+        \\- `ids` maps each entity of the prefab (by its id IN the prefab file) to its id in the
+        \\  scene; `null` is one this instance deleted. `overrides` is keyed the same way; the
+        \\  entry's own `components` are the root's overrides. A component object lists only the
+        \\  changed fields; `"Comp": null` removes a component the prefab has.
+        \\- `get_entity` shows EFFECTIVE values and, for an entity of an instance, a `prefab` block
+        \\  with its prefab file, its id there and what it overrides.
+        \\- To change EVERY instance, edit `prefabs/<name>.json` (the editor rebuilds each instance
+        \\  and keeps its overrides) or call `apply_prefab` on an instance (the person is asked).
+        \\- `check` refuses an instance of a prefab that does not exist, a prefab that contains
+        \\  itself, and a prefab without exactly one root, naming the instance's line.
+        ,
+        .category = "Prefab",
+        .tools = &.{ "list_prefabs", "make_prefab", "instantiate", "apply_prefab", "revert_overrides", "get_entity" },
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Crate\",\"components\":{\"Transform\":{\"position\":[0,0.5,0]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"orange\"}}}", .note = "answers its id: 2" },
+            .{ .tool = "make_prefab", .args = "{\"entity\":2,\"path\":\"prefabs/crate.json\"}", .note = "the Crate is now its first instance" },
+            .{ .tool = "instantiate", .args = "{\"path\":\"prefabs/crate.json\",\"position\":[2,0,0],\"standing\":true}", .note = "answers the new root: 3" },
+            .{ .tool = "set_component", .args = "{\"entity\":3,\"component\":\"MeshRenderer\",\"fields\":{\"material\":\"gold\"}}", .note = "an override on that one only" },
+        },
+        .verify = &.{
+            .{ .tool = "get_entity", .args = "{\"entity\":3}", .note = "its prefab block lists the MeshRenderer.material override" },
+            .{ .tool = "list_prefabs", .note = "prefabs/crate.json, used by 2 in the open scene" },
+            .{ .tool = "check" },
+            .{ .tool = "checkpoint", .args = "{\"summary\":\"Crates from one prefab\"}", .note = "writes the scene with both instances collapsed" },
+        },
+    },
+    .{
+        .key = "procgen",
+        .title = "Planets: a world from a seed",
+        .when = "before a world grown from a seed (a planet or a terrain volume)",
+        .intro =
+        \\A `Planet` (round) or `TerrainVolume` (a box) is a component — `radius`/`size`, `seed`,
+        \\`max_height`, `graph`: a `.gen.json` under `assets/` of noise, curve, blend, `caves` and
+        \\`biome` nodes plus scatter rules for foliage and rocks (empty is the default;
+        \\`.zigame/docs/PROCGEN.md` lists them; "icy poles" is a biome rule there, never a mesh);
+        \\`structures` names a `.wfc.json` tile set whose ruins the seed places. A
+        \\`FloatingOrigin` keeps a big world near zero; an `Environment` whose sky is
+        \\atmosphere gives it air and a day. Seed + graph + edit log IS the world: compare its
+        \\world_digest.
+        ,
+        .tools = &.{ "planet_stats", "edit_planet", "regenerate_region" },
+        .commands = &.{"zigame planet . stats"},
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"World\",\"components\":{\"Transform\":{\"position\":[0,-60,0]},\"Planet\":{\"radius\":40,\"max_height\":4,\"resolution\":8,\"detail\":3}}}", .note = "a game world: radius 200+, detail 5" },
+            .{ .tool = "edit_planet", .args = "{\"entity\":2,\"op\":\"dig\",\"center\":[0,-18,0],\"radius\":3}", .note = "a crater at the pole; the log is saved" },
+            .{ .tool = "regenerate_region", .args = "{\"entity\":2,\"now\":true}" },
+        },
+        .verify = &.{
+            .{ .tool = "planet_stats", .args = "{\"entity\":2}", .note = "chunks, triangles, edits, the digest" },
+            .{ .tool = "screenshot", .args = "{\"debug\":\"chunks\"}", .runs = false },
+            .{ .tool = "check", .note = "a bad graph is named by file and node" },
+        },
+    },
+    .{
+        .key = "crowds",
+        .title = "Crowds",
+        .when = "before hundreds of units marching on a target",
+        .intro =
+        \\A `Crowd` is up to a million units outside the ECS, walking to every entity tagged
+        \\`target_tag` (the cells under its collider: an area) around static colliders. Units are live
+        \\state (no checkpoint): `crowd_spawn`, `crowd_query`, `crowd_damage`; scripts use
+        \\`zigame.crowd.*` (`nearest` aims a turret). A `CrowdWaves` spawn point sends growing waves;
+        \\`attack_damage` hurts every `Health` tagged `attack_tags` the units reach (a `hit`).
+        ,
+        .tools = &.{"crowd_stats"},
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Base\",\"components\":{\"Transform\":{\"position\":[20,0,0]},\"Tag\":{\"value\":\"base\"}}}" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Swarm\",\"components\":{\"Crowd\":{\"spawn_at_start\":500,\"target_tag\":\"base\",\"attack_damage\":0.5}}}", .note = "id 3" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Gate\",\"components\":{\"Transform\":{\"position\":[-20,0,0]},\"CrowdWaves\":{\"crowd\":3,\"count\":200,\"next_in\":0.5}}}" },
+            .{ .tool = "step", .args = "{\"frames\":60}" },
+            .{ .tool = "crowd_damage", .args = "{\"entity\":3,\"position\":[0,0,0],\"radius\":2}" },
+        },
+        .verify = &.{
+            .{ .tool = "crowd_stats" },
+            .{ .tool = "events", .args = "{\"kind\":\"crowd_death\"}" },
+        },
+    },
+    .{
+        // D30: a hot loop leaves Lua for Zig (round fixes10, the brief: "when the
+        // perf monitor or overlay names a script over budget that moves many
+        // entities, move that system to Zig").
+        .key = "native",
+        .title = "Native code: a hot loop in Zig",
+        .when = "when get_perf or the overlay names a script over budget that moves many entities",
+        .intro =
+        \\A script that moves hundreds of entities every step is the first thing over budget: every
+        \\field it reads or writes crosses into Lua. When `get_perf` (or the overlay) warns that the
+        \\scripts took the time and names such a script, move that loop to Zig. `src/root.zig`
+        \\declares components and systems with the SDK (`@import("zigame")`); `build_native`
+        \\compiles it with the pinned Zig and loads it (it asks the person, and only a project they
+        \\trust builds). Its components join the registry like built-ins; its systems run every
+        \\fixed step while playing. Keep Lua for one-off logic. `zigame build` carries it to the
+        \\desktop and `zigame build --web` links it into the browser module, with the same digests.
+        ,
+        .tools = &.{ "get_perf", "build_native" },
+        .commands = &.{ "zigame native . --json", "zigame build . --web" },
+        .files = &.{.{ .path = "src/root.zig", .text = native_example }},
+        .example = &.{
+            .{ .tool = "get_perf", .note = "a warning names the slowest script's entity: the loop to move" },
+            .{ .tool = "build_native", .note = "asks the person; Drift's fields, the system, any src/root.zig:<line> error" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Mote\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"Drift\":{\"velocity\":[0,0,2]}}}", .note = "id 2" },
+            .{ .tool = "step", .args = "{\"frames\":60}" },
+        },
+        .verify = &.{
+            .{ .tool = "get_entity", .args = "{\"entity\":2}", .note = "a second at 2 m/s: z is 2" },
+            .{ .tool = "get_perf", .note = "the system's time, against the script's before" },
+            .{ .tool = "check", .note = "a system that failed or panicked is named here" },
+        },
+        .outro =
+        \\Take the loop out of the script (or its `Script` off those entities) so nothing moves
+        \\twice. A panic stops the module until the next `build_native`; in a browser it stops the
+        \\game, so run it on the desktop first.
+        ,
+    },
+    .{
+        .key = "publish",
+        .title = "Publish: a release people can download",
+        .when = "before a release people can download",
+        .intro =
+        \\`publish` builds a release on this machine (it asks the person first): the version
+        \\bumped in `project.json`, the changelog of checkpoint captions prepended to
+        \\`CHANGELOG.md`, ONE `edit: Release <version>` checkpoint, every target built into
+        \\`dist/releases/<version>/`, and the tag `v<version>`. Nothing leaves the machine: the
+        \\upload to itch.io is the person's (`zigame publish <dir> upload`, the `/publish`
+        \\sheet). `plan_publish` answers what a publish would do and everything that would
+        \\refuse it, without doing anything.
+        ,
+        .extra = .publish_targets,
+        .tools = &.{ "get_publish_settings", "set_publish_settings", "plan_publish", "publish", "get_signing", "write_publish_workflow" },
+        .commands = &.{ "zigame publish . ls", "zigame publish . plan", "zigame publish . --bump patch", "zigame publish . upload" },
+        .example = &.{
+            .{ .tool = "get_publish_settings" },
+            .{ .tool = "set_publish_settings", .args = "{\"settings\":{\"targets\":[\"windows\",\"web\"],\"itch\":\"someone/my-game\"}}" },
+            .{ .tool = "check", .note = "a project check refuses is not published" },
+            .{ .tool = "plan_publish", .args = "{\"bump\":\"patch\"}", .note = "the version, the changelog, each target, the problems" },
+            .{ .tool = "publish", .args = "{\"bump\":\"patch\"}", .note = "asks the person; builds everything", .runs = false },
+        },
+        .verify = &.{
+            .{ .tool = "get_publish_settings", .note = "the targets and the page, as saved" },
+            .{ .tool = "history", .args = "{\"limit\":1}", .note = "after a publish: the edit: Release checkpoint" },
+        },
+        .outro =
+        \\`publish` answers every artefact with its path, size, sha256 and signing; say them back
+        \\to the person, and say that uploading is theirs.
+        \\
+        \\Signing: the person reads you their thumbprint (`certutil -user -store My`, or
+        \\`dir Cert:\CurrentUser\My` in PowerShell); `set_signing` it, then `test_signing`
+        \\(each asks). Never ask for a password.
+        ,
+    },
+    .{
+        .key = "art",
+        .title = "Art: a hero and props made in Blender, to a bar",
+        .when = "before a model made in Blender (the Look and Dress passes)",
+        // Ten doors, each with its line and command (blender_stage and
+        // blender_stages came in run 6): 5.4 KB.
+        .budget = 6 * 1024,
+        .intro =
+        \\Never primitives: a stage sculpts ONE smooth piece, paints it in large cel-friendly
+        \\colour regions, and rigs and animates what moves. Sources are art/<name>.blend;
+        \\every save writes assets/models/<name>.glb, unless art/<name>.blend.export.json says
+        \\{"export": false} (only rendered). `blender_stage` runs a shipped stage, no approval:
+        \\creature (fox, cat, kit, a biped; face, ears, tail, idle/run/jump), rock, island, tree,
+        \\bush, crystal, lantern, lods. Ask `blender_stages` what one takes before you guess: a
+        \\key it does not take is refused. Each answers triangles, smoothness and silhouette.
+        \\Your own Python is `blender_run`: it asks, and is kept as art/scripts/. JUDGE before you
+        \\show it: the three
+        \\checks green (a prop passes rig and animation as static), then LOOK at `blender_render`
+        \\three_quarter and front and at the exported file (`render_asset`; `left` is the model's
+        \\own left): a silhouette that reads, no facets or ripples, the face reads, clean colour
+        \\borders. Short of that, change the params and build again. If `blender_status` finds no
+        \\Blender, stop: only the person can set it up (/blender).
+        \\
+        \\Blender 5.2 traps: scripts run as `__zigame_job__` (no `__main__` block runs); image
+        \\pixels start at the bottom row; load images by absolute path before saving; no Solidify
+        \\outline (the engine draws its own).
+        ,
+        .tools = &.{ "blender_status", "blender_stages", "blender_stage", "blender_run", "art_check_mesh", "art_check_rig", "art_check_animation", "blender_render", "blender_export", "render_asset" },
+        .example = &.{
+            .{ .tool = "blender_status", .note = "found? its version" },
+            .{ .tool = "blender_stages", .args = "{\"stage\":\"creature\"}", .note = "what it takes: types, defaults, a line each" },
+            .{ .tool = "blender_stage", .args = "{\"file\":\"art/fox.blend\",\"stage\":\"creature\",\"params\":{\"preset\":\"fox\",\"name\":\"Fox\",\"palette\":{\"scarf\":\"#2fa3dd\"}}}", .note = "triangles, face, ears, clips, silhouette", .runs = false },
+            .{ .tool = "art_check_mesh", .args = "{\"file\":\"art/fox.blend\",\"triangle_budget\":12000}", .note = "manifold, no flips or scraps, its declared pieces, symmetric", .runs = false },
+            .{ .tool = "art_check_rig", .args = "{\"file\":\"art/fox.blend\"}", .note = "4 influences; every bone bent: no folds or leaks", .runs = false },
+            .{ .tool = "art_check_animation", .args = "{\"file\":\"art/fox.blend\"}", .note = "idle, run, jump: loop seams", .runs = false },
+            .{ .tool = "blender_stage", .args = "{\"file\":\"art/island.blend\",\"stage\":\"lods\",\"params\":{\"view\":{\"distance\":2,\"fov\":60,\"height\":1080},\"levels\":[1,4]}}", .note = "levels of detail by on-screen error; set_component its `apply`", .runs = false },
+            .{ .tool = "blender_export", .args = "{\"file\":\"art/fox.blend\"}", .note = "skin and clips, read back", .runs = false },
+        },
+        .verify = &.{
+            .{ .tool = "blender_render", .args = "{\"file\":\"art/fox.blend\",\"views\":[\"three_quarter\",\"front\"]}", .runs = false },
+            .{ .tool = "spawn", .args = "{\"name\":\"Fox\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/fox.glb\"},\"Animator\":{\"clip\":\"idle\"}}}", .note = "in the scene, playing its idle" },
+            .{ .tool = "screenshot", .runs = false },
+            .{ .tool = "check", .note = "the model and its clips" },
+        },
+    },
+    .{
+        // Tripo on the person's own account: offered only when
+        // the person asks for it or agrees, one approved step at a time.
+        .key = "tripo",
+        .title = "Tripo: a model from pictures, on the person's own account",
+        .when = "only when the person asks for Tripo or agrees to it; never offer it unasked",
+        .intro =
+        \\Tripo makes a model from pictures on the PERSON's account and credits; zigame's own
+        \\pipeline comes first (D37), so offer it only when they ask or agree. The key is theirs:
+        \\when `tripo_check` says none is set, ask them to link it in Settings → General → Tripo
+        \\account or with `zigame tripo key set` in a terminal, and never ask for the key in chat.
+        \\Presets: prop (one picture of an object),
+        \\character (a sheet of four views side by side: front, left, back, right, one pose,
+        \\scale and flat light, an A-pose, transparent, 1024 px), character_part (one part from a
+        \\shared sheet). One step at a time, each told to the person: check (free) until it finds
+        \\no problem; generate with check's summary unchanged (the person is asked and sees the
+        \\credits and the budget left); poll after next_poll_seconds until finished (in the editor the
+        \\job runs on its own on the chat's Tripo card and your next turn is told; no poll); download
+        \\(free) into art/tripo/<job>/; clean (free, Blender on this machine: a quad preset's FBX
+        \\becomes a GLB, feet at the origin, seams welded; it answers the engine's own views of it: LOOK at
+        \\them with the person before import); import; then LOOK in the scene. The budget is the
+        \\person's: when check says it is spent, they raise it with `zigame tripo <dir> budget`.
+        ,
+        .tools = &.{ "tripo_jobs", "tripo_check", "tripo_generate", "tripo_poll", "tripo_download", "tripo_clean", "tripo_import" },
+        .example = &.{
+            .{ .tool = "tripo_jobs", .note = "a key set? the budget, the presets" },
+            .{ .tool = "tripo_check", .args = "{\"preset\":\"prop\",\"image\":\"art/refs/crate.png\"}", .note = "free: findings, credits, the summary", .runs = false },
+            .{ .tool = "tripo_generate", .args = "{\"preset\":\"prop\",\"image\":\"art/refs/crate.png\",\"summary\":\"<the check's summary>\"}", .note = "asks the person; spends credits", .runs = false },
+            .{ .tool = "tripo_poll", .args = "{\"job\":\"crate\"}", .note = "again after next_poll_seconds", .runs = false },
+            .{ .tool = "tripo_download", .args = "{\"job\":\"crate\"}", .note = "art/tripo/crate/crate.glb and job.json", .runs = false },
+            .{ .tool = "tripo_clean", .args = "{\"job\":\"crate\"}", .note = "free: clean/crate.glb, and its views to LOOK at", .runs = false },
+            .{ .tool = "tripo_import", .args = "{\"job\":\"crate\",\"fit_height\":0.6}", .note = "assets/models/tripo/crate.glb, credited", .runs = false },
+        },
+        .verify = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Crate\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/tripo/crate.glb\"}}}", .note = "in the scene", .runs = false },
+            .{ .tool = "screenshot", .note = "LOOK: the silhouette reads, nothing missing or melted", .runs = false },
+            .{ .tool = "tripo_jobs", .note = "the credits it used, the budget left" },
+        },
+        .outro = "job.json's `terms` is a note for what the person's Tripo plan allows: ask them to fill it in before the model ships in a game.",
+    },
+    .{
+        // Run 4's agent made its music and sounds with Python and numpy in the
+        // shell: invisible to the engine, not on every machine, and nothing to
+        // tweak later. The engine makes them itself now (docs/AUDIO.md ->
+        // "Making sounds and music").
+        .key = "sound",
+        .title = "Sound and music made for the game",
+        .when = "before a sound or music made for the game (the Score pass)",
+        .intro =
+        \\When no kit has the sound you need, the engine makes it — no download, no Python.
+        \\`make_sound` starts from a preset (jump, coin, pickup, powerup, hit, hurt, explosion, laser,
+        \\shoot, blip, select, land, step, spring, portal, magic, win, lose); `seed` is a variation
+        \\(make three, keep one); `params` tunes it (wave, frequency, slide, attack, sustain, decay,
+        \\punch, vibrato_depth, lowpass, volume). `make_music` writes a loop from a `mood` (calm,
+        \\upbeat, tense, heroic, chiptune, ambient, playful, mysterious) with `key`, `tempo`, `bars`,
+        \\`instruments` and `seed`: in key, on the beat, an intro then a loop with no click (its
+        \\import settings carry its loop start, so `Music` loops past the intro). Each writes a WAV
+        \\under assets/, its recipe beside it and a credit (licence `own`), as one checkpoint. You
+        \\cannot hear it, so read the answer: seconds, peak, rms, a sound's pitch at its start and
+        \\end (start_hz, end_hz: a jump rises, a hit falls, 0 is noise), a track's key, tempo, chords.
+        \\Match the art direction: chiptune and square waves for pixel art, calm or ambient and
+        \\sine or triangle for a cosy game. To change one, `from` with only the params that
+        \\change. `preview` plays it in the editor for the person to judge; so does /sounds.
+        ,
+        .tools = &.{ "make_sound", "make_music", "play_sound", "get_buses" },
+        .commands = &.{ "zigame sfx . coin --seed 2", "zigame music . calm --key Am --bars 16" },
+        .example = &.{
+            .{ .tool = "make_sound", .args = "{\"preset\":\"jump\",\"seed\":2}", .note = "assets/sounds/jump.wav; end_hz above start_hz: it rises" },
+            .{ .tool = "make_sound", .args = "{\"preset\":\"coin\"}" },
+            .{ .tool = "make_sound", .args = "{\"from\":\"assets/sounds/jump.wav\",\"params\":{\"frequency\":520,\"decay\":0.12}}", .note = "only what changes; made again in place" },
+            .{ .tool = "make_music", .args = "{\"mood\":\"upbeat\",\"key\":\"G\",\"bars\":8}", .note = "assets/music/upbeat.wav: key, tempo, chords, loop_start" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Music\",\"components\":{\"Music\":{\"track\":\"assets/music/upbeat.wav\",\"volume\":0.6}}}" },
+        },
+        .verify = &.{
+            .{ .tool = "play" },
+            .{ .tool = "step", .args = "{\"frames\":30}" },
+            .{ .tool = "events", .args = "{\"kind\":\"audio_play\"}", .note = "the track's row says \"music\": true; every action's sound is a row" },
+            .{ .tool = "get_buses", .note = "in the editor, music's rms is above 0 while it plays" },
+            .{ .tool = "stop" },
+            .{ .tool = "check", .note = "a made file changed by hand since is a warning" },
+        },
+    },
+    .{
+        .key = "stylized",
+        .title = "A stylized look: toon, outlines, a finished frame",
+        .when = "before toon bands, outlines or post effects set by hand",
+        .intro =
+        \\`Material.model` `toon` steps the light into bands (`toon_bands`, `shadow_tint`, `rim_width`,
+        \\`specular_size`, `ramp_texture`); `Outline` inks a mesh; `FaceShading` shades a toon head by an
+        \\SDF map. `PostProcess` `edges`, `lut`, `pixelate`, `posterize`, `halftone`, `crt`, `god_rays`,
+        \\`speed_lines`, `impact_frames`; `HitFlash` is the hit. `Material.shader` names a WGSL
+        \\`fn surface(in: Surface) -> vec4<f32>` (`.zigame/docs/RENDERING.md` -> "Custom materials").
+        ,
+        .category = "Rendering",
+        .tools = &.{ "spawn", "capture" },
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Hero\",\"components\":{\"Transform\":{\"position\":[0,0.5,0]},\"MeshRenderer\":{\"mesh\":\"sphere\",\"material\":\"orange\"},\"Material\":{\"model\":\"toon\",\"toon_bands\":2,\"rim_width\":0.3},\"Outline\":{\"width\":3}}}", .note = "two bands, a rim, an inked line" },
+        },
+        .verify = &.{
+            .{ .tool = "capture", .args = "{\"width\":1920,\"height\":1080}", .note = "a full-resolution still", .runs = false },
+            .{ .tool = "checkpoint", .args = "{\"summary\":\"A toon hero with an outline\"}" },
+        },
+    },
+    .{
+        .key = "netcode",
+        .title = "Multiplayer: players, and netcode verified with no second machine",
+        .when = "before a second player, or any game played over the network",
+        .intro =
+        \\Eight player slots: a script reads its player with `zigame.input.player(n)` (slot 1 is
+        \\`zigame.input`); a `PlayerSlot` component says which slot drives an entity. Every
+        \\machine runs the same simulation from the same input frames (lockstep waits for every
+        \\input; rollback predicts and re-simulates), so a networked game reads ACTIONS, keeps
+        \\Lua state in plain tables (no coroutines) and, for rollback, has no physics components.
+        \\A physics game runs state sync: the host simulates, `Replicated` marks what it sends,
+        \\each client predicts the entities under its own `PlayerSlot` and draws the rest.
+        ,
+        .tools = &.{ "net_simulate", "net_status", "inject_input" },
+        .commands = &.{ "zigame net simulate . --peers 2 --model rollback --latency 150 --loss 5", "zigame net simulate . --model state_sync --peers 3 --players 4 --host-idle --latency 150", "zigame net host . --players 2", "zigame net join . 127.0.0.1:4242" },
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Two\",\"components\":{\"Transform\":{\"position\":[2,0,0]},\"PlayerSlot\":{\"slot\":2}}}", .note = "a Script on it reads zigame.input.player(self:get(\"PlayerSlot\").slot)" },
+            .{ .tool = "play" },
+            .{ .tool = "inject_input", .args = "{\"name\":\"right\",\"phase\":\"hold\",\"player\":2}", .note = "player 2's keyboard" },
+            .{ .tool = "step", .args = "{\"frames\":30}" },
+            .{ .tool = "stop" },
+        },
+        .verify = &.{
+            .{ .tool = "net_simulate", .args = "{\"peers\":2,\"model\":\"rollback\",\"latency_ms\":150,\"loss_percent\":5,\"seconds\":2}", .note = "in_sync true; a desync names its tick: a Lua value the save could not carry, or physics" },
+            .{ .tool = "net_simulate", .args = "{\"peers\":2,\"model\":\"state_sync\",\"latency_ms\":150,\"seconds\":2}", .note = "a physics game: correction_max_cm, client_bytes_per_second, stream_mismatches 0" },
+        },
+        .outro =
+        \\Hosting and joining are the person's (`zigame net host` / `join`); `net_status` reads
+        \\their live match. When the game itself hosts or joins in your run, nothing opens: pass the
+        \\request the log names to `allow_game_network`, which asks the person.
+        ,
+    },
+    .{
+        // Run 7 (2026-12-06), "a fighting game": the agent searched `.zigame/`
+        // seven times for the moves file's format, then learned its keys by
+        // feeding `check` throwaway files. The format and the files it copies
+        // are in `.zigame/fighting/` (`fighting/moves_format.zig`), so this
+        // stays a short read. Every call raises no card, and the tool test
+        // plays it to a K.O.
+        .key = "fighting",
+        .title = "A fighting game",
+        .when = "before a fighting game: versus, combos, hitboxes, frame data, specials, a CPU opponent",
+        .intro =
+        \\Two entities with a `Fighter`, and a `FightStage` that names them and runs the match: input,
+        \\hits, rounds, the timer. What a fighter can do is its moves file.
+        \\
+        \\- **Read `.zigame/fighting/moves.md` before writing one**: every key, default and command.
+        \\  Juniper, beside it, has a move of each kind. Invent your own fighters and moves, one file
+        \\  each.
+        \\- **A `Fighter` stands at its feet**; its art is a child that faces +Z. The stage moves it: no
+        \\  body, collider or controller.
+        \\- **Clips**: the child's `Animator` shows frame n of the move's clip, at 60 a second, on the
+        \\  move's frame n; and a clip for each state (`animation`).
+        \\- **Lua**: `zigame.fight` and the fight's events are in `.zigame/SCRIPTING.md`, "Fighting".
+        ,
+        .category = "Fighting",
+        .tools = &.{"fighter_frames"},
+        .files = &.{
+            .{ .path = "assets/fighters/juniper.moves.json", .text = moves_format.fighter.text, .copy_of = moves_format.fighter.path },
+            .{ .path = "scripts/cpu.lua", .text = moves_format.cpu.text, .copy_of = moves_format.cpu.path },
+            .{
+                .path = "tests/fight.lua",
+                .text =
+                \\local function fought(t, frames) -- the fight's events over so many frames
+                \\  t.step(frames)
+                \\  local rows = ""
+                \\  for _, row in ipairs(t.events{ kind = "fight" }) do rows = rows .. row.detail end
+                \\  return rows
+                \\end
+                \\
+                \\test("236L is Seed Shot", function(t)
+                \\  t.load("scenes/main.json")
+                \\  t.step(62) -- the intro: no input counts in it
+                \\  t.hold("down") t.step(2) t.hold("right") t.step(2) t.release("down") t.press("light")
+                \\  local rows = fought(t, 60)
+                \\  t.expect(rows:find("Seed Shot") ~= nil, "no Seed Shot: " .. rows)
+                \\end)
+                \\
+                \\test("the rival knocks out a fighter who stands still", function(t)
+                \\  t.load("scenes/main.json")
+                \\  local rows = fought(t, 62 + 30 * 60)
+                \\  t.expect(rows:find('"kind":"ko"') ~= nil, "no K.O.: " .. rows)
+                \\end)
+                ,
+            },
+        },
+        .example = &.{
+            .{ .tool = "set_input_map", .args = "{\"action\":\"light\",\"keys\":[\"J\"],\"buttons\":[\"west\"]}", .note = "then medium, heavy, special" },
+            .{ .tool = "place", .args = "{\"entities\":[{\"name\":\"Floor\",\"position\":[0,-0.1,0],\"scale\":[12,0.2,4],\"components\":{\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"gray\"}}},{\"name\":\"Juniper\",\"position\":[-1.2,0,0],\"components\":{\"Fighter\":{\"moveset\":\"assets/fighters/juniper.moves.json\"}},\"children\":[{\"name\":\"Body A\",\"position\":[0,0.85,0],\"scale\":[0.5,1.7,0.5],\"components\":{\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"green\"}}}]},{\"name\":\"Rival\",\"position\":[1.2,0,0],\"components\":{\"Fighter\":{\"moveset\":\"assets/fighters/juniper.moves.json\",\"player\":2},\"Script\":{\"path\":\"scripts/cpu.lua\"}},\"children\":[{\"name\":\"Body B\",\"position\":[0,0.85,0],\"scale\":[0.5,1.7,0.5],\"components\":{\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"orange\"}}}]}]}", .note = "Juniper is 3, the rival 5" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Stage\",\"components\":{\"Transform\":{},\"FightStage\":{\"fighter_a\":3,\"fighter_b\":5},\"Screens\":{\"screens\":[{\"name\":\"hud\",\"path\":\"ui/hud.json\",\"show_on_start\":true}]}}}" },
+            .{ .tool = "set_component", .args = "{\"entity\":0,\"component\":\"FightCamera\",\"fields\":{\"stage\":7,\"distance\":4.5,\"max_distance\":6,\"look_height\":1.4}}" },
+            .{ .tool = "place", .args = "{\"scene\":\"ui/hud.json\",\"clear\":true,\"entities\":[{\"name\":\"HUD\",\"components\":{\"Screen\":{\"name\":\"hud\",\"pauses_world\":false,\"captures_input\":false}},\"children\":[{\"name\":\"Life A\",\"components\":{\"Bar\":{\"source\":\"Juniper/Fighter.health\",\"max\":600,\"anchor\":\"top_left\",\"pivot\":\"top_left\",\"offset\":[24,24],\"size\":[420,26]}}},{\"name\":\"Life B\",\"components\":{\"Bar\":{\"source\":\"Rival/Fighter.health\",\"max\":600,\"anchor\":\"top_right\",\"pivot\":\"top_right\",\"offset\":[-24,24],\"size\":[420,26]}}}]}]}" },
+        },
+        .verify = &.{
+            .{ .tool = "fighter_frames", .args = "{\"path\":\"assets/fighters/juniper.moves.json\"}" },
+            .{ .tool = "save_scene", .args = "{\"path\":\"scenes/main.json\"}" },
+            .{ .tool = "run_tests", .args = "{\"filter\":\"fight.lua\"}", .note = "the template's sample may not fit" },
+            .{ .tool = "show_screen", .args = "{\"name\":\"hud\"}", .note = "the game shows it at its start, the preview when asked" },
+            .{ .tool = "play" },
+            .{ .tool = "step", .args = "{\"frames\":1800}" },
+            .{ .tool = "events", .args = "{\"kind\":\"fight\"}", .note = "each hit, its move and damage; the ko" },
+            .{ .tool = "screenshot", .runs = false },
+            .{ .tool = "stop" },
+            .{ .tool = "check", .note = "a bad moves file, by its place; a typo is a warning" },
+        },
+        .outro =
+        \\What will surprise you:
+        \\
+        \\- **Two people**: fighters `"input_prefix": "p1_"` and `"player": 2, "input_prefix": "p2_"`;
+        \\  `p1_` keys WASD+FGHR, `p2_` arrows+JKLI, pads on both; `input` gets `"local_players":
+        \\  2, "keyboard_hands": ["p1_","p2_"], "join_actions": ["ui_accept","ui_join_start","light"]`
+        \\  (F, J join). Your Play is dealt: `controllers` `{"join":"open"}`.
+        \\- **A throw pays no meter**, whatever its `meter_gain`: let the strikes fill it.
+        \\- **Tests see no slow motion**: `step` runs at full speed. Test the frame; watch it live.
+        \\- **The `FightCamera` follows no jump** (1.6 m, and the body): raise its `distance` and
+        \\  `look_height`, or lower `jump_velocity`.
+        \\- **Facing left, a model is turned, not mirrored**: `.zigame/fighting/facing.lua`
+        \\  on the model plays each clip mirrored.
+        ,
+    },
+    .{
+        // A look the
+        // person picks by name, one op applies to the whole game, and every
+        // asset after keeps to (docs/RENDERING.md -> "Art styles").
+        .key = "art_style",
+        .title = "Art style: pick a look, apply it, keep to it",
+        .when = "before applying the style the person picked (the Look pass)",
+        .intro =
+        \\A style is the whole game's look as data: the `Material` model and toon dials, an `Outline`
+        \\on every thing (never the ground or glass), the camera's `PostProcess` stages, the sprites'
+        \\filter. The looks: realistic, low_poly, toon, anime, comic, pixel, painterly, retro
+        \\(`get_art_style` sums each up; its `detail`, what each writes). Ask the person; offer the
+        \\two or three that fit the game, by name. ONE `set_art_style` then dresses every scene,
+        \\prefab and material file, keeps the choice in project.json `art_style` and is one checkpoint
+        \\Undo reverts; what you spawn, instantiate or import after wears it too. A surface it adds
+        \\keeps each model's own colours, metal and glow (`keep_base`). Another style replaces it
+        \\exactly; none takes it off. Keep to it — its hints name the sky, the palette, the UI theme
+        \\and the assets: flat-colour kits (Kenney, Quaternius, KayKit) for low_poly, toon, anime and
+        \\comic; textured PBR (Poly Haven) for realistic; pixel packs and 32–128 px textures for pixel
+        \\and retro. Made in Blender: the materials stage's flat colour IDs for every toon look;
+        \\Principled roughness and normal maps for realistic; tiny textures for pixel.
+        ,
+        .tools = &.{ "get_art_style", "set_art_style", "set_theme", "set_environment" },
+        .example = &.{
+            .{ .tool = "get_art_style", .note = "every look's label and summary" },
+            .{ .tool = "set_art_style", .args = "{\"style\":\"toon\"}", .note = "scenes, prefabs, project.json: one checkpoint" },
+            .{ .tool = "set_theme", .args = "{\"preset\":\"rounded\"}", .note = "the UI theme its hints name" },
+            .{ .tool = "set_environment", .args = "{\"preset\":\"noon\"}", .note = "a strong sun draws clean bands" },
+        },
+        .verify = &.{
+            .{ .tool = "screenshot", .note = "the player's view: one look everywhere", .runs = false },
+            .{ .tool = "check" },
+        },
+    },
+};
+
+/// The recipe with `key`, or null.
+pub fn find(key: []const u8) ?*const Recipe {
+    for (&all) |*recipe| {
+        if (std.mem.eql(u8, recipe.key, key)) return recipe;
+    }
+    return null;
+}
+
+/// The tool named `name` in `api.tools`, or null.
+pub fn findTool(name: []const u8) ?*const ops_api.Tool {
+    for (&ops_api.tools) |*tool| {
+        if (std.mem.eql(u8, tool.name, name)) return tool;
+    }
+    return null;
+}
+
+/// The command-line door of a tool: the first usage line of `zigame --help`
+/// that names it, or null when the tool has none (live session state).
+pub fn cliSyntaxFor(tool_name: []const u8) ?[]const u8 {
+    for (cli_args.usage_lines) |line| {
+        const tool = line.tool orelse continue;
+        if (std.mem.eql(u8, tool, tool_name)) return line.syntax;
+    }
+    return null;
+}
+
+/// The first sentence of a description, cut at a word boundary past
+/// `max_len` bytes (with an ellipsis): the gist a line in a list can carry.
+/// A full stop after `e.g` or `i.e` does not end a sentence.
+pub fn firstSentence(text: []const u8, max_len: usize) []const u8 {
+    var end: usize = text.len;
+    var index: usize = 0;
+    while (index < text.len) : (index += 1) {
+        if (text[index] != '.') continue;
+        const at_end = index + 1 == text.len;
+        if (!at_end and text[index + 1] != ' ' and text[index + 1] != '\n') continue;
+        if (index >= 3 and (std.mem.eql(u8, text[index - 3 .. index], "e.g") or std.mem.eql(u8, text[index - 3 .. index], "i.e"))) continue;
+        end = index + 1;
+        break;
+    }
+    const sentence = text[0..end];
+    if (sentence.len <= max_len) return sentence;
+    const cut = std.mem.lastIndexOfScalar(u8, sentence[0..max_len], ' ') orelse max_len;
+    return sentence[0..cut];
+}
+
+/// Whether `firstSentence` cut the sentence short (the caller adds "…").
+pub fn wasCut(text: []const u8, max_len: usize) bool {
+    const sentence = firstSentence(text, max_len);
+    if (sentence.len == 0) return text.len != 0;
+    return sentence[sentence.len - 1] != '.' and sentence.len < text.len;
+}
+
+/// Longest tool gist a recipe's door line prints: there a tool is being
+/// taught, so it gets room.
+pub const gist_len: usize = 150;
+
+/// Write one tool's gist: its first sentence, "…" when cut.
+pub fn writeGist(writer: *std.Io.Writer, description: []const u8) std.Io.Writer.Error!void {
+    try writer.writeAll(firstSentence(description, gist_len));
+    if (wasCut(description, gist_len)) try writer.writeAll("…");
+}
+
+/// The folder of recipe files, project-relative: one `<key>.md` per recipe
+/// (2026-10-18). Fox run 5 read the old single file whole — 40.9 KB of its
+/// context for the one recipe a step needed — so each recipe is a file of its
+/// own, read when its step comes.
+pub const dir_path = ".zigame/recipes";
+
+/// The single file engines before 2026-10-18 wrote every recipe into; the
+/// agent-file write removes it (`Project.writeAgentFilesReport`).
+pub const legacy_file_path = ".zigame/RECIPES.md";
+
+/// Every recipe's file, in `all`'s order: `dir_path/<key>.md`.
+pub const paths: [all.len][]const u8 = blk: {
+    var list: [all.len][]const u8 = undefined;
+    for (all, 0..) |recipe, index| list[index] = dir_path ++ "/" ++ recipe.key ++ ".md";
+    break :blk list;
+};
+
+/// The file of the recipe with `key`, or null.
+pub fn pathFor(key: []const u8) ?[]const u8 {
+    for (all, paths) |recipe, path| {
+        if (std.mem.eql(u8, recipe.key, key)) return path;
+    }
+    return null;
+}
+
+/// **The guide's recipe index** (2026-09-29; a file per recipe since
+/// 2026-10-18): every recipe's file, title and when to read it. The recipes
+/// grew past what a file read on EVERY turn should carry, so the guide names
+/// them and the agent opens the one a step needs — as it already does
+/// `SCRIPTING.md`.
+pub fn writeIndex(writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    // The craft lead: an agent CLI started in the project by hand never reads
+    // the editor's standing instructions, only this guide.
+    const first_look = comptime find("first_look") orelse @compileError("the guide's index leads with the first_look recipe");
+    const real_game = comptime find("real_game") orelse @compileError("the guide's index leads with the real_game recipe");
+    try writer.print(
+        \\## Recipes: how each feature is built here
+        \\
+        \\Each recipe is a file in `{s}/`: what the feature is, its doors, a worked example in
+        \\call order and how to verify it. **Read the one recipe a step needs, when you reach that
+        \\step** — never all of them first.
+        \\A first idea for a game? Start with **{s}**: a playable first version, then one question.
+        \\The full art pass, a level or a big change? Start with **{s}**: the passes, in order, and the bar.
+        \\
+        \\
+    , .{ dir_path, first_look.title, real_game.title });
+    for (&all, paths) |*recipe, path| {
+        try writer.print("- `{s}` — **{s}**: {s}\n", .{ path, recipe.title, recipe.when });
+    }
+    try writer.writeAll("\n");
+}
+
+/// Write one recipe as its whole file (`pathFor(recipe.key)`).
+pub fn writeRecipe(writer: *std.Io.Writer, recipe: *const Recipe) std.Io.Writer.Error!void {
+    try writer.print(
+        \\# {s}
+        \\
+        \\Written by the engine (`zigame agent-files` rewrites it). Example ids are what a fresh
+        \\project answers; use the ids your calls answer.
+        \\
+        \\{s}
+        \\
+    , .{ recipe.title, recipe.intro });
+
+    if (recipe.category) |category| {
+        try writer.print("\n**Components** (category {s}; each is described with its fields in `{s}`):", .{ category, agent_files.componentsPathFor(category) orelse agent_files.components_dir });
+        var first = true;
+        for (components.builtin_metas) |meta| {
+            if (!std.mem.eql(u8, meta.category, category)) continue;
+            try writer.print("{s} `{s}`", .{ if (first) "" else ",", meta.name });
+            first = false;
+        }
+        try writer.writeAll(".\n");
+    }
+
+    switch (recipe.extra) {
+        .none => {},
+        .reactions => try writeReactions(writer),
+        .publish_targets => try writePublishTargets(writer),
+    }
+
+    try writer.writeAll("\n**Doors** (MCP tool, then its command line when it has one):\n");
+    for (recipe.tools) |name| {
+        const tool = findTool(name) orelse {
+            // The test fails first; the guide says so rather than inventing a line.
+            try writer.print("- `{s}` (not a tool of this engine)\n", .{name});
+            continue;
+        };
+        try writer.print("- `{s}`", .{tool.name});
+        if (tool.requires_user_interaction) try writer.writeAll(" (asks the person)");
+        try writer.writeAll(": ");
+        try writeGist(writer, tool.description);
+        if (cliSyntaxFor(tool.name)) |syntax| try writer.print(" CLI: `{s}`", .{syntax});
+        try writer.writeAll("\n");
+    }
+    for (recipe.commands) |command| try writer.print("- `{s}`\n", .{command});
+
+    try writer.writeAll("\n**Example**");
+    if (recipe.files.len != 0) try writer.writeAll(", after writing");
+    for (recipe.files, 0..) |file, index| {
+        if (index != 0) try writer.writeAll(",");
+        if (file.copy_of.len != 0) {
+            try writer.print(" `{s}` (a copy of `{s}`)", .{ file.path, file.copy_of });
+            continue;
+        }
+        const fence = if (std.mem.endsWith(u8, file.path, ".lua")) "lua" else if (std.mem.endsWith(u8, file.path, ".zig")) "zig" else "json";
+        try writer.print(" `{s}`:\n\n```{s}\n{s}\n```\n\n", .{ file.path, fence, file.text });
+    }
+    if (recipe.files.len == 0) try writer.writeAll(":\n\n");
+    try writeSteps(writer, recipe.example);
+    try writer.writeAll("\n**Verify:**\n\n");
+    try writeSteps(writer, recipe.verify);
+    if (recipe.outro.len != 0) try writer.print("\n{s}\n", .{recipe.outro});
+    try writer.writeAll("\n");
+}
+
+fn writeSteps(writer: *std.Io.Writer, steps: []const Step) std.Io.Writer.Error!void {
+    try writer.writeAll("```\n");
+    for (steps) |step| {
+        try writer.writeAll(step.tool);
+        if (step.args.len != 0) try writer.print(" {s}", .{step.args});
+        if (step.note.len != 0) try writer.print("   # {s}", .{step.note});
+        try writer.writeAll("\n");
+    }
+    try writer.writeAll("```\n");
+}
+
+/// The `reactions` table as a component's meta resolved it — the enum columns'
+/// dropdown values are filled in by `describe`, which the bare
+/// `reactions.rows_descriptor` spec is not.
+pub fn reactionTable() *const component_meta.RowsDescriptor {
+    for (&components.builtin_metas) |*meta| {
+        if (meta.rowTable(reactions.table_name)) |table| return table;
+    }
+    return &reactions.rows_descriptor;
+}
+
+/// The reaction row table, from the row descriptor every behaviour shares and
+/// the drawer's own column answers (`reaction_columns`).
+fn writeReactions(writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    const table = reactionTable();
+    try writer.print("\n**Reaction rows** (`reactions`, a list): {s} A row is", .{table.tooltip});
+    for (table.fields, 0..) |field, index| {
+        try writer.print("{s}`\"{s}\"`", .{ if (index == 0) " " else if (index + 1 == table.fields.len) " and " else ", ", field.name });
+    }
+    try writer.writeAll(":\n");
+    for (table.fields) |field| {
+        // `do` is the table below; every other column says what it holds.
+        if (std.mem.eql(u8, field.name, "do")) continue;
+        try writer.print("- `{s}`: ", .{field.name});
+        if (field.field_type == .enum_field) {
+            for (field.enum_names, 0..) |name, index| {
+                try writer.print("{s}{s}", .{ if (index == 0) "" else ", ", name });
+            }
+            try writer.writeAll(".\n");
+        } else {
+            try writer.print("{s}\n", .{field.tooltip});
+        }
+    }
+    try writer.writeAll(
+        \\
+        \\| `do` | `target` | `value` |
+        \\| --- | --- | --- |
+        \\
+    );
+    for (std.enums.values(reactions.Action)) |action| {
+        try writer.print("| `{s}` | ", .{@tagName(action)});
+        const kind = reaction_columns.targetKind(action);
+        if (kind == .none) {
+            try writer.print("none {s}", .{reaction_columns.targetPlaceholder(action)});
+        } else {
+            try writeWords(writer, @tagName(kind));
+            try writer.print(": `{s}`", .{reaction_columns.targetPlaceholder(action)});
+        }
+        try writer.writeAll(" | ");
+        switch (reaction_columns.valueKind(action)) {
+            .none => try writer.writeAll("none"),
+            else => |value_kind| {
+                try writer.print("{s}: {s}", .{ @tagName(value_kind), reaction_columns.valueLabel(action) });
+                const placeholder = reaction_columns.valuePlaceholder(action);
+                if (placeholder.len != 0) try writer.print(", {s}", .{placeholder});
+            },
+        }
+        try writer.writeAll(" |\n");
+    }
+}
+
+/// A tag name in words: `component_field` is "component field".
+fn writeWords(writer: *std.Io.Writer, tag: []const u8) std.Io.Writer.Error!void {
+    for (tag) |char| try writer.writeByte(if (char == '_') ' ' else char);
+}
+
+/// The publish targets, from `publish_settings.Target`.
+fn writePublishTargets(writer: *std.Io.Writer) std.Io.Writer.Error!void {
+    try writer.writeAll("\n**Targets** (`project.json` `publish.targets`; absent builds this machine's own platform):");
+    for (std.enums.values(publish_settings.Target), 0..) |target, index| {
+        try writer.print("{s} `{s}` ({s}, itch.io channel `{s}`)", .{ if (index == 0) "" else ",", target.text(), target.label(), target.defaultChannel() });
+    }
+    try writer.writeAll(".\n");
+}
+
+test {
+    std.testing.refAllDecls(@This());
+    _ = @import("agent_recipes_tests.zig");
+}

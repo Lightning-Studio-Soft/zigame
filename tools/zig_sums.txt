@@ -1,0 +1,6 @@
+# SHA-256 of the pinned Zig (.zigversion), from archives that carry Zig's own signature.
+# tools/zig_bump.sh takes an archive listed here from any mirror.
+d9202688fc47f931fd64cc77b198412b070b21a3669d00ec469b58df35501e7d  zig-x86_64-linux-0.17.0-dev.1963+e00c6c439.tar.xz
+39a83fad0c86ddfb947c597b5d0fb72536254f06772b8f6b4464c22cfb94a047  zig-aarch64-linux-0.17.0-dev.1963+e00c6c439.tar.xz
+f211067bd3408d70b8b42044f5d022d19bcddfda5e3e8e1f7abf2330bb027fba  zig-x86_64-windows-0.17.0-dev.1963+e00c6c439.zip
+bde1e44e56610410142d6fcf45925bf94ea31000c5c3a7b6ee95839e7d26c44e  zig-aarch64-macos-0.17.0-dev.1963+e00c6c439.tar.xz

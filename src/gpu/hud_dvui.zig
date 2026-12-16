@@ -1,0 +1,1138 @@
+//! The HUD's draw half: one dedicated `dvui.Window` whose only job is to
+//! paint `hud.Item`s over a colour target that has already been rendered.
+//!
+//! How it works, and why each piece is the way it is:
+//!
+//! - **A second encoder with `loadOp = Load`.** The world pass finishes and
+//!   submits its own encoder (`ForwardPipeline.render`), so the HUD opens a new
+//!   one on the same view that *loads* what the world wrote and stores the
+//!   result. Nothing about the world renderer changes.
+//! - **The renderer is created with the world's target format.** dvui's wgpu
+//!   pipeline is built for exactly one colour format; handing it a view of
+//!   another is a wgpu panic, not swapped channels. Hosts pass
+//!   `world_renderer.target_format` (the preview target, and the frame
+//!   `zigame run` draws — the swapchain or its offscreen stand-in,
+//!   docs/RENDERING.md -> "The swapchain"); `targetFormat` says which.
+//! - **Its own hidden window.** `dvui.Backend`'s platform implementation is
+//!   chosen at *compile* time and is a single type, so a second `dvui.Window`
+//!   cannot report a size of its own — it would inherit the OS window's, which
+//!   is the wrong size for a 640×360 preview target and does not exist at all
+//!   in the headless screenshot path. The overlay therefore owns a hidden 64×64
+//!   SDL window purely so dvui has a backend for clocks, and then states the
+//!   layout size itself (see `beginFrame`). One code path for all three hosts.
+//! - **No event routing.** `addAllEvents` is never called for this window, so
+//!   every key stays with the game and the editor's own dvui window.
+//!
+//! Cost is one draw call per label (plus the pass), ~0.1–0.2 ms of CPU for a
+//! handful of labels; `last_draw_ns` reports it. See `docs/HUD.md`.
+const std = @import("std");
+const wgpu = @import("wgpu");
+const passes = @import("passes.zig");
+const sdl3 = @import("sdl3");
+const platform = @import("../platform/window_sdl3.zig");
+const dvui = @import("dvui");
+const ds = @import("dvui_ds");
+const hud = @import("hud.zig");
+const ui_layout = @import("../ui/layout.zig");
+const asset_path = @import("../assets/asset_path.zig");
+const components = @import("../components/mod.zig");
+const project_fonts = @import("../project/fonts.zig");
+
+const log = @import("../util/log.zig").scoped(.hud);
+
+/// The hidden window exists only so dvui has a platform backend; nothing is
+/// ever laid out against its size (`beginFrame` overrides that), so it is as
+/// small as SDL will take.
+const hidden_window_size: usize = 64;
+
+pub const Error = error{
+    /// SDL could not give us the hidden window the dvui backend needs.
+    PlatformUnavailable,
+    /// dvui's wgpu renderer or window could not be created.
+    BackendError,
+    OutOfMemory,
+};
+
+/// A `dvui.Window` dedicated to HUD text, plus the wgpu renderer it draws with.
+///
+/// Heap-allocated (`create`) because `dvui.Window` stores pointers to the two
+/// backends living inside this struct: it must never move afterwards.
+pub const HudOverlay = struct {
+    allocator: std.mem.Allocator,
+    device: wgpu.WGPUDevice,
+    queue: wgpu.WGPUQueue,
+    /// The hidden SDL window backing `platform` (see the file header).
+    window: sdl3.video.Window,
+    platform: dvui.backend,
+    renderer: dvui.render_backend,
+    win: dvui.Window,
+    /// Reused between frames so a HUD costs no allocation once warm.
+    items: std.ArrayList(hud.Item) = .empty,
+    /// The `project_fonts.generation()` this window's dvui font database was last
+    /// brought up to date with. Registering a face is idempotent but not free,
+    /// so it happens when the registry actually moved and not every frame.
+    fonts_generation: u32 = 0,
+    /// Whether any project font has been registered yet (generation 0 is a
+    /// legitimate value, so a flag rather than a sentinel).
+    fonts_registered: bool = false,
+    /// CPU nanoseconds the last `draw` took (0 when it drew nothing).
+    last_draw_ns: u64 = 0,
+    /// The screens' widgets for this frame, appended by `drawScreens` before
+    /// the labels. Reused between frames like `items`.
+    nodes: std.ArrayList(ui_layout.Node) = .empty,
+    /// Where a screen's `Image` files are read from (the project root); empty
+    /// until a host sets it, in which case an `Image` draws as its tint.
+    asset_root: []const u8 = "",
+    /// Each `Image` file's bytes, read once and kept at ONE address while the
+    /// file is unchanged on disk. dvui caches an
+    /// `imageFile` texture by the bytes' POINTER: read fresh every frame (and
+    /// freed after the draw) the file was re-read — up to 16 MB — sixty times a
+    /// second, and a second image whose bytes landed at the first one's freed
+    /// address was drawn with the first one's texture. Keys are owned paths.
+    images: std.StringHashMapUnmanaged(ImageFile) = .empty,
+    /// How many times an `Image` file was read from disk (the test seam: a
+    /// still screen reads each file once, not once a frame).
+    image_reads: u64 = 0,
+
+    /// Create the overlay on `device`. `target_format` must be the format of
+    /// every view later passed to `draw`. `init_design_system` asks for
+    /// `ds.init(default_theme)`: hosts that have already themed the design
+    /// system (the editor) pass false so the HUD inherits their theme.
+    pub fn create(
+        allocator: std.mem.Allocator,
+        device: wgpu.WGPUDevice,
+        queue: wgpu.WGPUQueue,
+        target_format: wgpu.WGPUTextureFormat,
+        init_design_system: bool,
+    ) Error!*HudOverlay {
+        // SDL's subsystem refcount makes this safe next to a host that already
+        // initialised video (the editor, `zigame run`); the matching `quit` in
+        // `destroy` only decrements.
+        platform.startSdl(.{ .video = true }) catch |err| {
+            log.warn("HUD text unavailable: SDL video ({s})", .{@errorName(err)});
+            return error.PlatformUnavailable;
+        };
+        errdefer sdl3.quit(.{ .video = true });
+
+        const window = sdl3.video.Window.init("zigame HUD", hidden_window_size, hidden_window_size, .{
+            .hidden = true,
+            .utility = true,
+            .borderless = true,
+        }) catch |err| {
+            log.warn("HUD text unavailable: hidden window ({s})", .{@errorName(err)});
+            return error.PlatformUnavailable;
+        };
+        errdefer window.deinit();
+
+        const self = try allocator.create(HudOverlay);
+        errdefer allocator.destroy(self);
+        self.* = .{
+            .allocator = allocator,
+            .device = device,
+            .queue = queue,
+            .window = window,
+            .platform = undefined,
+            .renderer = undefined,
+            .win = undefined,
+        };
+
+        self.platform = dvui.backend.init(allocator, window, 1.0);
+        errdefer self.platform.deinit();
+
+        self.renderer = dvui.render_backend.init(allocator, device, queue, target_format) catch |err| {
+            log.err("HUD renderer not created: {s}", .{@errorName(err)});
+            return error.BackendError;
+        };
+        errdefer self.renderer.deinit();
+
+        if (init_design_system) ds.init(ds.tokens.default_theme);
+        self.win = dvui.Window.init(@src(), allocator, dvui.Backend.init(&self.platform, &self.renderer), .{
+            .theme = ds.tokens.dvuiTheme(),
+        }) catch |err| {
+            log.err("HUD window not created: {s}", .{@errorName(err)});
+            return error.BackendError;
+        };
+        // Not the app's window: `dvui.debug` is a global that only the primary
+        // window may reset and free.
+        self.win.is_primary = false;
+        return self;
+    }
+
+    /// The one colour format this overlay can draw into (`create`'s
+    /// `target_format`). A host checks it against the view it is about to
+    /// hand `draw`: a mismatch is an abort in wgpu-native, not a wrong picture.
+    pub fn targetFormat(self: *const HudOverlay) wgpu.WGPUTextureFormat {
+        return self.renderer.surface_format;
+    }
+
+    pub fn destroy(self: *HudOverlay) void {
+        var images = self.images.iterator();
+        while (images.next()) |entry| {
+            if (entry.value_ptr.bytes) |bytes| self.allocator.free(bytes);
+            self.allocator.free(entry.key_ptr.*);
+        }
+        self.images.deinit(self.allocator);
+        self.nodes.deinit(self.allocator);
+        self.items.deinit(self.allocator);
+        self.win.deinit();
+        self.renderer.deinit();
+        self.platform.deinit();
+        self.window.deinit();
+        sdl3.quit(.{ .video = true });
+        self.allocator.destroy(self);
+    }
+
+    /// Collect `world`'s labels for a `width × height` target and draw them into
+    /// `view`. A world with nothing to show costs one iteration and no GPU work.
+    pub fn drawWorld(
+        self: *HudOverlay,
+        world: *const @import("../ecs/world.zig").World,
+        view: wgpu.WGPUTextureView,
+        width: u32,
+        height: u32,
+    ) void {
+        self.drawWorldAndScreens(world, &.{}, view, width, height);
+    }
+
+    /// **A game's screens, over the same frame** (docs/UI.md). The nodes come
+    /// from the pure layout pass (`ui/layout.zig`), so what is drawn here is
+    /// exactly what `screen_layout`, the lint and the editor's hit test see —
+    /// there is no second idea of where a button is.
+    ///
+    /// It is one more list on the same dvui window and the same second encoder
+    /// the labels already use, which is what D14 said the HUD would grow into:
+    /// "no panels, bars or icons yet — additions to `hud_dvui.zig`, not a
+    /// rewrite".
+    pub fn drawScreens(
+        self: *HudOverlay,
+        nodes: []const ui_layout.Node,
+        view: wgpu.WGPUTextureView,
+        width: u32,
+        height: u32,
+    ) void {
+        if (nodes.len == 0) return;
+        self.drawWorldAndScreens(null, nodes, view, width, height);
+    }
+
+    /// Paint the game's Labels and its screens in one frame. Labels belong
+    /// to the game underneath: an opaque menu covers them and a dimmer dims
+    /// them along with the world. Keeping one frame also retains both sets
+    /// of widgets in dvui's state and measures the whole overlay's cost.
+    pub fn drawWorldAndScreens(
+        self: *HudOverlay,
+        world: ?*const @import("../ecs/world.zig").World,
+        nodes: []const ui_layout.Node,
+        view: wgpu.WGPUTextureView,
+        width: u32,
+        height: u32,
+    ) void {
+        self.nodes.clearRetainingCapacity();
+        self.nodes.appendSlice(self.allocator, nodes) catch {
+            log.err("screens not drawn: out of memory", .{});
+            return;
+        };
+        self.items.clearRetainingCapacity();
+        if (world) |live| hud.collect(self.allocator, live, width, height, &self.items) catch |err| {
+            log.err("HUD not collected: {s}", .{@errorName(err)});
+            return;
+        };
+        self.drawInner(view, width, height, self.items.items);
+    }
+
+    /// Draw `items` over whatever is already in `view`. Failures are logged and
+    /// swallowed: a missing HUD must never take the frame down.
+    pub fn draw(self: *HudOverlay, view: wgpu.WGPUTextureView, width: u32, height: u32, items: []const hud.Item) void {
+        self.nodes.clearRetainingCapacity();
+        self.drawInner(view, width, height, items);
+    }
+
+    fn drawInner(self: *HudOverlay, view: wgpu.WGPUTextureView, width: u32, height: u32, items: []const hud.Item) void {
+        self.last_draw_ns = 0;
+        if ((items.len == 0 and self.nodes.items.len == 0) or width == 0 or height == 0) return;
+        const started = self.platform.nanoTime();
+
+        const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &wgpu.WGPUCommandEncoderDescriptor{
+            .nextInChain = null,
+            .label = .{ .data = "hud", .length = 3 },
+        }) orelse {
+            log.err("HUD encoder not created", .{});
+            return;
+        };
+        // A stretch of the encoder, not one pass: dvui may swap the pass below
+        // for passes of its own.
+        const timed = passes.beginScope(encoder, "hud");
+        const writes = if (timed) |scope| scope.writes else null;
+        const attachment = wgpu.WGPURenderPassColorAttachment{
+            .view = view,
+            .depthSlice = wgpu.WGPU_DEPTH_SLICE_UNDEFINED,
+            .resolveTarget = null,
+            // Load: the world pass already wrote this view on its own encoder.
+            .loadOp = wgpu.WGPULoadOp_Load,
+            .storeOp = wgpu.WGPUStoreOp_Store,
+            .clearValue = .{ .r = 0, .g = 0, .b = 0, .a = 1 },
+        };
+        const pass = wgpu.wgpuCommandEncoderBeginRenderPass(encoder, &wgpu.WGPURenderPassDescriptor{
+            .nextInChain = null,
+            .label = .{ .data = "hud", .length = 3 },
+            .colorAttachmentCount = 1,
+            .colorAttachments = &attachment,
+            .depthStencilAttachment = null,
+            .occlusionQuerySet = null,
+            .timestampWrites = if (writes) |*stamps| stamps else null,
+        });
+        // Held to the end, so no pass dvui begins can have its address.
+        wgpu.wgpuRenderPassEncoderAddRef(pass);
+        defer wgpu.wgpuRenderPassEncoderRelease(pass);
+        var only_first = true;
+
+        // The projection dvui's vertices are transformed by: the target, never
+        // the hidden window. It is also the scissor for anything unclipped.
+        self.renderer.setViewportSize(.{
+            .width = @floatFromInt(width),
+            .height = @floatFromInt(height),
+        });
+        self.renderer.setRenderPass(pass);
+        self.renderer.setCommandEncoder(encoder, view);
+
+        self.frame(width, height, items) catch |err| log.err("HUD frame failed: {s}", .{@errorName(err)});
+
+        // dvui may have swapped the active pass (a render target); end whichever
+        // one is live, exactly like the editor's own frame does.
+        if (self.renderer.current_pass) |active| {
+            only_first = active == pass;
+            wgpu.wgpuRenderPassEncoderEnd(active);
+            wgpu.wgpuRenderPassEncoderRelease(active);
+            self.renderer.current_pass = null;
+        } else {
+            wgpu.wgpuRenderPassEncoderEnd(pass);
+            wgpu.wgpuRenderPassEncoderRelease(pass);
+        }
+        self.renderer.command_encoder = null;
+        if (timed) |*scope| scope.end(encoder, only_first);
+
+        const command = wgpu.wgpuCommandEncoderFinish(encoder, &wgpu.WGPUCommandBufferDescriptor{
+            .nextInChain = null,
+            .label = .{ .data = "hud", .length = 3 },
+        });
+        wgpu.wgpuQueueSubmit(self.queue, 1, &command);
+        wgpu.wgpuCommandBufferRelease(command);
+        wgpu.wgpuCommandEncoderRelease(encoder);
+
+        const elapsed = self.platform.nanoTime() - started;
+        self.last_draw_ns = if (elapsed > 0) @intCast(elapsed) else 0;
+    }
+
+    /// Bring this window's font database up to date with the project's fonts
+    /// (docs/ASSETS.md -> "Fonts"). dvui keeps the bytes by pointer, and the
+    /// registry never frees them while the process runs, so passing `null` for
+    /// the owning allocator is correct: dvui must not free them either.
+    ///
+    /// ⚠ dvui keeps what a font name resolved to for as long as a label on
+    /// screen uses it, the fallback included: a face that arrives while its
+    /// label is drawn (a merge, a hot reload) was never seen. So a window that
+    /// gains a face forgets the resolved ones, all of which are made again
+    /// from the bytes as they are drawn.
+    fn syncProjectFonts(self: *HudOverlay) void {
+        const generation = project_fonts.generation();
+        if (self.fonts_registered and self.fonts_generation == generation) return;
+        self.fonts_generation = generation;
+        self.fonts_registered = true;
+        var forgotten = false;
+        for (project_fonts.all()) |face| {
+            const replaced = self.projectSource(face.name);
+            if (replaced) |index| {
+                const bytes = self.win.fonts.database.items[index].bytes;
+                if (bytes.ptr == face.bytes.ptr or isOwnFace(bytes)) continue;
+            }
+            if (!forgotten) {
+                // The first pass drops the faces no frame used since the last
+                // one and marks the rest unused; the second drops those.
+                self.win.fonts.reset(self.win.gpa, self.win.backend);
+                self.win.fonts.reset(self.win.gpa, self.win.backend);
+                forgotten = true;
+            }
+            self.win.addFont(face.name, face.bytes, null) catch |err| {
+                log.warn("font \"{s}\" not usable ({s}); labels naming it {s}", .{ face.name, @errorName(err), if (replaced != null) "keep the face they had" else "fall back to the UI face" });
+                continue;
+            };
+            // dvui takes the first source of a name: the old cut goes.
+            if (replaced) |index| _ = self.win.fonts.database.orderedRemove(index);
+        }
+    }
+
+    /// Whether `bytes` is one of the design system's faces: a project font of
+    /// the same name never takes its place, since the engine's labels use it.
+    fn isOwnFace(bytes: []const u8) bool {
+        for (ds.tokens.embeddedFonts()) |*source| {
+            if (source.bytes.ptr == bytes.ptr) return true;
+        }
+        return false;
+    }
+
+    /// Where `name`'s face is in this window's dvui font database.
+    fn projectSource(self: *const HudOverlay, name: []const u8) ?usize {
+        const family = dvui.Font.array(name);
+        for (self.win.fonts.database.items, 0..) |*source, index| {
+            if (std.mem.eql(u8, &source.family, &family)) return index;
+        }
+        return null;
+    }
+
+    /// One dvui frame: begin, state the layout size, paint, end.
+    fn frame(self: *HudOverlay, width: u32, height: u32, items: []const hud.Item) !void {
+        try self.win.begin(self.platform.nanoTime());
+        self.syncProjectFonts();
+        self.beginFrame(width, height);
+        drawItems(width, height, items);
+        drawNodes(self, width, height, self.nodes.items);
+        _ = try self.win.end(.{ .manage_backend = false });
+    }
+
+    /// Make the HUD window describe the **render target**, not the hidden SDL
+    /// window `dvui.Window.begin` just measured. Three assignments, and each is
+    /// load-bearing:
+    ///
+    /// - `natural_scale = 1` makes one dvui unit one pixel of the target, which
+    ///   is what lets `hud.Item` be expressed in plain pixels and what keeps a
+    ///   HiDPI editor from drawing the HUD at 175 %.
+    /// - `rect_pixels` is what children are placed against (`Window.rectScale`).
+    /// - the clip is what becomes a wgpu scissor. Leaving the hidden window's
+    ///   64×64 clip would erase all but the top-left corner of the HUD; a clip
+    ///   *larger* than the target would be an invalid scissor. It must be the
+    ///   target exactly.
+    fn beginFrame(self: *HudOverlay, width: u32, height: u32) void {
+        const rect: dvui.Rect.Physical = .{
+            .x = 0,
+            .y = 0,
+            .w = @floatFromInt(width),
+            .h = @floatFromInt(height),
+        };
+        self.win.natural_scale = 1.0;
+        self.win.rect_pixels = rect;
+        self.win.data().rect = .{ .x = 0, .y = 0, .w = rect.w, .h = rect.h };
+        dvui.clipSet(rect);
+    }
+};
+
+/// The widgets. A single overlay with an explicit rect (never `.expand`, which
+/// would ask the window how big it is) holding one label per item, each placed
+/// by hand so `Label.anchor`/`offset` mean exactly what they say.
+fn drawItems(width: u32, height: u32, items: []const hud.Item) void {
+    var overlay = dvui.overlay(@src(), .{
+        .rect = .{ .x = 0, .y = 0, .w = @floatFromInt(width), .h = @floatFromInt(height) },
+        .padding = .{},
+        .margin = .{},
+        .border = .{},
+    });
+    defer overlay.deinit();
+
+    for (items, 0..) |item, index| {
+        const font = styledFont(item.font, item.size_px, item.bold);
+        // Measure, then place: the item's alignment says which corner of the
+        // text box sits on its anchor point.
+        const measured = font.textSize(item.text);
+        // A pixel of slack: `ellipsize` is off, but a rect a hair under the
+        // measured width would still clip the last glyph.
+        const box: dvui.Rect = .{
+            .x = item.x - item.align_x * measured.w,
+            .y = item.y - item.align_y * measured.h,
+            .w = measured.w + 1,
+            .h = measured.h + 1,
+        };
+        const style: TextStyle = .{
+            .color = item.color,
+            .outline = item.outline,
+            .outline_color = item.outline_color,
+            .shadow = item.shadow,
+            .shadow_color = item.shadow_color,
+        };
+        // A group per label, grown by the stroke on every side, so an outline
+        // or a shadow is never cut off by the label's own box and the repeated
+        // draws of one line have ids of their own (`paintLine`).
+        const margin = style.margin();
+        var group = dvui.overlay(@src(), .{
+            .id_extra = index,
+            .rect = .{ .x = box.x - margin, .y = box.y - margin, .w = box.w + margin * 2, .h = box.h + margin * 2 },
+            .padding = .{},
+            .margin = .{},
+            .border = .{},
+        });
+        defer group.deinit();
+        paintLine(0, item.text, font, .{ .x = margin, .y = margin, .w = box.w, .h = box.h }, style);
+    }
+}
+
+/// **How a line of text is painted**: its colour, then optionally an outline
+/// and a shadow. One struct for a HUD `Label` and a screen's `Text` alike, so
+/// the two are styled by the same numbers and drawn by the same code.
+pub const TextStyle = struct {
+    color: [4]f32,
+    /// Thickness in the target's pixels; 0 is none.
+    outline: f32 = 0,
+    outline_color: [4]f32 = .{ 0, 0, 0, 0 },
+    /// Offset in the target's pixels, down and to the right; 0 is none.
+    shadow: f32 = 0,
+    shadow_color: [4]f32 = .{ 0, 0, 0, 0 },
+
+    /// How far outside the text box this style paints.
+    pub fn margin(self: TextStyle) f32 {
+        return @ceil(@max(self.outline, 0) + @max(self.shadow, 0));
+    }
+};
+
+/// The eight directions an outline is stamped in.
+const outline_directions = [_][2]f32{ .{ -1, -1 }, .{ 0, -1 }, .{ 1, -1 }, .{ -1, 0 }, .{ 1, 0 }, .{ -1, 1 }, .{ 0, 1 }, .{ 1, 1 } };
+
+/// How many `id_extra`s one painted line uses: the shadow, eight outline
+/// stamps and the fill. Callers space consecutive lines this far apart.
+pub const line_ids: usize = 10;
+
+/// **The one text painter** (docs/HUD.md → "Style", docs/UI.md): the shadow
+/// first, then the outline stamped in eight directions, then the text itself
+/// on top. `rect` is relative to the caller's parent widget; `id_base` keeps a
+/// line's ten draws apart from the next line's.
+fn paintLine(id_base: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, style: TextStyle) void {
+    if (style.shadow > 0 and style.shadow_color[3] > 0) {
+        paintText(id_base, text, font, rect, style.shadow_color, style.shadow, style.shadow);
+    }
+    if (style.outline > 0 and style.outline_color[3] > 0) {
+        for (outline_directions, 0..) |direction, pass| {
+            paintText(id_base + pass + 1, text, font, rect, style.outline_color, direction[0] * style.outline, direction[1] * style.outline);
+        }
+    }
+    paintText(id_base + line_ids - 1, text, font, rect, style.color, 0, 0);
+}
+
+/// **One screen's widgets**, in the order the layout produced them (parents
+/// first), each placed by its own rectangle. Everything is an explicit `rect`
+/// in the target's pixels — never `.expand` — for exactly the reason the labels
+/// are: this window is not the OS window and must not be asked how big it is.
+fn drawNodes(
+    self: *HudOverlay,
+    width: u32,
+    height: u32,
+    nodes: []const ui_layout.Node,
+) void {
+    if (nodes.len == 0) return;
+    var overlay = dvui.overlay(@src(), .{
+        .rect = .{ .x = 0, .y = 0, .w = @floatFromInt(width), .h = @floatFromInt(height) },
+        .padding = .{},
+        .margin = .{},
+        .border = .{},
+    });
+    defer overlay.deinit();
+
+    for (nodes, 0..) |node, index| {
+        const box = dvui.Rect{ .x = node.rect.x, .y = node.rect.y, .w = node.rect.w, .h = node.rect.h };
+        switch (node.kind) {
+            // The screen root is the dim behind everything it holds.
+            .screen => if (node.dim > 0) fillBox(index, box, node.color, 0),
+            .panel => {
+                // A glow first, so the fill and the border sit on top of it.
+                if (node.glow > 0 and node.glow_color[3] > 0) {
+                    const shape: GlowShape = .{ .index = index, .box = box, .node = &node };
+                    drawGlow(index, box, node.glow, node.glow_strength, shape.key(), shape);
+                }
+                if (node.color[3] > 0) fillBox(index, box, node.color, node.radius);
+                if (node.texture.len > 0) drawPanelImage(self, box, node);
+                if (node.border > 0 and node.border_color[3] > 0) {
+                    strokeBox(index + node_stride, box, node.border_color, node.border, node.radius);
+                }
+            },
+            .bar => {
+                if (node.color[3] > 0) fillBox(index, box, node.color, node.radius);
+                if (node.fill_rect.w > 0 and node.fill_rect.h > 0) {
+                    fillBox(index + node_stride, .{
+                        .x = node.fill_rect.x,
+                        .y = node.fill_rect.y,
+                        .w = node.fill_rect.w,
+                        .h = node.fill_rect.h,
+                    }, node.border_color, node.radius);
+                }
+            },
+            .image => drawImage(self, index, box, node),
+            .button => {
+                if (node.color[3] > 0) fillBox(index, box, node.color, node.radius);
+                if (node.focused and node.border > 0) {
+                    strokeBox(index + node_stride, box, node.border_color, node.border, node.radius);
+                }
+                drawLabel(index + node_stride * 2, box, node, 0.5);
+            },
+            .text => drawLabel(index, box, node, node.align_x),
+            // The slot picker's rows are buttons of their own; the widget
+            // itself paints only the editor's placeholder (an outline and its
+            // line), which a filled-in list leaves empty. The level select,
+            // a setting and the credits are the same: widgets the Session
+            // makes when the screen is shown.
+            .save_slots, .level_select, .setting, .credits => {
+                if (node.border > 0 and node.border_color[3] > 0) {
+                    strokeBox(index, box, node.border_color, node.border, node.radius);
+                }
+                drawLabel(index + node_stride, box, node, node.align_x);
+            },
+        }
+    }
+}
+
+/// How far apart two `id_extra`s of the same node are kept. A node draws at
+/// most three widgets (fill, ring, label) and dvui ids them by `id_extra`, so
+/// they must not collide with the next node's.
+const node_stride: usize = 1 << 20;
+
+fn fillBox(index: usize, box: dvui.Rect, color: [4]f32, radius: f32) void {
+    var widget = dvui.box(@src(), .{}, .{
+        .id_extra = index,
+        .rect = box,
+        .background = true,
+        .color_fill = .{ .color = colorOf(color) },
+        .corners = dvui.CornerRect.all(radius),
+        .padding = .{},
+        .margin = .{},
+        .border = .{},
+    });
+    widget.deinit();
+}
+
+fn strokeBox(index: usize, box: dvui.Rect, color: [4]f32, thickness: f32, radius: f32) void {
+    var widget = dvui.box(@src(), .{}, .{
+        .id_extra = index,
+        .rect = box,
+        .background = false,
+        .border = dvui.Rect.all(thickness),
+        .color_border = .{ .color = colorOf(color) },
+        .corners = dvui.CornerRect.all(radius),
+        .padding = .{},
+        .margin = .{},
+    });
+    widget.deinit();
+}
+
+fn drawLabel(index: usize, box: dvui.Rect, node: ui_layout.Node, align_x: f32) void {
+    if (node.text.len == 0 or box.w <= 0 or box.h <= 0) return;
+    const size: u16 = @intFromFloat(std.math.clamp(node.text_size, @as(f32, @floatFromInt(hud.min_size_px)), 65535));
+    const font = styledFont(node.font, size, node.bold);
+    // A `Text`'s shadow is drawn in its outline colour (one colour field on
+    // the widget); a `Label` has a colour for each.
+    const style: TextStyle = .{
+        .color = node.text_color,
+        .outline = node.outline,
+        .outline_color = node.outline_color,
+        .shadow = node.shadow,
+        .shadow_color = node.outline_color,
+    };
+    const lines = textLines(font, node.text, if (node.wrap) box.w else std.math.inf(f32));
+    // The glow goes under everything else the words draw.
+    if (node.glow > 0 and node.glow_color[3] > 0) {
+        const words: GlowWords = .{ .index = index, .box = box, .node = &node, .font = font, .lines = &lines, .align_x = align_x };
+        drawGlow(index, box, node.glow, node.glow_strength, words.key(), words);
+    }
+    const clip = dvui.clip(.{ .x = box.x, .y = box.y, .w = box.w, .h = box.h });
+    defer dvui.clipSet(clip);
+    // A parent id for this node keeps repeated outline/shadow draws disjoint
+    // from every other widget, even when a paragraph wraps to many lines.
+    var group = dvui.overlay(@src(), .{ .id_extra = index, .rect = box, .padding = .{}, .margin = .{}, .border = .{} });
+    defer group.deinit();
+    for (lines.items[0..lines.len], 0..) |line, number| {
+        const placed = placeLine(font, &lines, number, box, align_x) orelse break;
+        paintLine(number * line_ids, line, font, placed, style);
+    }
+}
+
+/// Where line `number` of `lines` sits in `box` (relative to it), or null
+/// once the lines run past its bottom: the block is centred vertically and
+/// each line placed by `align_x`.
+fn placeLine(font: dvui.Font, lines: *const TextLines, number: usize, box: dvui.Rect, align_x: f32) ?dvui.Rect {
+    const line_height = font.textHeight();
+    const total_height = line_height * @as(f32, @floatFromInt(lines.len));
+    const top = @max(0, (box.h - total_height) / 2);
+    const measured = font.textSize(lines.items[number]);
+    const placed: dvui.Rect = .{ .x = align_x * @max(0, box.w - measured.w), .y = top + @as(f32, @floatFromInt(number)) * line_height, .w = measured.w + 1, .h = line_height + 1 };
+    if (placed.y >= box.h) return null;
+    return placed;
+}
+
+// ---------------------------------------------------------------------------
+// Glow (docs/UI.md -> "Styles and glow")
+// ---------------------------------------------------------------------------
+
+/// One glow's blurred picture, kept between frames and redrawn as one quad
+/// until what it was made from changes (`key`).
+const GlowPicture = struct {
+    texture: ?dvui.Texture = null,
+    key: u64 = 0,
+};
+
+/// dvui frees a held glow once its node stops being drawn.
+fn releaseGlow(pointer: *anyopaque) void {
+    const held: *GlowPicture = @ptrCast(@alignCast(pointer));
+    if (held.texture) |texture| dvui.textureDestroyLater(texture);
+    held.* = undefined;
+}
+
+/// How far past the lit shape a glow of `radius` pixels is still drawn: the
+/// blur below spreads about `radius`, and a picture cut short shows its edge.
+fn glowMargin(radius: f32) f32 {
+    return @ceil(radius * 2);
+}
+
+/// The most times a glow's picture is drawn over itself (`glow_strength`).
+const max_glow_draws: f32 = 4;
+
+/// **A glow**: `shape.paint(grown)` draws the lit shape in the glow's colour
+/// into a picture of its own (never onto the screen), which is blurred by
+/// about `radius` pixels and drawn behind what the caller draws next,
+/// `strength` times over (the last time at the fraction left). The blurred
+/// picture is kept until `key`, the size or the radius change, so a still
+/// screen pays one quad a frame for it.
+fn drawGlow(id_extra: usize, box: dvui.Rect, radius: f32, strength: f32, key: u64, shape: anytype) void {
+    if (!(radius > 0) or !(strength > 0) or box.w <= 0 or box.h <= 0) return;
+    const margin = glowMargin(radius);
+    const grown: dvui.Rect = .{ .x = box.x - margin, .y = box.y - margin, .w = box.w + margin * 2, .h = box.h + margin * 2 };
+    const parent = dvui.parentGet();
+    const scale = parent.data().contentRectScale();
+    const area = pixelAligned(scale.rectToPhysical(grown));
+    if (area.w < 1 or area.h < 1) return;
+
+    var hasher = dvui.fnv.init();
+    hasher.update(std.mem.asBytes(&key));
+    hasher.update(std.mem.asBytes(&[3]f32{ area.w, area.h, radius }));
+    const wanted = hasher.final();
+
+    const id = parent.extendId(@src(), id_extra);
+    const held = dvui.dataGetPtrDefault(null, id, "zigame_glow", GlowPicture, .{});
+    dvui.dataSetDeinitFunction(null, id, "zigame_glow", &releaseGlow);
+    if (held.texture == null or held.key != wanted) {
+        if (captureGlow(area, grown, radius, shape)) |texture| {
+            if (held.texture) |old| dvui.textureDestroyLater(old);
+            held.texture = texture;
+            held.key = wanted;
+        }
+    }
+    const texture = held.texture orelse return;
+    var left = @min(strength, max_glow_draws);
+    while (left > 0) : (left -= 1) {
+        dvui.renderTexture(texture, .{ .r = area, .s = scale.s }, .{ .colormod = dvui.Color.white.opacity(@min(1, left)) }) catch {};
+    }
+}
+
+/// `rect` grown out to whole pixels, as `dvui.Picture.start` grows it.
+fn pixelAligned(rect: dvui.Rect.Physical) dvui.Rect.Physical {
+    const x = @floor(rect.x);
+    const y = @floor(rect.y);
+    return .{ .x = x, .y = y, .w = @round(@ceil(rect.x + rect.w) - x), .h = @round(@ceil(rect.y + rect.h) - y) };
+}
+
+/// Draw the lit shape into a picture covering `area` and blur it. Null when
+/// the backend cannot draw into a texture: the glow is then left out.
+fn captureGlow(area: dvui.Rect.Physical, grown: dvui.Rect, radius: f32, shape: anytype) ?dvui.Texture {
+    var picture = dvui.Picture.start(area) orelse return null;
+    {
+        const clip = dvui.clip(area);
+        defer dvui.clipSet(clip);
+        shape.paint(grown);
+    }
+    picture.stop();
+    const sharp = dvui.textureFromTarget(picture.texture) catch return null;
+    return blurred(sharp, radius);
+}
+
+/// `source` (consumed) blurred by about `radius` pixels, in three parts, each
+/// draw into a fresh texture:
+///
+/// 1. halved down, one bilinear draw a step, until a texel is `radius`/4
+///    pixels wide: a halving draw averages each 2x2 block exactly, however
+///    transparent the picture is. Stopping there keeps a thin line within
+///    `radius`/8 of where it was: a coarser grid moves the light to its texel's
+///    centre, up to `radius`/2 off the shape it glows around;
+/// 2. spread by two Kawase passes, each the picture drawn four times, half a
+///    texel and then a texel and a half out diagonally, at a quarter strength.
+///    Over-blending four quarters is the average where the picture is faint,
+///    which a glow's halo is, and a little under it where it is solid (under
+///    the shape itself). Equal quarters matter: `dvui.BlurBackdrop`'s running
+///    weights are an average only over opaque pixels, and on a glow's mostly
+///    clear picture they pile up until the whole box is solid;
+/// 3. doubled back up, one bilinear draw a step.
+///
+/// The target the caller had is restored at the end.
+fn blurred(source: dvui.Texture, radius: f32) ?dvui.Texture {
+    const rendering = dvui.renderingSet(true);
+    defer _ = dvui.renderingSet(rendering);
+    const clip = dvui.clipGet();
+    defer dvui.clipSet(clip);
+    var restore: ?dvui.RenderTarget = null;
+    defer if (restore) |target| {
+        _ = dvui.renderTarget(target);
+    };
+
+    const full_w = source.width;
+    const full_h = source.height;
+    const factor = 1.0 / @max(1.0, radius / 4);
+    const small_w: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(full_w)) * factor))));
+    const small_h: u32 = @max(1, @as(u32, @intFromFloat(@round(@as(f32, @floatFromInt(full_h)) * factor))));
+    var current = source;
+    while (current.width > small_w or current.height > small_h) {
+        current = resampled(current, @max(small_w, current.width / 2), @max(small_h, current.height / 2), &restore) orelse return null;
+    }
+    for ([_]f32{ 0.5, 1.5 }) |reach| {
+        current = spread(current, reach, &restore) orelse return null;
+    }
+    while (current.width < full_w or current.height < full_h) {
+        current = resampled(current, @min(full_w, current.width * 2), @min(full_h, current.height * 2), &restore) orelse return null;
+    }
+    return current;
+}
+
+/// Bind a new `width` x `height` texture as the target, clipped to all of it,
+/// and remember the caller's target the first time.
+fn beginStep(width: u32, height: u32, restore: *?dvui.RenderTarget) ?dvui.TextureTarget {
+    const target = dvui.textureCreateTarget(.{ .width = width, .height = height }) catch return null;
+    const previous = dvui.renderTarget(.{ .texture = target, .offset = .{} });
+    if (restore.* == null) restore.* = previous;
+    // The clip is in the window's pixels; this texture's start at its corner.
+    dvui.clipSet(.{ .w = @floatFromInt(width), .h = @floatFromInt(height) });
+    return target;
+}
+
+/// A halving or doubling step of `blurred`: `source` (consumed) drawn whole,
+/// once, into a new `width` x `height` texture.
+fn resampled(source: dvui.Texture, width: u32, height: u32, restore: *?dvui.RenderTarget) ?dvui.Texture {
+    defer dvui.textureDestroyLater(source);
+    const target = beginStep(width, height, restore) orelse return null;
+    dvui.renderTexture(source, .{ .r = .{ .w = @floatFromInt(width), .h = @floatFromInt(height) } }, .{}) catch {};
+    return dvui.textureFromTarget(target) catch null;
+}
+
+/// A Kawase step of `blurred`: `source` (consumed) drawn four times into a
+/// texture of its own size, `reach` texels out on each diagonal, a quarter
+/// each.
+fn spread(source: dvui.Texture, reach: f32, restore: *?dvui.RenderTarget) ?dvui.Texture {
+    defer dvui.textureDestroyLater(source);
+    const target = beginStep(source.width, source.height, restore) orelse return null;
+    const u = reach / @as(f32, @floatFromInt(source.width));
+    const v = reach / @as(f32, @floatFromInt(source.height));
+    const whole: dvui.RectScale = .{ .r = .{ .w = @floatFromInt(source.width), .h = @floatFromInt(source.height) } };
+    for ([4][2]f32{ .{ -u, -v }, .{ u, -v }, .{ -u, v }, .{ u, v } }) |tap| {
+        dvui.renderTexture(source, whole, .{ .uv = .{ .x = tap[0], .y = tap[1], .w = 1, .h = 1 }, .colormod = dvui.Color.white.opacity(0.25) }) catch {};
+    }
+    return dvui.textureFromTarget(target) catch null;
+}
+
+/// A `Text`'s or a `Button`'s words as their glow lights them: every line
+/// (with its outline, when it has one) in the glow's colour, clipped to the
+/// box the words are clipped to, so only ink that shows is lit.
+const GlowWords = struct {
+    index: usize,
+    box: dvui.Rect,
+    node: *const ui_layout.Node,
+    font: dvui.Font,
+    lines: *const TextLines,
+    align_x: f32,
+
+    fn key(self: GlowWords) u64 {
+        var hasher = dvui.fnv.init();
+        hasher.update(self.node.text);
+        hasher.update(self.node.font);
+        hasher.update(std.mem.asBytes(&[_]f32{ self.node.text_size, self.node.outline, self.box.w, self.box.h, self.align_x }));
+        hasher.update(std.mem.asBytes(&self.node.glow_color));
+        hasher.update(std.mem.asBytes(&[2]bool{ self.node.bold, self.node.wrap }));
+        return hasher.final();
+    }
+
+    fn paint(self: GlowWords, grown: dvui.Rect) void {
+        const clip = dvui.clip(dvui.parentGet().data().contentRectScale().rectToPhysical(self.box));
+        defer dvui.clipSet(clip);
+        var group = dvui.overlay(@src(), .{ .id_extra = self.index, .rect = grown, .padding = .{}, .margin = .{}, .border = .{} });
+        defer group.deinit();
+        const lit: TextStyle = .{ .color = self.node.glow_color, .outline = self.node.outline, .outline_color = self.node.glow_color };
+        const shift_x = self.box.x - grown.x;
+        const shift_y = self.box.y - grown.y;
+        for (self.lines.items[0..self.lines.len], 0..) |line, number| {
+            var placed = placeLine(self.font, self.lines, number, self.box, self.align_x) orelse break;
+            placed.x += shift_x;
+            placed.y += shift_y;
+            paintLine(number * line_ids, line, self.font, placed, lit);
+        }
+    }
+};
+
+/// A `Panel` as its glow lights it: its border in the glow's colour, or the
+/// whole box when it has no border.
+const GlowShape = struct {
+    index: usize,
+    box: dvui.Rect,
+    node: *const ui_layout.Node,
+
+    fn key(self: GlowShape) u64 {
+        var hasher = dvui.fnv.init();
+        hasher.update(std.mem.asBytes(&[_]f32{ self.box.w, self.box.h, self.node.border, self.node.radius }));
+        hasher.update(std.mem.asBytes(&self.node.glow_color));
+        return hasher.final();
+    }
+
+    fn paint(self: GlowShape, grown: dvui.Rect) void {
+        _ = grown;
+        if (self.node.border > 0) {
+            strokeBox(self.index + node_stride * 3, self.box, self.node.glow_color, self.node.border, self.node.radius);
+        } else {
+            fillBox(self.index + node_stride * 3, self.box, self.node.glow_color, self.node.radius);
+        }
+    }
+};
+
+/// A `Panel`'s picture, over its fill and under its border. With no
+/// `image_slice` it covers the box, cropped to keep its shape and rounded
+/// by the panel's corners; with one, the picture's border that many of its
+/// own pixels wide is drawn `image_inset` wide and never stretched, its edges
+/// stretch one way and its middle both (a nine-slice frame). A picture that
+/// cannot be read draws nothing: the panel's fill still shows.
+fn drawPanelImage(self: *HudOverlay, box: dvui.Rect, node: ui_layout.Node) void {
+    if (box.w <= 0 or box.h <= 0) return;
+    const path = (imagePath(self.allocator, self.asset_root, node.texture) catch null) orelse return;
+    defer self.allocator.free(path);
+    const bytes = imageBytes(self, path) orelse return;
+    const source: dvui.ImageSource = .{ .imageFile = .{ .bytes = bytes, .name = node.texture } };
+    const texture = source.getTexture() catch return;
+    const image_w: f32 = @floatFromInt(texture.width);
+    const image_h: f32 = @floatFromInt(texture.height);
+    if (image_w < 1 or image_h < 1) return;
+    const scale = dvui.parentGet().data().contentRectScale();
+    const tint = dvui.Color.white;
+
+    if (node.image_slice <= 0 or node.image_inset <= 0) {
+        const zoom = @max(box.w / image_w, box.h / image_h);
+        const seen_w = box.w / zoom;
+        const seen_h = box.h / zoom;
+        dvui.renderTexture(texture, scale.rectToRectScale(box), .{
+            .uv = .{ .x = (image_w - seen_w) / 2 / image_w, .y = (image_h - seen_h) / 2 / image_h, .w = seen_w / image_w, .h = seen_h / image_h },
+            .colormod = tint,
+            .corners = dvui.CornerRect.all(node.radius),
+        }) catch {};
+        return;
+    }
+
+    const slice = @min(node.image_slice, image_w / 2, image_h / 2);
+    const inset = @min(node.image_inset, box.w / 2, box.h / 2);
+    const xs = [4]f32{ box.x, box.x + inset, box.x + box.w - inset, box.x + box.w };
+    const ys = [4]f32{ box.y, box.y + inset, box.y + box.h - inset, box.y + box.h };
+    const us = [4]f32{ 0, slice / image_w, 1 - slice / image_w, 1 };
+    const vs = [4]f32{ 0, slice / image_h, 1 - slice / image_h, 1 };
+    for (0..3) |row| {
+        for (0..3) |column| {
+            const cell: dvui.Rect = .{ .x = xs[column], .y = ys[row], .w = xs[column + 1] - xs[column], .h = ys[row + 1] - ys[row] };
+            if (cell.w <= 0 or cell.h <= 0) continue;
+            dvui.renderTexture(texture, scale.rectToRectScale(cell), .{
+                .uv = .{ .x = us[column], .y = vs[row], .w = us[column + 1] - us[column], .h = vs[row + 1] - vs[row] },
+                .colormod = tint,
+            }) catch {};
+        }
+    }
+}
+
+const TextLines = struct { items: [256][]const u8 = undefined, len: usize = 0 };
+
+/// Greedy word wrapping measured in the actual face. A long word can break
+/// between Unicode scalars; no line ever contains a partial UTF-8 sequence.
+fn textLines(font: dvui.Font, text: []const u8, width: f32) TextLines {
+    var result: TextLines = .{};
+    var start: usize = 0;
+    while (start < text.len and result.len < result.items.len) {
+        var end = start;
+        var space: ?usize = null;
+        while (end < text.len and text[end] != '\n') {
+            const next = @min(text.len, end + (std.unicode.utf8ByteSequenceLength(text[end]) catch 1));
+            if (end > start and font.textSize(text[start..next]).w > width) {
+                if (space) |word_end| {
+                    if (word_end > start) end = word_end;
+                }
+                break;
+            }
+            if (text[end] == ' ' or text[end] == '\t') space = end;
+            end = next;
+        }
+        result.items[result.len] = std.mem.trimEnd(u8, text[start..end], " \t\r");
+        result.len += 1;
+        start = end;
+        if (start < text.len and text[start] == '\n') {
+            start += 1;
+        } else {
+            while (start < text.len and (text[start] == ' ' or text[start] == '\t')) start += 1;
+        }
+    }
+    return result;
+}
+
+fn paintText(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, color: [4]f32, dx: f32, dy: f32) void {
+    var placed = rect;
+    placed.x += dx;
+    placed.y += dy;
+    dvui.labelNoFmt(@src(), text, .{ .ellipsize = false }, .{ .id_extra = id, .rect = placed, .font = font, .color_text = .{ .color = colorOf(color) }, .padding = .{}, .margin = .{}, .border = .{}, .background = false });
+}
+
+/// One `Image` file as the overlay holds it: its bytes (null when it could
+/// not be read) and the size and modified time they were read at.
+const ImageFile = struct {
+    bytes: ?[]u8,
+    size: u64,
+    mtime: i96,
+};
+
+/// The bytes of the `Image` file at `path`: read on first use and again only
+/// when its size or modified time changes (one `stat` a frame, not a read), at
+/// an address that stays put while they are unchanged. Null draws the tint.
+fn imageBytes(self: *HudOverlay, path: []const u8) ?[]const u8 {
+    const io = @import("../util/blocking_io.zig").io();
+    const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch {
+        forgetImage(self, path);
+        return null;
+    };
+    if (self.images.getPtr(path)) |held| {
+        if (held.size == stat.size and held.mtime == stat.mtime.nanoseconds) return held.bytes;
+        dropImageBytes(self, held);
+        held.* = readImage(self, io, path, stat);
+        return held.bytes;
+    }
+    const key = self.allocator.dupe(u8, path) catch return null;
+    const read = readImage(self, io, path, stat);
+    self.images.put(self.allocator, key, read) catch {
+        if (read.bytes) |bytes| self.allocator.free(bytes);
+        self.allocator.free(key);
+        return null;
+    };
+    return read.bytes;
+}
+
+fn readImage(self: *HudOverlay, io: std.Io, path: []const u8, stat: std.Io.File.Stat) ImageFile {
+    self.image_reads += 1;
+    const bytes = std.Io.Dir.cwd().readFileAlloc(io, path, self.allocator, .limited(max_image_bytes)) catch null;
+    return .{ .bytes = bytes, .size = stat.size, .mtime = stat.mtime.nanoseconds };
+}
+
+/// Free held bytes, and first drop the texture dvui cached under their
+/// address: new bytes may be given the same one.
+fn dropImageBytes(self: *HudOverlay, held: *ImageFile) void {
+    const bytes = held.bytes orelse return;
+    const source: dvui.ImageSource = .{ .imageFile = .{ .bytes = bytes } };
+    dvui.textureInvalidateCache(source.hash());
+    self.allocator.free(bytes);
+    held.bytes = null;
+}
+
+fn forgetImage(self: *HudOverlay, path: []const u8) void {
+    const removed = self.images.fetchRemove(path) orelse return;
+    var held = removed.value;
+    dropImageBytes(self, &held);
+    self.allocator.free(removed.key);
+}
+
+/// An `Image` widget: the file's bytes handed to dvui, which caches the texture
+/// by their address (`imageBytes` keeps it stable). A file that cannot be read
+/// draws as its tint, so a missing picture is a coloured rectangle and not an
+/// invisible hole.
+fn drawImage(
+    self: *HudOverlay,
+    index: usize,
+    box: dvui.Rect,
+    node: ui_layout.Node,
+) void {
+    const path = (imagePath(self.allocator, self.asset_root, node.texture) catch null) orelse {
+        if (node.color[3] > 0) fillBox(index, box, node.color, node.radius);
+        return;
+    };
+    defer self.allocator.free(path);
+    const bytes = imageBytes(self, path) orelse {
+        if (node.color[3] > 0) fillBox(index, box, node.color, node.radius);
+        return;
+    };
+    _ = dvui.image(@src(), .{
+        .source = .{ .imageFile = .{ .bytes = bytes, .name = node.texture } },
+        .shrink = switch (node.fit) {
+            .stretch => .both,
+            .contain => .ratio,
+            .cover => .none,
+        },
+    }, .{
+        .id_extra = index,
+        .rect = box,
+        .color_text = .{ .color = colorOf(node.color) },
+        .corners = dvui.CornerRect.all(node.radius),
+        .padding = .{},
+        .margin = .{},
+        .border = .{},
+    });
+}
+
+/// Biggest picture a screen will read (a UI image, not a texture atlas).
+const max_image_bytes: usize = 16 << 20;
+
+/// The file an `Image` widget's `texture` names under the asset root, or null
+/// when there is none to read — no root, no texture, or a texture that leaves
+/// the project (`asset_path.joinUnder`: a `ui/*.json` is a file a stranger may
+/// have written, and `../secret.png` must draw the tint, not the file).
+/// Caller frees.
+pub fn imagePath(allocator: std.mem.Allocator, asset_root: []const u8, texture: []const u8) error{OutOfMemory}!?[]u8 {
+    if (asset_root.len == 0) return null;
+    return asset_path.joinUnder(allocator, asset_root, texture);
+}
+
+/// The face a `Label.font` name resolves to: the design system's own two, or a
+/// project font registered by `syncProjectFonts`. A name nothing answers to
+/// falls back to the sans face — dvui logs the miss itself. `bold` asks the
+/// same family for its bold face (a family without one draws regular). The
+/// design system embeds Geist Mono only as Regular and Medium, so a bold mono
+/// line is drawn Medium — the heaviest real face — rather than asking dvui for
+/// a Bold it does not have (a fallback warning, then Regular).
+pub fn styledFont(face: []const u8, size_px: u16, bold: bool) dvui.Font {
+    const mono = std.mem.eql(u8, face, components.builtin_mono);
+    var font = if (face.len == 0 or std.mem.eql(u8, face, components.builtin_sans))
+        ds.font(size_px)
+    else if (mono)
+        ds.fontMono(size_px)
+    else
+        dvui.Font.find(.{ .family = face, .size = size_px, .size_mode = .pixel });
+    if (bold) font.weight = if (mono) .medium else .bold;
+    return font;
+}
+
+fn colorOf(rgba: [4]f32) dvui.Color {
+    return .{
+        .r = channel(rgba[0]),
+        .g = channel(rgba[1]),
+        .b = channel(rgba[2]),
+        .a = channel(rgba[3]),
+    };
+}
+
+fn channel(value: f32) u8 {
+    return @intFromFloat(std.math.clamp(value, 0, 1) * 255.0 + 0.5);
+}
+
+test "a colour survives the trip to dvui's 8-bit channels" {
+    const white = colorOf(.{ 1, 1, 1, 1 });
+    try std.testing.expectEqual(@as(u8, 255), white.r);
+    try std.testing.expectEqual(@as(u8, 255), white.a);
+    const amber = colorOf(.{ 1, 0.768627, 0.360784, 1 });
+    try std.testing.expectEqual(@as(u8, 196), amber.g);
+    try std.testing.expectEqual(@as(u8, 92), amber.b);
+    // Out-of-range values are clamped rather than wrapping to a wrong colour.
+    const clamped = colorOf(.{ -1, 2, 0, 0.5 });
+    try std.testing.expectEqual(@as(u8, 0), clamped.r);
+    try std.testing.expectEqual(@as(u8, 255), clamped.g);
+    try std.testing.expectEqual(@as(u8, 128), clamped.a);
+}
+
+test {
+    _ = @import("hud_render_tests.zig");
+    // Phase 11's one clause that needs a picture: a fixture per screen, drawn
+    // through this very window (`ui/render_tests.zig`, "gate 11 step 9"). It is
+    // named here rather than from `src/ui/mod.zig` because that one is compiled
+    // by the core target, which has no GPU.
+    _ = @import("../ui/render_tests.zig");
+    // A theme edited by hand in project.json, painted (hot reload).
+    _ = @import("../ui/hot_reload_render_tests.zig");
+    // A style's glow around words and around a panel's border, in pixels.
+    _ = @import("../ui/glow_render_tests.zig");
+    // A SceneLoader's fade through the screen overlay, in pixels.
+    _ = @import("scene_fade_render_tests.zig");
+    // Which scene's Environment is drawn with several loaded (D19 x D20).
+    _ = @import("scene_environment_render_tests.zig");
+}

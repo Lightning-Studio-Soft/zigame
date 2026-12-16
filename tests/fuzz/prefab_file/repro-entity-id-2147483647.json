@@ -1,0 +1,31 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 2147483647,
+      "name": "Cart",
+      "parent": null,
+      "components": {
+        "Transform": {},
+        "RigidBody": {}
+      }
+    },
+    {
+      "id": 1,
+      "name": "Wheel",
+      "parent": [
+        0
+      ],
+      "components": {
+        "Transform": {
+          "position": [
+            0.5,
+            0,
+            0
+          ]
+        }
+      }
+    },
+    {}
+  ]
+}

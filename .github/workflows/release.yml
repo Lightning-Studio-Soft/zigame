@@ -1,0 +1,484 @@
+name: release
+
+# The engine's release (docs/PACKAGING.md).
+#
+# On a `v*` tag: build `zigame` in ReleaseFast for every platform a game can be
+# packaged for, smoke-test each one AS a packaged game's launcher, attach each to
+# the tag's GitHub Release as a runtime (`zigame-<os-arch>[.exe]`), then attach
+# `runtimes.json` -- the pin, in the exact shape of
+# src/package/runtimes/<engine version>.json. To pin a release in the engine:
+#
+#   zig-out/bin/zigame runtimes pin <tag> --out src/package/runtimes/<engine>.json
+#
+# which downloads that runtimes.json and every runtime it names, re-checks each one
+# (size, sha256, executable format) and writes the file to commit.
+#
+# The `web` job builds the browser module (`zigame.wasm`, `zig build web`) and attaches
+# it too; runtimes.json pins it under "web", so a downloaded editor can run
+# `zigame build --web` (docs/WEB.md -> "The browser module in a release"). The same
+# `zig build web` makes the engine archive (`libzigame-web.a`) a project's own Zig is
+# linked with; it is attached and pinned under "web_archive", so a downloaded editor
+# builds a native project for the browser too (docs/WEB.md -> "Native code").
+#
+# The release also carries LICENSE and THIRD_PARTY_NOTICES.md, the licences of
+# everything a runtime is built from.
+#
+# The build recipe is ci.yml's -- the pinned Zig from .zigversion, the package
+# cache, the FreeType mirror seed, the retry loop, windows-gnu on Windows -- plus
+# -Doptimize=fast. Keep the two in step.
+#
+# Every smoke test runs headless; a window on a Mac is looked at by hand
+# (docs/TESTING.md).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing tag to (re)build the runtimes of"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: release
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+    steps:
+      - id: tag
+        shell: bash
+        run: echo "tag=${{ github.event.inputs.tag || github.ref_name }}" >> "$GITHUB_OUTPUT"
+
+      # The engine's version is written once, in src/version.zig,
+      # and a release is cut on `v<that version>`. A tag that names anything else
+      # would publish runtimes under a pin name no engine embeds, so it stops
+      # here, before a Release exists.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ steps.tag.outputs.tag }}
+
+      - name: The tag names this engine's version
+        shell: bash
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ENGINE="$(sed -n 's/^pub const engine = "\(.*\)";$/\1/p' src/version.zig)"
+          [ -n "$ENGINE" ] || { echo "::error::no \`pub const engine\` in src/version.zig"; exit 1; }
+          [ "$TAG" = "v$ENGINE" ] || { echo "::error::tag $TAG is not v$ENGINE (src/version.zig): cut the release on v$ENGINE, or bump the version first"; exit 1; }
+          echo "releasing engine $ENGINE from $TAG"
+
+      - name: Make the release for this tag
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          # The Mac download is signed on a Mac and put on the release by hand
+          # (tools/mac/sign_release.sh). Everything here uploads with --clobber, so a
+          # release that has it is finished: building again would swap the signed runtime
+          # and its digest for unsigned ones.
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null | grep -qx zigame-macos-aarch64.dmg; then
+            echo "::error::$TAG already has its signed Mac download: this release is finished"; exit 1
+          fi
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "zigame $TAG" \
+                 --notes "zigame $TAG, and its runtimes for packaging a game to every platform (docs/PACKAGING.md)."
+
+      # The licences go beside the runtimes (docs/PACKAGING.md -> "Licences and
+      # notices"): zigame's MIT licence and the third-party notices of what every
+      # runtime is built from. A packaged game carries the same two files.
+      - name: Attach the licence and the third-party notices
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: gh release upload "$TAG" LICENSE THIRD_PARTY_NOTICES.md --repo "$GITHUB_REPOSITORY" --clobber
+
+  runtime:
+    name: runtime ${{ matrix.target }}
+    # After the browser module: its pin entry is built into every runtime (below).
+    needs: [release, web]
+    if: always() && needs.release.result == 'success'
+    runs-on: ${{ matrix.os }}
+    strategy:
+      # One platform failing must not cancel the others: the pin simply names
+      # fewer targets, and a build for the missing one says so.
+      fail-fast: false
+      matrix:
+        include:
+          - target: windows-x86_64
+            os: windows-latest
+            # ci.yml: Windows runners resolve native to msvc, where Debug links
+            # against wgpu_native.lib fail; the dev box and CI build gnu.
+            flags: -Dtarget=x86_64-windows-gnu
+            binary: zigame.exe
+            asset: zigame-windows-x86_64.exe
+          - target: linux-x86_64
+            # An AppImage and a tarball bundle no libc, so the runtime inherits
+            # the glibc of the machine that built it: the oldest hosted runner.
+            os: ubuntu-22.04
+            flags: ""
+            binary: zigame
+            asset: zigame-linux-x86_64
+          - target: macos-aarch64
+            os: macos-latest
+            flags: ""
+            binary: zigame
+            asset: zigame-macos-aarch64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      # The browser module was built first (the `web` job) and attached; its size and
+      # SHA-256 go into this version's pin BEFORE the build embeds it, so the editor
+      # downloaded from this release fetches and checks that module for
+      # `zigame build --web` (docs/WEB.md -> "The browser module in a release"). The
+      # runtimes cannot pin each other this way (each one's digest is only known once it
+      # is built:), the module can. So can the engine
+      # archive a project's own Zig is linked with (`web_archive`, from the same job).
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.web.result == 'success'
+        with:
+          name: pin-web
+          path: ${{ runner.temp }}/web-pin
+
+      - name: Pin the browser module and the engine archive into this build
+        if: needs.web.result == 'success'
+        shell: bash
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ENGINE="$(sed -n 's/^pub const engine = "\(.*\)";$/\1/p' src/version.zig)"
+          PIN="src/package/runtimes/$ENGINE.json"
+          BASE="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          jq --arg base "$BASE" --slurpfile f "$RUNNER_TEMP/web-pin/web.json" --slurpfile a "$RUNNER_TEMP/web-pin/web_archive.json" \
+            '.web = { url: ($base + "/" + $f[0].asset), size: $f[0].size, sha256: $f[0].sha256 }
+            | .web_archive = { url: ($base + "/" + $a[0].asset), size: $a[0].size, sha256: $a[0].sha256 }' "$PIN" > "$RUNNER_TEMP/pin.json"
+          mv "$RUNNER_TEMP/pin.json" "$PIN"
+          cat "$PIN"
+
+      # The pin is in .zigversion, and its archives' SHA-256 in tools/zig_sums.txt.
+      - name: Set up the pinned Zig and FreeType's sources
+        shell: bash
+        run: tools/zig_bump.sh
+
+      - name: Cache Zig packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/zig
+            ~/AppData/Local/zig
+            ~/Library/Caches/zig
+            zig-pkg
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('**/build.zig.zon', '.zigversion') }}
+          restore-keys: |
+            zig-pkg-${{ runner.os }}-
+
+      - name: Build the runtime (ReleaseFast)
+        shell: bash
+        run: |
+          for wait in 20 90 0; do
+            zig build -Doptimize=fast ${{ matrix.flags }} && exit 0
+            [ "$wait" = 0 ] && exit 1
+            echo "::warning::zig build failed; retrying in ${wait}s in case a package fetch dropped"
+            sleep "$wait"
+          done
+
+      # A runtime is only ever used as a packaged game's launcher, so that is the
+      # test: package a template with it and play the bundle headless.
+      - name: Smoke-test it as a launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIGAME="$PWD/zig-out/bin/${{ matrix.binary }}"
+          "$ZIGAME" --version
+          SMOKE="$RUNNER_TEMP/smoke"
+          rm -rf "$SMOKE"
+          "$ZIGAME" new "$SMOKE" --template platformer --name Smoke
+          "$ZIGAME" build "$SMOKE" --out "$RUNNER_TEMP/smoke-dist"
+          GAME="$RUNNER_TEMP/smoke-dist/Smoke/Smoke"
+          if [ -f "$GAME.exe" ]; then GAME="$GAME.exe"; fi
+          "$GAME" --headless --seconds 2
+          # The browser module this build pins, fetched from the release and checked the
+          # way a downloaded editor fetches it (one platform proves the path).
+          if [ "${{ matrix.target }}" = linux-x86_64 ] && [ "${{ needs.web.result }}" = success ]; then
+            "$ZIGAME" build "$SMOKE" --web --out "$RUNNER_TEMP/smoke-web" | tee "$RUNNER_TEMP/web.log"
+            grep -q "(downloaded, sha256 verified)" "$RUNNER_TEMP/web.log"
+            # And the engine archive it pins: a project with its own Zig, linked for the
+            # browser with the pinned Zig (on PATH, above) and the downloaded archive.
+            NATIVE="$RUNNER_TEMP/native"
+            rm -rf "$NATIVE"
+            "$ZIGAME" new "$NATIVE" --template top_down_2d --name Native
+            mkdir -p "$NATIVE/src"
+            cp src/native/example/root.zig "$NATIVE/src/root.zig"
+            "$ZIGAME" build "$NATIVE" --web --trust --out "$RUNNER_TEMP/native-web" | tee "$RUNNER_TEMP/native-web.log"
+            grep -q "engine archive: .*(downloaded, sha256 verified)" "$RUNNER_TEMP/native-web.log"
+            grep -q "src/root.zig linked" "$RUNNER_TEMP/native-web.log"
+          fi
+
+      # What a person downloads: this zigame wrapped by its own
+      # `runtimes bundle` (src/package/editor_downloads.zig), each with LICENSE and the
+      # third-party notices and no launch file, so each opens the editor. Windows: a zip of
+      # zigame/. Linux: a tarball of zigame/ and an AppImage, made by the appimagetool
+      # src/package/linux.zig pins. macOS: zigame.app in a .dmg, made here as a check and kept
+      # as this run's artifact; the .dmg on the release is the one tools/mac/sign_release.sh
+      # signs, notarizes and staples on a Mac (Gatekeeper refuses an unsigned one).
+      - name: Make the editor's download
+        shell: bash
+        run: |
+          set -euo pipefail
+          ZIGAME="$PWD/zig-out/bin/${{ matrix.binary }}"
+          DL="$RUNNER_TEMP/downloads"
+          OUT="$RUNNER_TEMP/editor"
+          CHECK="$RUNNER_TEMP/editor-check"
+          rm -rf "$DL" "$OUT" "$CHECK"
+          mkdir -p "$OUT" "$CHECK"
+          "$ZIGAME" runtimes bundle --out "$DL"
+          # Each download holds zigame, both licences and no launch file.
+          holds() {
+            "$1/$2" --version
+            test -f "$1/LICENSE" && test -f "$1/THIRD_PARTY_NOTICES.md"
+            test ! -e "$1/zigame-launch.json"
+          }
+          case "${{ matrix.target }}" in
+            windows-x86_64)
+              mv "$DL/zigame-windows-x86_64.zip" "$OUT/"
+              7z x -y -o"$CHECK" "$OUT/zigame-windows-x86_64.zip" >/dev/null
+              holds "$CHECK/zigame" zigame.exe
+              ;;
+            linux-x86_64)
+              mv "$DL/zigame-linux-x86_64.tar.gz" "$OUT/"
+              tar -xzf "$OUT/zigame-linux-x86_64.tar.gz" -C "$CHECK"
+              holds "$CHECK/zigame" zigame
+              URL="$(sed -n 's/^pub const appimagetool_url = "\(.*\)";$/\1/p' src/package/linux.zig)"
+              SHA="$(sed -n 's/^pub const appimagetool_sha256 = "\(.*\)";$/\1/p' src/package/linux.zig)"
+              test -n "$URL" && test -n "$SHA"
+              curl -fsSL --retry 3 -o "$RUNNER_TEMP/appimagetool" "$URL"
+              echo "$SHA  $RUNNER_TEMP/appimagetool" | sha256sum -c -
+              chmod +x "$RUNNER_TEMP/appimagetool"
+              # Without FUSE on the runner, both AppImages run extracted.
+              export APPIMAGE_EXTRACT_AND_RUN=1
+              ARCH=x86_64 "$RUNNER_TEMP/appimagetool" "$DL/zigame.AppDir" "$OUT/zigame-linux-x86_64.AppImage"
+              "$OUT/zigame-linux-x86_64.AppImage" --version
+              (cd "$CHECK" && "$OUT/zigame-linux-x86_64.AppImage" --appimage-extract >/dev/null)
+              APPDIR="$CHECK/squashfs-root"
+              "$APPDIR/AppRun" --version
+              test -f "$APPDIR/usr/share/doc/zigame/LICENSE"
+              test -f "$APPDIR/usr/share/doc/zigame/THIRD_PARTY_NOTICES.md"
+              test ! -e "$APPDIR/usr/bin/zigame-launch.json"
+              ;;
+            macos-aarch64)
+              mkdir -p "$RUNNER_TEMP/editor-unsigned"
+              tools/mac/make_dmg.sh "$DL/zigame.app" "$RUNNER_TEMP/editor-unsigned/zigame-macos-aarch64.dmg"
+              hdiutil attach -nobrowse -readonly -mountpoint "$CHECK/mnt" "$RUNNER_TEMP/editor-unsigned/zigame-macos-aarch64.dmg"
+              "$CHECK/mnt/zigame.app/Contents/MacOS/zigame" --version
+              test -f "$CHECK/mnt/zigame.app/Contents/Resources/LICENSE"
+              test -f "$CHECK/mnt/zigame.app/Contents/Resources/THIRD_PARTY_NOTICES.md"
+              test ! -e "$CHECK/mnt/zigame.app/Contents/Resources/zigame-launch.json"
+              test "$(readlink "$CHECK/mnt/Applications")" = /Applications
+              hdiutil detach "$CHECK/mnt"
+              ;;
+          esac
+          ls -l "$OUT" "$RUNNER_TEMP/editor-unsigned" 2>/dev/null || true
+
+      - name: Stage the asset and its pin entry
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "zig-out/bin/${{ matrix.binary }}" "$RUNNER_TEMP/${{ matrix.asset }}"
+          SIZE="$(wc -c < "$RUNNER_TEMP/${{ matrix.asset }}" | tr -d '[:space:]')"
+          if command -v sha256sum >/dev/null; then
+            SHA="$(sha256sum "$RUNNER_TEMP/${{ matrix.asset }}" | cut -d' ' -f1)"
+          else
+            SHA="$(shasum -a 256 "$RUNNER_TEMP/${{ matrix.asset }}" | cut -d' ' -f1)"
+          fi
+          mkdir -p "$RUNNER_TEMP/pin"
+          printf '{"target":"%s","asset":"%s","size":%s,"sha256":"%s"}\n' \
+            "${{ matrix.target }}" "${{ matrix.asset }}" "$SIZE" "$SHA" > "$RUNNER_TEMP/pin/${{ matrix.target }}.json"
+          cat "$RUNNER_TEMP/pin/${{ matrix.target }}.json"
+
+      - name: Attach the runtime to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" "$RUNNER_TEMP/${{ matrix.asset }}" --repo "$GITHUB_REPOSITORY" --clobber
+
+      # Windows' zip, Linux's tarball and AppImage. macOS has nothing here: its .dmg is
+      # attached by a person once signed.
+      - name: Attach the editor's download to the release
+        if: matrix.target != 'macos-aarch64'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" "$RUNNER_TEMP"/editor/* --repo "$GITHUB_REPOSITORY" --clobber
+
+      - name: Keep the unsigned macOS download as this run's artifact
+        if: matrix.target == 'macos-aarch64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: editor-macos-aarch64-unsigned
+          path: ${{ runner.temp }}/editor-unsigned/zigame-macos-aarch64.dmg
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pin-${{ matrix.target }}
+          path: ${{ runner.temp }}/pin/${{ matrix.target }}.json
+
+  # The browser module (docs/WEB.md -> "The browser module in a release"):
+  # `zigame build --web` ships it beside the page, and a downloaded editor has
+  # no source tree to `zig build web` in, so it fetches this one (pinned in
+  # runtimes.json under "web", checked like a runtime). One build serves every
+  # platform: it is wasm32-wasi. The engine archive `zig build web` makes beside
+  # it (libzigame-web.a) is attached and pinned the same way, under
+  # "web_archive": a project's own Zig is linked with it for the browser.
+  web:
+    name: browser module
+    needs: release
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      # The pin is in .zigversion, and its archives' SHA-256 in tools/zig_sums.txt.
+      - name: Set up the pinned Zig and FreeType's sources
+        shell: bash
+        run: tools/zig_bump.sh
+
+      - name: Cache Zig packages
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/zig
+            zig-pkg
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('**/build.zig.zon', '.zigversion') }}
+          restore-keys: |
+            zig-pkg-${{ runner.os }}-
+
+      # `zig build web` is ReleaseSmall (-Dweb-optimize's default) with Jolt in.
+      - name: Build the browser module
+        shell: bash
+        run: |
+          for wait in 20 90 0; do
+            zig build web && exit 0
+            [ "$wait" = 0 ] && exit 1
+            echo "::warning::zig build web failed; retrying in ${wait}s in case a package fetch dropped"
+            sleep "$wait"
+          done
+
+      # The module is only ever shipped inside a web build, so that is the test:
+      # the native zigame builds a template for the browser with it, and
+      # `--web` refuses a module that lacks what the page calls.
+      - name: Smoke-test it in a web build
+        shell: bash
+        run: |
+          set -euo pipefail
+          zig build
+          SMOKE="$RUNNER_TEMP/smoke"
+          rm -rf "$SMOKE"
+          zig-out/bin/zigame new "$SMOKE" --template top_down_2d --name Smoke
+          zig-out/bin/zigame build "$SMOKE" --web --wasm zig-out/web/zigame.wasm --out "$RUNNER_TEMP/smoke-dist"
+          test -f "$RUNNER_TEMP/smoke-dist/Smoke-web/zigame.wasm"
+          # The engine archive is only ever linked with a project's own Zig, so that is
+          # its test: the example's src/root.zig linked with the archive beside the module.
+          NATIVE="$RUNNER_TEMP/native"
+          rm -rf "$NATIVE"
+          zig-out/bin/zigame new "$NATIVE" --template top_down_2d --name Native
+          mkdir -p "$NATIVE/src"
+          cp src/native/example/root.zig "$NATIVE/src/root.zig"
+          zig-out/bin/zigame build "$NATIVE" --web --trust --wasm zig-out/web/zigame.wasm --out "$RUNNER_TEMP/native-dist" | tee "$RUNNER_TEMP/native.log"
+          grep -q "src/root.zig linked" "$RUNNER_TEMP/native.log"
+
+      - name: Stage the module, the engine archive and their pin entries
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pin"
+          # stage <file in zig-out/web> <pin target>
+          stage() {
+            cp "zig-out/web/$1" "$RUNNER_TEMP/$1"
+            SIZE="$(wc -c < "$RUNNER_TEMP/$1" | tr -d '[:space:]')"
+            SHA="$(sha256sum "$RUNNER_TEMP/$1" | cut -d' ' -f1)"
+            printf '{"target":"%s","asset":"%s","size":%s,"sha256":"%s"}\n' "$2" "$1" "$SIZE" "$SHA" > "$RUNNER_TEMP/pin/$2.json"
+            cat "$RUNNER_TEMP/pin/$2.json"
+          }
+          stage zigame.wasm web
+          stage libzigame-web.a web_archive
+
+      - name: Attach the module and the engine archive to the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: gh release upload "$TAG" "$RUNNER_TEMP/zigame.wasm" "$RUNNER_TEMP/libzigame-web.a" --repo "$GITHUB_REPOSITORY" --clobber
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pin-web
+          path: |
+            ${{ runner.temp }}/pin/web.json
+            ${{ runner.temp }}/pin/web_archive.json
+
+  pin:
+    name: runtimes.json
+    needs: [release, runtime, web]
+    # Whatever built: a platform that failed is simply not pinned.
+    if: always() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: pin-*
+          merge-multiple: true
+          path: pin
+
+      - name: Assemble runtimes.json and attach it
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The one place the engine's version is written; the release job
+          # already refused a tag that disagrees with it.
+          ENGINE="$(sed -n 's/^pub const engine = "\(.*\)";$/\1/p' src/version.zig)"
+          [ -n "$ENGINE" ] || { echo "::error::no \`pub const engine\` in src/version.zig"; exit 1; }
+          BASE="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG"
+          shopt -s nullglob
+          FRAGMENTS=(pin/*.json)
+          # No platform built: an empty pin, never jq waiting on stdin.
+          [ ${#FRAGMENTS[@]} -gt 0 ] || FRAGMENTS=(/dev/null)
+          # The browser module's fragment (target "web") and the engine archive's
+          # ("web_archive") are top-level entries of those names, beside "targets"
+          # (src/package/runtimes.zig).
+          jq -n --arg engine "$ENGINE" --arg release "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" --arg base "$BASE" '
+            [inputs] as $all
+            | def entry: { url: ($base + "/" + .asset), size: .size, sha256: .sha256 };
+              def top($key): [$all[] | select(.target == $key)] | if length > 0 then { ($key): (.[0] | entry) } else {} end;
+              { zigame_runtimes: 1, engine: $engine, release: $release,
+                targets: (reduce ($all[] | select(.target != "web" and .target != "web_archive")) as $f ({}; .[$f.target] = ($f | entry))) }
+            + top("web") + top("web_archive")
+          ' "${FRAGMENTS[@]}" > runtimes.json
+          cat runtimes.json
+          for target in windows-x86_64 linux-x86_64 macos-aarch64; do
+            jq -e --arg t "$target" '.targets[$t]' runtimes.json >/dev/null \
+              || echo "::warning::no $target runtime in this release: its job failed, so it is not pinned"
+          done
+          jq -e '.web' runtimes.json >/dev/null \
+            || echo "::warning::no browser module in this release: its job failed, so zigame build --web needs --wasm"
+          jq -e '.web_archive' runtimes.json >/dev/null \
+            || echo "::warning::no engine archive in this release: its job failed, so a downloaded zigame cannot link a project's own Zig for the browser"
+          gh release upload "$TAG" runtimes.json --repo "$GITHUB_REPOSITORY" --clobber

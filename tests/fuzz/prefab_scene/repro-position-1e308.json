@@ -1,0 +1,2 @@
+{"zigame_scene":1,"entities":[
+{"id":5,"name":"Crate","parent":null,"prefab":"prefabs/crate.json","components":{"Transform":{"position":[1e308,0,0]}}}]}

@@ -1,0 +1,757 @@
+//! Rendering without a window: a wgpu device with no surface (software adapter
+//! allowed), a world rendered through `WorldRenderer` into an RGBA8 target, and
+//! the readback of that target into CPU memory. `zigame screenshot` and the
+//! `screenshot` op use it; the editor reuses `readback` on its live device.
+//!
+//! HUD text is part of the picture: `renderToPixels` takes an optional
+//! `HudOverlay` and draws the world's `Label`s over the target before reading
+//! it back, so the agent's own screenshots show what a player would see.
+const std = @import("std");
+const wgpu = @import("wgpu");
+const sdl3 = @import("sdl3");
+const platform = @import("../platform/window_sdl3.zig");
+const World = @import("../ecs/world.zig").World;
+const world_renderer = @import("world_renderer.zig");
+const hud_dvui = @import("hud_dvui.zig");
+const camera_mod = @import("../scene/camera/camera.zig");
+const api = @import("../ops/api.zig");
+const ops_mod = @import("../ops/ops.zig");
+const perf_mod = @import("../harness/perf.zig");
+const passes = @import("passes.zig");
+
+const WorldRenderer = world_renderer.WorldRenderer;
+const ColorTarget = world_renderer.ColorTarget;
+const log = @import("../util/log.zig").scoped(.headless);
+
+/// Bytes-per-row alignment wgpu requires for texture→buffer copies.
+pub const copy_row_alignment: u32 = 256;
+
+pub const DeviceError = error{
+    FailedToCreateInstance,
+    NoGpuAdapter,
+    FailedToGetDevice,
+};
+
+/// A wgpu instance/adapter/device/queue with no surface.
+pub const HeadlessDevice = struct {
+    instance: wgpu.WGPUInstance,
+    adapter: wgpu.WGPUAdapter,
+    device: wgpu.WGPUDevice,
+    queue: wgpu.WGPUQueue,
+
+    /// Pick a GPU (honouring `ZIGAME_BACKEND=vulkan|d3d12` like the windowed
+    /// device), falling back to a software adapter when no hardware one answers.
+    pub fn init() DeviceError!HeadlessDevice {
+        const instance_desc = wgpu.WGPUInstanceDescriptor{
+            .nextInChain = null,
+            .requiredFeatureCount = 0,
+            .requiredFeatures = null,
+            .requiredLimits = null,
+        };
+        const instance = wgpu.wgpuCreateInstance(&instance_desc) orelse return error.FailedToCreateInstance;
+        errdefer wgpu.wgpuInstanceRelease(instance);
+
+        const adapter = requestAdapter(instance, false) orelse requestAdapter(instance, true) orelse return error.NoGpuAdapter;
+        errdefer wgpu.wgpuAdapterRelease(adapter);
+
+        var info: wgpu.WGPUAdapterInfo = .{};
+        if (wgpu.wgpuAdapterGetInfo(adapter, &info) == wgpu.WGPUStatus_Success) {
+            defer wgpu.wgpuAdapterInfoFreeMembers(info);
+            log.info("adapter: {s} ({s}), backend {d}", .{
+                info.device.data[0..info.device.length],
+                info.description.data[0..info.description.length],
+                info.backendType,
+            });
+        }
+
+        const device = requestDevice(instance, adapter) orelse return error.FailedToGetDevice;
+        const queue = wgpu.wgpuDeviceGetQueue(device);
+        return .{ .instance = instance, .adapter = adapter, .device = device, .queue = queue };
+    }
+
+    pub fn deinit(self: *HeadlessDevice) void {
+        wgpu.wgpuQueueRelease(self.queue);
+        wgpu.wgpuDeviceRelease(self.device);
+        wgpu.wgpuAdapterRelease(self.adapter);
+        wgpu.wgpuInstanceRelease(self.instance);
+        self.* = undefined;
+    }
+};
+
+/// **The GPU a host renders on, as a bench baseline's header records it**
+/// (docs/TESTING.md): the adapter's name, and its
+/// driver as wgpu describes it behind the backend's name
+/// (`Vulkan: 581.57`). Written into the caller's buffers; empty strings when
+/// wgpu cannot say.
+pub const AdapterDescription = struct {
+    name: []const u8,
+    driver: []const u8,
+};
+
+/// See `AdapterDescription`.
+pub fn describeAdapter(adapter: wgpu.WGPUAdapter, name_buffer: []u8, driver_buffer: []u8) AdapterDescription {
+    var info: wgpu.WGPUAdapterInfo = .{};
+    if (wgpu.wgpuAdapterGetInfo(adapter, &info) != wgpu.WGPUStatus_Success) return .{ .name = "", .driver = "" };
+    defer wgpu.wgpuAdapterInfoFreeMembers(info);
+    const device_name = stringView(info.device);
+    const description = stringView(info.description);
+    const name_length = @min(device_name.len, name_buffer.len);
+    @memcpy(name_buffer[0..name_length], device_name[0..name_length]);
+    const driver = std.fmt.bufPrint(driver_buffer, "{s}: {s}", .{ backendName(info.backendType), description }) catch driver_buffer[0..0];
+    return .{ .name = name_buffer[0..name_length], .driver = driver };
+}
+
+/// A wgpu string view as a slice: empty for null, NUL-terminated for
+/// `WGPU_STRLEN`.
+fn stringView(view: wgpu.WGPUStringView) []const u8 {
+    if (view.length == 0 or view.data == null) return "";
+    if (view.length == std.math.maxInt(usize)) return std.mem.span(view.data);
+    return view.data[0..view.length];
+}
+
+fn backendName(backend: wgpu.WGPUBackendType) []const u8 {
+    return switch (backend) {
+        wgpu.WGPUBackendType_Vulkan => "Vulkan",
+        wgpu.WGPUBackendType_D3D12 => "D3D12",
+        wgpu.WGPUBackendType_D3D11 => "D3D11",
+        wgpu.WGPUBackendType_Metal => "Metal",
+        wgpu.WGPUBackendType_OpenGL => "OpenGL",
+        wgpu.WGPUBackendType_OpenGLES => "OpenGLES",
+        wgpu.WGPUBackendType_WebGPU => "WebGPU",
+        else => "unknown backend",
+    };
+}
+
+/// **What wgpu-native is still holding, per registry** — the only instrument
+/// that sees a GPU object nothing else can.
+///
+/// `wgpuGenerateReport` walks the instance's own registries and answers how
+/// many objects of each kind are alive. That matters because a
+/// `wgpuTextureDestroy` without the matching `wgpuTextureRelease` frees the
+/// texture's memory and keeps the OBJECT: dvui's maps are clean, every
+/// allocator's leak check is clean, and the count here climbs. 549 of them —
+/// three per `WorldRenderer`, a 2048x2048 cascade map and a 512x512x48 cube
+/// array among them — is what took `zig build test:all` down with
+/// *"wgpuDeviceCreateTexture, label = 'dvui_target': Not enough memory left"*
+/// (docs/TESTING.md).
+///
+/// Reading it allocates nothing, polls nothing and submits nothing, so it
+/// cannot change what it measures. Every `HeadlessDevice` has its OWN
+/// instance, so ask the instance the resources were made on — the shared one
+/// for anything built on `sharedDevice`.
+pub const Census = struct {
+    devices: usize,
+    textures: usize,
+    texture_views: usize,
+    buffers: usize,
+    bind_groups: usize,
+    render_pipelines: usize,
+    shader_modules: usize,
+    /// Command encoders and the command buffers they finish into: wgpu-native
+    /// keeps both in one registry, and each handle is the caller's to release
+    /// after the submit. A frame that forgets costs two objects a frame, for
+    /// good (`gpu/submit.zig`).
+    command_buffers: usize,
+};
+
+/// The live-object census of `instance`. See `Census`.
+pub fn census(instance: wgpu.WGPUInstance) Census {
+    var report: wgpu.WGPUGlobalReport = .{};
+    wgpu.wgpuGenerateReport(instance, &report);
+    const hub = report.hub;
+    return .{
+        .devices = hub.devices.numAllocated,
+        .textures = hub.textures.numAllocated,
+        .texture_views = hub.textureViews.numAllocated,
+        .buffers = hub.buffers.numAllocated,
+        .bind_groups = hub.bindGroups.numAllocated,
+        .render_pipelines = hub.renderPipelines.numAllocated,
+        .shader_modules = hub.shaderModules.numAllocated,
+        .command_buffers = hub.commandBuffers.numAllocated,
+    };
+}
+
+/// **Did that cycle of GPU work give the device back?** — the bracket every
+/// "N cycles leak nothing" test wants.
+///
+/// `take` a census, run the work, then `expectFlat`: any registry that grew is
+/// printed with both numbers and the test fails. It is a type rather than two
+/// lines at each call site because the useful failure message is six numbers
+/// and the name of the work, and a leak found by the wrong test is exactly the
+/// bill this whole arrangement exists to avoid paying
+/// (docs/TESTING.md).
+///
+/// ⚠ **Warm up first.** Anything a process builds ONCE — a shader module, a
+/// font atlas, a pipeline — grows on the first cycle and never again, and that
+/// growth is not a leak. Run one whole cycle, then `take`.
+pub const CensusGuard = struct {
+    instance: wgpu.WGPUInstance,
+    before: Census,
+
+    /// Snapshot `instance` now.
+    pub fn take(instance: wgpu.WGPUInstance) CensusGuard {
+        return .{ .instance = instance, .before = census(instance) };
+    }
+
+    /// Fail unless every registry is where `take` found it. `what` names the
+    /// work that just ran, because whoever reads the failure did not write it.
+    ///
+    /// A PASS prints its numbers too (`"… 4 textures, 6 views, 12 buffers,
+    /// flat"`), the way `chrome_tests`' fifty-cycle test does: "flat" with the
+    /// counts beside it is evidence, "flat" on its own is a claim.
+    pub fn expectFlat(self: CensusGuard, what: []const u8) !void {
+        const after = census(self.instance);
+        const Lane = struct { name: []const u8, was: usize, now: usize };
+        const lanes = [_]Lane{
+            .{ .name = "textures", .was = self.before.textures, .now = after.textures },
+            .{ .name = "texture views", .was = self.before.texture_views, .now = after.texture_views },
+            .{ .name = "buffers", .was = self.before.buffers, .now = after.buffers },
+            .{ .name = "bind groups", .was = self.before.bind_groups, .now = after.bind_groups },
+            .{ .name = "render pipelines", .was = self.before.render_pipelines, .now = after.render_pipelines },
+            .{ .name = "shader modules", .was = self.before.shader_modules, .now = after.shader_modules },
+            .{ .name = "command buffers", .was = self.before.command_buffers, .now = after.command_buffers },
+        };
+        var grew = false;
+        for (lanes) |lane| {
+            if (lane.now <= lane.was) continue;
+            grew = true;
+            std.debug.print(
+                "{s}: {d} live {s}, was {d} (+{d})\n",
+                .{ what, lane.now, lane.name, lane.was, lane.now - lane.was },
+            );
+        }
+        if (grew) return error.GpuObjectsLeaked;
+        std.debug.print(
+            "{s}: {d} textures, {d} views, {d} buffers, {d} pipelines, {d} command buffers, flat\n",
+            .{ what, after.textures, after.texture_views, after.buffers, after.render_pipelines, after.command_buffers },
+        );
+    }
+};
+
+/// The one headless device a whole test binary shares.
+///
+/// Every `HeadlessDevice.init` is a real driver-level Vulkan/D3D device, and a
+/// suite that opens and closes dozens of them in one process crashes **inside
+/// the vendor DLL** (`nvoglv64.dll`, from `wgpuAdapterRequestDevice`) long
+/// before any of the engine's own code runs. So the render tests take one
+/// device, keep it for the life of the process, and never release it — there is
+/// nothing to release it for, the process is about to exit, and the allocator's
+/// leak check never sees a wgpu handle.
+///
+/// Returns `error.SkipZigTest` on a machine with no adapter, the same courtesy
+/// every render test already extends to a runner without a GPU.
+var shared_device: ?HeadlessDevice = null;
+var shared_device_failed = false;
+
+/// The shared device, or `error.SkipZigTest`. Test-only: a host with a real
+/// frame loop owns its device explicitly.
+pub fn sharedDevice() !*HeadlessDevice {
+    if (shared_device_failed) return error.SkipZigTest;
+    pinSdlVideo();
+    if (shared_device == null) {
+        shared_device = HeadlessDevice.init() catch |err| {
+            std.debug.print("no headless GPU ({s}); skipping\n", .{@errorName(err)});
+            shared_device_failed = true;
+            return error.SkipZigTest;
+        };
+    }
+    return &shared_device.?;
+}
+
+var sdl_video_pinned = false;
+
+/// **SDL's video subsystem, held for the life of the test binary** — the same
+/// rule as the device above, for the other process-lifetime resource a GPU test
+/// touches.
+///
+/// `hud_dvui.HudOverlay.create` takes `sdl3.init(.{ .video = true })` and
+/// `destroy` gives it back, and SDL **refcounts** subsystems. In a test binary
+/// that count therefore returns to ZERO between tests: SDL tears the whole
+/// video subsystem down and builds it again, hundreds of times over one run.
+/// On Windows that teardown races SDL's own device-hotplug thread —
+/// `zig build test:all` died with *"Illegal instruction"* inside
+/// `SDL_GetKeyboardIndex`, called from `WIN_CheckKeyboardAndMouseHotplug` on
+/// `DeviceHotplugThread`, between two innocent tests (2026-09-06, measured at
+/// HEAD before any of this stream's changes). It is the device-per-test defect
+/// wearing SDL's clothes, and it takes a DIFFERENT test down each run.
+///
+/// So the first shared device takes one video reference and never gives it
+/// back: the refcount never reaches zero, nothing is torn down mid-run, and
+/// every `HudOverlay`'s own init/quit pair goes on working unchanged. A machine
+/// with no display simply fails the init and is left alone — the overlay's own
+/// `catch` already covers that case (the screenshot then has no HUD on it).
+fn pinSdlVideo() void {
+    if (sdl_video_pinned) return;
+    sdl_video_pinned = true;
+    platform.startSdl(.{ .video = true }) catch |err| {
+        log.info("SDL video not available ({s}); nothing to pin", .{@errorName(err)});
+    };
+}
+
+fn backendFromEnv() wgpu.WGPUBackendType {
+    const env = std.c.getenv("ZIGAME_BACKEND") orelse return wgpu.WGPUBackendType_Undefined;
+    const name = std.mem.sliceTo(env, 0);
+    if (std.mem.eql(u8, name, "vulkan")) return wgpu.WGPUBackendType_Vulkan;
+    if (std.mem.eql(u8, name, "d3d12")) return wgpu.WGPUBackendType_D3D12;
+    return wgpu.WGPUBackendType_Undefined;
+}
+
+const max_polls: u32 = 100_000;
+
+fn requestAdapter(instance: wgpu.WGPUInstance, fallback: bool) wgpu.WGPUAdapter {
+    var adapter: wgpu.WGPUAdapter = null;
+    var settled = false;
+    const options = wgpu.WGPURequestAdapterOptions{
+        .nextInChain = null,
+        .compatibleSurface = null,
+        .powerPreference = wgpu.WGPUPowerPreference_HighPerformance,
+        .backendType = backendFromEnv(),
+        .forceFallbackAdapter = @intFromBool(fallback),
+    };
+    const Reply = struct { adapter: *wgpu.WGPUAdapter, settled: *bool };
+    var reply = Reply{ .adapter = &adapter, .settled = &settled };
+    _ = wgpu.wgpuInstanceRequestAdapter(instance, &options, .{
+        .nextInChain = null,
+        .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
+        .callback = &struct {
+            fn cb(status: wgpu.WGPURequestAdapterStatus, received: wgpu.WGPUAdapter, _: wgpu.WGPUStringView, userdata1: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+                const out: *Reply = @ptrCast(@alignCast(userdata1));
+                if (status == wgpu.WGPURequestAdapterStatus_Success) out.adapter.* = received;
+                out.settled.* = true;
+            }
+        }.cb,
+        .userdata1 = @ptrCast(&reply),
+        .userdata2 = null,
+    });
+    var polls: u32 = 0;
+    while (!settled and polls < max_polls) : (polls += 1) wgpu.wgpuInstanceProcessEvents(instance);
+    return adapter;
+}
+
+fn requestDevice(instance: wgpu.WGPUInstance, adapter: wgpu.WGPUAdapter) wgpu.WGPUDevice {
+    var device: wgpu.WGPUDevice = null;
+    var settled = false;
+    const features = passes.Features.of(adapter);
+    const desc = wgpu.WGPUDeviceDescriptor{
+        .nextInChain = null,
+        .label = wgpu.WGPUStringView{ .data = "zigame_headless", .length = 15 },
+        .requiredFeatureCount = features.len,
+        .requiredFeatures = features.ptr(),
+        .requiredLimits = null,
+        .defaultQueue = .{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "default", .length = 7 } },
+        .deviceLostCallbackInfo = .{ .nextInChain = null, .mode = wgpu.WGPUCallbackMode_AllowSpontaneous, .callback = null, .userdata1 = null, .userdata2 = null },
+        .uncapturedErrorCallbackInfo = .{ .nextInChain = null, .callback = null, .userdata1 = null, .userdata2 = null },
+    };
+    const Reply = struct { device: *wgpu.WGPUDevice, settled: *bool };
+    var reply = Reply{ .device = &device, .settled = &settled };
+    _ = wgpu.wgpuAdapterRequestDevice(adapter, &desc, .{
+        .nextInChain = null,
+        .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
+        .callback = &struct {
+            fn cb(status: wgpu.WGPURequestDeviceStatus, received: wgpu.WGPUDevice, _: wgpu.WGPUStringView, userdata1: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+                const out: *Reply = @ptrCast(@alignCast(userdata1));
+                if (status == wgpu.WGPURequestDeviceStatus_Success) out.device.* = received;
+                out.settled.* = true;
+            }
+        }.cb,
+        .userdata1 = @ptrCast(&reply),
+        .userdata2 = null,
+    });
+    var polls: u32 = 0;
+    while (!settled and polls < max_polls) : (polls += 1) wgpu.wgpuInstanceProcessEvents(instance);
+    return device;
+}
+
+pub const ReadbackError = error{ BufferCreate, MapFailed, OutOfMemory };
+
+/// Copy a rendered `target` into tightly packed RGBA8 bytes (rows top to bottom).
+/// Blocks until the GPU has finished the copy. Caller owns the result.
+pub fn readback(allocator: std.mem.Allocator, instance: wgpu.WGPUInstance, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, target: *const ColorTarget) ReadbackError![]u8 {
+    const row_bytes: u32 = target.width * 4;
+    const padded_row: u32 = (row_bytes + copy_row_alignment - 1) / copy_row_alignment * copy_row_alignment;
+    const buffer_size: u64 = @as(u64, padded_row) * target.height;
+
+    const buffer_desc = wgpu.WGPUBufferDescriptor{
+        .nextInChain = null,
+        .label = wgpu.WGPUStringView{ .data = "readback", .length = 8 },
+        .usage = wgpu.WGPUBufferUsage_MapRead | wgpu.WGPUBufferUsage_CopyDst,
+        .size = buffer_size,
+        .mappedAtCreation = @intFromBool(false),
+    };
+    const buffer = wgpu.wgpuDeviceCreateBuffer(device, &buffer_desc) orelse return error.BufferCreate;
+    defer wgpu.wgpuBufferRelease(buffer);
+
+    const encoder_desc = wgpu.WGPUCommandEncoderDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "readback", .length = 8 } };
+    const encoder = wgpu.wgpuDeviceCreateCommandEncoder(device, &encoder_desc);
+    const source = wgpu.WGPUTexelCopyTextureInfo{
+        .texture = target.texture,
+        .mipLevel = 0,
+        .origin = .{ .x = 0, .y = 0, .z = 0 },
+        .aspect = wgpu.WGPUTextureAspect_All,
+    };
+    const destination = wgpu.WGPUTexelCopyBufferInfo{
+        .layout = .{ .offset = 0, .bytesPerRow = padded_row, .rowsPerImage = target.height },
+        .buffer = buffer,
+    };
+    const extent = wgpu.WGPUExtent3D{ .width = target.width, .height = target.height, .depthOrArrayLayers = 1 };
+    wgpu.wgpuCommandEncoderCopyTextureToBuffer(encoder, &source, &destination, &extent);
+    const cmd_desc = wgpu.WGPUCommandBufferDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "readback", .length = 8 } };
+    const cmd = wgpu.wgpuCommandEncoderFinish(encoder, &cmd_desc);
+    wgpu.wgpuQueueSubmit(queue, 1, &cmd);
+    wgpu.wgpuCommandBufferRelease(cmd);
+    wgpu.wgpuCommandEncoderRelease(encoder);
+
+    // Map and wait: the callback fires from ProcessEvents once the copy is done.
+    const MapState = enum(u8) { pending, ok, failed };
+    var state: MapState = .pending;
+    _ = wgpu.wgpuBufferMapAsync(buffer, wgpu.WGPUMapMode_Read, 0, @intCast(buffer_size), .{
+        .nextInChain = null,
+        .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
+        .callback = &struct {
+            fn cb(status: wgpu.WGPUMapAsyncStatus, message: wgpu.WGPUStringView, userdata1: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+                const out: *MapState = @ptrCast(@alignCast(userdata1));
+                if (status == wgpu.WGPUMapAsyncStatus_Success) {
+                    out.* = .ok;
+                } else {
+                    log.err("buffer map failed ({d}): {s}", .{ status, message.data[0..message.length] });
+                    out.* = .failed;
+                }
+            }
+        }.cb,
+        .userdata1 = @ptrCast(&state),
+        .userdata2 = null,
+    });
+    var polls: u32 = 0;
+    while (state == .pending and polls < max_polls) : (polls += 1) {
+        _ = wgpu.wgpuDevicePoll(device, @intFromBool(true), null);
+        wgpu.wgpuInstanceProcessEvents(instance);
+    }
+    if (state != .ok) return error.MapFailed;
+
+    const mapped = wgpu.wgpuBufferGetConstMappedRange(buffer, 0, @intCast(buffer_size)) orelse return error.MapFailed;
+    defer wgpu.wgpuBufferUnmap(buffer);
+    const bytes: [*]const u8 = @ptrCast(mapped);
+    const pixels = try allocator.alloc(u8, @as(usize, row_bytes) * target.height);
+    var row: usize = 0;
+    while (row < target.height) : (row += 1) {
+        @memcpy(pixels[row * row_bytes ..][0..row_bytes], bytes[row * padded_row ..][0..row_bytes]);
+    }
+    return pixels;
+}
+
+pub const RenderError = error{ TextureCreate, RenderFailed } || ReadbackError;
+
+/// Render `world` from `camera` at `width × height`, draw its HUD over the
+/// result when an overlay is given, and read the pixels back (RGBA8, tightly
+/// packed). Caller owns the result.
+pub fn renderToPixels(
+    allocator: std.mem.Allocator,
+    renderer: *WorldRenderer,
+    instance: wgpu.WGPUInstance,
+    world: *const World,
+    camera: camera_mod.Camera,
+    width: u32,
+    height: u32,
+    time: f32,
+    overlay: ?*hud_dvui.HudOverlay,
+) RenderError![]u8 {
+    return renderToPixelsWithSettings(allocator, renderer, instance, world, camera, width, height, time, overlay, .{});
+}
+
+/// Render a world with explicit project defaults; no settings remain in renderer state.
+pub fn renderToPixelsWithSettings(
+    allocator: std.mem.Allocator,
+    renderer: *WorldRenderer,
+    instance: wgpu.WGPUInstance,
+    world: *const World,
+    camera: camera_mod.Camera,
+    width: u32,
+    height: u32,
+    time: f32,
+    overlay: ?*hud_dvui.HudOverlay,
+    settings: @import("../project/rendering_settings.zig").Settings,
+) RenderError![]u8 {
+    return renderWithScreens(allocator, renderer, instance, world, camera, width, height, time, overlay, null, settings);
+}
+
+/// Render a session including its authored UI scene or shown screen stack.
+pub fn renderSessionToPixels(
+    allocator: std.mem.Allocator,
+    renderer: *WorldRenderer,
+    instance: wgpu.WGPUInstance,
+    session: *ops_mod.Session,
+    camera: camera_mod.Camera,
+    width: u32,
+    height: u32,
+    overlay: ?*hud_dvui.HudOverlay,
+) RenderError![]u8 {
+    return renderWithScreens(allocator, renderer, instance, &session.world, camera, width, height, session.elapsed, overlay, session, session.project.manifest().rendering orelse .{});
+}
+
+fn renderWithScreens(
+    allocator: std.mem.Allocator,
+    renderer: *WorldRenderer,
+    instance: wgpu.WGPUInstance,
+    world: *const World,
+    camera: camera_mod.Camera,
+    width: u32,
+    height: u32,
+    time: f32,
+    overlay: ?*hud_dvui.HudOverlay,
+    session: ?*ops_mod.Session,
+    settings: @import("../project/rendering_settings.zig").Settings,
+) RenderError![]u8 {
+    var target = try ColorTarget.create(renderer.device, width, height);
+    defer target.deinit();
+    // A readback is a screenshot: every asset is resolved before this frame,
+    // even on a renderer that loads in the background (the editor's preview
+    // answering the agent's `screenshot`) — a picture never depends on how
+    // fast a file loaded (docs/ASSETS.md -> "Loading in the background").
+    const loading = renderer.assets.resolveEverything();
+    defer renderer.assets.restoreLoading(loading);
+    // The same promise for the occluder fade (docs/RENDERING.md -> "Fading
+    // what is in the way"): every fade where it is going, never halfway, and
+    // the live preview's easing left exactly as it was.
+    const was_readback = renderer.readback;
+    renderer.readback = true;
+    defer renderer.readback = was_readback;
+    renderer.renderWithSettings(world, camera, &target, time, settings) catch |err| {
+        log.err("render failed: {s}", .{@errorName(err)});
+        return error.RenderFailed;
+    };
+    // Before the readback, so the PNG carries the HUD.
+    if (overlay) |live| {
+        if (session) |active| {
+            @import("screen_overlay.zig").draw(active, live, target.view, width, height);
+        } else live.drawWorld(world, target.view, width, height);
+    }
+    return readback(allocator, instance, renderer.device, renderer.queue, &target);
+}
+
+/// **What `camera = editor` renders on a host with no editor**: the view the
+/// editor's preview OPENS on for this world, since there is no live fly camera
+/// to ask.
+///
+/// - A 3-D scene (a perspective camera, or none at all): the editor's default
+///   vantage, `EntityCamera.fallback()`.
+/// - A 2D scene — its active `Camera` is orthographic: the game camera's
+///   position, direction, up and orthographic size, in orthographic, with the
+///   editor's own clip range. That is exactly what `FlyCamera.adoptProjection`
+///   gives the preview on its first frame, so `zigame screenshot --camera
+///   editor`, the `screenshot` tool and `probe_pixels` picture a top-down game
+///   the way the editor shows it, not as a perspective fly view from (4.2, 3.0,
+///   5.2) with the horizon across the top (`headless_editor_camera_tests.zig`
+///   pins both against the fly camera).
+pub fn editorCamera(world: *const World) world_renderer.EntityCamera {
+    var opening = world_renderer.EntityCamera.fallback();
+    const game = world_renderer.gameCamera(world);
+    if (game.mode != .orthographic) return opening;
+    opening.mode = .orthographic;
+    opening.pos = game.pos;
+    opening.forward = game.forward;
+    opening.up = game.up;
+    opening.ortho_size = game.ortho_size;
+    return opening;
+}
+
+/// **A saved camera view as the renderer's camera.** The editor's field of
+/// view (55°) and depth range, and the pose's own `up` — perpendicular to its
+/// direction, so a straight-down view (a top-down project's) is a picture and
+/// not sixteen NaNs.
+pub fn poseCamera(pose: api.CameraPose) world_renderer.EntityCamera {
+    const math = @import("../math/vec.zig");
+    return .{
+        .pos = math.vec3(pose.position[0], pose.position[1], pose.position[2]),
+        .forward = math.vec3(pose.forward[0], pose.forward[1], pose.forward[2]),
+        .up = math.vec3(pose.up[0], pose.up[1], pose.up[2]),
+        .fov_y = math.toRadians(55.0),
+        .near = world_renderer.z_near,
+        .far = world_renderer.z_far,
+        .mode = if (pose.orthographic) .orthographic else .perspective,
+        .ortho_size = pose.ortho_size,
+    };
+}
+
+/// The `Session` screenshot backend for hosts without a window (`zigame
+/// screenshot`, `zigame mcp`): a headless device plus a `WorldRenderer`. The
+/// `editor` camera choice is `editorCamera`: the view the editor opens on,
+/// since there is no live fly camera.
+pub const SessionRenderer = struct {
+    device: HeadlessDevice,
+    world: WorldRenderer,
+    /// The HUD layer, or null on a machine that could not give dvui a window
+    /// (no display): the screenshot then simply has no text on it.
+    overlay: ?*hud_dvui.HudOverlay,
+    /// Whether `deinit` releases `device`. False for a renderer built on a
+    /// device somebody else owns (`initOn`).
+    owns_device: bool = false,
+    /// The debug-draw layers a `screenshot` asks for, built for its camera.
+    /// Empty and never installed otherwise.
+    debug: @import("debug_overlay.zig").DebugOverlay,
+    /// The offscreen target `bench --render` draws every frame into, kept
+    /// between frames (and remade when the size changes) so a measured frame
+    /// is the render, not a texture allocation.
+    frame_target: ?ColorTarget = null,
+
+    /// `asset_root` is the project's absolute root, so `assets/...` references
+    /// in the world can load.
+    pub fn init(allocator: std.mem.Allocator, asset_root: []const u8) DeviceError!SessionRenderer {
+        const device = try HeadlessDevice.init();
+        var made = build(allocator, device, asset_root);
+        made.owns_device = true;
+        return made;
+    }
+
+    /// `init` on a device somebody else owns — the test suite's shared one
+    /// (`sharedDevice`), which must outlive every renderer built on it and is
+    /// never released. `deinit` then leaves the device alone.
+    pub fn initOn(allocator: std.mem.Allocator, device: *const HeadlessDevice, asset_root: []const u8) DeviceError!SessionRenderer {
+        return build(allocator, device.*, asset_root);
+    }
+
+    fn build(allocator: std.mem.Allocator, device: HeadlessDevice, asset_root: []const u8) SessionRenderer {
+        var world = WorldRenderer.init(allocator, device.device, device.queue);
+        world.setAssetRoot(asset_root);
+        // A custom material's compile errors are waited for, not assumed.
+        world.setInstance(device.instance);
+        // Heap-allocated, so the pointer survives this struct being returned
+        // by value (`dvui.Window` holds pointers into the overlay).
+        const overlay = hud_dvui.HudOverlay.create(
+            allocator,
+            device.device,
+            device.queue,
+            world_renderer.target_format,
+            true,
+        ) catch null;
+        return .{ .device = device, .world = world, .overlay = overlay, .debug = .init(allocator) };
+    }
+
+    pub fn deinit(self: *SessionRenderer) void {
+        if (self.frame_target) |*target| target.deinit();
+        self.frame_target = null;
+        if (self.overlay) |live| live.destroy();
+        self.overlay = null;
+        self.debug.deinit();
+        self.world.deinit();
+        if (self.owns_device) self.device.deinit();
+    }
+
+    /// The backend to hand to `Session.setRenderer`. Valid while `self` stays put.
+    pub fn renderer(self: *SessionRenderer) ops_mod.Renderer {
+        return .{ .ctx = self, .vtable = &vtable };
+    }
+
+    const vtable = ops_mod.Renderer.VTable{ .render = render, .renderSession = renderSession, .invalidateAsset = invalidateAsset, .renderPose = renderPose, .renderFrame = renderFrame };
+
+    /// `bench --render` (docs/TESTING.md → "Targets"): the session from its
+    /// game camera, with its screens, into the kept offscreen target — then
+    /// wait for the GPU, so the time the caller measures is the frame's whole
+    /// cost (encode, submit, execute) and not just its CPU half. No readback:
+    /// a player's window presents, it does not copy 8 MB back each frame.
+    fn renderFrame(ctx: *anyopaque, session: *ops_mod.Session, width: u32, height: u32) anyerror!perf_mod.RenderStats {
+        const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
+        if (self.frame_target) |*kept| {
+            if (kept.width != width or kept.height != height) {
+                kept.deinit();
+                self.frame_target = null;
+            }
+        }
+        if (self.frame_target == null) self.frame_target = try ColorTarget.create(self.world.device, width, height);
+        const target = &self.frame_target.?;
+        // A benched frame is one a player would see: detail levels and all.
+        self.world.setAssetUse(.measured);
+        // Every pass of a benched frame is timed on the GPU's own clock
+        // (docs/TESTING.md → "GPU time, pass by pass").
+        self.world.frame_clock.begin(self.world.allocator, self.world.device, self.world.queue);
+        self.world.chunk_source = &session.procgen.registry;
+        self.world.chunk_stream_on_render = true;
+        var camera = world_renderer.gameCamera(&session.world);
+        try self.world.renderWithSettings(&session.world, camera.camera(), target, session.elapsed, session.project.manifest().rendering orelse .{});
+        if (self.overlay) |live| @import("screen_overlay.zig").draw(session, live, target.view, width, height);
+        self.world.frame_clock.end();
+        _ = wgpu.wgpuDevicePoll(self.world.device, @intFromBool(true), null);
+        self.world.frame_clock.finish();
+        const stats = self.world.frameStats();
+        return .{
+            .gpu = self.world.frame_clock.latest(),
+            .draw_calls = stats.draw_calls,
+            .triangles = stats.triangles,
+            .heaviest_entity = stats.heaviest_entity,
+            .heaviest_triangles = stats.heaviest_triangles,
+            .texture_bytes = stats.texture_bytes,
+            .mesh_bytes = stats.mesh_bytes,
+            .crowd_meshes = stats.crowd.mesh,
+            .crowd_lod_meshes = stats.crowd.lod,
+            .crowd_cards = stats.crowd.impostor,
+            .crowd_culled = stats.crowd.culled(),
+            .crowd_occluded = stats.crowd.occluded,
+        };
+    }
+
+    /// A saved camera view (`zigame screenshot --camera Tower`): the session
+    /// and its screens from `pose`.
+    fn renderPose(ctx: *anyopaque, allocator: std.mem.Allocator, session: *ops_mod.Session, pose: api.CameraPose, width: u32, height: u32) anyerror![]u8 {
+        const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
+        var camera = poseCamera(pose);
+        return self.renderWithDebug(allocator, session, camera.camera(), width, height);
+    }
+
+    fn renderSession(ctx: *anyopaque, allocator: std.mem.Allocator, session: *ops_mod.Session, choice: api.CameraChoice, width: u32, height: u32) anyerror![]u8 {
+        const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
+        var camera = switch (choice) {
+            .game => world_renderer.gameCamera(&session.world),
+            .editor => editorCamera(&session.world),
+        };
+        return self.renderWithDebug(allocator, session, camera.camera(), width, height);
+    }
+
+    /// The session and its screens, with the debug-draw layers this render
+    /// was asked for (`Session.render_debug_draw`) over the picture.
+    fn renderWithDebug(self: *SessionRenderer, allocator: std.mem.Allocator, session: *ops_mod.Session, camera: camera_mod.Camera, width: u32, height: u32) anyerror![]u8 {
+        // This session's procedural worlds, built whole for the picture's
+        // camera BEFORE the debug overlay looks at them (docs/PROCGEN.md →
+        // "Drawing"): the `chunks` layer drew nothing on a fresh process's
+        // first screenshot, because the overlay was built before the render
+        // streamed a single chunk. A renderer may screenshot any session.
+        self.world.chunk_source = &session.procgen.registry;
+        self.world.chunk_stream_on_render = true;
+        const eye = camera.position();
+        session.flushProcgen(.{ eye[0], eye[1], eye[2] });
+        const debug_overlay = @import("debug_overlay.zig");
+        const saved = debug_overlay.swapOverlay(&self.world, self.debug.prepare(session, session.render_debug_draw, camera, width, height, 1));
+        defer _ = debug_overlay.swapOverlay(&self.world, saved);
+        return renderSessionToPixels(allocator, &self.world, self.device.instance, session, camera, width, height, self.overlay);
+    }
+
+    fn render(ctx: *anyopaque, allocator: std.mem.Allocator, world: *const World, choice: api.CameraChoice, width: u32, height: u32, time: f32) anyerror![]u8 {
+        const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
+        var camera = switch (choice) {
+            .game => world_renderer.gameCamera(world),
+            .editor => editorCamera(world),
+        };
+        return renderToPixels(allocator, &self.world, self.device.instance, world, camera.camera(), width, height, time, self.overlay);
+    }
+
+    fn invalidateAsset(ctx: *anyopaque, path: []const u8) void {
+        const self: *SessionRenderer = @ptrCast(@alignCast(ctx));
+        self.world.invalidateAsset(path);
+    }
+};
+
+test {
+    _ = @import("headless_tests.zig");
+    // What `camera = editor` shows without an editor (a 2D project included).
+    _ = @import("headless_editor_camera_tests.zig");
+    // `bench --render`'s offscreen frame (docs/TESTING.md -> "Targets").
+    _ = @import("bench_render_tests.zig");
+    // A grep over `src/` run as a test: no test file may open its own
+    // driver-level device (`sharedDevice` above says what that costs). It needs
+    // the `ui_paths` build option to find the source tree, so it belongs to the
+    // FULL test module — and a plain `@import` never pulls in a file's test
+    // block, so it is named here or it never runs.
+    _ = @import("shared_device_scan_tests.zig");
+    // The recorded pictures every machine compares with.
+    _ = @import("reference_picture.zig");
+    // …and the scan that keeps every test to them.
+    _ = @import("picture_rule_scan_tests.zig");
+}

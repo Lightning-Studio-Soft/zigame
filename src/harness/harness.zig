@@ -1,0 +1,84 @@
+//! The testing and debugging harness (docs/TESTING.md).
+//!
+//! Two users, one implementation:
+//!
+//! - a developer or a coding agent **in a terminal or CI**: `zigame test`,
+//!   `zigame bench`, `zigame events`, `zigame run --record/--replay`, all
+//!   headless, all with `--json`, all deterministic;
+//! - the coding agent **hosted inside the editor**: the same capabilities as
+//!   MCP tools (`inject_input`, `step`, `events`, `get_state`, `probe_pixels`,
+//!   `run_tests`, `bench`) so it can verify its own work before it says done.
+//!
+//! Everything here is in the **core** tier (no GPU, no platform), so
+//! `zig build test` covers it. The pieces:
+//!
+//! | file | what |
+//! | --- | --- |
+//! | `digest.zig` | `state_digest`: one order-independent number per world |
+//! | `events.zig` | the event ring the trace, the CLI and `t.events()` read |
+//! | `input.zig` | queued injected input, applied on the next stepped frame |
+//! | `replay.zig` | the `.replay` file: a header plus one JSON line per event |
+//! | `bench.zig` | per-system frame timings, the baseline file and its compare |
+//! | `machine.zig` | which machine and build a baseline was recorded on (CPU, GPU, driver, OS, engine) |
+//! | `guards.zig` | the NaN/inf guard and the wall-clock watchdog |
+//! | `test_runner.zig` | the `zigame.test` Lua DSL and the runner behind `zigame test` |
+//! | `golden.zig` | golden-PNG comparison and pixel statistics over a frame |
+//! | `output_file.zig` | where a run's trace, recording and timeline are written |
+//! | `frame_spans.zig` | the per-frame, per-system span ring a timeline is kept in |
+//! | `chrome_trace.zig` | that timeline as a Chrome trace (Perfetto, `chrome://tracing`) |
+//! | `gpu_timings.zig` | what each GPU pass cost, added up over the frames |
+//! | `perf.zig` | the perf monitor: recent frames, the budget line, the sustained window and its warning |
+//! | `pacing.zig` | how evenly a window host's frames reach the screen: interval percentiles, steps per frame, judder |
+//! | `scale_scene.zig` | the generated 10,000 + 500 entity project Phase 18's targets are measured on |
+//! | `dense_scene.zig` | the generated town and forest (36 models, 3,900 placed) that drawing is measured on |
+const std = @import("std");
+
+pub const digest = @import("digest.zig");
+pub const events = @import("events.zig");
+pub const input = @import("input.zig");
+pub const replay = @import("replay.zig");
+pub const bench = @import("bench.zig");
+pub const machine = bench.machine;
+pub const guards = @import("guards.zig");
+pub const golden = @import("golden.zig");
+pub const test_runner = @import("test_runner.zig");
+pub const output_file = @import("output_file.zig");
+pub const frame_spans = @import("frame_spans.zig");
+pub const chrome_trace = @import("chrome_trace.zig");
+pub const perf = @import("perf.zig");
+pub const gpu_timings = @import("gpu_timings.zig");
+pub const pacing = @import("pacing.zig");
+pub const scale_scene = @import("scale_scene.zig");
+pub const dense_scene = @import("dense_scene.zig");
+
+pub const EventLog = events.EventLog;
+pub const EventKind = events.Kind;
+pub const InjectedInput = input.InjectedInput;
+pub const Replay = replay.Replay;
+pub const FrameBudget = bench.FrameBudget;
+pub const SystemTimings = bench.SystemTimings;
+pub const FrameSpans = frame_spans.FrameSpans;
+
+/// Hash the world's whole state into one number (docs/TESTING.md).
+pub const worldDigest = digest.worldDigest;
+
+test {
+    std.testing.refAllDecls(@This());
+    _ = digest;
+    _ = events;
+    _ = input;
+    _ = replay;
+    _ = bench;
+    _ = machine;
+    _ = guards;
+    _ = golden;
+    _ = test_runner;
+    _ = output_file;
+    _ = frame_spans;
+    _ = chrome_trace;
+    _ = perf;
+    _ = gpu_timings;
+    _ = pacing;
+    _ = scale_scene;
+    _ = dense_scene;
+}

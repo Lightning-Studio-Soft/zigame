@@ -1,0 +1,181 @@
+//! The transcript's walk as numbers (`transcript_window.zig`): which entries a
+//! pass draws, which become one spacer, and that the spacers add up to exactly
+//! the rows they stand in for.
+const std = @import("std");
+const transcript_window = @import("transcript_window.zig");
+
+const Band = transcript_window.Band;
+const Heights = transcript_window.Heights;
+const Walker = transcript_window.Walker;
+const Step = transcript_window.Step;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+
+/// Every entry may be skipped, except the ones listed.
+const Rows = struct {
+    pinned: []const usize = &.{},
+
+    pub fn canSkip(self: Rows, index: usize) bool {
+        return std.mem.indexOfScalar(usize, self.pinned, index) == null;
+    }
+};
+
+/// What a walk did: the entries drawn, the spacers, and the column's height.
+const Walk = struct {
+    drawn: std.ArrayListUnmanaged(usize) = .empty,
+    spacers: std.ArrayListUnmanaged(transcript_window.Spacer) = .empty,
+    /// The column's content height as dvui would lay it out: every child's
+    /// height plus a gap between each two (a drawn row is laid out at its
+    /// remembered height).
+    column_height: f32 = 0,
+
+    fn deinit(self: *Walk) void {
+        self.drawn.deinit(std.testing.allocator);
+        self.spacers.deinit(std.testing.allocator);
+    }
+};
+
+fn walk(heights: []const f32, band: Band, gap: f32, scale: f32, rows: Rows) !Walk {
+    var result: Walk = .{};
+    errdefer result.deinit();
+    var walker: Walker = .{ .heights = heights, .top = 0, .gap = gap, .scale = scale, .band = band };
+    var children: usize = 0;
+    var visited: usize = 0;
+    while (walker.next(rows)) |step| {
+        switch (step) {
+            .draw => |index| {
+                try expectEqual(visited, index);
+                visited += 1;
+                try result.drawn.append(std.testing.allocator, index);
+                result.column_height += heights[index];
+            },
+            .spacer => |run| {
+                try expectEqual(visited, run.first);
+                try expect(run.count > 0);
+                visited += run.count;
+                try result.spacers.append(std.testing.allocator, run);
+                result.column_height += run.height;
+            },
+        }
+        children += 1;
+    }
+    try expectEqual(heights.len, visited);
+    if (children > 1) result.column_height += gap * @as(f32, @floatFromInt(children - 1));
+    return result;
+}
+
+fn fullHeight(heights: []const f32, gap: f32) f32 {
+    var total: f32 = 0;
+    for (heights) |height| total += height;
+    if (heights.len > 1) total += gap * @as(f32, @floatFromInt(heights.len - 1));
+    return total;
+}
+
+test "three hundred measured cards at the bottom of the chat draw only the ones near the viewport" {
+    var heights: [300]f32 = @splat(40);
+    // The viewport shows the last 500 px of a 300 * 48 - 8 = 14392 px column.
+    const column = fullHeight(&heights, 8);
+    const band = Band.aroundBy(column - 500, 500, 500);
+    var result = try walk(&heights, band, 8, 1, .{});
+    defer result.deinit();
+    // 500 px visible + 500 above it in the margin: ~21 rows of 48 px.
+    try expect(result.drawn.items.len <= 24);
+    try expect(result.drawn.items.len >= 20);
+    // Everything above is ONE spacer, and nothing below the last row.
+    try expectEqual(@as(usize, 1), result.spacers.items.len);
+    try expectEqual(@as(usize, 0), result.spacers.items[0].first);
+    try expectEqual(@as(usize, 299), result.drawn.items[result.drawn.items.len - 1]);
+    // The column is exactly as tall as the full draw.
+    try std.testing.expectApproxEqAbs(column, result.column_height, 0.001);
+}
+
+test "the viewport in the middle draws the middle, with a spacer on each side" {
+    var heights: [300]f32 = @splat(40);
+    const band = Band.aroundBy(48 * 150, 480, 480);
+    var result = try walk(&heights, band, 8, 1, .{});
+    defer result.deinit();
+    try expectEqual(@as(usize, 2), result.spacers.items.len);
+    try expect(result.spacers.items[0].first == 0);
+    const last = result.spacers.items[1];
+    try expectEqual(@as(usize, 300), last.first + last.count);
+    // The band is 6720 .. 8160 px; at 48 px a row, rows 140..169 touch it.
+    try expectEqual(@as(usize, 30), result.drawn.items.len);
+    try expectEqual(@as(usize, 140), result.drawn.items[0]);
+    try expectEqual(@as(usize, 169), result.drawn.items[29]);
+    try std.testing.expectApproxEqAbs(fullHeight(&heights, 8), result.column_height, 0.001);
+}
+
+test "an entry never measured is drawn wherever it is, and splits the run around it" {
+    var heights: [40]f32 = @splat(40);
+    heights[5] = 0;
+    const band = Band.aroundBy(48 * 35, 96, 96);
+    var result = try walk(&heights, band, 8, 1, .{});
+    defer result.deinit();
+    try expect(std.mem.indexOfScalar(usize, result.drawn.items, 5) != null);
+    try expectEqual(@as(usize, 0), result.spacers.items[0].first);
+    try expectEqual(@as(usize, 5), result.spacers.items[0].count);
+    try expectEqual(@as(usize, 6), result.spacers.items[1].first);
+}
+
+test "an entry the pane pins is drawn even far out of view" {
+    var heights: [60]f32 = @splat(40);
+    const band = Band.aroundBy(48 * 55, 96, 96);
+    var result = try walk(&heights, band, 8, 1, .{ .pinned = &.{3} });
+    defer result.deinit();
+    try expect(std.mem.indexOfScalar(usize, result.drawn.items, 3) != null);
+    try expect(std.mem.indexOfScalar(usize, result.drawn.items, 2) == null);
+    try expect(std.mem.indexOfScalar(usize, result.drawn.items, 4) == null);
+    try std.testing.expectApproxEqAbs(fullHeight(&heights, 8), result.column_height, 0.001);
+}
+
+test "a spacer ends on a whole physical pixel at 1.75" {
+    // Heights dvui measured at 1.75 are whole physical pixels: 70 px = 40 logical.
+    var heights: [200]f32 = @splat(40);
+    const band = Band.aroundBy(48 * 1.75 * 190, 300, 300);
+    var result = try walk(&heights, band, 8, 1.75, .{});
+    defer result.deinit();
+    for (result.spacers.items) |run| {
+        const physical = run.height * 1.75;
+        try std.testing.expectApproxEqAbs(@round(physical), physical, 0.01);
+    }
+    try std.testing.expectApproxEqAbs(fullHeight(&heights, 8), result.column_height, 0.01);
+}
+
+test "a short conversation inside the viewport draws every entry and no spacer" {
+    var heights: [6]f32 = @splat(40);
+    var result = try walk(&heights, Band.aroundBy(0, 600, 600), 8, 1, .{});
+    defer result.deinit();
+    try expectEqual(@as(usize, 6), result.drawn.items.len);
+    try expectEqual(@as(usize, 0), result.spacers.items.len);
+}
+
+test "a viewport with no height yet draws nothing it has measured outside it, and every new entry" {
+    var heights: [4]f32 = .{ 40, 0, 40, 0 };
+    var result = try walk(&heights, Band.aroundBy(1000, 0, 0), 8, 1, .{});
+    defer result.deinit();
+    try expect(std.mem.indexOfScalar(usize, result.drawn.items, 1) != null);
+    try expect(std.mem.indexOfScalar(usize, result.drawn.items, 3) != null);
+}
+
+test "another width or a cleared chat forgets every height; a longer chat keeps them" {
+    const allocator = std.testing.allocator;
+    var heights: Heights = .{};
+    defer heights.deinit(allocator);
+    try expect(heights.sync(allocator, 3, 300));
+    heights.note(0, 40);
+    heights.note(2, 60);
+    try expect(heights.sync(allocator, 5, 300));
+    try expectEqual(@as(f32, 40), heights.slice()[0]);
+    try expectEqual(@as(f32, 60), heights.slice()[2]);
+    try expectEqual(@as(f32, 0), heights.slice()[4]);
+    // The pane was dragged wider: the replies wrap differently.
+    try expect(heights.sync(allocator, 5, 420));
+    for (heights.slice()) |height| try expectEqual(@as(f32, 0), height);
+    heights.note(1, 30);
+    // `/clear`: fewer entries than remembered.
+    try expect(heights.sync(allocator, 2, 420));
+    for (heights.slice()) |height| try expectEqual(@as(f32, 0), height);
+    try expectEqual(@as(usize, 2), heights.slice().len);
+    // A note past the end is ignored, never written out of bounds.
+    heights.note(9, 10);
+}

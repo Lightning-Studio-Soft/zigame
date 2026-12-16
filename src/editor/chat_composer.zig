@@ -1,0 +1,532 @@
+//! **The composer** at the bottom of the pane and **sending a turn**: the footer, the
+//! next-step chips over it, submit, the context block, the script view's buttons and
+//! Stop.
+//!
+//! Methods of `ChatPane`, re-declared on it (`chat_pane.zig`), so `pane.name()` works as before.
+
+const std = @import("std");
+const dvui = @import("dvui");
+const ds = @import("dvui_ds");
+const layout = @import("layout.zig");
+const ops_api = @import("../ops/api.zig");
+const log_buffer = @import("../ops/log_buffer.zig");
+const mentions = @import("mentions.zig");
+const script_sheet_mod = @import("script_sheet.zig");
+const history_cards = @import("history_cards.zig");
+const turn_summary = @import("turn_summary.zig");
+const log = @import("../util/log.zig").scoped(.chat);
+const chat_pane = @import("chat_pane.zig");
+const chat_turbo = @import("chat_turbo.zig");
+const chat_model_picker = @import("chat_model_picker.zig");
+const ChatPane = chat_pane.ChatPane;
+const composer_tag = chat_pane.composer_tag;
+const context_error_lines = chat_pane.context_error_lines;
+const Followup = chat_pane.Followup;
+
+/// **For the shell.** True when nothing has been typed in the composer.
+/// With the pointer back over the picture that is what lets the preview
+/// take the keyboard without a click.
+pub fn composerIsEmpty(self: *const ChatPane) bool {
+    return std.mem.sliceTo(&self.composer_buffer, 0).len == 0;
+}
+
+/// **`Ctrl+K`, from anywhere in the window** (`window_keys.claim`): put
+/// the keyboard in the composer with `/` typed, which is what opens the
+/// command completion on the next frame.
+///
+/// Called at the TOP of the frame, before any widget draws, so the
+/// composer is found by the tag it registered LAST frame. The `/` is a
+/// text event aimed at the entry rather than a write into the buffer: the
+/// entry then puts it where its caret is and moves the caret past it, so
+/// the next letter typed lands after the slash (a buffer write leaves the
+/// caret at 0 and "cam" becomes "cam/").
+///
+/// ⚠ **A half-written message is never touched.** With text already in
+/// the composer the chord only focuses it: prepending a `/` would turn the
+/// message into an unknown command, and replacing it would lose it.
+/// Answers false when there is no composer to focus (the agent is not
+/// running, or the pane has not drawn one yet).
+pub fn openCommandLine(self: *ChatPane) bool {
+    const tagged = focusComposer() orelse return false;
+    if (!self.composerIsEmpty()) return true;
+    _ = dvui.currentWindow().addEventText(.{ .text = "/", .target_id = tagged }) catch return false;
+    return true;
+}
+
+/// The keyboard in the composer: its widget's id, or null when there is none
+/// (or no frame is being drawn).
+fn focusComposer() ?dvui.Id {
+    if (dvui.current_window == null) return null;
+    const tagged = dvui.tagGet(composer_tag) orelse return null;
+    // The chat column is in the base window, and another subwindow (the
+    // drawer, a sheet) may hold the keyboard: focus the base first, or the
+    // entry is "focused" in a subwindow nobody is typing into.
+    const base = dvui.currentWindow().data().id;
+    dvui.focusSubwindow(base, null);
+    dvui.focusWidget(tagged.id, base, null);
+    return tagged.id;
+}
+
+/// **The keyboard in the composer, after the words already in it**: what is
+/// typed next follows them. A write into the buffer moves no caret (it stays
+/// where the entry last had it, 0 in one never clicked), so the entry is sent
+/// its own "end of the text" chord, whatever this platform's is.
+pub fn focusComposerEnd() void {
+    _ = focusComposer() orelse return;
+    const window = dvui.currentWindow();
+    const chord = window.keybinds.get("text_end") orelse return;
+    var mod: u16 = 0;
+    if (chord.control orelse false) mod |= @backingInt(dvui.enums.Mod.lcontrol);
+    if (chord.command orelse false) mod |= @backingInt(dvui.enums.Mod.lcommand);
+    if (chord.alt orelse false) mod |= @backingInt(dvui.enums.Mod.lalt);
+    if (chord.shift orelse false) mod |= @backingInt(dvui.enums.Mod.lshift);
+    // Nobody is holding these: the next click must not read as a Ctrl+click.
+    const held = window.modifiers;
+    defer window.modifiers = held;
+    _ = window.addEventKey(.{ .code = chord.key orelse return, .action = .down, .mod = @fromBackingInt(mod) }) catch return;
+}
+
+/// Put `text` at the end of the composer (with a space) and the keyboard
+/// after it, the way "Attach to chat" hands a `.replay` path to the next
+/// message and a lane view's "Ask about this copy" its name.
+pub fn insertIntoComposer(self: *ChatPane, text: []const u8) void {
+    const current = std.mem.sliceTo(&self.composer_buffer, 0);
+    var buffer: [2048]u8 = undefined;
+    const joined = if (current.len == 0)
+        std.fmt.bufPrint(&buffer, "{s} ", .{text}) catch return
+    else
+        std.fmt.bufPrint(&buffer, "{s} {s} ", .{ current, text }) catch return;
+    if (joined.len >= self.composer_buffer.len) return;
+    @memcpy(self.composer_buffer[0..joined.len], joined);
+    @memset(self.composer_buffer[joined.len..], 0);
+    focusComposerEnd();
+}
+
+/// The composer, or the "Restart agent" row when the agent is gone.
+pub fn drawFooter(self: *ChatPane) void {
+    const theme = ds.tokens.current;
+    const footer_src = @src();
+    const footer_pad = layout.snap(theme.space_md);
+    const footer_rule = layout.snap(theme.border_width);
+    var footer = dvui.box(footer_src, .{ .dir = .vertical }, .{
+        .expand = .horizontal,
+        // The composer sizes itself from its font; the footer rounds that up
+        // to a whole physical pixel, so its TOP edge — which is the bottom
+        // of the message list — is on the grid.
+        .min_size_content = .{ .w = 0, .h = layout.snappedHeight(footer_src, 0, 2 * footer_pad + footer_rule) },
+        .padding = ds.padding(footer_pad),
+        .background = true,
+        .color_fill = .{ .color = theme.surface_0 },
+        .border = .{ .y = footer_rule },
+        .color_border = .{ .color = theme.border_subtle },
+    });
+    defer footer.deinit();
+
+    if (self.mode == .live) {
+        const agent = self.mode.live;
+        if (agent.available() and (agent.status == .exited or agent.status == .stopped)) {
+            var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
+            defer row.deinit();
+            var status_buffer: [64]u8 = undefined;
+            // Held back by the trust card: nothing to restart yet.
+            const waiting = agent.trust == .pending;
+            // Or by the setup card: its Sign in (or Check again) is the way
+            // on, and a Restart agent here would only fail again beside it
+            // (the first-hour walk, 2026-12-05, F6).
+            const setting_up = !waiting and self.setupCardShown();
+            const status: []const u8 = if (waiting)
+                "The agent starts once the trust card is answered"
+            else if (setting_up)
+                (if (self.sign_in_status[@backingInt(agent.provider)] == .signed_in)
+                    "Check again on the card above starts the agent"
+                else
+                    "Sign in on the card above to start the agent")
+            else if (agent.status == .exited)
+                std.fmt.bufPrint(&status_buffer, "Agent exited (code {d})", .{agent.exit_code orelse -1}) catch "Agent exited"
+            else
+                "Agent not running";
+            // A status caption (12 px): the longest, the trust card's wait,
+            // is 299 px at the body size and the chat column at interface
+            // size 1.5 gives it 293.
+            dvui.labelNoFmt(@src(), status, .{}, .{
+                .color_text = .{ .color = theme.text_secondary },
+                .font = ds.font(theme.font_size_sm),
+                .gravity_y = 0.5,
+            });
+            ds.spacer(@src());
+            if (!waiting and !setting_up and ds.button(@src(), "Restart agent").size(.sm).draw()) self.queue(.restart);
+            // No composer, so nothing to complete.
+            self.mention = null;
+            return;
+        }
+    }
+
+    // Recompute the popup from the buffer as of last frame and let it
+    // steal this frame's navigation keys before the composer's own entry
+    // sees them — BEFORE `ds.chat.composer` below, which is what makes the
+    // key interception work.
+    // The popup itself is drawn by `draw`, over the whole column, from the
+    // footer's top edge kept here: drawn inside the footer it hung outside
+    // its own parent and sat beside the composer as a sibling, two `ui
+    // lint` findings on every completion.
+    self.refreshMentionState();
+    if (self.mention != null) self.consumeMentionKeys();
+    self.popup_anchor = footer.data().rectScale().r;
+
+    self.drawSuggestions();
+    var pill_buffer: [64]u8 = undefined;
+    const pill = self.modelPillLabel(&pill_buffer);
+    const plan_turns = self.mode == .live and self.mode.live.status != .no_cli and self.mode.live.capabilities().plan_turns;
+    var composer = ds.chat.composer(@src(), &self.composer_buffer)
+        .tag(composer_tag)
+        // No longer than the usual invitation: a placeholder that wraps
+        // grows the entry to two lines at the compact width.
+        .placeholder(if (self.plan_first) "Plan it first… (@ files, / commands)" else "Ask anything… (@ files, / commands)")
+        .busy(self.isBusy())
+        .attachTag(chat_pane.attach_tag)
+        .sendTag(chat_pane.send_tag);
+    if (pill) |label| composer = composer.modelLabel(label).modelTag(chat_pane.model_pill_tag);
+    if (plan_turns) composer = composer.toggle("Plan first", self.plan_first).toggleTag(chat_pane.plan_first_tag);
+    const result = composer.draw();
+    if (result.submitted) self.submit();
+    if (result.interrupted) self.interrupt();
+    // The picker opens from `draw`, which has the window.
+    if (result.attach_clicked) self.attach_clicked = true;
+    if (result.model_clicked) self.toggleAgentPicker(if (result.model_anchor) |anchor| .cast(anchor) else null);
+    // Not during a turn: the turn already running was asked one way.
+    if (result.toggle_clicked and !self.isBusy()) self.queue(.toggle_plan_first);
+}
+
+/// **The composer's model pill**: the model the next turn uses, and its
+/// effort when one is chosen ("Opus · High"); null before a CLI exists.
+pub fn modelPillLabel(self: *ChatPane, buffer: []u8) ?[]const u8 {
+    if (self.mode != .live) return null;
+    const agent = self.mode.live;
+    if (agent.status == .no_cli) return null;
+    const list = agent.modelList();
+    const name: []const u8 = if (agent.model_choice) |choice| blk: {
+        for (list.models) |model| {
+            if (std.mem.eql(u8, model.value, choice) and model.display_name.len > 0) break :blk model.display_name;
+        }
+        break :blk choice;
+    } else if (self.model) |reported| reported else "Default";
+    const effort = agent.effort_choice orelse return name;
+    return std.fmt.bufPrint(buffer, "{s} · {s}", .{ name, chat_model_picker.effortLabel(effort) }) catch name;
+}
+
+/// The next-step chips, by tag: `suggestion_tags[n]` is the n-th drawn.
+pub const suggestion_tags = [turn_summary.max_suggestions][]const u8{ "chat.next.0", "chat.next.1", "chat.next.2" };
+
+/// **The next steps** over the composer: the chips `offerNextSteps` chose,
+/// as many as fit the column's width (the first ones matter most). A free
+/// one is outlined; the one that only fills the composer is quieter.
+pub fn drawSuggestions(self: *ChatPane) void {
+    if (self.suggestions.count == 0 or self.isBusy()) return;
+    const theme = ds.tokens.current;
+    var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_2xs) }, .{
+        .expand = .horizontal,
+        .min_size_content = .{ .w = 0, .h = layout.control_height },
+        .margin = .{ .h = layout.snap(theme.space_sm) },
+    });
+    // A horizontal box wider than its parent does not shrink — its LAST
+    // children vanish past the edge. So the chips are budgeted against the
+    // width this row was given, like the checkpoint strip's.
+    const width = row.data().contentRect().w;
+    defer row.deinit();
+    const actions = self.suggestions.slice();
+    const shown = suggestionBudget(actions, width);
+    for (actions[0..shown], 0..) |action, index| {
+        const pressed = layout.button(@src(), action.label(), if (action.isFree()) .outlined else .ghost)
+            .tag(suggestion_tags[index])
+            .idExtra(index)
+            .draw();
+        if (pressed) self.queue(.{ .suggestion = action });
+    }
+}
+
+/// How many of `actions` fit in `width` logical pixels, first first. A
+/// width that is not a number fits none (`@max` would call NaN "plenty").
+pub fn suggestionBudget(actions: []const turn_summary.Action, width: f32) usize {
+    if (!std.math.isFinite(width) or width <= 0) return 0;
+    const theme = ds.tokens.current;
+    const font = ds.fontBold(theme.font_size_sm);
+    // `ds.button` at `sm`: `space_md` either side of the label, a border
+    // either side, the row's gap between chips — and a pixel of slack so a
+    // rounding up never pushes the last one out.
+    const frame = 2 * layout.snap(theme.space_md) + 2 * layout.snap(theme.border_width) + 1;
+    var used: f32 = 0;
+    for (actions, 0..) |action, index| {
+        const chip = font.textSize(action.label()).w + frame;
+        const next = used + (if (index > 0) layout.snap(theme.space_2xs) else 0) + chip;
+        if (next > width) return index;
+        used = next;
+    }
+    return actions.len;
+}
+
+pub fn submit(self: *ChatPane) void {
+    const raw = std.mem.sliceTo(&self.composer_buffer, 0);
+    const text = std.mem.trim(u8, raw, " \t\r\n");
+    if (text.len == 0) return;
+    if (mentions.parseCommand(text) != null) {
+        self.runLine(text);
+        @memset(&self.composer_buffer, 0);
+        self.mention = null;
+        self.stick_to_bottom = true;
+        return;
+    }
+    switch (self.mode) {
+        .demo => |*script| {
+            self.convo.appendUser(text) catch |err| {
+                log.err("could not append message: {s}", .{@errorName(err)});
+                return;
+            };
+            script.reply(&self.convo) catch |err| log.err("could not reply: {s}", .{@errorName(err)});
+        },
+        // "Plan first" makes what the person typed a plan turn.
+        .live => |agent| self.sendTurnAs(text, text, if (self.plan_first and agent.capabilities().plan_turns) .plan else .normal),
+    }
+    @memset(&self.composer_buffer, 0);
+    self.stick_to_bottom = true;
+}
+
+/// Send a user turn to the agent (with the context block) and show it.
+pub fn sendTurn(self: *ChatPane, text: []const u8) void {
+    self.sendTurnAs(text, text, .normal);
+}
+
+/// What kind of turn a send is.
+pub const TurnKind = enum {
+    normal,
+    /// No write permission at all (Explain): `api.Turn.read_only`.
+    read_only,
+    /// Read-only until the person approves its plan: `api.Turn.plan`.
+    plan,
+};
+
+/// Send `text` as a turn and show `shown` for it in the transcript. A
+/// `read_only` turn (Explain) runs with no write permission at all -- the
+/// CLI's own mode or sandbox, and the engine's tool gate
+/// (`api.Turn.read_only`, `AgentSession.toolGate`); a `plan` turn runs the
+/// same way until its plan card is approved.
+pub fn sendTurnAs(self: *ChatPane, shown: []const u8, text: []const u8, kind: TurnKind) void {
+    const agent = switch (self.mode) {
+        .live => |agent| agent,
+        .demo => return,
+    };
+    if (text.len == 0) return;
+    if (self.trust_prompt != null) {
+        self.convo.appendSystem("Answer the trust card above first: the agent starts once you choose.") catch {};
+        return;
+    }
+    if (!agent.isRunning()) {
+        self.convo.appendSystem("the agent is not running") catch {};
+        return;
+    }
+    // Turbo mode (`chat_turbo.zig`): its run begins with this message, and
+    // with no one to approve a plan, a plan turn is an ordinary one.
+    if (!chat_turbo.beforeSend(self, agent)) return;
+    const turn_kind: TurnKind = if (kind == .plan and agent.turboMode() != null) .normal else kind;
+    // The person's own changes become their own checkpoint BEFORE the agent
+    // can write anything (docs/HISTORY.md -> "Your changes before a turn").
+    self.noteTurnStart();
+    const message = self.withContext(text) catch |err| {
+        log.err("could not build the message: {s}", .{@errorName(err)});
+        return;
+    };
+    defer self.allocator.free(message);
+    agent.send(.{ .text = message, .read_only = turn_kind == .read_only, .plan = turn_kind == .plan }) catch |err| {
+        self.convo.appendSystemFmt("the message did not reach the agent: {s}", .{@errorName(err)}) catch {};
+        return;
+    };
+    self.convo.appendUser(shown) catch |err| log.err("could not append message: {s}", .{@errorName(err)});
+    if (turn_kind == .plan) {
+        self.plan_turn = true;
+        self.convo.appendSystem("Plan first — the agent plans; nothing changes until you approve the plan.") catch {};
+    }
+    // A new turn: its own facts, its own clock, and the last turn's chips go.
+    // The status bar's errors so far are not the turn's.
+    self.turn_facts = .{ .log_errors_seen = log_buffer.errorCount() };
+    self.turn_started_ms = std.Io.Timestamp.now(self.session.io, .awake).toMilliseconds();
+    self.suggestions = .{};
+    self.busy = true;
+    self.stick_to_bottom = true;
+    self.saveChat();
+}
+
+/// What the script view's buttons can do right now.
+pub fn scriptAvailability(self: *ChatPane) script_sheet_mod.Availability {
+    return switch (self.mode) {
+        .demo => .{ .fix = true, .explain = true },
+        .live => |agent| .{
+            .fix = agent.isRunning(),
+            .explain = agent.isRunning() and agent.capabilities().read_only_turns,
+        },
+    };
+}
+
+/// What the demo answers an Explain with: the shape of the real answer,
+/// and the fact that nothing was sent.
+pub const demo_explain_reply = "(demo) The line marked in red asked for something that is not there, so the game stopped running this script and kept everything else going. In the live pane the agent answers here in two sentences, in a turn that is not allowed to change anything.";
+
+/// View script, and the script view's buttons.
+pub fn applyScript(self: *ChatPane, followup: Followup) !void {
+    switch (followup) {
+        .view_script => |index| self.openScriptSheet(index, true),
+        .script_action => |action| {
+            const sheet = if (self.script_sheet) |*value| value else return;
+            switch (action) {
+                .none => {},
+                .close => self.closeScriptSheet(),
+                .select => {
+                    const selection = self.selection orelse return;
+                    selection.set(sheet.entity);
+                    try self.convo.appendSystemFmt("Selected {s} · {d}", .{ sheet.entity_name, sheet.entity });
+                },
+                .fix => switch (self.mode) {
+                    .live => self.sendTurn(sheet.prompt),
+                    .demo => try self.convo.appendSystem("fix it: the live pane sends the failure to the agent as a turn"),
+                },
+                .explain => {
+                    const prompt = try sheet.explainPrompt(self.allocator);
+                    defer self.allocator.free(prompt);
+                    var location_buffer: [320]u8 = undefined;
+                    var shown_buffer: [360]u8 = undefined;
+                    const shown = std.fmt.bufPrint(&shown_buffer, "Explain {s}", .{sheet.location(&location_buffer)}) catch "Explain this error";
+                    switch (self.mode) {
+                        .live => self.sendTurnAs(shown, prompt, .read_only),
+                        .demo => {
+                            try self.convo.appendUser(shown);
+                            try self.convo.appendAssistant(demo_explain_reply);
+                        },
+                    }
+                },
+            }
+        },
+        else => {},
+    }
+}
+
+pub fn interrupt(self: *ChatPane) void {
+    const agent = switch (self.mode) {
+        .live => |agent| agent,
+        .demo => return,
+    };
+    agent.interrupt() catch |err| log.warn("interrupt failed: {s}", .{@errorName(err)});
+}
+
+/// `text` with the context block in front when there is any: the selected
+/// entity, the last screenshot, the most recent engine errors, and one
+/// section per `@` mention in `text` (`mentions.resolveMentions`).
+/// Caller frees.
+/// **What a turn's context says about the play state**: stopped in
+/// three words; while the game plays (or is paused), that the agent's
+/// component edits also reach the saved scene and that it must not stop
+/// the game to make a change stick.
+pub fn playStateLine(state: ops_api.PlayState) []const u8 {
+    return switch (state) {
+        .stopped => "the game is stopped",
+        .playing => "the game is playing: your set_component, remove_component and rename edits also reach the saved scene, so they stay after Stop; do not stop the game to make a change stick (spawn and destroy change only the running game)",
+        .paused => "the game is paused: your set_component, remove_component and rename edits also reach the saved scene, so they stay after Stop; do not stop the game to make a change stick (spawn and destroy change only the running game)",
+    };
+}
+
+pub fn withContext(self: *ChatPane, text: []const u8) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(self.allocator);
+    errdefer out.deinit();
+    var any = false;
+    if (self.selected_entity) |name| {
+        try out.writer.print("Context: selected entity: {s}\n", .{name});
+        any = true;
+    }
+    // **The play state, every turn** (the clean-account live gate,
+    // 2026-09-27): asked "make it blue" while the ball bounced, the agent
+    // set it blue and then called `stop` itself, "anything changed during
+    // play is lost on Stop" — false since its component edits while
+    // playing also reach the scene Stop restores. So it is told, where it
+    // reads it on every turn.
+    try out.writer.print("{s}{s}\n", .{ if (any) "" else "Context: ", playStateLine(self.session.play_state) });
+    any = true;
+    // Where the project stands: the checkpoint the tree is in, and whether
+    // the person has rolled back to it. Without this line "put that back"
+    // and "undo that" have no referent (docs/HISTORY.md → "In the editor").
+    if (!self.history.isEmpty()) {
+        var line_buffer: [220]u8 = undefined;
+        var line_writer = std.Io.Writer.fixed(&line_buffer);
+        history_cards.writeContextLine(&line_writer, &self.history) catch {};
+        const line = line_writer.buffered();
+        if (line.len > 0) {
+            try out.writer.print("{s}{s}", .{ if (any) "" else "Context: ", line });
+            any = true;
+        }
+    }
+    // **Tripo jobs that came to rest** (D44 → 3; docs/ASSETS.md → "Tripo"):
+    // their steps ran in the background, on the chat's Tripo card, so the
+    // agent hears once, here, what finished, failed or was cancelled.
+    if (try self.session.tripo_jobs.writeNews(&out.writer, "")) any = true;
+    if (self.direct_edits) |edits| {
+        if (edits.count() > 0) {
+            // Named as ANSWER MATERIAL, not as background. "the human just
+            // did this" read as scene-setting: asked "what did I just do?"
+            // the agent went and looked — six tool calls, 13 turns and
+            // $0.88 for an answer that was already in the prompt (measured
+            // 2026-09-04; the same question off an explicit list cost one
+            // turn and $0.39).
+            try out.writer.print("{s}the human's own edits, newest first — ANSWER \"what did I just do\" FROM THIS LIST; reach for a tool only to CHANGE something:\n", .{if (any) "" else "Context: "});
+            var index: usize = 0;
+            while (edits.get(index)) |caption| : (index += 1) {
+                try out.writer.print("- {s}\n", .{caption});
+            }
+            any = true;
+        }
+    }
+    if (self.last_screenshot) |path| {
+        try out.writer.print("{s}last screenshot: {s}\n", .{ if (any) "" else "Context: ", path });
+        any = true;
+    }
+    {
+        var mention_section: std.Io.Writer.Allocating = .init(self.allocator);
+        defer mention_section.deinit();
+        _ = mentions.resolveMentions(self.allocator, self.session, text, &mention_section.writer) catch |err| {
+            log.warn("mentions not resolved: {s}", .{@errorName(err)});
+        };
+        const rendered = mention_section.written();
+        if (rendered.len > 0) {
+            try out.writer.writeAll(if (any) "" else "Context: ");
+            try out.writer.writeAll(rendered);
+            any = true;
+        }
+    }
+    // This run's errors only: what the
+    // status strip counts, so an error a Play or a reload left behind is not
+    // handed to the agent as if it were current.
+    const log_mark = self.session.log_mark;
+    if (log_buffer.errorsSince(log_mark) > 0) {
+        var lines: [context_error_lines][]const u8 = undefined;
+        var line_buffers: [context_error_lines][log_buffer.max_scope_len + log_buffer.max_line_len + 4]u8 = undefined;
+        var count: usize = 0;
+        const snapshot = log_buffer.lock();
+        var index = snapshot.len();
+        while (index > 0 and count < lines.len) {
+            index -= 1;
+            const entry = snapshot.get(index);
+            if (entry.seq < log_mark.seq) break;
+            if (entry.level != .err) continue;
+            lines[count] = std.fmt.bufPrint(&line_buffers[count], "({s}) {s}", .{ entry.scopeName(), entry.slice() }) catch entry.slice();
+            count += 1;
+        }
+        snapshot.unlock();
+        if (count > 0) {
+            try out.writer.print("{s}recent engine errors:\n", .{if (any) "" else "Context: "});
+            var shown = count;
+            while (shown > 0) {
+                shown -= 1;
+                try out.writer.print("- {s}\n", .{lines[shown]});
+            }
+            any = true;
+        }
+    }
+    if (any) try out.writer.writeAll("\n");
+    try out.writer.writeAll(text);
+    return out.toOwnedSlice();
+}

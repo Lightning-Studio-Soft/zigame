@@ -1,0 +1,13 @@
+{
+  "zigame_update": 1,
+  "version": "1.2.0",
+  "notes": "Faster loading.\nNew level.",
+  "targets": {
+    "windows-x86_64": {
+      "url": "https://example.com/game-1.2.0.exe",
+      "size": 123456,
+      "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08"
+    }
+  },
+  "signature": "NGmPC9gxi3r8cYgVt6ao1S8+ogjLsP1TIl9A1w8ThmhfExI8YY0lU07HYXNIkUKVm9tMQkSrc5py/9e4IDNeDw=="
+}

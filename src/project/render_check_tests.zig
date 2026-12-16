@@ -1,0 +1,156 @@
+//! `zigame check` on the scene-feature render components, through the real
+//! `validateProject`: each finding a person could make in a scene file is
+//! named, and a correct scene raises nothing.
+const std = @import("std");
+const project_mod = @import("project.zig");
+const validate = @import("validate.zig");
+const registry_mod = @import("../ecs/component_registry.zig");
+const components = @import("../components/mod.zig");
+
+const Project = project_mod.Project;
+const allocator = std.testing.allocator;
+
+const Sandbox = struct {
+    tmp: std.testing.TmpDir,
+    buffer: [std.Io.Dir.max_path_bytes]u8,
+    len: usize,
+
+    fn init() !Sandbox {
+        var sandbox: Sandbox = .{ .tmp = std.testing.tmpDir(.{}), .buffer = undefined, .len = 0 };
+        sandbox.len = try sandbox.tmp.dir.realPath(std.testing.io, &sandbox.buffer);
+        return sandbox;
+    }
+
+    fn path(self: *const Sandbox) []const u8 {
+        return self.buffer[0..self.len];
+    }
+
+    fn deinit(self: *Sandbox) void {
+        self.tmp.cleanup();
+    }
+};
+
+fn builtinRegistry() !registry_mod.ComponentRegistry {
+    var registry = registry_mod.ComponentRegistry.init(allocator);
+    errdefer registry.deinit();
+    try components.registerBuiltins(&registry);
+    return registry;
+}
+
+fn mentions(diagnostics: []const validate.Diagnostic, severity: validate.Severity, fragment: []const u8) bool {
+    for (diagnostics) |diagnostic| {
+        if (diagnostic.severity == severity and std.mem.indexOf(u8, diagnostic.message, fragment) != null) return true;
+    }
+    return false;
+}
+
+/// The diagnostics `zigame check` gives a project whose one scene holds `entities_json`.
+fn checkScene(entities_json: []const u8) ![]validate.Diagnostic {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
+    defer allocator.free(root);
+    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
+    defer project.deinit();
+    const scene = try std.fmt.allocPrint(allocator, "{{\"zigame_scene\": 1, \"entities\": [{{\"id\": 0, \"name\": \"Camera\", \"components\": {{\"Transform\": {{}}, \"Camera\": {{}}}}}}, {s}]}}", .{entities_json});
+    defer allocator.free(scene);
+    try project.writeFile("scenes/main.json", scene);
+    var registry = try builtinRegistry();
+    defer registry.deinit();
+    return validate.validateProject(allocator, &project, &registry);
+}
+
+test "a Lod with nothing to switch, levels out of order, a hidden last level and no MeshRenderer are each named" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Idle", "components": {"Transform": {}, "MeshRenderer": {"mesh": "sphere"}, "Lod": {}}},
+        \\{"id": 2, "name": "Backwards", "components": {"Transform": {}, "MeshRenderer": {"mesh": "sphere"}, "Lod": {"mesh1": "cube", "distance1": 30, "mesh2": "cone", "distance2": 10}}},
+        \\{"id": 3, "name": "Early", "components": {"Transform": {}, "MeshRenderer": {"mesh": "sphere"}, "Lod": {"mesh1": "cube", "distance1": 30, "cull_distance": 20}}},
+        \\{"id": 4, "name": "Alone", "components": {"Transform": {}, "Lod": {"mesh1": "cube"}}},
+        \\{"id": 5, "name": "Missing", "components": {"Transform": {}, "MeshRenderer": {"mesh": "sphere"}, "Lod": {"mesh1": "assets/low.glb"}}}
+    );
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Idle\" (id 1): Lod names no mesh and no cull distance"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Backwards\" (id 2): Lod.distance2 (10) is not past distance1 (30)"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Early\" (id 3): Lod.cull_distance (20) hides the entity before its last level (30 m)"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Alone\" (id 4): Lod without a MeshRenderer does nothing"));
+    // A level naming a file that is not there reads as a MeshRenderer's would.
+    try std.testing.expect(mentions(diagnostics, .err, "\"Missing\" (id 5): mesh \"assets/low.glb\""));
+}
+
+test "a Decal's missing picture, a picture that is not a PNG and a Decal with no Transform are named" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Scorch", "components": {"Transform": {}, "Decal": {"texture": "assets/scorch.png"}}},
+        \\{"id": 2, "name": "Poster", "components": {"Transform": {}, "Decal": {"texture": "assets/poster.webp"}}},
+        \\{"id": 3, "name": "Floating", "components": {"Decal": {}}},
+        \\{"id": 4, "name": "Photo", "components": {"Transform": {}, "Decal": {"texture": "assets/photo.jpg"}}}
+    );
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .err, "\"Scorch\" (id 1): Decal.texture \"assets/scorch.png\" does not exist"));
+    try std.testing.expect(mentions(diagnostics, .err, "\"Poster\" (id 2): Decal.texture \"assets/poster.webp\" is not a .png, .jpg or .jpeg"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Floating\" (id 3): a Decal without a Transform"));
+    // A JPEG is a picture: all that is wrong with this one is that it is not there.
+    try std.testing.expect(mentions(diagnostics, .err, "\"Photo\" (id 4): Decal.texture \"assets/photo.jpg\" does not exist"));
+}
+
+test "a SpriteLighting with a missing normal map, with nothing to light, or with no Light2D in the scene is named" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Hero", "components": {"Transform": {}, "Sprite": {}, "SpriteLighting": {"normal_map": "assets/hero_n.png"}}},
+        \\{"id": 2, "name": "Nothing", "components": {"Transform": {}, "SpriteLighting": {}}}
+    );
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .err, "\"Hero\" (id 1): SpriteLighting.normal_map \"assets/hero_n.png\" does not exist"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Hero\" (id 1): its normal map shows only under a Light2D"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Nothing\" (id 2): SpriteLighting without a Sprite or a Tilemap"));
+}
+
+test "a Terrain whose material names a missing file is named, as a MeshRenderer's would be" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Hills", "components": {"Transform": {}, "Terrain": {"material": "assets/grass.png"}}},
+        \\{"id": 2, "name": "Plain", "components": {"Transform": {}, "Terrain": {"material": "green"}}}
+    );
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .err, "\"Hills\" (id 1): material \"assets/grass.png\""));
+    for (diagnostics) |diagnostic| try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "Plain") == null);
+}
+
+test "a ReflectionProbe with no Transform is named" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Probe", "components": {"ReflectionProbe": {}}}
+    );
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Probe\" (id 1): a ReflectionProbe without a Transform captures from the origin"));
+}
+
+test "an Occluder on a sphere or on nothing drawn is named; one on a cube is not" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Ball", "components": {"Transform": {}, "MeshRenderer": {"mesh": "sphere"}, "Occluder": {}}},
+        \\{"id": 2, "name": "Ghost", "components": {"Transform": {}, "Occluder": {}}},
+        \\{"id": 3, "name": "Wall", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube"}, "Occluder": {}}}
+    );
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Ball\" (id 1): an Occluder on \"sphere\" is ignored"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Ghost\" (id 2): an Occluder without a MeshRenderer hides nothing"));
+    for (diagnostics) |diagnostic| try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "Wall") == null);
+}
+
+test "a sound Lod raises nothing" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Tree", "components": {"Transform": {}, "MeshRenderer": {"mesh": "sphere"}, "Lod": {"mesh1": "cone", "distance1": 15, "mesh2": "cube", "distance2": 40, "cull_distance": 120}}}
+    );
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    for (diagnostics) |diagnostic| std.debug.print("unexpected: {s}\n", .{diagnostic.message});
+    try std.testing.expectEqual(@as(usize, 0), diagnostics.len);
+}
+
+test "a convex or mesh Collider with no file and no model its entity draws is named; one on a glb entity is not" {
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Bare", "components": {"Transform": {}, "RigidBody": {"motion": "static"}, "Collider": {"shape": "convex"}}},
+        \\{"id": 2, "name": "Primitive", "components": {"Transform": {}, "MeshRenderer": {"mesh": "cube"}, "RigidBody": {"motion": "static"}, "Collider": {"shape": "mesh"}}},
+        \\{"id": 3, "name": "Island", "components": {"Transform": {}, "MeshRenderer": {"mesh": "assets/island.glb"}, "RigidBody": {"motion": "static"}, "Collider": {"shape": "convex"}}}
+    );
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Bare\" (id 1): Collider.shape is convex with no mesh"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Primitive\" (id 2): Collider.shape is mesh with no mesh"));
+    // The island's collider is its own model (physics takes the MeshRenderer's).
+    try std.testing.expect(!mentions(diagnostics, .warn, "\"Island\" (id 3): Collider"));
+}

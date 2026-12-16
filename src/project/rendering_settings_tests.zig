@@ -1,0 +1,91 @@
+const std = @import("std");
+const manifest = @import("manifest.zig");
+const allocator = std.testing.allocator;
+
+test "project rendering settings default to no global post processing and preserve authored values" {
+    const empty = try manifest.parse(allocator, "{\"name\":\"Rendering\"}");
+    defer empty.deinit();
+    try std.testing.expect(empty.value.rendering == null);
+    const parsed = try manifest.parse(allocator,
+        \\{"name":"Rendering","rendering":{"post_process":{"exposure":1.5,"tonemap":"reinhard","bloom":0.4,"bloom_threshold":2,"vignette":0.3,"saturation":1.2,"contrast":0.8,"color_tint":[0.8,0.9,1],"chromatic_aberration":0.1,"film_grain":0.2,"grain_seed":7,"fxaa":true}}}
+    );
+    defer parsed.deinit();
+    const post = parsed.value.rendering.?.post_process.?;
+    try std.testing.expectEqual(@as(f32, 1.5), post.exposure);
+    try std.testing.expectEqualStrings("reinhard", @tagName(post.tonemap));
+    try std.testing.expectEqual([3]f32{ 0.8, 0.9, 1 }, post.color_tint);
+    try std.testing.expect(post.enabled and post.fxaa);
+    const encoded = try manifest.encode(allocator, parsed.value);
+    defer allocator.free(encoded);
+    const reopened = try manifest.parse(allocator, encoded);
+    defer reopened.deinit();
+    try std.testing.expectEqualDeep(parsed.value.rendering, reopened.value.rendering);
+}
+
+test "project rendering settings reject malformed and out of range shader inputs" {
+    for ([_][]const u8{
+        "{\"exposure\":33}",             "{\"exposure\":-33}",        "{\"exposure\":1e100}",
+        "{\"tonemap\":\"unknown\"}",     "{\"bloom\":-1}",            "{\"bloom\":1.1}",
+        "{\"bloom_threshold\":1000001}", "{\"vignette\":2}",          "{\"color_tint\":[1,2]}",
+        "{\"color_tint\":[1,-1,1]}",     "{\"saturation\":1025}",     "{\"contrast\":-1}",
+        "{\"chromatic_aberration\":2}",  "{\"film_grain\":2}",        "{\"grain_seed\":1000001}",
+        "{\"fxaa\":\"yes\"}",            "{\"ssr\":1.5}",             "{\"ssr_distance\":0}",
+        "{\"ssr_thickness\":11}",        "{\"ssr_max_roughness\":0}",
+    }) |post| {
+        const json = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",\"rendering\":{{\"post_process\":{s}}}}}", .{post});
+        defer allocator.free(json);
+        if (manifest.parse(allocator, json)) |unexpected| {
+            unexpected.deinit();
+            std.debug.print("accepted invalid rendering settings: {s}\n", .{post});
+            return error.InvalidSettingsAccepted;
+        } else |_| {}
+    }
+}
+
+test "the project fallback carries the stylized stages an art style writes" {
+    // docs/RENDERING.md -> "Art styles": a level whose camera has no
+    // PostProcess draws the project's style from the fallback, so the
+    // fallback must hold the stages a style is made of.
+    const patch = try @import("rendering_settings.zig").manifestPatch(allocator,
+        \\{"post_process":{"edges":1,"edge_color":[0.1,0,0],"edge_thickness":2,"pixelate":6,"posterize":10,"dither":0.35,"halftone":0.5,"halftone_size":7,"painterly":4,"crt":0.5,"crt_curvature":0.3,"god_rays":0.2,"god_rays_density":0.8}}
+    );
+    defer allocator.free(patch);
+    const document = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",{s}}}", .{patch[1 .. patch.len - 1]});
+    defer allocator.free(document);
+    const parsed = try manifest.parse(allocator, document);
+    defer parsed.deinit();
+    // Through the saved form and back: what `rendering ls` prints is what a
+    // reopened project draws.
+    const encoded = try parsed.value.rendering.?.json(allocator);
+    defer allocator.free(encoded);
+    const reread = try std.json.parseFromSlice(@import("rendering_settings.zig").Settings, allocator, encoded, .{});
+    defer reread.deinit();
+    const post = reread.value.post_process.?;
+    try std.testing.expectEqual(@as(f32, 1), post.edges);
+    try std.testing.expectEqual([3]f32{ 0.1, 0, 0 }, post.edge_color);
+    try std.testing.expectEqual(@as(f32, 2), post.edge_thickness);
+    try std.testing.expectEqual(@as(f32, 6), post.pixelate);
+    try std.testing.expectEqual(@as(f32, 10), post.posterize);
+    try std.testing.expectEqual(@as(f32, 0.35), post.dither);
+    try std.testing.expectEqual(@as(f32, 0.5), post.halftone);
+    try std.testing.expectEqual(@as(f32, 7), post.halftone_size);
+    try std.testing.expectEqual(@as(f32, 4), post.painterly);
+    try std.testing.expectEqual(@as(f32, 0.5), post.crt);
+    try std.testing.expectEqual(@as(f32, 0.3), post.crt_curvature);
+    try std.testing.expectEqual(@as(f32, 0.2), post.god_rays);
+    try std.testing.expectEqual(@as(f32, 0.8), post.god_rays_density);
+    for ([_][]const u8{
+        "{\"pixelate\":65}",         "{\"posterize\":33}",     "{\"dither\":2}",        "{\"edges\":-1}",
+        "{\"edge_thickness\":5}",    "{\"halftone\":1.5}",     "{\"halftone_size\":1}", "{\"painterly\":9}",
+        "{\"crt\":2}",               "{\"crt_curvature\":-1}", "{\"god_rays\":2}",      "{\"god_rays_density\":0.2}",
+        "{\"edge_color\":[1,-1,1]}",
+    }) |invalid| {
+        const json = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",\"rendering\":{{\"post_process\":{s}}}}}", .{invalid});
+        defer allocator.free(json);
+        if (manifest.parse(allocator, json)) |unexpected| {
+            unexpected.deinit();
+            std.debug.print("accepted invalid rendering settings: {s}\n", .{invalid});
+            return error.InvalidSettingsAccepted;
+        } else |_| {}
+    }
+}

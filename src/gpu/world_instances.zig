@@ -1,0 +1,878 @@
+//! The mesh draws: every `MeshRenderer` collected into instances and pushed as
+//! draws, opaque draws batched into instanced runs, translucent ones planned and
+//! sorted far to near, placeholders for what is still loading, and the crowds
+//! (GPU-driven, or walked on the CPU as the pixel reference) (docs/RENDERING.md ->
+//! "Batching", docs/SCALE.md -> "Drawing"). Methods of `WorldRenderer`,
+//! re-declared there.
+
+const std = @import("std");
+const wgpu = @import("wgpu");
+const math = @import("../math/vec.zig");
+const World = @import("../ecs/world.zig").World;
+const Entity = @import("../ecs/sparse_set.zig").Entity;
+const components = @import("../components/mod.zig");
+const gpu_types = @import("gpu_types.zig");
+const forward = @import("forward_pipeline.zig");
+const asset_path = @import("../assets/asset_path.zig");
+const gltf = @import("../assets/gltf.zig");
+const model_bounds = @import("../assets/model_bounds.zig");
+const animation = @import("../animation/animation.zig");
+const crowd_mod = @import("../crowd/crowd.zig");
+const crowd_draw_mod = @import("crowd_draw.zig");
+const particle_pipeline_mod = @import("particle_pipeline.zig");
+const velocity_pass_mod = @import("velocity_pass.zig");
+const culling = @import("culling.zig");
+const transparency = @import("transparency.zig");
+const Vec = math.Vec;
+const Mat = math.Mat;
+const InstanceData = gpu_types.InstanceData;
+const log = @import("../util/log.zig").scoped(.render);
+
+const world_renderer = @import("world_renderer.zig");
+const world_materials = @import("world_materials.zig");
+const Primitive = world_renderer.Primitive;
+const WorldRenderer = world_renderer.WorldRenderer;
+const materialFor = world_materials.materialFor;
+const placeholder_material = world_materials.placeholder_material;
+const unit_box = world_materials.unit_box;
+const min_placeholder_extent = world_materials.min_placeholder_extent;
+const materialFromGltf = world_materials.materialFromGltf;
+const bakedInto = world_materials.bakedInto;
+const ResolvedMaterial = world_materials.ResolvedMaterial;
+
+/// A translucent draw waiting to be sorted: `depth` is the distance from the
+/// camera to the instance's origin, and the pass runs farthest first. Its
+/// instance is laid out only after the sort (`flushTranslucent`), so equal
+/// neighbours in the sorted order sit side by side and merge into one
+/// instanced draw (docs/RENDERING.md → "Transparency"). Never moved by the
+/// sort — 280 bytes each; `DepthKey`s are sorted instead.
+pub const PendingDraw = struct {
+    draw: forward.DrawCommand,
+    instance: InstanceData,
+    depth: f32,
+
+    /// Whether `next`, right after `self` in the sorted order, can join its
+    /// instanced draw: the same mesh, material and pipeline variant, and no
+    /// skin (each skinned draw has its own joints).
+    fn mergesWith(self: *const PendingDraw, next: *const PendingDraw) bool {
+        const left = self.draw;
+        const right = next.draw;
+        return left.skin_vertex_buffer == null and right.skin_vertex_buffer == null and
+            left.material_bind_group == right.material_bind_group and
+            left.vertex_buffer == right.vertex_buffer and
+            left.index_buffer == right.index_buffer and
+            left.vertex_count == right.vertex_count and
+            left.index_count == right.index_count and
+            left.double_sided == right.double_sided and
+            left.translucent == right.translucent and
+            left.uv_pair_buffer == right.uv_pair_buffer and
+            left.occlusion_map == right.occlusion_map and
+            left.layers.eql(right.layers) and
+            left.layer_textures == right.layer_textures and
+            left.scene_bind_group == right.scene_bind_group and
+            left.custom == right.custom;
+    }
+};
+
+/// What the translucent sort moves: a pending draw's depth and its index, 8
+/// bytes, so sorting four hundred panes never shuffles their 280-byte draws
+/// (the particle collector learned the same: docs/RENDERING.md → "Particles"
+/// → "Cost"). Equal depths keep the order they were collected in — what the
+/// stable sort of whole draws gave.
+const DepthKey = struct {
+    depth: f32,
+    index: u32,
+
+    fn farthestFirst(_: void, left: DepthKey, right: DepthKey) bool {
+        if (left.depth != right.depth) return left.depth > right.depth;
+        return left.index < right.index;
+    }
+};
+
+/// **One opaque draw waiting to be batched** (docs/RENDERING.md → "Batching").
+/// Opaque, unskinned draws are collected here during `collectInstances`, then
+/// sorted by what the GPU has to switch between them — the material's bind
+/// group, the mesh's buffers, the pipeline variant, the shadow flags — and
+/// every run of equals becomes ONE instanced `DrawCommand`. Ten thousand cubes
+/// in six colours are six draws, not ten thousand: at 1080p on an RTX 4080 the
+/// scale scene's render went from 11.2 ms and 10,500 draw calls to (see the
+/// doc). The batches go front to back, and so do the instances inside each, so
+/// the GPU skips most pixels another mesh will cover (`farDepth`). `order`
+/// keeps the sort stable: draws at one depth keep the order the world gave
+/// them, which is every draw of a 2D game.
+pub const PendingOpaque = struct {
+    draw: forward.DrawCommand,
+    instance: InstanceData,
+    order: u32,
+    /// How far from the camera its far side is (`depthStep`).
+    depth: u8,
+
+    /// Whether `other` can be drawn by the same instanced call.
+    fn batchesWith(self: *const PendingOpaque, other: *const PendingOpaque) bool {
+        const left = self.draw;
+        const right = other.draw;
+        return left.material_bind_group == right.material_bind_group and
+            left.vertex_buffer == right.vertex_buffer and
+            left.index_buffer == right.index_buffer and
+            left.vertex_count == right.vertex_count and
+            left.index_count == right.index_count and
+            left.cast_shadows == right.cast_shadows and
+            left.double_sided == right.double_sided and
+            left.shadow_only == right.shadow_only and
+            left.uv_pair_buffer == right.uv_pair_buffer and
+            left.occlusion_map == right.occlusion_map and
+            left.layers.eql(right.layers) and
+            left.layer_textures == right.layer_textures and
+            left.scene_bind_group == right.scene_bind_group and
+            left.custom == right.custom and
+            @as(u32, @bitCast(left.alpha_cutoff)) == @as(u32, @bitCast(right.alpha_cutoff));
+    }
+
+    /// What the batching sort moves: the rank of the pending draw's batch
+    /// (`batchKey`), nearest first by its nearest member and then in the order
+    /// each batch's FIRST member appeared, the draw's own depth, and its own
+    /// index (`order`, its position in `opaque_pending`).
+    ///
+    /// ⚠ **Never the handles' addresses.** Ordering batches by their bind
+    /// group and buffer pointers made the draw order depend on where wgpu
+    /// happened to allocate them: two surfaces whose depths tie (a cube's
+    /// bottom on the ground) swapped winners when unrelated code allocated a
+    /// few more buffers, and the editor's live-preview fixture moved a pixel.
+    const Key = struct {
+        rank: u32,
+        order: u32,
+    };
+
+    /// Everything two draws must share to be one instanced call
+    /// (`batchesWith`), as plain words a hash map can key on.
+    fn batchKey(draw: forward.DrawCommand) [10]usize {
+        return .{
+            if (draw.scene_bind_group) |group| @intFromPtr(group) else 0,
+            @intFromPtr(draw.material_bind_group),
+            @intFromPtr(draw.vertex_buffer),
+            if (draw.index_buffer) |buffer| @intFromPtr(buffer) else 0,
+            draw.vertex_count,
+            draw.index_count,
+            @as(usize, @as(u32, @bitCast(draw.alpha_cutoff))),
+            (@as(usize, draw.layers.bits.mask) << 5) | (@as(usize, @intFromBool(draw.occlusion_map)) << 4) | (@as(usize, @intFromBool(draw.uv_pair_buffer != null)) << 3) |
+                (@as(usize, @intFromBool(draw.shadow_only)) << 2) | (@as(usize, @intFromBool(draw.cast_shadows)) << 1) | @intFromBool(draw.double_sided),
+            if (draw.custom) |custom| @intFromPtr(custom) else 0,
+            if (draw.layer_textures) |textures| @intFromPtr(textures) else 0,
+        };
+    }
+};
+
+/// A batch of opaque draws while they are put in order: the depth of its
+/// nearest member, and which batch it was to appear.
+const Batch = struct {
+    depth: u8,
+    first: u32,
+
+    fn nearestFirst(_: void, left: Batch, right: Batch) bool {
+        if (left.depth != right.depth) return left.depth < right.depth;
+        return left.first < right.first;
+    }
+};
+
+pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World, camera_pos: Vec) !void {
+    self.instances.clearRetainingCapacity();
+    self.draws.clearRetainingCapacity();
+    self.translucent.clearRetainingCapacity();
+    self.opaque_pending.clearRetainingCapacity();
+    self.instance_previous.clearRetainingCapacity();
+    self.pending_previous.clearRetainingCapacity();
+    self.joint_draw_count = 0;
+    // No receiver yet: every drawn mesh lowers it (`noteReceiver`).
+    self.receiver_floor = std.math.inf(f32);
+    self.joint_uploads.clearRetainingCapacity();
+    self.pose_cache.clearRetainingCapacity();
+    self.pose_evaluations = 0;
+    self.heaviest_entity = null;
+    self.heaviest_triangles = 0;
+    // Phase 22: the styles start over at the PBR entry; no outline yet.
+    self.styles.clearRetainingCapacity();
+    try self.styles.append(self.allocator, gpu_types.StyleParams.none);
+    self.style_lookup.clearRetainingCapacity();
+    self.layer_params.clearRetainingCapacity();
+    self.layer_lookup.clearRetainingCapacity();
+    self.sees_through = false;
+    self.outline_draws.clearRetainingCapacity();
+    // Looked up once, not once per entity: a scene without a `Lod` pays
+    // nothing for it in this loop (10,500 hash lookups were 0.3 ms).
+    const lod_store = world.getStore(components.typeId(components.Lod));
+    // The same for the stylized components: a scene without an `Outline`,
+    // a `FaceShading` or a `HitFlash` never looks one up.
+    const outline_store = world.getStore(components.typeId(components.Outline));
+    const face_store = world.getStore(components.typeId(components.FaceShading));
+    const flash_store = world.getStore(components.typeId(components.HitFlash));
+    for (world.entitiesWith(components.MeshRenderer)) |entity| {
+        const renderer = world.getComponent(entity, components.MeshRenderer) orelse continue;
+        if (!renderer.visible) continue;
+        const model = self.world_matrices.worldOf(entity);
+        // Where it was last frame, for motion vectors (`model` itself on
+        // a frame that draws none).
+        const previous_model = self.previousWorld(entity, model);
+        self.draw_scene_group = self.probeGroupFor(model);
+        const choice = self.materialChoice(renderer.getMaterial());
+        // An inline `Material` component is the more specific authoring and
+        // wins; without one, a `MeshRenderer.material` naming a material
+        // FILE is loaded and worn instead (docs/ASSETS.md -> "Materials as
+        // files"). Neither is required: a plain preset or texture name
+        // leaves `overrides` null and nothing changes.
+        const overrides = world.getComponent(entity, components.MaterialComponent) orelse
+            self.materialFileFor(renderer.getMaterial());
+        // The stylized look of this entity (docs/RENDERING.md → "Toon
+        // shading" and after): each null when the scene never asked.
+        const outline: ?*const components.Outline = if (outline_store) |store| (if (store.getPtr(entity)) |bytes| @ptrCast(@alignCast(bytes)) else null) else null;
+        const face: ?*const components.FaceShading = if (face_store) |store| (if (store.getPtr(entity)) |bytes| @ptrCast(@alignCast(bytes)) else null) else null;
+        const flash: ?*const components.HitFlash = if (flash_store) |store| (if (store.getPtr(entity)) |bytes| @ptrCast(@alignCast(bytes)) else null) else null;
+        const head_model = if (face) |shading| self.headMatrix(world, shading, entity, model) else model;
+        // Only glTF primitives can be skinned; a primitive mesh (cube, ...)
+        // never reads this.
+        // On a live frame, the pose is sampled between the last step's
+        // two clocks, at the moment the body is drawn (docs/RENDERING.md
+        // → "Smooth motion"); otherwise as the animator stands.
+        var presented_animator: components.Animator = undefined;
+        const animator_component: ?*const components.Animator = presented: {
+            const live = world.getComponent(entity, components.Animator) orelse break :presented null;
+            if (self.presentation) |view| {
+                if (view.animator(entity, live)) |shown| {
+                    presented_animator = shown;
+                    break :presented &presented_animator;
+                }
+            }
+            break :presented live;
+        };
+        // A `Lod` beside it picks the mesh by the camera's distance, or
+        // hides the entity (docs/RENDERING.md → "Level of detail").
+        const lod_bytes = if (lod_store) |store| store.getPtr(entity) else null;
+        const mesh_name = if (lod_bytes) |bytes| blk: {
+            const lod: *const components.Lod = @ptrCast(@alignCast(bytes));
+            const origin = math.vec3(model[3][0], model[3][1], model[3][2]);
+            break :blk lod.choose(renderer.getMesh(), math.length3(origin - camera_pos)[0]) orelse {
+                self.cull_stats.distance +|= 1;
+                continue;
+            };
+        } else renderer.getMesh();
+
+        // The occluder fade (docs/RENDERING.md → "Fading what is in the
+        // way"): 0 for everything not between the game camera and its
+        // target, which leaves the flags exactly what they were.
+        const fade = self.fadeShareOf(entity);
+        const flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = fade };
+        // This entity's triangles, all its primitives together.
+        var entity_triangles: u64 = 0;
+        defer self.noteHeaviest(entity, entity_triangles);
+
+        if (Primitive.fromName(mesh_name)) |primitive| {
+            const mesh = try self.meshBuffer(primitive);
+            var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+            self.stylizeMaterial(&material, overrides, face, head_model, flash, false);
+            const visibility = try self.pushDraw(mesh, model, previous_model, material, flags, renderer.cast_shadows, camera_pos, null, 0, self.mesh_bounds[@backingInt(primitive)]);
+            if (visibility == .drawn) {
+                entity_triangles += meshTriangles(mesh.*);
+                if (outline) |line| try self.pushOutline(mesh, model, previous_model, line, null, 0, fade);
+            }
+        } else if (asset_path.isAssetRef(mesh_name)) {
+            // Failures are logged once by the cache; the entity simply does
+            // not draw. A model still loading in the background draws a
+            // neutral box meanwhile (`pushPlaceholder`).
+            const ref = asset_path.parseRef(mesh_name);
+            const asset = self.assets.mesh(ref.path) orelse {
+                if (self.assets.isPending(ref.path)) try self.pushPlaceholder(world, entity, mesh_name, model, previous_model, flags, camera_pos);
+                continue;
+            };
+            var matched = false;
+            // One of the looks the file offers, by name.
+            const variant: ?u32 = if (renderer.variant_len > 0) asset.model.findVariant(renderer.getVariant()) else null;
+            if (variant == null and renderer.variant_len > 0 and !self.warned_unknown_variant) {
+                log.warn("entity {d}: {s} has no variant named '{s}' ({d} in the file); drawing its own look", .{ entity, ref.path, renderer.getVariant(), asset.model.variants.len });
+                self.warned_unknown_variant = true;
+            }
+            // What the skeleton is doing, once per entity: every primitive
+            // of the model shares it (and the pose cache shares the pose).
+            const recipe: ?animation.Recipe = if (animator_component) |state| animation.motion.recipeFor(&asset.model, state, world.getComponent(entity, components.BlendTree)) else null;
+            // Where the tick found this entity's feet should go (foot IK),
+            // or null — then the clip is drawn as it is.
+            const ik: ?*const animation.foot_ik.Targets = if (world.getComponent(entity, animation.foot_ik.Targets)) |targets| (if (targets.any() and targets.weight > 0) targets else null) else null;
+            const morph_component = world.getComponent(entity, components.Morph);
+            for (asset.model.primitives, asset.buffers, 0..) |*primitive, *shared_buffer, primitive_index| {
+                // `mesh: "x.glb#Name"` draws one primitive: the others are
+                // skipped BEFORE their morphs, or an entity per part would
+                // morph (and keep a buffer for) every sibling it never draws.
+                if (ref.fragment) |fragment| {
+                    if (!std.mem.eql(u8, primitive.name, fragment)) continue;
+                }
+                // A primitive whose morph weights are not all zero draws
+                // from this entity's own morphed copy; the rest from the
+                // shared buffer, as they always did.
+                var buffer: *const forward.MeshBuffer = shared_buffer;
+                if (primitive.morph != null) {
+                    const weights = animation.morph.weightsFor(&asset.model, if (recipe) |*plan| plan else null, primitive, morph_component);
+                    if (animation.morph.anyWeight(weights)) {
+                        if (try self.morphedBuffer(arena, entity, @intCast(primitive_index), primitive, shared_buffer, weights)) |morphed| buffer = morphed;
+                    }
+                }
+                matched = true;
+                const wear = primitive.wear(variant);
+                const source = asset.materialOf(wear);
+                var maps = asset.mapsOf(wear);
+                if (choice.texture) |texture| maps.base_color = texture;
+                // A material the scene names is what the mesh is made of now.
+                if (choice.material != null) {
+                    maps.metallic_roughness = null;
+                    maps.emissive = null;
+                }
+                const base = if (choice.material) |named| bakedInto(named, source) else if (source) |file| materialFromGltf(file) else null;
+                const file_layers: world_materials.SurfaceLayers = if (source != null and choice.material == null) .{ .numbers = source.?.layers, .textures = asset.layerTexturesOf(wear) } else .{};
+                var material = self.resolveMaterialMaps(base, maps, overrides, .linear, file_layers);
+                // The file's own two-sided sheets stay two-sided (a collar's inside).
+                if (choice.material == null) {
+                    if (source) |file| material.double_sided = material.double_sided or file.double_sided;
+                }
+                // With no Animator (or no clip of that name), the primitive
+                // draws through the unskinned pipeline at its rest pose —
+                // the mesh's own vertex positions are already the bind pose.
+                const skinned_offset: ?u32 = if (buffer.skin_vertex_buffer != null and primitive.skin != null and recipe != null)
+                    self.skinnedJointOffset(arena, ref.path, asset, primitive.skin.?, &recipe.?, ik)
+                else
+                    null;
+                const skin_vertex_buffer = if (skinned_offset != null) buffer.skin_vertex_buffer else null;
+                self.stylizeMaterial(&material, overrides, face, head_model, flash, skin_vertex_buffer != null);
+                // A custom material's vertex colours ride the instance's
+                // style lane (`custom_vs.wgsl`: 1 = the colour slot is real).
+                if (material.custom != null) material.params.style = if (buffer.color_buffer != null and skin_vertex_buffer == null) 1 else 0;
+                // An animated pose can leave its bind-pose box, so a
+                // skinned draw is never culled (docs/RENDERING.md → "Culling").
+                const box = try self.primitiveBounds(primitive);
+                const bounds = if (skin_vertex_buffer == null) box else null;
+                const placed = math.mul(primitive.transform, model);
+                const placed_previous = math.mul(primitive.transform, previous_model);
+                // The full mesh, or the detail level this distance needs — two
+                // while one fades into the other (`gpu/world_detail.zig`).
+                const detailed = lod_bytes == null and renderer.detail_levels and !material.isTranslucent();
+                const parts = try self.partsOf(entity, primitive_index, buffer, if (detailed) box else null, placed, fade);
+                for (parts.meshes[0..parts.len], parts.fades[0..parts.len], 0..) |*part, part_fade, part_index| {
+                    const part_flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = part_fade };
+                    const visibility = try self.pushDraw(part, placed, placed_previous, material, part_flags, renderer.cast_shadows and parts.casts(part_index), camera_pos, skin_vertex_buffer, skinned_offset orelse 0, bounds);
+                    if (visibility == .drawn) {
+                        entity_triangles += meshTriangles(part.*);
+                        if (outline) |line| try self.pushOutline(part, placed, placed_previous, line, skin_vertex_buffer, skinned_offset orelse 0, part_fade);
+                    }
+                }
+            }
+            if (!matched and !self.warned_unknown_mesh) {
+                log.warn("entity {d}: {s} has no node named '{s}'", .{ entity, ref.path, ref.fragment orelse "" });
+                self.warned_unknown_mesh = true;
+            }
+        } else if (!self.warned_unknown_mesh) {
+            log.warn("entity {d}: unknown mesh '{s}' (primitives: cube, sphere, plane, cylinder, cone, torus; or assets/<file>.glb)", .{ entity, mesh_name });
+            self.warned_unknown_mesh = true;
+        }
+    }
+    // A morphed copy nobody drew this frame is released.
+    self.pruneMorphBuffers();
+    // Ground from noise and moving water (docs/RENDERING.md → "Terrain
+    // and water"): meshes the renderer builds itself, drawn like any other.
+    try self.collectTerrains(world, camera_pos);
+    try self.collectWaters(world, camera_pos);
+    // Live XPBD cloth meshes (`cloth.Handle`).
+    try self.collectCloths(world, camera_pos);
+    // The procedural worlds' streamed chunks (docs/PROCGEN.md → "Drawing").
+    try self.collectChunks(world, camera_pos);
+    self.draw_scene_group = null;
+    // Mesh particles are meshes: lit, shadowed, and sorted with the
+    // translucent meshes below (docs/RENDERING.md → "Particles").
+    try self.collectMeshParticles(world, camera_pos);
+    // A crowd's units are meshes too: one instanced draw per crowd
+    // (docs/SCALE.md → "Drawing"), until Phase 25 part 2's GPU-driven path.
+    try self.collectCrowds(world);
+    try self.flushOpaque(arena);
+    self.opaque_count = self.draws.items.len;
+    // Refresh the GPU memory sum `frameStats` reports (a compare when the
+    // asset cache has not changed).
+    _ = self.gpuMemory();
+    // Blending needs the far surfaces drawn first, and the depth-test pass
+    // needs every opaque surface already there — so: opaque, then sorted.
+    // Laid out by `planTranslucent`, once the particle emitters are known.
+    const keys = try arena.alloc(DepthKey, self.translucent.items.len);
+    for (self.translucent.items, keys, 0..) |pending, *key, index| key.* = .{ .depth = pending.depth, .index = @intCast(index) };
+    std.mem.sort(DepthKey, keys, {}, DepthKey.farthestFirst);
+    self.translucent_order.clearRetainingCapacity();
+    try self.translucent_order.ensureTotalCapacity(self.allocator, keys.len);
+    for (keys) |key| self.translucent_order.appendAssumeCapacity(key.index);
+}
+
+/// Where every translucent draw goes this frame (docs/RENDERING.md →
+/// "Transparency"): plan the emitters among the sorted translucent
+/// meshes, lay the meshes out (merged runs never spanning a point where
+/// an emitter is drawn), and put the emitter draws in the plan's order.
+/// Everything it returns lives in `arena`.
+pub fn planTranslucent(self: *WorldRenderer, arena: std.mem.Allocator) !transparency.Plan {
+    const mesh_depths = try arena.alloc(f32, self.translucent_order.items.len);
+    for (self.translucent_order.items, mesh_depths) |index, *depth| depth.* = self.translucent.items[index].depth;
+    const result = try transparency.plan(arena, mesh_depths, self.particle_depths.items);
+    try self.flushTranslucent(result.breaks);
+    // The emitters in drawing order: every step and the after-sprites
+    // range index this reordered list.
+    const reordered = try arena.alloc(particle_pipeline_mod.DrawCommand, self.particle_draws.items.len);
+    for (result.emitter_order, reordered) |index, *draw| draw.* = self.particle_draws.items[index];
+    @memcpy(self.particle_draws.items, reordered);
+    return result;
+}
+
+/// Lay the sorted translucent draws out after the opaque ones, their
+/// instances in the same order, and merge every run of equal neighbours
+/// into one instanced draw (docs/RENDERING.md → "Transparency"). A GPU
+/// blends the instances of one draw in instance order, so a merged run is
+/// the same pixels as one draw each — only fewer calls. A run never
+/// crosses a `break` (an item an emitter is drawn just before).
+pub fn flushTranslucent(self: *WorldRenderer, breaks: []const u32) !void {
+    const pending = self.translucent.items;
+    const order = self.translucent_order.items;
+    self.translucent_item_draw.clearRetainingCapacity();
+    try self.translucent_item_draw.ensureTotalCapacity(self.allocator, order.len);
+    try self.instances.ensureUnusedCapacity(self.allocator, order.len);
+    var next_break: usize = 0;
+    for (order, 0..) |pending_index, index| {
+        const item = &pending[pending_index];
+        const offset: u32 = @intCast(self.instances.items.len);
+        self.instances.appendAssumeCapacity(item.instance);
+        // In step with the instances. The velocity pass skips translucent
+        // draws, so the instance's own matrix ("did not move") is enough.
+        if (self.velocity_frame) try self.instance_previous.append(self.allocator, .{ .columns = item.instance.model_c0 ++ item.instance.model_c1 ++ item.instance.model_c2 ++ item.instance.model_c3 });
+        const breaks_here = next_break < breaks.len and breaks[next_break] == index;
+        if (breaks_here) next_break += 1;
+        if (index > 0 and !breaks_here and pending[order[index - 1]].mergesWith(item)) {
+            self.draws.items[self.draws.items.len - 1].instance_count += 1;
+        } else {
+            var draw = item.draw;
+            draw.instance_offset = offset;
+            draw.instance_count = 1;
+            try self.draws.append(self.allocator, draw);
+        }
+        // Equal materials but for the style each instance carries: one toon
+        // member and the whole draw takes the pipeline that can shade it.
+        if (item.draw.toon) self.draws.items[self.draws.items.len - 1].toon = true;
+        self.translucent_item_draw.appendAssumeCapacity(@intCast(self.draws.items.len - 1));
+    }
+}
+
+/// The draws holding sorted translucent items `[range.start, range.end)`.
+pub fn translucentDraws(self: *const WorldRenderer, range: transparency.Range) []const forward.DrawCommand {
+    if (range.end <= range.start) return &.{};
+    const first = self.translucent_item_draw.items[range.start];
+    const last = self.translucent_item_draw.items[range.end - 1];
+    return self.draws.items[first .. last + 1];
+}
+
+/// A view depth as one of 256 steps, eight to the doubling from a quarter of a
+/// metre: near enough to sort by, and coarse enough that two things moving
+/// side by side do not swap places every frame. An orthographic camera gives
+/// every draw the same one.
+pub fn depthStep(depth: f32) u8 {
+    if (!(depth > 0.25)) return 0;
+    // A float's exponent and first three mantissa bits are its logarithm in
+    // eighths of a doubling.
+    const nearest: u32 = @bitCast(@as(f32, 0.25));
+    return @intCast(@min((@as(u32, @bitCast(depth)) - nearest) >> 20, 255));
+}
+
+/// How far along the view the far side of a mesh is. The far side and not the
+/// middle: a floor reaches past all that stands on it, so it is drawn after
+/// it, and whatever is wholly in front of another is drawn before it.
+fn farDepth(self: *const WorldRenderer, local_bounds: ?culling.Box, model: Mat) f32 {
+    const row = self.view_depth;
+    var along: [3]f32 = undefined;
+    for (&along, 0..) |*value, axis| value.* = model[axis][0] * row[0] + model[axis][1] * row[1] + model[axis][2] * row[2];
+    var depth = model[3][0] * row[0] + model[3][1] * row[1] + model[3][2] * row[2] + row[3];
+    if (local_bounds) |bounds| {
+        for (along, 0..) |value, axis| depth += @max(value * bounds.min[axis], value * bounds.max[axis]);
+    }
+    return depth;
+}
+
+/// Put `keys` in order: by rank, by depth, by the order they came in. Two
+/// counting passes, since a rank and a depth step are both small numbers.
+fn sortOpaque(arena: std.mem.Allocator, pending: []const PendingOpaque, ranks: []const u32, rank_count: usize) ![]PendingOpaque.Key {
+    const keys = try arena.alloc(PendingOpaque.Key, pending.len);
+    const by_depth = try arena.alloc(u32, pending.len);
+    var depth_start: [257]u32 = @splat(0);
+    for (pending) |*item| depth_start[@as(usize, item.depth) + 1] += 1;
+    for (1..depth_start.len) |index| depth_start[index] += depth_start[index - 1];
+    for (pending, 0..) |*item, index| {
+        by_depth[depth_start[item.depth]] = @intCast(index);
+        depth_start[item.depth] += 1;
+    }
+    const rank_start = try arena.alloc(u32, rank_count + 1);
+    @memset(rank_start, 0);
+    for (ranks) |rank| rank_start[rank + 1] += 1;
+    for (1..rank_start.len) |index| rank_start[index] += rank_start[index - 1];
+    for (by_depth) |index| {
+        const rank = ranks[index];
+        keys[rank_start[rank]] = .{ .rank = rank, .order = index };
+        rank_start[rank] += 1;
+    }
+    return keys;
+}
+
+/// Sort the pending opaque draws into batches, nearest first, and emit each
+/// batch as one instanced draw, its instances laid out contiguously
+/// (`PendingOpaque`).
+pub fn flushOpaque(self: *WorldRenderer, arena: std.mem.Allocator) !void {
+    const pending = self.opaque_pending.items;
+    // Sort 8-byte keys, never the 300-byte pending draws themselves: moving
+    // those through the sort was most of its cost at 10,500 meshes (the
+    // translucent sort learned the same).
+    const ranks = try arena.alloc(u32, pending.len);
+    var batches: std.AutoHashMapUnmanaged([10]usize, u32) = .empty;
+    // Each batch by its nearest member, and by where its first one appeared.
+    var nearest: std.ArrayList(Batch) = .empty;
+    for (pending, ranks) |*item, *rank| {
+        const slot = try batches.getOrPut(arena, PendingOpaque.batchKey(item.draw));
+        if (!slot.found_existing) {
+            slot.value_ptr.* = @intCast(nearest.items.len);
+            try nearest.append(arena, .{ .depth = item.depth, .first = slot.value_ptr.* });
+        }
+        rank.* = slot.value_ptr.*;
+        nearest.items[rank.*].depth = @min(nearest.items[rank.*].depth, item.depth);
+    }
+    std.mem.sort(Batch, nearest.items, {}, Batch.nearestFirst);
+    const place = try arena.alloc(u32, nearest.items.len);
+    for (nearest.items, 0..) |batch, index| place[batch.first] = @intCast(index);
+    for (ranks) |*rank| rank.* = place[rank.*];
+    const keys = try sortOpaque(arena, pending, ranks, place.len);
+    try self.instances.ensureUnusedCapacity(self.allocator, pending.len);
+    if (self.velocity_frame) try self.instance_previous.ensureUnusedCapacity(self.allocator, pending.len);
+    var run_start: ?*const PendingOpaque = null;
+    for (keys) |key| {
+        const item = &pending[key.order];
+        const offset: u32 = @intCast(self.instances.items.len);
+        self.instances.appendAssumeCapacity(item.instance);
+        if (self.velocity_frame) self.instance_previous.appendAssumeCapacity(self.pending_previous.items[item.order]);
+        if (run_start) |start| {
+            if (start.batchesWith(item)) {
+                const draw = &self.draws.items[self.draws.items.len - 1];
+                draw.instance_count += 1;
+                // As in `flushTranslucent`: one toon member makes it toon,
+                // and one that fades gives it holes.
+                draw.toon = draw.toon or item.draw.toon;
+                draw.holes = draw.holes or item.draw.holes;
+                continue;
+            }
+        }
+        var draw = item.draw;
+        draw.instance_offset = offset;
+        draw.instance_count = 1;
+        try self.draws.append(self.allocator, draw);
+        run_start = item;
+    }
+}
+
+/// **What a model that is still loading draws** (docs/ASSETS.md →
+/// "Loading in the background"): the unit `cube` stretched over the box
+/// the model is known to fill — the cache's last measurement of this
+/// reference, else the entity's `MeshBounds` if a host measured it, else a
+/// unit box at the entity's origin — in `placeholder_material`, casting no
+/// shadow. The frame never waits for the file.
+pub fn pushPlaceholder(
+    self: *WorldRenderer,
+    world: *const World,
+    entity: Entity,
+    reference: []const u8,
+    model: Mat,
+    previous_model: Mat,
+    flags: InstanceData.Flags,
+    camera_pos: Vec,
+) !void {
+    const box = self.assets.knownBounds(reference) orelse if (model_bounds.of(world, entity)) |measured|
+        gltf.Bounds{ .min = measured.min, .max = measured.max }
+    else
+        unit_box;
+    var extent: [3]f32 = undefined;
+    var center: [3]f32 = undefined;
+    for (0..3) |axis| {
+        extent[axis] = @max(box.max[axis] - box.min[axis], min_placeholder_extent);
+        center[axis] = (box.max[axis] + box.min[axis]) * 0.5;
+    }
+    const placement = math.mul(math.scaling(extent[0], extent[1], extent[2]), math.translation(center[0], center[1], center[2]));
+    const mesh = try self.meshBuffer(.cube);
+    _ = try self.pushDraw(mesh, math.mul(placement, model), math.mul(placement, previous_model), .{ .params = placeholder_material }, flags, false, camera_pos, null, 0, self.mesh_bounds[@backingInt(Primitive.cube)]);
+}
+
+pub fn noteHeaviest(self: *WorldRenderer, entity: Entity, triangles: u64) void {
+    if (triangles > self.heaviest_triangles) {
+        self.heaviest_entity = entity;
+        self.heaviest_triangles = triangles;
+    }
+}
+
+pub fn meshTriangles(mesh: forward.MeshBuffer) u64 {
+    const corners: u64 = if (mesh.index_buffer != null) mesh.index_count else mesh.vertex_count;
+    return corners / 3;
+}
+
+/// **A crowd's units** (docs/SCALE.md → "Drawing"): every `Crowd`'s rows,
+/// read through the hidden `crowd.Handle` its side table put on the
+/// entity, drawn GPU-driven (`gpu/crowd_draw.zig`): the rows copied up, a
+/// cull pass on the GPU, indirect draws — the CPU never walks them. Each
+/// unit is the crowd's primitive, `radius` wide, `unit_height` tall,
+/// standing on the row's y, facing its `hx/hz`, wearing `material`.
+/// Opaque, shadow-casting, no history in the motion vectors.
+pub fn collectCrowds(self: *WorldRenderer, world: *const World) !void {
+    if (!self.crowd_gpu_driven) return self.collectCrowdsOnCpu(world);
+    // How far down a crowd's shadow can travel (docs/SCALE.md →
+    // "Drawing"): to the lowest receiver of the frame — every draw
+    // collected before the crowds, and every crowd's own ground, since a
+    // unit receives its neighbours' shadows.
+    var floor = self.receiver_floor;
+    for (world.entitiesWith(components.Crowd)) |entity| {
+        const handle = world.getComponent(entity, crowd_mod.Handle) orelse continue;
+        const sim = &handle.instance.sim;
+        if (sim.units.count == 0) continue;
+        floor = @min(floor, self.crowd_draw.groundFloor(entity, sim.field.ground, handle.instance.ground_signature));
+    }
+    self.crowd_cull.floor = floor;
+    for (world.entitiesWith(components.Crowd)) |entity| {
+        const settings = world.getComponent(entity, components.Crowd) orelse continue;
+        const handle = world.getComponent(entity, crowd_mod.Handle) orelse continue;
+        const rows = &handle.instance.sim.units;
+        if (rows.count == 0) continue;
+        const primitive = Primitive.fromName(settings.getMesh()) orelse .cube;
+        const buffer = try self.meshBuffer(primitive);
+        // A skinned model, baked to vertex animation once (docs/SCALE.md
+        // → "Vertex animation"); while it loads, the units draw `mesh`.
+        const clips = crowd_draw_mod.Clips{
+            .walk = settings.getWalkClip(),
+            .idle = settings.getIdleClip(),
+            .attack = settings.getAttackClip(),
+            .climb = settings.getClimbClip(),
+        };
+        var vat: ?*const crowd_draw_mod.VatGpu = null;
+        if (settings.getModel().len > 0 and asset_path.isAssetRef(settings.getModel())) {
+            const ref = asset_path.parseRef(settings.getModel());
+            if (self.assets.mesh(ref.path)) |asset| {
+                vat = try self.crowd_draw.vatFor(&asset.model, settings.getModel(), clips, self.assets.generation);
+            }
+        }
+        // Its mid-distance mesh, baked with the same clips (docs/SCALE.md →
+        // "A mid-distance mesh"); while it loads, the model draws.
+        var lod: ?*const crowd_draw_mod.VatGpu = null;
+        if (vat != null and settings.lod_distance > 0 and settings.getLodModel().len > 0 and asset_path.isAssetRef(settings.getLodModel())) {
+            const ref = asset_path.parseRef(settings.getLodModel());
+            if (self.assets.mesh(ref.path)) |asset| {
+                lod = try self.crowd_draw.vatFor(&asset.model, settings.getLodModel(), clips, self.assets.generation);
+            }
+        }
+        // What the units attack and from how far, as the simulation
+        // counts it (read, never written): a unit in reach shows the attack.
+        const sim = &handle.instance.sim;
+        const attacking = sim.settings.attack_damage > 0 and clips.attack.len > 0;
+        const prepared = try self.crowd_draw.prepare(entity, rows, .{
+            .mesh = buffer,
+            .bounds = self.mesh_bounds[@backingInt(primitive)] orelse .{ .min = .{ -0.5, -0.5, -0.5 }, .max = .{ 0.5, 0.5, 0.5 } },
+            .material = materialFor(settings.getMaterial()),
+            .material_group = self.assets.materialGroup(.{}, .linear),
+            .wide = @max(settings.radius, 0.01) * 2,
+            .tall = @max(settings.unit_height, 0.01),
+            .seed = settings.seed,
+            .followers = settings.followers,
+            .closed = primitive != .plane,
+            .impostor_distance = settings.impostor_distance,
+            .vat = vat,
+            .model_look = settings.look == .model,
+            .lod = lod,
+            .lod_distance = settings.lod_distance,
+            .attackables = if (attacking) sim.attackables.items else &.{},
+            .attack_range = if (attacking) sim.settings.attack_range else 0,
+            .climb_threshold = if (clips.climb.len > 0) @max(settings.unit_height, 0.01) * crowd_draw_mod.climb_share else 0,
+        }, &self.crowd_cull, self.crowd_hdr, &self.pipeline);
+        try self.draws.appendSlice(self.allocator, prepared.slice());
+    }
+}
+
+/// Part 1's crowd path (`crowd_gpu_driven` off): every live row walked
+/// on the CPU into ONE instanced draw of the crowd's primitive per crowd
+/// — the reference the GPU-driven path is held to, pixel for pixel.
+pub fn collectCrowdsOnCpu(self: *WorldRenderer, world: *const World) !void {
+    for (world.entitiesWith(components.Crowd)) |entity| {
+        const settings = world.getComponent(entity, components.Crowd) orelse continue;
+        const handle = world.getComponent(entity, crowd_mod.Handle) orelse continue;
+        const rows = &handle.instance.sim.units;
+        const count: usize = rows.count;
+        if (count == 0) continue;
+        const primitive = Primitive.fromName(settings.getMesh()) orelse .cube;
+        const buffer = try self.meshBuffer(primitive);
+        const params = materialFor(settings.getMaterial());
+        const wide = @max(settings.radius, 0.01) * 2;
+        const tall = @max(settings.unit_height, 0.01);
+        const first: u32 = @intCast(self.instances.items.len);
+        try self.instances.ensureUnusedCapacity(self.allocator, count);
+        if (self.velocity_frame) try self.instance_previous.ensureUnusedCapacity(self.allocator, count);
+        for (0..count) |index| {
+            if (!rows.isAlive(@intCast(index))) continue;
+            const hx = rows.hx[index];
+            const hz = rows.hz[index];
+            // Row vectors: the local X axis faces the unit, Y is up, Z is
+            // their cross product; the primitive is centred, so it is
+            // lifted by half its height to stand on the row's y.
+            const matrix = Mat{
+                math.vec4(hx * wide, 0, hz * wide, 0),
+                math.vec4(0, tall, 0, 0),
+                math.vec4(-hz * wide, 0, hx * wide, 0),
+                math.vec4(rows.x[index], rows.y[index] + tall * 0.5, rows.z[index], 1),
+            };
+            self.instances.appendAssumeCapacity(InstanceData.fromMatrixWithFlags(matrix, params, .{}));
+            if (self.velocity_frame) self.instance_previous.appendAssumeCapacity(velocity_pass_mod.PreviousModel.of(matrix));
+        }
+        const made: u32 = @intCast(self.instances.items.len - first);
+        if (made == 0) continue;
+        try self.draws.append(self.allocator, .{
+            .vertex_buffer = buffer.vertex_buffer,
+            .vertex_count = buffer.vertex_count,
+            .index_buffer = buffer.index_buffer,
+            .index_count = buffer.index_count,
+            .instance_buffer = self.instance_buffer,
+            .instance_offset = first,
+            .instance_count = made,
+            .material_bind_group = self.assets.materialGroup(.{}, .linear),
+            .cast_shadows = true,
+            .alpha_cutoff = 0,
+            .translucent = false,
+            .double_sided = false,
+            .toon = params.style > 0,
+            .skin_vertex_buffer = null,
+            .joint_offset = 0,
+        });
+    }
+}
+
+/// One instance + one draw of `mesh` placed by `model`. Opaque draws go
+/// straight out; translucent ones wait for the sort at the end of the frame.
+///
+/// `local_bounds` is the mesh's box in its own frame (null: never culled);
+/// out of view, the draw is dropped — or kept for the shadow passes alone
+/// when its shadow can reach the picture (docs/RENDERING.md → "Culling").
+/// Returns where it went.
+/// A drawn mesh can receive the sun's shadow: lower the frame's receiver
+/// floor to its box's bottom (docs/SCALE.md → "Drawing"). A draw with no
+/// box (a skinned pose can leave its bind box) leaves no floor at all.
+pub fn noteReceiver(self: *WorldRenderer, local_bounds: ?culling.Box, model: Mat) void {
+    const bounds = local_bounds orelse {
+        self.receiver_floor = -crowd_draw_mod.unbounded;
+        return;
+    };
+    // The world box's lowest y (`culling.transformBox`'s y row alone).
+    const center = bounds.center();
+    var lowest = center[0] * model[0][1] + center[1] * model[1][1] + center[2] * model[2][1] + model[3][1];
+    for (0..3) |axis| lowest -= (bounds.max[axis] - bounds.min[axis]) * 0.5 * @abs(model[axis][1]);
+    if (lowest < self.receiver_floor or std.math.isNan(lowest)) self.receiver_floor = if (std.math.isNan(lowest)) -crowd_draw_mod.unbounded else lowest;
+}
+
+/// How many metres one of a mesh's own is, on average over its axes: what a
+/// file's `thickness` is measured in.
+fn meanScale(model: Mat) f32 {
+    const volume = @abs(math.dot3(math.vec3(model[0][0], model[0][1], model[0][2]), math.cross3(math.vec3(model[1][0], model[1][1], model[1][2]), math.vec3(model[2][0], model[2][1], model[2][2])))[0]);
+    return if (std.math.isFinite(volume)) std.math.cbrt(volume) else 1;
+}
+
+pub fn pushDraw(
+    self: *WorldRenderer,
+    mesh: *const forward.MeshBuffer,
+    model: Mat,
+    /// Where it was drawn on the last velocity frame (motion vectors).
+    previous_model: Mat,
+    material: ResolvedMaterial,
+    flags: InstanceData.Flags,
+    cast_shadows: bool,
+    camera_pos: Vec,
+    skin_vertex_buffer: ?wgpu.WGPUBuffer,
+    joint_offset: u32,
+    local_bounds: ?culling.Box,
+) !culling.Visibility {
+    const translucent = material.isTranslucent();
+    // The same rule `.cast_shadows` below is built from.
+    const casts = cast_shadows and !translucent and !material.params.unlit;
+    const visibility = self.visibilityOf(local_bounds, model, casts);
+    switch (visibility) {
+        .drawn => self.noteReceiver(local_bounds, model),
+        .shadow_only => {
+            self.cull_stats.meshes +|= 1;
+            self.cull_stats.shadow_only +|= 1;
+        },
+        .culled => {
+            self.cull_stats.meshes +|= 1;
+            return .culled;
+        },
+    }
+    var params = material.params;
+    const layers = material.layers.numbers.worn();
+    const layered = !layers.eql(.empty);
+    if (layers.contains(.transmission) and visibility == .drawn) self.sees_through = true;
+    if (layered) params.style = self.internLayers(.of(&material.layers.numbers, material.layers.textures, material.layers.renamed, material.maps.second_uv, meanScale(model)));
+    const second_uv = params.second_uv != 0 or (layered and material.layers.readsSecondUv(layers, material.maps.second_uv));
+    const instance = InstanceData.fromMatrixWithFlags(model, params, flags);
+    // Opaque and unskinned: batched with its equals once every entity is
+    // in (`flushOpaque`), so its instance is laid out there too.
+    const batched = !translucent and skin_vertex_buffer == null;
+    const index: u32 = @intCast(self.instances.items.len);
+    // A translucent instance is laid out after the sort
+    // (`flushTranslucent`, which gives it its previous model too); only an
+    // opaque skinned one goes in now.
+    if (!batched and !translucent) {
+        try self.instances.append(self.allocator, instance);
+        if (self.velocity_frame) try self.instance_previous.append(self.allocator, velocity_pass_mod.PreviousModel.of(previous_model));
+    }
+    const command = forward.DrawCommand{
+        .vertex_buffer = mesh.vertex_buffer,
+        .vertex_count = mesh.vertex_count,
+        .index_buffer = mesh.index_buffer,
+        .index_count = mesh.index_count,
+        .instance_buffer = self.instance_buffer,
+        .instance_offset = index,
+        .instance_count = 1,
+        .material_bind_group = self.assets.materialGroup(material.maps, material.filter),
+        .roughness_map = material.maps.metallic_roughness != null,
+        .occlusion_map = material.occlusion_map,
+        .uv_pair_buffer = if (second_uv) mesh.uv_pair_buffer else null,
+        .layers = layers,
+        .layer_textures = if (layered) material.layers.textures else null,
+        .color_buffer = mesh.color_buffer,
+        .custom = material.custom,
+        // A blended surface has no single depth to write into the shadow map,
+        // and an unlit one is not in the lighting model at all.
+        .cast_shadows = cast_shadows and !translucent and !material.params.unlit,
+        // Above 0 the shadow pass uses its alpha-tested pipeline for this
+        // draw, so a cut-out surface casts the shape it actually draws.
+        .alpha_cutoff = material.params.alpha_cutoff,
+        .translucent = translucent,
+        .double_sided = material.double_sided,
+        .toon = material.params.style > 0 and !layered,
+        .holes = material.params.alpha_cutoff > 0 or flags.fade != 0,
+        .skin_vertex_buffer = skin_vertex_buffer,
+        .joint_offset = joint_offset,
+        .shadow_only = visibility == .shadow_only,
+        .scene_bind_group = self.draw_scene_group,
+    };
+    if (batched) {
+        try self.opaque_pending.append(self.allocator, .{
+            .draw = command,
+            .instance = instance,
+            .order = @intCast(self.opaque_pending.items.len),
+            .depth = depthStep(farDepth(self, local_bounds, model)),
+        });
+        if (self.velocity_frame) try self.pending_previous.append(self.allocator, velocity_pass_mod.PreviousModel.of(previous_model));
+        return visibility;
+    }
+    if (!translucent) {
+        try self.draws.append(self.allocator, command);
+        return visibility;
+    }
+    const origin = math.vec3(model[3][0], model[3][1], model[3][2]);
+    try self.translucent.append(self.allocator, .{ .draw = command, .instance = instance, .depth = math.length3(origin - camera_pos)[0] });
+    return visibility;
+}
+
+test {
+    _ = @import("draw_order_tests.zig");
+}

@@ -1,0 +1,1275 @@
+// The page's runtime (web/zigame.js) under Node, no browser (docs/WEB.md -> "The page"):
+//
+//   node tools/web/page-tests.mjs
+//
+// - the archive: game.tar read back (long paths, damage, a "zip slip"), unpacked into the
+//   layout the page mounts;
+// - the WASI shim, call by call against a real WebAssembly.Memory: preopens, path rules
+//   (absolute, relative, escapes), the read-only /game, writes under /saves, readdir cookies,
+//   rename, and the saves kept in a Storage;
+// - the stand-in module (src/web/stub_game.zig, built here) run over the shim: its std.Io file
+//   calls through wasi-libc read /game, list a folder and write a save atomically; the digest
+//   is reproducible and follows scripted input; a second visit reads the first one's save;
+// - input with fake DOM objects: keys by KeyboardEvent.code through the module's own table,
+//   focus loss, pointer coordinates in device pixels, the Gamepad API's Standard mapping;
+// - the frame loop: dt capped, a quit and a trap stop it;
+// - what an embed (itch.io's cross-site iframe, tools/web/embed_check.mjs) can refuse: storage
+//   (site data blocked), the Gamepad API (denied by the host's permissions policy), the keyboard
+//   (the page around the game has the focus: the "Click to play" hint).
+// - sound with a fake AudioContext / AudioWorkletNode: the context made at the module's rate
+//   before the start, nothing pulled before a gesture, then exactly the lead's shortfall each
+//   frame, posted as transferred blocks; a hidden tab suspends and stops pulling; and the
+//   worklet processor (web/zigame-audio.js) itself, playing blocks, silence on an underrun.
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { repoRoot } from "./zig.mjs";
+import { buildStub } from "./stub.mjs";
+import {
+  readTar, unpackGame, safeArchivePath, MemoryFs, storageSaves, createWasi, wasiErrno as E,
+  readKeyTable, connectInput, gamepadReport, runLoop, WasiExit, fetchProject,
+  connectAudio, audioProcessorName, audioLeadSeconds, anyButtonDown,
+} from "../../web/zigame.js";
+import { createWebGpuBridge, layoutHash } from "../../web/zigame-webgpu.js";
+import { loadFaces, builtinFaces } from "../../web/zigame-ui.js";
+import { structs as layoutStructs, constants as layoutConstants } from "../../web/wgpu-layout.js";
+// Looked up by name, so a runtime that lacks one fails its own test, not every test's import.
+import * as pageRuntime from "../../web/zigame.js";
+
+const outDir = path.join(repoRoot, ".zig-cache", "web-page-tests");
+const results = [];
+
+async function test(name, body) {
+  try {
+    await body();
+    results.push({ name, ok: true });
+    console.log(`ok   ${name}`);
+  } catch (error) {
+    results.push({ name, ok: false });
+    console.log(`FAIL ${name}\n     ${(error.stack || String(error)).split("\n").slice(0, 6).join("\n     ")}`);
+  }
+}
+
+// ---- fixtures -----------------------------------------------------------------------------------
+const encoder = new TextEncoder();
+const decoder = new TextDecoder();
+const bytesOf = (text) => encoder.encode(text);
+
+/** A ustar archive of `[path, bytes]` (the layout src/package/archive.zig writes). */
+function writeTar(entries, { corrupt = null } = {}) {
+  const blocks = [];
+  for (const [entryPath, data] of entries) {
+    const header = new Uint8Array(512);
+    let name = entryPath;
+    let prefix = "";
+    if (entryPath.length > 100) {
+      const cut = entryPath.lastIndexOf("/", 155);
+      prefix = entryPath.slice(0, cut);
+      name = entryPath.slice(cut + 1);
+    }
+    const put = (offset, text) => header.set(encoder.encode(text), offset);
+    const octal = (offset, length, value) => put(offset, `${value.toString(8).padStart(length - 1, "0")}\0`);
+    put(0, name);
+    octal(100, 8, 0o644);
+    octal(108, 8, 0);
+    octal(116, 8, 0);
+    octal(124, 12, data.length);
+    octal(136, 12, 0);
+    header[156] = "0".charCodeAt(0);
+    put(257, "ustar\0");
+    put(263, "00");
+    put(345, prefix);
+    header.fill(32, 148, 156);
+    let sum = 0;
+    for (const byte of header) sum += byte;
+    put(148, `${sum.toString(8).padStart(6, "0")}\0 `);
+    if (corrupt === entryPath) header[0] ^= 1;
+    blocks.push(header);
+    const body = new Uint8Array(Math.ceil(data.length / 512) * 512);
+    body.set(data);
+    blocks.push(body);
+  }
+  blocks.push(new Uint8Array(1024));
+  const total = blocks.reduce((sum, block) => sum + block.length, 0);
+  const out = new Uint8Array(total);
+  let at = 0;
+  for (const block of blocks) {
+    out.set(block, at);
+    at += block.length;
+  }
+  return out;
+}
+
+const projectJson = bytesOf(JSON.stringify({ name: "Page Test", engine: "0.1.0", default_scene: "scenes/main.json" }));
+const longPath = `game/assets/${"deep/".repeat(22)}file.txt`;
+
+function gameArchive() {
+  return writeTar([
+    ["zigame-launch.json", bytesOf(JSON.stringify({ project: "game", title: "Page Test", width: 800, height: 600 }))],
+    ["game/project.json", projectJson],
+    ["game/scenes/level2.json", bytesOf("{}")],
+    ["game/scenes/main.json", bytesOf("{\"entities\":[]}")],
+    ["game/scripts/player.lua", bytesOf("-- player")],
+    [longPath, bytesOf("far down")],
+  ]);
+}
+
+/** A Storage (localStorage's five members) over a Map. */
+function memoryStorage() {
+  const map = new Map();
+  return {
+    map,
+    get length() {
+      return map.size;
+    },
+    key: (index) => [...map.keys()][index] ?? null,
+    getItem: (key) => (map.has(key) ? map.get(key) : null),
+    setItem: (key, value) => map.set(key, String(value)),
+    removeItem: (key) => map.delete(key),
+  };
+}
+
+// ---- a WASI harness over a bare memory (calls the shim as a module would) --------------------------
+function shimOver(files, { storage = null, onSaves = () => {} } = {}) {
+  const saves = new MemoryFs({ writable: true });
+  const keeper = storage ? storageSaves(storage) : null;
+  if (keeper) keeper.load(saves);
+  const logged = [];
+  const wasi = createWasi({
+    preopens: [
+      { path: "/game", fs: MemoryFs.fromFiles(files) },
+      { path: "/saves", fs: saves, onChange: () => { keeper?.save(saves); onSaves(); } },
+    ],
+    log: (line, fd) => logged.push({ line, fd }),
+  });
+  const memory = new WebAssembly.Memory({ initial: 2 });
+  wasi.setMemory(memory);
+  const view = () => new DataView(memory.buffer);
+  const heap = new Uint8Array(memory.buffer);
+  let top = 1024;
+  const alloc = (size) => {
+    const address = top;
+    top += (size + 15) & ~15;
+    return address;
+  };
+  const text = (value) => {
+    const encoded = encoder.encode(value);
+    const address = alloc(encoded.length);
+    heap.set(encoded, address);
+    return [address, encoded.length];
+  };
+  const f = wasi.functions;
+  const out = alloc(8);
+  return {
+    wasi, f, memory, saves, logged, view, heap, alloc, text,
+    open(dirFd, pathText, { oflags = 0, fdflags = 0 } = {}) {
+      const [address, length] = text(pathText);
+      const errno = f.path_open(dirFd, 0, address, length, oflags, 0n, 0n, fdflags, out);
+      return { errno, fd: view().getUint32(out, true) };
+    },
+    read(fd, length = 4096) {
+      const buffer = alloc(length);
+      const iov = alloc(8);
+      view().setUint32(iov, buffer, true);
+      view().setUint32(iov + 4, length, true);
+      const errno = f.fd_read(fd, iov, 1, out);
+      return { errno, text: decoder.decode(heap.subarray(buffer, buffer + view().getUint32(out, true))) };
+    },
+    write(fd, value) {
+      const [address, length] = text(value);
+      const iov = alloc(8);
+      view().setUint32(iov, address, true);
+      view().setUint32(iov + 4, length, true);
+      const errno = f.fd_write(fd, iov, 1, out);
+      return { errno, written: view().getUint32(out, true) };
+    },
+    at(fd, name, ...rest) {
+      const [address, length] = text(name);
+      return f[`path_${rest.shift()}`](fd, address, length, ...rest);
+    },
+    stat(fd, name) {
+      const [address, length] = text(name);
+      const buffer = alloc(64);
+      const errno = f.path_filestat_get(fd, 0, address, length, buffer);
+      return { errno, type: view().getUint8(buffer + 16), size: Number(view().getBigUint64(buffer + 32, true)) };
+    },
+    readdir(fd, length = 4096, cookie = 0n) {
+      const buffer = alloc(length);
+      const errno = f.fd_readdir(fd, buffer, length, cookie, out);
+      const used = view().getUint32(out, true);
+      const entries = [];
+      let at = 0;
+      while (at + 24 <= used) {
+        const next = view().getBigUint64(buffer + at, true);
+        const nameLength = view().getUint32(buffer + at + 16, true);
+        const type = view().getUint8(buffer + at + 20);
+        if (at + 24 + nameLength > used) break;
+        entries.push({ next, type, name: decoder.decode(heap.subarray(buffer + at + 24, buffer + at + 24 + nameLength)) });
+        at += 24 + nameLength;
+      }
+      return { errno, used, entries };
+    },
+  };
+}
+
+function filesOf(archive) {
+  return unpackGame(archive).files;
+}
+
+const O = { CREAT: 1, DIRECTORY: 2, EXCL: 4, TRUNC: 8 };
+
+// ---- the stand-in module over the shim --------------------------------------------------------------
+let stubModule = null;
+
+async function stub() {
+  if (!stubModule) {
+    const file = buildStub(path.join(outDir, "stub.wasm"));
+    stubModule = await WebAssembly.compile(fs.readFileSync(file));
+  }
+  return stubModule;
+}
+
+/** Instantiate the stub over the shim with `files` at /game and `storage` behind /saves. */
+async function runStub(files, storage = memoryStorage()) {
+  const module = await stub();
+  const saves = new MemoryFs({ writable: true });
+  const keeper = storageSaves(storage);
+  keeper.load(saves);
+  const logged = [];
+  const wasi = createWasi({
+    preopens: [
+      { path: "/game", fs: MemoryFs.fromFiles(files) },
+      { path: "/saves", fs: saves, onChange: () => keeper.save(saves) },
+    ],
+    log: (line) => logged.push(line),
+  });
+  const wgpu = {};
+  for (const entry of WebAssembly.Module.imports(module)) if (entry.module === "wgpu") wgpu[entry.name] = () => 0;
+  const instance = await WebAssembly.instantiate(module, { wasi_snapshot_preview1: wasi.imports(module), wgpu });
+  wasi.setMemory(instance.exports.memory);
+  instance.exports._initialize();
+  return { exports: instance.exports, wasi, logged, storage, saves };
+}
+
+const hex = (value) => BigInt.asUintN(64, value).toString(16).padStart(16, "0");
+
+// ---- fake DOM objects -----------------------------------------------------------------------------
+function keyEvent(type, code, extra = {}) {
+  const event = new Event(type, { cancelable: true });
+  Object.assign(event, { code, repeat: false, ctrlKey: false, metaKey: false, ...extra });
+  return event;
+}
+
+function recordingExports(keyCodes) {
+  const calls = [];
+  return {
+    calls,
+    keys: new Map(keyCodes.map((code, index) => [code, index])),
+    exports: {
+      zigame_web_key: (index, down) => calls.push(["key", index, down]),
+      zigame_web_pointer: (x, y, buttons) => calls.push(["pointer", x, y, buttons]),
+      zigame_web_gamepad: (...args) => calls.push(["gamepad", ...args]),
+    },
+  };
+}
+
+class FakeCanvas extends EventTarget {
+  constructor() {
+    super();
+    this.width = 400;
+    this.height = 200;
+    this.focused = 0;
+  }
+  getBoundingClientRect() {
+    return { left: 10, top: 20, width: 200, height: 100 };
+  }
+  focus() {
+    this.focused++;
+  }
+}
+
+// ---- the tests ------------------------------------------------------------------------------------
+await test("tar: every entry comes back, a long path through the ustar prefix field", () => {
+  const entries = readTar(gameArchive());
+  assert.deepEqual(entries.map((entry) => entry.path), ["zigame-launch.json", "game/project.json", "game/scenes/level2.json", "game/scenes/main.json", "game/scripts/player.lua", longPath]);
+  assert.equal(decoder.decode(entries[5].data), "far down");
+});
+
+await test("tar: a damaged header, a cut-short download and a '..' path are refused with a sentence", () => {
+  assert.throws(() => readTar(writeTar([["game/project.json", projectJson]], { corrupt: "game/project.json" })), /damaged/);
+  const whole = gameArchive();
+  assert.throws(() => readTar(whole.subarray(0, 1024 + 100)), /cut short/);
+  assert.throws(() => readTar(writeTar([["game/../../evil.txt", bytesOf("x")]])), /unsafe path/);
+  assert.equal(safeArchivePath("C:/x"), false);
+  assert.equal(safeArchivePath("game/a\\b"), false);
+  assert.equal(safeArchivePath("game/ok.json"), true);
+});
+
+await test("unpack: the launch file is read and the project is what sits under game/", () => {
+  const { launch, files } = unpackGame(gameArchive());
+  assert.equal(launch.title, "Page Test");
+  assert.deepEqual([...files.keys()].sort(), ["assets/" + "deep/".repeat(22) + "file.txt", "project.json", "scenes/level2.json", "scenes/main.json", "scripts/player.lua"]);
+  assert.throws(() => unpackGame(writeTar([["zigame-launch.json", bytesOf("{}")]])), /no game/);
+});
+
+await test("wasi: the two preopens answer /game and /saves; a third fd is not one", () => {
+  const shim = shimOver(filesOf(gameArchive()));
+  const pointer = shim.alloc(8);
+  assert.equal(shim.f.fd_prestat_get(3, pointer), E.SUCCESS);
+  assert.equal(shim.view().getUint32(pointer + 4, true), 5);
+  const name = shim.alloc(16);
+  assert.equal(shim.f.fd_prestat_dir_name(4, name, 6), E.SUCCESS);
+  assert.equal(decoder.decode(shim.heap.subarray(name, name + 6)), "/saves");
+  assert.equal(shim.f.fd_prestat_get(5, pointer), E.BADF);
+});
+
+await test("wasi: a file opens relative to its preopen, by its absolute path, and not by climbing out", () => {
+  const shim = shimOver(filesOf(gameArchive()));
+  const relative = shim.open(3, "project.json");
+  assert.equal(relative.errno, E.SUCCESS);
+  assert.equal(shim.read(relative.fd).text, decoder.decode(projectJson));
+  const absolute = shim.open(3, "/game/scenes/main.json");
+  assert.equal(absolute.errno, E.SUCCESS);
+  assert.equal(shim.read(absolute.fd).text, "{\"entities\":[]}");
+  assert.equal(shim.open(3, "../saves/x").errno, E.NOTCAPABLE);
+  assert.equal(shim.open(3, "/elsewhere/x").errno, E.NOTCAPABLE);
+  assert.equal(shim.open(3, "scenes/nope.json").errno, E.NOENT);
+  const scenes = shim.open(3, "scenes", { oflags: O.DIRECTORY });
+  assert.equal(scenes.errno, E.SUCCESS);
+  assert.equal(shim.read(shim.open(scenes.fd, "level2.json").fd).text, "{}");
+  assert.equal(shim.open(3, "project.json", { oflags: O.DIRECTORY }).errno, E.NOTDIR);
+});
+
+await test("wasi: /game is read-only — no create, no truncate, no write, no rename", () => {
+  const shim = shimOver(filesOf(gameArchive()));
+  assert.equal(shim.open(3, "new.json", { oflags: O.CREAT }).errno, E.ROFS);
+  assert.equal(shim.open(3, "project.json", { oflags: O.TRUNC }).errno, E.ROFS);
+  const { fd } = shim.open(3, "project.json");
+  assert.equal(shim.write(fd, "x").errno, E.ROFS);
+  assert.equal(shim.at(3, "scenes/main.json", "unlink_file"), E.ROFS);
+  assert.equal(shim.at(3, "extra", "create_directory"), E.ROFS);
+  assert.equal(shim.stat(3, "project.json").size, projectJson.length);
+});
+
+await test("wasi: readdir lists a folder sorted with types and cookies, and a short buffer asks again", () => {
+  const shim = shimOver(filesOf(gameArchive()));
+  const root = shim.readdir(3);
+  assert.deepEqual(root.entries.map((entry) => `${entry.name}:${entry.type}`), ["assets:3", "project.json:4", "scenes:3", "scripts:3"]);
+  assert.deepEqual(root.entries.map((entry) => entry.next), [1n, 2n, 3n, 4n]);
+  const short = shim.readdir(3, 40);
+  assert.equal(short.used, 40);
+  assert.equal(short.entries.length, 1);
+  const rest = shim.readdir(3, 4096, 1n);
+  assert.deepEqual(rest.entries.map((entry) => entry.name), ["project.json", "scenes", "scripts"]);
+});
+
+await test("wasi: under /saves a folder and a file are made, written, read back, renamed over and removed", () => {
+  let changes = 0;
+  const shim = shimOver(filesOf(gameArchive()), { onSaves: () => changes++ });
+  assert.equal(shim.open(4, "slots/one.json", { oflags: O.CREAT }).errno, E.NOENT);
+  assert.equal(shim.at(4, "slots", "create_directory"), E.SUCCESS);
+  assert.equal(shim.at(4, "slots", "create_directory"), E.EXIST);
+  const created = shim.open(3, "/saves/slots/one.json.tmp", { oflags: O.CREAT | O.TRUNC });
+  assert.equal(created.errno, E.SUCCESS);
+  assert.equal(shim.write(created.fd, "{\"level\":2}").written, 11);
+  assert.equal(shim.f.fd_close(created.fd), E.SUCCESS);
+  const [from, fromLength] = shim.text("slots/one.json.tmp");
+  const [to, toLength] = shim.text("slots/one.json");
+  assert.equal(shim.f.path_rename(4, from, fromLength, 4, to, toLength), E.SUCCESS);
+  assert.equal(shim.read(shim.open(4, "slots/one.json").fd).text, "{\"level\":2}");
+  assert.equal(shim.stat(4, "slots/one.json.tmp").errno, E.NOENT);
+  assert.equal(shim.at(4, "slots", "remove_directory"), E.NOTEMPTY);
+  assert.equal(shim.at(4, "slots/one.json", "unlink_file"), E.SUCCESS);
+  assert.equal(shim.at(4, "slots", "remove_directory"), E.SUCCESS);
+  assert.ok(changes >= 5, `the saves mount reported ${changes} changes`);
+  const [gameFile, gameLength] = shim.text("/game/project.json");
+  assert.equal(shim.f.path_rename(4, gameFile, gameLength, 4, to, toLength), E.XDEV);
+});
+
+await test("wasi: stdout and stderr reach the log a line at a time; stdin is always at its end", () => {
+  const shim = shimOver(filesOf(gameArchive()));
+  shim.write(2, "[game] info: one\n[game] warning: tw");
+  shim.write(2, "o\n");
+  shim.write(1, "out\n");
+  assert.deepEqual(shim.logged, [{ line: "[game] info: one", fd: 2 }, { line: "[game] warning: two", fd: 2 }, { line: "out", fd: 1 }]);
+  assert.equal(shim.read(0).text, "");
+  assert.equal(shim.write(0, "x").errno, E.BADF);
+});
+
+await test("saves: storageSaves keeps a file and an empty folder, and forgets a deleted file", () => {
+  const storage = memoryStorage();
+  const keeper = storageSaves(storage);
+  const fs1 = new MemoryFs({ writable: true });
+  fs1.writeFile(["my-game", "slot1.json"], bytesOf("{\"coins\":3}"));
+  fs1.makeDirectories(["my-game", "empty"]);
+  keeper.save(fs1);
+  assert.deepEqual([...storage.map.keys()].sort(), ["zigame-saves:my-game/empty/", "zigame-saves:my-game/slot1.json"]);
+  const fs2 = keeper.load(new MemoryFs({ writable: true }));
+  assert.equal(decoder.decode(fs2.readFile("my-game/slot1.json")), "{\"coins\":3}");
+  assert.equal(fs2.lookup(["my-game", "empty"]).type, "dir");
+  fs2.lookup(["my-game"]).children.delete("slot1.json");
+  keeper.save(fs2);
+  assert.deepEqual([...storage.map.keys()], ["zigame-saves:my-game/empty/"]);
+});
+
+// ---- the 2026-09-26 review ---------------------------------------------------
+
+await test("saves: a save never deletes or rewrites keys this page did not read, and an unreadable key is left alone", () => {
+  // Every game on an origin (and a second tab of the same one) shares localStorage: `save`
+  // deleted every key its own fs did not hold — another game's saves — and one bad key made
+  // the whole load throw, after which the first save deleted every key never loaded.
+  const storage = memoryStorage();
+  const keeperA = storageSaves(storage);
+  const fsA = keeperA.load(new MemoryFs({ writable: true }));
+  storage.setItem("zigame-saves:other-game/slot.json", btoa("theirs"));
+  fsA.writeFile(["my-game", "slot1.json"], bytesOf("mine"));
+  keeperA.save(fsA);
+  assert.equal(storage.getItem("zigame-saves:other-game/slot.json"), btoa("theirs"));
+  assert.equal(storage.getItem("zigame-saves:my-game/slot1.json"), btoa("mine"));
+
+  storage.setItem("zigame-saves:my-game/bad.json", "%%% not base64 %%%");
+  const keeperB = storageSaves(storage);
+  const fsB = keeperB.load(new MemoryFs({ writable: true }));
+  assert.equal(decoder.decode(fsB.readFile("my-game/slot1.json")), "mine");
+  keeperB.save(fsB);
+  assert.equal(storage.getItem("zigame-saves:my-game/bad.json"), "%%% not base64 %%%");
+  assert.equal(storage.getItem("zigame-saves:other-game/slot.json"), btoa("theirs"));
+  // What this page did load is still its own to delete.
+  fsB.lookup(["my-game"]).children.delete("slot1.json");
+  keeperB.save(fsB);
+  assert.equal(storage.getItem("zigame-saves:my-game/slot1.json"), null);
+});
+
+await test("tar: a pax header's data is skipped, not read as the next header", () => {
+  // macOS bsdtar and GNU tar add 'x' / 'L' entries that carry data of their own.
+  const plain = writeTar([["game/project.json", projectJson]]);
+  const pax = writeTar([["PaxHeaders/project.json", bytesOf("30 mtime=1234567890.123456789\n")]]);
+  pax[156] = "x".charCodeAt(0);
+  // Re-sum the header after changing its type byte.
+  pax.fill(32, 148, 156);
+  let sum = 0;
+  for (let index = 0; index < 512; index++) sum += pax[index];
+  pax.set(bytesOf(`${sum.toString(8).padStart(6, "0")}\0 `), 148);
+  const joined = new Uint8Array(1024 + plain.length);
+  joined.set(pax.subarray(0, 1024), 0);
+  joined.set(plain, 1024);
+  const entries = readTar(joined);
+  assert.deepEqual(entries.filter((entry) => entry.kind === "file").map((entry) => entry.path), ["game/project.json"]);
+});
+
+await test("wasi: a path pointer past 2 GiB (negative as an i32) is a fault, never the end of memory", () => {
+  const shim = shimOver(filesOf(gameArchive()));
+  // "project.json" written into the last 12 bytes of memory: -12 as an i32 would read it.
+  const name = bytesOf("project.json");
+  shim.heap.set(name, shim.heap.length - name.length);
+  const out = shim.alloc(8);
+  assert.equal(shim.f.path_open(3, 0, -name.length, name.length, 0, 0n, 0n, 0, out), E.FAULT);
+});
+
+await test("page: ?project= names a folder of the page's own site, never another origin", () => {
+  assert.equal(typeof pageRuntime.sameOriginProject, "function");
+  const page = "https://mygame.example/play/index.html?project=x";
+  assert.equal(pageRuntime.sameOriginProject("game", page), "game");
+  assert.equal(pageRuntime.sameOriginProject("/game", page), "/game");
+  assert.equal(pageRuntime.sameOriginProject("https://evil.example/p", page), null);
+  assert.equal(pageRuntime.sameOriginProject("//evil.example/p", page), null);
+  assert.equal(pageRuntime.sameOriginProject(null, page), null);
+});
+
+await test("serve.mjs: a path stays under its root, .git is not served, a bad URL is a 400, a foreign Host a 403", async () => {
+  const { serveGame } = await import("./serve.mjs");
+  fs.mkdirSync(outDir, { recursive: true });
+  const base = fs.mkdtempSync(path.join(outDir, "serve-"));
+  const project = path.join(base, "mygame");
+  const sibling = path.join(base, "mygame-private");
+  fs.mkdirSync(path.join(project, ".git"), { recursive: true });
+  fs.mkdirSync(sibling, { recursive: true });
+  fs.writeFileSync(path.join(project, "project.json"), "{}");
+  fs.writeFileSync(path.join(project, ".git", "config"), "[core]");
+  fs.writeFileSync(path.join(sibling, "secret.txt"), "private");
+  const { server, port } = await serveGame({ project, wasm: path.join(base, "none.wasm") });
+  const get = (target, host = `127.0.0.1:${port}`) => new Promise((resolve) => {
+    const request = http.request({ host: "127.0.0.1", port, path: target, headers: { host } }, (response) => {
+      response.resume();
+      response.on("end", () => resolve(response.statusCode));
+    });
+    request.on("error", () => resolve(-1));
+    request.end();
+  });
+  try {
+    assert.equal(await get("/game/project.json"), 200);
+    assert.equal(await get("/game/..%2fmygame-private%2fsecret.txt"), 404);
+    assert.equal(await get("/game/.git/config"), 404);
+    assert.equal(await get("/%"), 400);
+    assert.equal(await get("/game/project.json"), 200); // still up after the bad URL
+    assert.equal(await get("/game/project.json", "evil.example:80"), 403);
+  } finally {
+    server.close();
+  }
+});
+
+await test("stub: its std.Io calls read /game, list scenes/ and write a save through the shim", async () => {
+  const run = await runStub(filesOf(gameArchive()));
+  assert.equal(run.exports.zigame_web_version(), 1);
+  assert.equal(run.exports.zigame_web_start(640, 360), 0, run.logged.join("\n"));
+  assert.match(run.logged.join("\n"), /stub playing "Page Test": project\.json \d+ bytes, 2 scene file\(s\), visit 1, no GPU/);
+  assert.deepEqual(run.wasi.missing, []);
+  assert.equal(atob(run.storage.getItem("zigame-saves:stub-game/visits.txt")), "1\n");
+  assert.equal(run.exports.zigame_web_start(640, 360), -4);
+});
+
+await test("stub: a second visit reads the first one's save from the same storage", async () => {
+  const storage = memoryStorage();
+  await (await runStub(filesOf(gameArchive()), storage)).exports.zigame_web_start(640, 360);
+  const second = await runStub(filesOf(gameArchive()), storage);
+  assert.equal(second.exports.zigame_web_start(640, 360), 0);
+  assert.match(second.logged.join("\n"), /visit 2/);
+  assert.equal(atob(storage.getItem("zigame-saves:stub-game/visits.txt")), "2\n");
+});
+
+await test("stub: no game/project.json -> zigame_web_start answers -1 and the log says why", async () => {
+  const run = await runStub(new Map([["readme.txt", bytesOf("no project")]]));
+  assert.equal(run.exports.zigame_web_start(640, 360), -1);
+  assert.match(run.logged.join("\n"), /no game at \/game/);
+});
+
+await test("stub: frames run fixed 1/60 s steps; the digest repeats and follows scripted input", async () => {
+  const play = async (script) => {
+    const run = await runStub(filesOf(gameArchive()));
+    run.exports.zigame_web_start(640, 360);
+    const keys = readKeyTable(run.exports);
+    const steps = [];
+    for (let frame = 0; frame < 30; frame++) {
+      script(frame, (code, down) => run.exports.zigame_web_key(keys.get(code), down ? 1 : 0));
+      steps.push(run.exports.zigame_web_frame(1000 / 60));
+    }
+    return { digest: hex(run.exports.zigame_web_digest()), frames: Number(run.exports.zigame_web_frame_count()), steps };
+  };
+  const quiet = await play(() => {});
+  const again = await play(() => {});
+  const pressed = await play((frame, key) => {
+    if (frame === 10) key("KeyD", true);
+    if (frame === 20) key("KeyD", false);
+  });
+  assert.equal(quiet.frames, 30);
+  assert.equal(quiet.digest, again.digest);
+  assert.notEqual(quiet.digest, pressed.digest);
+  assert.equal(pressed.frames, 30);
+});
+
+await test("keys: the page's map comes from the module's own table", async () => {
+  const run = await runStub(filesOf(gameArchive()));
+  const keys = readKeyTable(run.exports);
+  assert.equal(keys.get("KeyA"), 0);
+  assert.ok(keys.has("ArrowLeft") && keys.has("Space") && keys.has("Enter") && keys.has("ShiftLeft"));
+  assert.equal(keys.size, run.exports.zigame_web_key_count());
+});
+
+await test("input: a key goes down and up by KeyboardEvent.code; an unknown key and repeats are left alone", () => {
+  const target = new EventTarget();
+  const fake = recordingExports(["KeyA", "KeyD", "Space"]);
+  const input = connectInput({ exports: fake.exports, keys: fake.keys, target, canvas: null });
+  const down = keyEvent("keydown", "KeyD");
+  target.dispatchEvent(down);
+  target.dispatchEvent(keyEvent("keydown", "KeyD", { repeat: true }));
+  target.dispatchEvent(keyEvent("keyup", "KeyD"));
+  const unknown = keyEvent("keydown", "F13");
+  target.dispatchEvent(unknown);
+  assert.deepEqual(fake.calls, [["key", 1, 1], ["key", 1, 0]]);
+  assert.equal(down.defaultPrevented, true);
+  assert.equal(unknown.defaultPrevented, false);
+  input.detach();
+});
+
+await test("input: a browser shortcut still reaches the game but keeps its default", () => {
+  const target = new EventTarget();
+  const fake = recordingExports(["KeyR"]);
+  connectInput({ exports: fake.exports, keys: fake.keys, target, canvas: null });
+  const reload = keyEvent("keydown", "KeyR", { ctrlKey: true });
+  target.dispatchEvent(reload);
+  assert.equal(reload.defaultPrevented, false);
+  assert.deepEqual(fake.calls, [["key", 0, 1]]);
+});
+
+await test("input: losing focus, or the tab going hidden, releases every held key", () => {
+  const target = new EventTarget();
+  const page = new EventTarget();
+  page.visibilityState = "visible";
+  const fake = recordingExports(["KeyA", "KeyD", "Space"]);
+  const input = connectInput({ exports: fake.exports, keys: fake.keys, target, canvas: null, document: page });
+  target.dispatchEvent(keyEvent("keydown", "KeyA"));
+  target.dispatchEvent(keyEvent("keydown", "Space"));
+  target.dispatchEvent(new Event("blur"));
+  assert.deepEqual(fake.calls.slice(2).sort(), [["key", 0, 0], ["key", 2, 0]]);
+  assert.equal(input.held.size, 0);
+  target.dispatchEvent(keyEvent("keydown", "KeyD"));
+  page.visibilityState = "hidden";
+  page.dispatchEvent(new Event("visibilitychange"));
+  assert.deepEqual(fake.calls.at(-1), ["key", 1, 0]);
+});
+
+await test("input: the pointer is reported in the canvas's device pixels, with its buttons", () => {
+  const target = new EventTarget();
+  const canvas = new FakeCanvas();
+  const fake = recordingExports([]);
+  connectInput({ exports: fake.exports, keys: fake.keys, target, canvas });
+  const move = new Event("pointerdown");
+  Object.assign(move, { clientX: 110, clientY: 70, buttons: 1 });
+  canvas.dispatchEvent(move);
+  canvas.dispatchEvent(new Event("pointerleave"));
+  assert.deepEqual(fake.calls, [["pointer", 200, 100, 1], ["pointer", -1, -1, 0]]);
+  assert.equal(canvas.focused, 1);
+});
+
+await test("input: a Standard-mapping pad is reported as bits, sticks and triggers; another is ignored once", () => {
+  const fake = recordingExports([]);
+  const warnings = [];
+  const input = connectInput({ exports: fake.exports, keys: fake.keys, target: new EventTarget(), canvas: null, warn: (text) => warnings.push(text) });
+  const button = (pressed, value = pressed ? 1 : 0) => ({ pressed, value });
+  const buttons = Array.from({ length: 17 }, () => button(false));
+  buttons[0] = button(true);
+  buttons[15] = button(true);
+  buttons[7] = button(false, 0.25);
+  const standard = { index: 1, connected: true, mapping: "standard", id: "pad", buttons, axes: [0.5, -0.25, 0, 1] };
+  const odd = { index: 2, connected: true, mapping: "", id: "odd pad", buttons, axes: [] };
+  assert.deepEqual(gamepadReport(standard), [(1 << 0) | (1 << 15), 0.5, -0.25, 0, 1, 0, 0.25]);
+  input.pollGamepads(() => [null, standard, odd]);
+  input.pollGamepads(() => [null, standard, odd]);
+  assert.deepEqual(fake.calls[0], ["gamepad", 1, (1 << 0) | (1 << 15), 0.5, -0.25, 0, 1, 0, 0.25]);
+  assert.equal(fake.calls.length, 2);
+  assert.equal(warnings.length, 1);
+});
+
+await test("loop: one frame per animation frame with dt capped at 250 ms; a quit and a trap stop it", () => {
+  const queue = [];
+  const requestFrame = (callback) => queue.push(callback);
+  const dts = [];
+  const stops = [];
+  let answer = 1;
+  const exports = { zigame_web_frame: (dt) => (dts.push(dt), typeof answer === "function" ? answer() : answer) };
+  const loop = runLoop({ exports, requestFrame, onStop: (reason) => stops.push(reason) });
+  for (const now of [1000, 1016, 1033, 5000]) queue.shift()(now);
+  assert.deepEqual(dts, [0, 16, 17, 250]);
+  assert.equal(loop.stats.frames, 4);
+  assert.equal(loop.stats.steps, 4);
+  answer = -2;
+  queue.shift()(5016);
+  assert.equal(stops[0].reason, "quit");
+  assert.equal(queue.length, 0);
+  const trapped = runLoop({ exports: { zigame_web_frame: () => { throw new WasiExit(3); } }, requestFrame, onStop: (reason) => stops.push(reason) });
+  queue.shift()(0);
+  assert.equal(stops[1].reason, "error");
+  assert.equal(stops[1].error.code, 3);
+  assert.equal(trapped.stats.running, false);
+});
+
+await test("loop: the screens are painted after every frame the module answered, never after a quit", () => {
+  const queue = [];
+  const painted = [];
+  let answer = 2;
+  runLoop({
+    exports: { zigame_web_frame: () => answer },
+    requestFrame: (callback) => queue.push(callback),
+    afterFrame: () => painted.push(answer),
+  });
+  queue.shift()(0);
+  queue.shift()(16);
+  answer = -2;
+  queue.shift()(33);
+  assert.deepEqual(painted, [2, 2]);
+});
+
+await test("input: a key sent by code (a check, a replay) takes the keyboard's path", () => {
+  const fake = recordingExports(["KeyA", "Enter"]);
+  const input = connectInput({ exports: fake.exports, keys: fake.keys, target: new EventTarget(), canvas: null });
+  assert.equal(input.key("Enter", true), true);
+  assert.equal(input.key("F13", true), false);
+  input.releaseAll();
+  assert.deepEqual(fake.calls, [["key", 1, 1], ["key", 1, 0]]);
+});
+
+await test("files: a project served loose is fetched through its files.json listing", async () => {
+  const served = new Map([
+    ["proj/files.json", JSON.stringify(["project.json", "scenes/main.json", "assets/a b.png"])],
+    ["proj/project.json", "{\"name\":\"Loose\"}"],
+    ["proj/scenes/main.json", "{}"],
+    ["proj/assets/a%20b.png", "png"],
+  ]);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => (served.has(url) ? new Response(served.get(url)) : new Response("", { status: 404 }));
+  try {
+    const { files } = await fetchProject("proj");
+    assert.deepEqual([...files.keys()].sort(), ["assets/a b.png", "project.json", "scenes/main.json"]);
+    assert.equal(decoder.decode(files.get("project.json")), "{\"name\":\"Loose\"}");
+    await assert.rejects(fetchProject("nowhere"), /no project listing at nowhere\/files\.json/);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+// ---- the faces the screens are painted with ----------------------------------------------------------
+await test("faces: every face is made from its bytes (the design system's fetched), and a missing one settles with a warning", async () => {
+  // A url() face's load() never settled on a second visit in Firefox 156 — no request was made —
+  // and startGame waited on it forever (state "loading", the module already playing).
+  const saved = { FontFace: globalThis.FontFace, document: globalThis.document, fetch: globalThis.fetch };
+  const made = [];
+  const added = [];
+  const asked = [];
+  globalThis.FontFace = class {
+    constructor(family, source, descriptors = {}) {
+      this.family = family;
+      this.source = source;
+      this.weight = descriptors.weight ?? "400";
+      made.push(this);
+    }
+    load() {
+      return typeof this.source === "string" ? new Promise(() => {}) : Promise.resolve(this);
+    }
+  };
+  globalThis.document = { fonts: { add: (face) => added.push(`${face.family}:${face.weight}`) } };
+  globalThis.fetch = async (url) => {
+    asked.push(url);
+    return url.endsWith("GeistMono-Regular.ttf") ? new Response("", { status: 404 }) : new Response(new Uint8Array([0, 1, 0, 0]));
+  };
+  const warnings = [];
+  try {
+    const projectFont = bytesOf("font bytes");
+    const files = { "/game/project.json": bytesOf(JSON.stringify({ fonts: { Pixel: "assets/pixel.ttf" } })), "/game/assets/pixel.ttf": projectFont };
+    const settled = await Promise.race([loadFaces(files, { baseUrl: "base/", log: (line) => warnings.push(line) }).then(() => true), new Promise((resolve) => setTimeout(() => resolve(false), 2000))]);
+    assert.equal(settled, true, "loadFaces did not settle");
+    assert.deepEqual(asked.sort(), builtinFaces.map((face) => `base/${face.url}`).sort());
+    assert.ok(made.every((face) => typeof face.source !== "string"), `a face made from a url(): ${made.filter((face) => typeof face.source === "string").map((face) => face.source).join(", ")}`);
+    assert.deepEqual(added.sort(), ["Pixel:400", "zigame-sans:400", "zigame-sans:700"]);
+    assert.deepEqual(warnings, ["[ui] fonts/GeistMono-Regular.ttf did not load; text falls back to sans-serif"]);
+  } finally {
+    Object.assign(globalThis, saved);
+  }
+});
+
+// ---- the WebGPU bridge's canvas surface ------------------------------------------------------------
+/** A bridge attached to a bare memory (a bump heap, the layout hash it expects), as a module would be. */
+function bareBridge() {
+  const memory = new WebAssembly.Memory({ initial: 1 });
+  let top = 1024;
+  const bridge = createWebGpuBridge({ adapter: {}, device: { addEventListener() {} } });
+  bridge.attach({
+    exports: {
+      memory,
+      __indirect_function_table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }),
+      zigame_wgpu_alloc: (size) => {
+        const address = top;
+        top += (size + 7) & ~7;
+        return address;
+      },
+      zigame_wgpu_free: () => {},
+      zigame_wgpu_layout_hash: () => layoutHash,
+    },
+  });
+  return { bridge, memory };
+}
+
+/** The formats `wgpuSurfaceGetCapabilities` offers when the browser prefers `preferred`. */
+function offeredCanvasFormats(preferred) {
+  const had = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  Object.defineProperty(globalThis, "navigator", { value: { gpu: { getPreferredCanvasFormat: () => preferred } }, configurable: true, writable: true });
+  try {
+    const { bridge, memory } = bareBridge();
+    const L = layoutStructs.WGPUSurfaceCapabilities;
+    const capabilities = 64;
+    assert.equal(bridge.imports.wgpuSurfaceGetCapabilities(0, 0, capabilities), layoutConstants.WGPUStatus_Success);
+    const view = new DataView(memory.buffer);
+    const count = view.getUint32(capabilities + L.formatCount, true);
+    const list = view.getUint32(capabilities + L.formats, true);
+    const names = { [layoutConstants.WGPUTextureFormat_BGRA8Unorm]: "bgra8unorm", [layoutConstants.WGPUTextureFormat_RGBA8Unorm]: "rgba8unorm" };
+    return Array.from({ length: count }, (_, index) => names[view.getUint32(list + index * 4, true)] ?? view.getUint32(list + index * 4, true));
+  } finally {
+    if (had) Object.defineProperty(globalThis, "navigator", had);
+    else delete globalThis.navigator;
+  }
+}
+
+await test("bridge: the canvas surface offers only the browser's preferred format (an rgba8unorm canvas aborts Firefox's software compositor)", () => {
+  // Offered both, the engine took RGBA8 straight in (surface_format.choose) on a browser that
+  // prefers BGRA — and headless Firefox 156 (software WebRender) died on the canvas with
+  // "MOZ_RELEASE_ASSERT(false) (Unhandled external image format)". With one format the engine
+  // draws BGRA through its present pass, which check.mjs holds equal to the offscreen frame.
+  assert.deepEqual(offeredCanvasFormats("bgra8unorm"), ["bgra8unorm"]);
+  assert.deepEqual(offeredCanvasFormats("rgba8unorm"), ["rgba8unorm"]);
+});
+
+// ---- what an embed can refuse (tools/web/embed_check.mjs found each in a cross-site iframe) ---------
+await test("embed: a browser that refuses localStorage (site data blocked) gives no storage and one warning, never a throw", () => {
+  assert.equal(typeof pageRuntime.browserStorage, "function", "web/zigame.js exports browserStorage");
+  const warnings = [];
+  const warn = (text) => warnings.push(text);
+  // What Chrome does when the person blocks site data: READING the property throws.
+  const blocked = {
+    get localStorage() {
+      throw new DOMException("Failed to read the 'localStorage' property from 'Window': Access is denied for this document.", "SecurityError");
+    },
+  };
+  assert.equal(pageRuntime.browserStorage(blocked, warn), null);
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /Access is denied/);
+  assert.match(warnings[0], /until this tab closes/);
+  const storage = memoryStorage();
+  assert.equal(pageRuntime.browserStorage({ localStorage: storage }, warn), storage);
+  assert.equal(pageRuntime.browserStorage({}, warn), null);
+  assert.equal(warnings.length, 1);
+});
+
+await test("embed: a host that denies the Gamepad API (getGamepads throws) costs one warning, and the frame goes on", () => {
+  const fake = recordingExports([]);
+  const warnings = [];
+  const input = connectInput({ exports: fake.exports, keys: fake.keys, target: new EventTarget(), canvas: null, warn: (text) => warnings.push(text) });
+  let asked = 0;
+  const refuse = () => {
+    asked++;
+    throw new DOMException("Failed to execute 'getGamepads' on 'Navigator': Access to the feature \"gamepad\" is disallowed by permissions policy.", "SecurityError");
+  };
+  assert.doesNotThrow(() => input.pollGamepads(refuse));
+  assert.doesNotThrow(() => input.pollGamepads(refuse));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /permissions policy/);
+  assert.equal(asked, 1, "a permissions policy does not change while the page lives: it is not asked again every frame");
+  assert.deepEqual(fake.calls, []);
+});
+
+await test("embed + sound: the frame reads the pads once, through the guard, for the module and the sound's gesture alike", () => {
+  // The embed check found it (2026-09-25): the sound's "a pad press is a gesture" read
+  // navigator.getGamepads() a second time, outside pollGamepads' guard, and a host that denies the
+  // Gamepad API stopped the game on its first frame again.
+  assert.equal(typeof pageRuntime.pollBeforeFrame, "function", "web/zigame.js exports pollBeforeFrame");
+  const fake = recordingExports([]);
+  const input = connectInput({ exports: fake.exports, keys: fake.keys, target: new EventTarget(), canvas: null, warn: () => {} });
+  let gestures = 0;
+  const audio = { state: "suspended", gesture: () => gestures++ };
+  let asked = 0;
+  const refuse = () => {
+    asked++;
+    throw new DOMException("Access to the feature \"gamepad\" is disallowed by permissions policy.", "SecurityError");
+  };
+  assert.doesNotThrow(() => pageRuntime.pollBeforeFrame({ input, audio, getGamepads: refuse }));
+  assert.doesNotThrow(() => pageRuntime.pollBeforeFrame({ input, audio, getGamepads: refuse }));
+  assert.equal(asked, 1, "the pads are read once a frame, and a refusal is not asked again");
+  assert.equal(gestures, 0);
+
+  // Where pads are allowed, the same single read reports the pad AND lets its press start the sound.
+  const allowed = connectInput({ exports: fake.exports, keys: fake.keys, target: new EventTarget(), canvas: null, warn: () => {} });
+  const buttons = Array.from({ length: 17 }, () => ({ pressed: false, value: 0 }));
+  buttons[0] = { pressed: true, value: 1 };
+  const pad = { index: 0, connected: true, mapping: "standard", id: "pad", buttons, axes: [0, 0, 0, 0] };
+  let reads = 0;
+  pageRuntime.pollBeforeFrame({ input: allowed, audio, getGamepads: () => { reads++; return [pad]; } });
+  assert.equal(reads, 1);
+  assert.equal(gestures, 1);
+  assert.equal(fake.calls.filter((call) => call[0] === "gamepad").length, 1);
+  audio.state = "running";
+  pageRuntime.pollBeforeFrame({ input: allowed, audio, getGamepads: () => [pad] });
+  assert.equal(gestures, 1, "a running sound needs no gesture");
+});
+
+/** Just enough of `document` for the focus hint: elements that are event targets. */
+function fakeDocument() {
+  const made = [];
+  const body = { children: [], appendChild(child) { this.children.push(child); return child; } };
+  return {
+    made,
+    body,
+    getElementById: (id) => made.find((element) => element.id === id) ?? null,
+    createElement(tag) {
+      const element = new EventTarget();
+      Object.assign(element, { tagName: tag.toUpperCase(), id: "", hidden: false, textContent: "", style: {}, attributes: {} });
+      element.setAttribute = (name, value) => { element.attributes[name] = String(value); };
+      made.push(element);
+      return element;
+    },
+  };
+}
+
+await test("embed: when the page around the game takes the keyboard, the game says \"Click to play\"; a click or a key takes it back", () => {
+  assert.equal(typeof pageRuntime.focusHint, "function", "web/zigame.js exports focusHint");
+  const page = fakeDocument();
+  const target = new EventTarget();
+  const canvas = new FakeCanvas();
+  let clock = 0;
+  const hint = pageRuntime.focusHint({ document: page, target, canvas, now: () => clock });
+  clock = 1000; // well after the game took the keyboard (the next test is the first half second)
+  assert.equal(page.body.children.length, 1);
+  assert.equal(hint.element.id, "zigame-focus");
+  assert.equal(hint.element.hidden, true, "no hint while the game has the keyboard");
+  // The window loses the focus (a click elsewhere on the game page, or another window): the hint.
+  target.dispatchEvent(new Event("blur"));
+  assert.equal(hint.element.hidden, false);
+  assert.match(hint.element.textContent, /Click to play/);
+  target.dispatchEvent(new Event("focus"));
+  assert.equal(hint.element.hidden, true);
+  // A press on the hint gives the canvas the focus and goes no further (nothing under it is clicked).
+  target.dispatchEvent(new Event("blur"));
+  const press = new Event("pointerdown", { cancelable: true });
+  hint.element.dispatchEvent(press);
+  assert.equal(press.defaultPrevented, true);
+  assert.equal(canvas.focused, 1);
+  assert.equal(hint.element.hidden, true);
+  // A key or a press on the canvas proves the game has the keyboard again.
+  target.dispatchEvent(new Event("blur"));
+  target.dispatchEvent(keyEvent("keydown", "KeyA"));
+  assert.equal(hint.element.hidden, true);
+  target.dispatchEvent(new Event("blur"));
+  canvas.dispatchEvent(new Event("pointerdown"));
+  assert.equal(hint.element.hidden, true);
+  // A page that brings its own #zigame-focus keeps it; detached, nothing shows it again.
+  hint.detach();
+  target.dispatchEvent(new Event("blur"));
+  assert.equal(hint.element.hidden, true);
+  const again = pageRuntime.focusHint({ document: page, target, canvas, now: () => clock });
+  assert.equal(again.element, hint.element);
+  assert.equal(page.body.children.length, 1);
+});
+
+await test("embed: a blur in the first half second (the page around the game focusing the iframe late) takes the keyboard back instead of showing the hint", () => {
+  const page = fakeDocument();
+  const target = new EventTarget();
+  const canvas = new FakeCanvas();
+  let clock = 5000;
+  const hint = pageRuntime.focusHint({ document: page, target, canvas, now: () => clock });
+  // itch.io focuses the iframe 100 ms after "Run game"; a cached game was up and focused before.
+  clock = 5080;
+  target.dispatchEvent(new Event("blur"));
+  assert.equal(hint.element.hidden, true, "no \"Click to play\" over a game whose keys still come");
+  assert.equal(canvas.focused, 1, "the canvas takes the keyboard again");
+  // Later, a blur is the person clicking elsewhere: the hint, and no focus taken from them.
+  clock = 5600;
+  target.dispatchEvent(new Event("blur"));
+  assert.equal(hint.element.hidden, false);
+  assert.equal(canvas.focused, 1);
+});
+
+// ---- sound: a fake AudioContext and AudioWorkletNode ------------------------------------------
+/**
+ * A Web Audio stand-in: `contexts` and `nodes` made so far; a context starts "suspended" (the
+ * autoplay rule) unless `autoplay`, at `hardwareRate` unless asked for another; `resume` /
+ * `suspend` / `close` are recorded in `calls` and switch its state when their promise settles, a
+ * task later, as a browser's do (`settle()` waits for that).
+ */
+function fakeWebAudio({ hardwareRate = 48000, autoplay = false } = {}) {
+  const contexts = [];
+  const nodes = [];
+  const modules = [];
+  class FakeAudioContext {
+    constructor(options = {}) {
+      this.options = options;
+      this.sampleRate = options.sampleRate ?? hardwareRate;
+      this.state = autoplay ? "running" : "suspended";
+      this.currentTime = 0;
+      this.destination = { kind: "destination" };
+      this.calls = [];
+      this.audioWorklet = { addModule: async (url) => { modules.push(String(url)); } };
+      contexts.push(this);
+    }
+    resume() {
+      this.calls.push("resume");
+      return settle().then(() => {
+        if (this.state !== "closed") this.state = "running";
+      });
+    }
+    suspend() {
+      this.calls.push("suspend");
+      return settle().then(() => {
+        if (this.state !== "closed") this.state = "suspended";
+      });
+    }
+    close() {
+      this.calls.push("close");
+      this.state = "closed";
+      return Promise.resolve();
+    }
+    /** Move the audio clock to context frame `frame`. */
+    at(frame) {
+      this.currentTime = frame / this.sampleRate;
+    }
+  }
+  class FakeAudioWorkletNode {
+    constructor(context, name, options) {
+      Object.assign(this, { context, name, options, connected: null });
+      this.port = { posted: [], onmessage: null, postMessage(message, transfer = []) { this.posted.push({ message, transfer }); } };
+      nodes.push(this);
+    }
+    connect(destination) {
+      this.connected = destination;
+    }
+  }
+  return { contexts, nodes, modules, AudioContext: FakeAudioContext, AudioWorkletNode: FakeAudioWorkletNode };
+}
+
+/**
+ * The module's three audio exports over a real memory: rates in 8-192 kHz are taken, others
+ * answered with 48000; each pull writes an increasing counter into both channels of at most `room`
+ * frames, and is recorded in `pulls` as the frames asked for.
+ */
+function audioModule({ room = 8192 } = {}) {
+  const memory = new WebAssembly.Memory({ initial: 4 });
+  const buffer = 4096;
+  const pulls = [];
+  const rates = [];
+  let rate = 48000;
+  let next = 0;
+  return {
+    pulls, rates, memory,
+    zigame_web_audio_rate(asked) {
+      rates.push(asked);
+      if (asked !== 0) rate = asked >= 8000 && asked <= 192000 ? asked : 48000;
+      return rate;
+    },
+    zigame_web_audio(frames) {
+      pulls.push(frames);
+      const written = Math.min(frames, room);
+      const samples = new Float32Array(memory.buffer, buffer, written * 2);
+      for (let frame = 0; frame < written; frame++) {
+        next++;
+        samples[frame * 2] = next;
+        samples[frame * 2 + 1] = -next;
+      }
+      return written;
+    },
+    zigame_web_audio_buffer: () => buffer,
+  };
+}
+
+/** `connectAudio` over the fakes, with a keyboard target, a canvas and a document to fire at. */
+function audioRig({ hardwareRate, autoplay, room } = {}) {
+  const web = fakeWebAudio({ hardwareRate, autoplay });
+  const exports = audioModule({ room });
+  const target = new EventTarget();
+  const canvas = new EventTarget();
+  const page = new EventTarget();
+  page.visibilityState = "visible";
+  const warnings = [];
+  const audio = connectAudio({
+    exports, target, canvas, document: page,
+    AudioContext: web.AudioContext, AudioWorkletNode: web.AudioWorkletNode,
+    processorUrl: "zigame-audio.js", warn: (text) => warnings.push(text),
+  });
+  return { web, exports, target, canvas, page, audio, warnings };
+}
+
+/** What the worklet would report: the context frame it reached, what is left queued, the last block. */
+function report(rig, fields) {
+  rig.web.nodes[0].port.onmessage({ data: { type: "report", ...fields } });
+}
+
+const leadFrames = (rate) => Math.round(audioLeadSeconds * rate);
+
+/** Wait for what a context's resume/suspend promises do (they settle a task later). */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+await test("audio: the context is made at the rate the module mixes at, before the start, and waits for a gesture", async () => {
+  const rig = audioRig({ hardwareRate: 44100 });
+  assert.ok(rig.audio, rig.warnings.join("\n"));
+  // Asked with the context's own rate, which the module took: one context, at 44.1 kHz.
+  assert.deepEqual(rig.exports.rates, [44100]);
+  assert.equal(rig.web.contexts.length, 1);
+  assert.equal(rig.audio.rate, 44100);
+  await rig.audio.ready;
+  assert.deepEqual(rig.web.modules, ["zigame-audio.js"]);
+  const node = rig.web.nodes[0];
+  assert.equal(node.name, audioProcessorName);
+  assert.deepEqual(node.options.outputChannelCount, [2]);
+  assert.equal(node.connected, rig.web.contexts[0].destination);
+  // Suspended (no gesture yet): a frame pulls nothing.
+  assert.equal(rig.audio.pump(), 0);
+  assert.deepEqual(rig.exports.pulls, []);
+
+  // A context at a rate the module will not mix at is made again at the module's rate.
+  const odd = audioRig({ hardwareRate: 4000 });
+  assert.deepEqual(odd.exports.rates, [4000]);
+  assert.deepEqual(odd.web.contexts.map((context) => [context.sampleRate, context.state]), [[4000, "closed"], [48000, "suspended"]]);
+  assert.equal(odd.audio.rate, 48000);
+});
+
+await test("audio: after a gesture each animation frame pulls exactly the lead's shortfall, posted as a transferred block", async () => {
+  const rig = audioRig({ hardwareRate: 48000 });
+  await rig.audio.ready;
+  const context = rig.web.contexts[0];
+  const node = rig.web.nodes[0];
+  rig.target.dispatchEvent(keyEvent("keydown", "KeyA"));
+  assert.deepEqual(context.calls, ["resume"]);
+  // Not running until its promise settles: nothing is pulled in between.
+  assert.equal(rig.audio.pump(), 0);
+  await settle();
+  assert.equal(context.state, "running");
+
+  // First frame: nothing queued, so the whole lead (80 ms = 3840 frames at 48 kHz).
+  assert.equal(rig.audio.pump(), leadFrames(48000));
+  assert.deepEqual(rig.exports.pulls, [3840]);
+  const first = node.port.posted[0];
+  assert.equal(first.message.type, "block");
+  assert.equal(first.message.seq, 1);
+  assert.equal(first.message.samples.length, 3840 * 2);
+  assert.deepEqual([...first.message.samples.subarray(0, 4)], [1, -1, 2, -2]);
+  assert.deepEqual(first.transfer, [first.message.samples.buffer]);
+
+  // One frame later (800 frames of clock): the worklet says it has played 800 and holds 3040.
+  context.at(800);
+  report(rig, { frame: 800, queued: 3040, seq: 1 });
+  assert.equal(rig.audio.pump(), 800);
+  // Another 800 with no new report: the block it has not acknowledged still counts as queued.
+  context.at(1600);
+  assert.equal(rig.audio.pump(), 800);
+  // A frame the display drew twice as fast: half as much.
+  context.at(2000);
+  assert.equal(rig.audio.pump(), 400);
+  // Nothing played since (the same clock): nothing short, nothing pulled — never more.
+  assert.equal(rig.audio.pump(), 0);
+  assert.deepEqual(rig.exports.pulls, [3840, 800, 800, 400]);
+  assert.deepEqual(node.port.posted.map((post) => post.message.seq), [1, 2, 3, 4]);
+  assert.equal(rig.audio.stats.frames, 3840 + 800 + 800 + 400);
+});
+
+await test("audio: a queue that ran dry is refilled to the whole lead, and a clamped pull is asked again", async () => {
+  const rig = audioRig({ hardwareRate: 48000, room: 1000 });
+  await rig.audio.ready;
+  rig.canvas.dispatchEvent(new Event("pointerdown"));
+  await settle();
+  const context = rig.web.contexts[0];
+  // The module hands at most 1000 frames a call: the page asks for the rest, posts one block.
+  assert.equal(rig.audio.pump(), 3840);
+  assert.deepEqual(rig.exports.pulls, [3840, 2840, 1840, 840]);
+  assert.equal(rig.web.nodes[0].port.posted.length, 1);
+  // A stall: the worklet ran out at frame 3840 and the clock is at 10000.
+  context.at(10000);
+  report(rig, { frame: 4096, queued: 0, seq: 1 });
+  assert.equal(rig.audio.pump(), 3840);
+});
+
+await test("audio: a hidden tab suspends the context and stops pulling; visible again resumes", async () => {
+  const rig = audioRig({ hardwareRate: 48000 });
+  await rig.audio.ready;
+  const context = rig.web.contexts[0];
+  rig.target.dispatchEvent(keyEvent("keydown", "Space"));
+  await settle();
+  assert.equal(rig.audio.pump(), 3840);
+  rig.page.visibilityState = "hidden";
+  rig.page.dispatchEvent(new Event("visibilitychange"));
+  assert.deepEqual(context.calls, ["resume", "suspend"]);
+  // Hidden at once, though the context runs until its suspend settles: nothing is pulled.
+  context.at(800);
+  assert.equal(rig.audio.pump(), 0);
+  await settle();
+  context.at(5000);
+  assert.equal(rig.audio.pump(), 0);
+  // A key while hidden (it cannot be) does not resume behind the page's back.
+  rig.target.dispatchEvent(keyEvent("keydown", "Space"));
+  await settle();
+  assert.equal(context.state, "suspended");
+  rig.page.visibilityState = "visible";
+  rig.page.dispatchEvent(new Event("visibilitychange"));
+  assert.deepEqual(context.calls, ["resume", "suspend", "resume"]);
+  await settle();
+  assert.ok(rig.audio.pump() > 0);
+  // A context that was never started (no gesture) is not resumed by coming back.
+  const quiet = audioRig({ hardwareRate: 48000 });
+  quiet.page.visibilityState = "hidden";
+  quiet.page.dispatchEvent(new Event("visibilitychange"));
+  quiet.page.visibilityState = "visible";
+  quiet.page.dispatchEvent(new Event("visibilitychange"));
+  assert.deepEqual(quiet.web.contexts[0].calls, []);
+});
+
+await test("audio: an autoplaying context plays from the first frame; close() ends it and the listeners", async () => {
+  const rig = audioRig({ hardwareRate: 48000, autoplay: true });
+  await rig.audio.ready;
+  assert.equal(rig.audio.pump(), 3840);
+  rig.audio.close();
+  assert.equal(rig.web.contexts[0].state, "closed");
+  rig.target.dispatchEvent(keyEvent("keydown", "KeyA"));
+  assert.deepEqual(rig.web.contexts[0].calls, ["close"]);
+  assert.equal(rig.audio.pump(), 0);
+});
+
+await test("audio: a module with no audio exports, or a browser with no Web Audio, plays silent", () => {
+  const web = fakeWebAudio();
+  const warnings = [];
+  const common = { target: new EventTarget(), canvas: null, document: null, AudioContext: web.AudioContext, AudioWorkletNode: web.AudioWorkletNode, warn: (text) => warnings.push(text) };
+  // An older module (or the stand-in): no sound, and nothing to say about it.
+  assert.equal(connectAudio({ ...common, exports: { memory: new WebAssembly.Memory({ initial: 1 }) } }), null);
+  assert.deepEqual(warnings, []);
+  assert.equal(connectAudio({ ...common, exports: audioModule(), AudioContext: null }), null);
+  assert.equal(connectAudio({ ...common, exports: audioModule(), AudioWorkletNode: null }), null);
+  assert.equal(web.contexts.length, 0);
+  assert.equal(warnings.length, 2);
+});
+
+await test("audio: a gamepad button counts as a gesture (any pressed button of any pad)", () => {
+  const button = (pressed, value = pressed ? 1 : 0) => ({ pressed, value });
+  assert.equal(anyButtonDown([null, { connected: true, buttons: [button(false), button(false, 0.1)] }]), false);
+  assert.equal(anyButtonDown([{ connected: true, buttons: [button(false), button(true)] }]), true);
+  assert.equal(anyButtonDown(null), false);
+});
+
+await test("audio: the worklet plays blocks in order, silence (counted) when it runs dry, and reports what it played", async () => {
+  const registered = new Map();
+  class FakeProcessorBase {
+    constructor() {
+      this.port = { posted: [], onmessage: null, postMessage(message) { this.posted.push(message); } };
+    }
+  }
+  globalThis.AudioWorkletProcessor = FakeProcessorBase;
+  globalThis.registerProcessor = (name, processor) => registered.set(name, processor);
+  globalThis.currentFrame = 0;
+  const worklet = await import("../../web/zigame-audio.js");
+  assert.equal(worklet.processorName, audioProcessorName);
+  const Processor = registered.get(audioProcessorName);
+  assert.ok(Processor, `zigame-audio.js registers "${audioProcessorName}"`);
+  const processor = new Processor({ processorOptions: { channels: 2, reportEvery: 3 } });
+  const quantum = () => [[new Float32Array(128), new Float32Array(128)]];
+
+  // Before the first block: silence, and not an underrun (nothing was due yet).
+  let outputs = quantum();
+  assert.equal(processor.process([], outputs), true);
+  assert.ok(outputs[0][0].every((sample) => sample === 0));
+  // 300 frames: left 0.5, right -0.25.
+  const samples = new Float32Array(600);
+  for (let frame = 0; frame < 300; frame++) {
+    samples[frame * 2] = 0.5;
+    samples[frame * 2 + 1] = -0.25;
+  }
+  processor.port.onmessage({ data: { type: "block", seq: 7, samples } });
+  globalThis.currentFrame = 128;
+  outputs = quantum();
+  processor.process([], outputs);
+  assert.ok(outputs[0][0].every((sample) => sample === 0.5) && outputs[0][1].every((sample) => sample === -0.25));
+  globalThis.currentFrame = 256;
+  outputs = quantum();
+  processor.process([], outputs);
+  // The third quantum reported: 128 + 128 frames of the block played, 44 queued.
+  const firstReport = processor.port.posted.at(-1);
+  assert.equal(firstReport.type, "report");
+  assert.equal(firstReport.frame, 384);
+  assert.equal(firstReport.queued, 44);
+  assert.equal(firstReport.seq, 7);
+  assert.equal(firstReport.received, 1);
+  assert.equal(firstReport.underruns, 0);
+  assert.ok(firstReport.rms > 0.25, `rms ${firstReport.rms}`);
+  // The fourth runs dry after 44 frames: the rest is silence, never the block again.
+  globalThis.currentFrame = 384;
+  outputs = quantum();
+  processor.process([], outputs);
+  assert.equal(outputs[0][0][43], 0.5);
+  assert.ok(outputs[0][0].subarray(44).every((sample) => sample === 0));
+  assert.ok(outputs[0][1].subarray(44).every((sample) => sample === 0));
+  for (let extra = 0; extra < 2; extra++) processor.process([], quantum());
+  const secondReport = processor.port.posted.at(-1);
+  assert.equal(secondReport.underruns, 3);
+  assert.equal(secondReport.played, 1);
+  assert.equal(secondReport.frames, 300);
+  assert.equal(secondReport.queued, 0);
+  delete globalThis.AudioWorkletProcessor;
+  delete globalThis.registerProcessor;
+  delete globalThis.currentFrame;
+});
+
+const failed = results.filter((result) => !result.ok);
+console.log(`\npage tests: ${results.length - failed.length}/${results.length} passed`);
+process.exit(failed.length === 0 ? 0 : 1);

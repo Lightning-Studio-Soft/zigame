@@ -1,0 +1,61 @@
+#!/usr/bin/env bash
+# zigame's code, read and searched in short answers, from the pinned
+# compiler's own parser (the `/graph` skill; docs/TESTING.md -> "Finding
+# code: tools/graph").
+#
+#   tools/graph show Session.advance a.zig:120   the source itself, instead of sed -n
+#   tools/graph outline src/ops/ops.zig          what a file declares, instead of grep "^pub fn"
+#   tools/graph def ds.tooltip                   where it is declared, in our code or a library
+#   tools/graph refs advance --no-tests          every mention: file:line, enclosing fn, the line's code
+#   tools/graph refs Session.trusted             a field's uses through any variable, by receiver type
+#   tools/graph callers Session.advance          who calls it, by type (calls: what it calls)
+#   tools/graph examples ds.tooltip              three small real uses of it
+#   tools/graph cap set_theme                    a capability's doors and the one missing
+#   tools/graph tests src/ops/ops.zig            its tests, their tier, a -Dtest-filter word + count
+#   tools/graph imports src/ops/ops.zig          its imports and layer (importers: who imports it)
+#   tools/graph doc src/net                      the doc that covers it; doc <word>: where docs say it
+#   tools/graph show a b -- refs c               several in one command
+#
+# The binary is built ReleaseFast with tools/zig, once for each state of
+# tools/code_graph/*.zig and .zigversion, into the main tree's
+# .zig-cache/graph/bin, so every worktree uses the same one.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+src="$root/tools/code_graph"
+out="$root/.zig-cache/graph"
+# The binary this checkout uses and the pinned Zig's std, one a line.
+tool="$out/tool"
+
+fresh() {
+  [[ -f "$tool" ]] || return 1
+  { read -r bin && read -r zig_std; } < "$tool" || return 1
+  [[ -x "$bin" && "$tool" -nt "$root/.zigversion" ]] || return 1
+  local file
+  for file in "$src"/*.zig; do [[ "$tool" -nt "$file" ]] || return 1; done
+}
+
+if ! fresh; then
+  exe=""
+  case "$(uname -s)" in MINGW* | MSYS* | CYGWIN*) exe=".exe" ;; esac
+  mkdir -p "$out"
+  shared="$out"
+  common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+  [[ "$common" == */.git ]] && shared="${common%/.git}/.zig-cache/graph"
+  key="$(cat "$root/.zigversion" "$src"/*.zig | git hash-object --stdin)"
+  bin="$shared/bin/zigame-graph-${key:0:16}$exe"
+  if [[ ! -x "$bin" ]]; then
+    mkdir -p "$shared/bin"
+    # What no checkout has asked for in a month.
+    find "$shared" -maxdepth 2 \( -name 'zigame-graph-*' -o -name 'index-*.bin' -o -name 'lib-*.bin' -o -path '*/hints/*' \) -mtime +30 -delete 2>/dev/null || true
+    tmp="$shared/bin/build.$$$exe"
+    echo "tools/graph: building zigame-graph (ReleaseFast, about 45 s, once)…" >&2
+    "$root/tools/zig" build-exe -OReleaseFast "$src/main.zig" --name zigame-graph \
+      --cache-dir "$root/.zig-cache" -femit-bin="$tmp" >&2
+    mv -f "$tmp" "$bin"
+  fi
+  zig_std="$(dirname "$("$root/tools/zig" --where)")/lib/std"
+  printf '%s\n%s\n' "$bin" "$zig_std" > "$tool.$$"
+  mv -f "$tool.$$" "$tool"
+fi
+exec "$bin" --root "$root" --std "$zig_std" "$@"

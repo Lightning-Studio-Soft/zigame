@@ -1,0 +1,164 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Screen",
+      "parent": null,
+      "components": {
+        "Screen": {
+          "name": "game_over",
+          "pauses_world": true,
+          "captures_input": true,
+          "order": 200,
+          "dim": 0.6,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Backdrop",
+      "parent": 0,
+      "components": {
+        "Panel": {
+          "color": "none",
+          "border_color": "none",
+          "border": 0,
+          "radius": 0,
+          "padding": 48,
+          "layout": "column",
+          "gap": 24,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [100, 100],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Heading",
+      "parent": 1,
+      "components": {
+        "Text": {
+          "text": "Game Over",
+          "text_size": 64,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [80, 12],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Where",
+      "parent": 1,
+      "components": {
+        "Text": {
+          "text": "{level.name}",
+          "text_size": 32,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [80, 7],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "RetryButton",
+      "parent": 1,
+      "components": {
+        "Button": {
+          "label": "Retry",
+          "text_size": 0,
+          "text_color": "",
+          "color": "",
+          "radius": -1,
+          "enabled": true,
+          "focusable": true,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [320, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true,
+          "reactions": [
+            {
+              "on": "click",
+              "event": "",
+              "do": "start_level",
+              "target": "current",
+              "value": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "MenuButton",
+      "parent": 1,
+      "components": {
+        "Button": {
+          "label": "Menu",
+          "text_size": 0,
+          "text_color": "",
+          "color": "",
+          "radius": -1,
+          "enabled": true,
+          "focusable": true,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [320, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true,
+          "reactions": [
+            {
+              "on": "click",
+              "event": "",
+              "do": "leave_level",
+              "target": "",
+              "value": ""
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

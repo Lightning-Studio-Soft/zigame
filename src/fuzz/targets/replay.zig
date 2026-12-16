@@ -1,0 +1,42 @@
+//! Fuzz target: `.replay` files (`harness/replay.zig`) — the bug-report
+//! format a person attaches to a chat message. What loads is written back out
+//! and read again: the same bytes.
+const std = @import("std");
+const fuzz = @import("../fuzz.zig");
+const common = @import("common.zig");
+const replay = @import("../../harness/replay.zig");
+
+const Allocator = std.mem.Allocator;
+const Target = fuzz.Target;
+
+/// `.replay` files (`harness/replay.zig`): the bug-report format a person
+/// attaches to a chat message.
+pub const target = Target{
+    .name = "replay",
+    .format = .json_lines,
+    .run = runReplay,
+    .dictionary = &.{ "zigame_replay", "project", "project_hash", "scene", "seed", "step", "engine", "viewport", "screens", "frame", "kind", "name", "phase", "frames", "x", "y", "value", "digest", "player", "key", "action", "mouse_move", "mouse_button", "gamepad_axis", "gamepad_button", "press", "release", "hold" },
+};
+
+fn runReplay(allocator: Allocator, input: []const u8) anyerror!void {
+    var header = try replay.parseHeader(allocator, input);
+    header.deinit();
+    _ = replay.scanLastFrame(input);
+    var recording = try replay.parse(allocator, input);
+    defer recording.deinit();
+    _ = recording.lastFrame();
+    var rows: [8]replay.Entry = undefined;
+    _ = recording.entriesAt(0, &rows);
+
+    // What the engine wrote it reads back.
+    const first = try recording.toOwnedText(allocator);
+    defer allocator.free(first);
+    var again = replay.parse(allocator, first) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        return common.oracleRefused("replay: the engine does not read the replay it wrote", first, err);
+    };
+    defer again.deinit();
+    const second = try again.toOwnedText(allocator);
+    defer allocator.free(second);
+    if (!std.mem.eql(u8, first, second)) return common.oracle("replay: writing the re-read replay wrote different bytes", first, second);
+}

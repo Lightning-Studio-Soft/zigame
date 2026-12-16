@@ -1,0 +1,295 @@
+//! Running a job (`bridge.zig`): the job folder and argv the engine writes,
+//! the headless run against the fake Blender, the session file, and the
+//! socket client against a stand-in add-on on loopback (a thread in this
+//! test, never a real Blender).
+const std = @import("std");
+const builtin = @import("builtin");
+const bridge = @import("bridge.zig");
+const scripts = @import("scripts.zig");
+const fixture = @import("../ops/gate23/fixture.zig");
+const api = @import("../ops/api.zig");
+
+const Dir = std.Io.Dir;
+const allocator = std.testing.allocator;
+const io = std.testing.io;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
+
+fn expectContains(haystack: []const u8, needle: []const u8) !void {
+    if (std.mem.indexOf(u8, haystack, needle) != null) return;
+    std.debug.print("expected \"{s}\" in: {s}\n", .{ needle, haystack });
+    return error.TestExpectedContains;
+}
+
+const Sandbox = struct {
+    tmp: std.testing.TmpDir,
+    root: []u8,
+    bin: []u8,
+
+    fn init() !Sandbox {
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        var buffer: [Dir.max_path_bytes]u8 = undefined;
+        const length = try tmp.dir.realPath(io, &buffer);
+        const root = try allocator.dupe(u8, buffer[0..length]);
+        errdefer allocator.free(root);
+        const bin = try std.fs.path.join(allocator, &.{ root, "bin" });
+        return .{ .tmp = tmp, .root = root, .bin = bin };
+    }
+
+    fn deinit(self: *Sandbox) void {
+        allocator.free(self.bin);
+        allocator.free(self.root);
+        self.tmp.cleanup();
+    }
+};
+
+test "writeJob lays the job folder down with the runner, the library, the script, the params and every stage; the argv names the file, autoexec off and the arguments" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const blend = try std.fs.path.join(arena, &.{ sandbox.root, "art", "hero.blend" });
+    const job: bridge.Job = .{
+        .kind = "run",
+        .script = "zigame.result(1)",
+        .params_json = "{\"a\": 1}",
+        .file = blend,
+        .file_exists = true,
+        .save = true,
+        .out = "",
+        .project_root = sandbox.root,
+    };
+    const job_dir = try bridge.writeJob(arena, io, job);
+    try expect(std.mem.startsWith(u8, job_dir, sandbox.root));
+    try expect(std.mem.indexOf(u8, job_dir, "jobs") != null);
+    for ([_][]const u8{ "bootstrap.py", "lib.py", "script.py", "params.json", "pipeline/base_mesh.py", "pipeline/character.py" }) |name| {
+        const path = try std.fs.path.join(arena, &.{ job_dir, name });
+        Dir.cwd().access(io, path, .{}) catch {
+            std.debug.print("{s} missing from the job folder\n", .{name});
+            return error.JobFileMissing;
+        };
+    }
+    const script = try Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ job_dir, "script.py" }), arena, .limited(1 << 16));
+    try expectEqualStrings("zigame.result(1)", script);
+
+    const argv = try bridge.backgroundArgv(arena, "C:/blender/blender.exe", job, job_dir);
+    const joined = try std.mem.join(arena, " ", argv);
+    try expectContains(joined, "C:/blender/blender.exe --background ");
+    try expectContains(joined, blend);
+    try expectContains(joined, "--disable-autoexec --python-exit-code 2 --python ");
+    try expectContains(joined, "bootstrap.py -- --job ");
+    try expectContains(joined, "--kind run --out  --file ");
+    try expectContains(joined, "--save 1 --project ");
+    try expect(std.mem.indexOf(u8, joined, "--factory-startup") == null);
+    try expect(std.mem.indexOf(u8, joined, "--views") == null);
+
+    // A file that is not there yet: the factory scene, and the file is not opened.
+    var fresh = job;
+    fresh.file_exists = false;
+    fresh.views = "front,side";
+    const fresh_argv = try std.mem.join(arena, " ", try bridge.backgroundArgv(arena, "blender", fresh, job_dir));
+    try expectContains(fresh_argv, "--background --factory-startup --disable-autoexec");
+    try expectContains(fresh_argv, "--views front,side");
+    bridge.removeJob(io, job_dir);
+    try expect(if (Dir.cwd().access(io, job_dir, .{})) |_| false else |_| true);
+}
+
+test "runBackground against the fake Blender: the result between the markers, the exit code and stderr of a failure" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const fake = try fixture.writeFakeBlender(allocator, sandbox.bin, .{});
+    defer allocator.free(fake);
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const job: bridge.Job = .{
+        .kind = "run",
+        .script = "zigame.result(zigame.params)",
+        .params_json = "{\"height\": 1.8}",
+        .file = null,
+        .project_root = sandbox.root,
+    };
+    const job_dir = try bridge.writeJob(arena, io, job);
+    const outcome = try bridge.runBackground(arena, io, fake, job, job_dir);
+    try expect(outcome.ok());
+    try expectEqual(@as(i32, 0), outcome.exit_code);
+    try expectEqual(api.BlenderMode.background, outcome.mode);
+    try expectContains(outcome.result_json.?, "1.8");
+
+    try fixture.makeFail(allocator, sandbox.bin);
+    const failed = try bridge.runBackground(arena, io, fake, job, job_dir);
+    try expect(!failed.ok());
+    try expectEqual(@as(i32, 1), failed.exit_code);
+    try expectContains(failed.stderr, "fake blender failed");
+    try expect(failed.result_json == null);
+}
+
+test "the session file: where it lives per platform, what it holds, and what is refused" {
+    const path = (try bridge.sessionFilePath(allocator, .{ .app_data = "C:/Users/p/AppData/Roaming", .home = "/home/p", .xdg_config_home = "/home/p/.config" })).?;
+    defer allocator.free(path);
+    try expect(std.mem.endsWith(u8, path, "zigame" ++ std.fs.path.sep_str ++ "blender-session.json"));
+    try expect(try bridge.sessionFilePath(allocator, .{}) == null);
+
+    const session = bridge.parseSession(allocator, "{\"port\": 41234, \"token\": \"abc123\", \"pid\": 77, \"blender\": \"5.2.2\", \"file\": \"C:/art/hero.blend\"}").?;
+    try expectEqual(@as(u16, 41234), session.port);
+    try expectEqualStrings("abc123", session.tokenText());
+    try expectEqual(@as(u64, 77), session.pid);
+    try expectEqualStrings("5.2.2", session.blender());
+    try expectEqualStrings("C:/art/hero.blend", session.file());
+    try expect(bridge.parseSession(allocator, "{\"port\": 0, \"token\": \"x\"}") == null);
+    try expect(bridge.parseSession(allocator, "{\"port\": 70000, \"token\": \"x\"}") == null);
+    try expect(bridge.parseSession(allocator, "{\"port\": 5, \"token\": \"\"}") == null);
+    try expect(bridge.parseSession(allocator, "{\"token\": \"x\"}") == null);
+    try expect(bridge.parseSession(allocator, "not json") == null);
+    try expect(bridge.parseSession(allocator, "[1]") == null);
+}
+
+/// **A stand-in add-on** on loopback: one connection at a time, one JSON line
+/// in, one out. Refuses a wrong token like the real one; answers `ping` and
+/// echoes a `run`'s job as its result. Records what it was asked.
+const FakeAddon = struct {
+    server: std.Io.net.Server,
+    port: u16,
+    token: []const u8,
+    thread: ?std.Thread = null,
+    threaded: std.Io.Threaded,
+    requests: std.ArrayList([]u8) = .empty,
+    mutex: std.Io.Mutex = .init,
+    stop: std.atomic.Value(bool) = .init(false),
+
+    fn init(token: []const u8) !*FakeAddon {
+        const self = try allocator.create(FakeAddon);
+        errdefer allocator.destroy(self);
+        self.* = .{ .server = undefined, .port = 0, .token = token, .threaded = .init(std.heap.page_allocator, .{}) };
+        const server_io = self.threaded.io();
+        const address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+        self.server = try address.listen(server_io, .{});
+        self.port = self.server.socket.address.getPort();
+        self.thread = try std.Thread.spawn(.{}, serve, .{self});
+        return self;
+    }
+
+    fn serve(self: *FakeAddon) void {
+        const server_io = self.threaded.io();
+        while (!self.stop.load(.acquire)) {
+            const stream = self.server.accept(server_io) catch return;
+            defer stream.close(server_io);
+            var in_buffer: [16 * 1024]u8 = undefined;
+            var reader = stream.reader(server_io, &in_buffer);
+            const line = reader.interface.takeDelimiterExclusive('\n') catch continue;
+            self.mutex.lockUncancelable(server_io);
+            self.requests.append(allocator, allocator.dupe(u8, line) catch continue) catch {};
+            self.mutex.unlock(server_io);
+            var out_buffer: [4096]u8 = undefined;
+            var writer = stream.writer(server_io, &out_buffer);
+            const wanted = std.fmt.allocPrint(allocator, "\"token\": \"{s}\"", .{self.token}) catch continue;
+            defer allocator.free(wanted);
+            if (std.mem.indexOf(u8, line, wanted) == null) {
+                writer.interface.writeAll("{\"ok\": false, \"error\": \"refused: bad token\"}\n") catch {};
+            } else if (std.mem.indexOf(u8, line, "\"op\": \"ping\"") != null) {
+                writer.interface.writeAll("{\"ok\": true, \"blender\": \"5.2.2\", \"file\": \"\"}\n") catch {};
+            } else if (std.mem.indexOf(u8, line, "\"op\": \"run\"") != null) {
+                writer.interface.writeAll("{\"ok\": true, \"result\": {\"ran\": true, \"kind\": \"window\"}}\n") catch {};
+            } else {
+                writer.interface.writeAll("{\"ok\": false, \"error\": \"unknown op\"}\n") catch {};
+            }
+            writer.interface.flush() catch {};
+        }
+    }
+
+    fn deinit(self: *FakeAddon) void {
+        self.stop.store(true, .release);
+        // Wake the accept with one last connection.
+        const address = std.Io.net.IpAddress.parse("127.0.0.1", self.port) catch unreachable;
+        if (address.connect(io, .{ .mode = .stream })) |stream| stream.close(io) else |_| {}
+        if (self.thread) |thread| thread.join();
+        self.server.deinit(self.threaded.io());
+        for (self.requests.items) |request| allocator.free(request);
+        self.requests.deinit(allocator);
+        self.threaded.deinit();
+        allocator.destroy(self);
+    }
+
+    fn sessionJson(self: *const FakeAddon, buffer: []u8) []const u8 {
+        return std.fmt.bufPrint(buffer, "{{\"port\": {d}, \"token\": \"{s}\", \"pid\": 1, \"blender\": \"5.2.2\"}}", .{ self.port, self.token }) catch unreachable;
+    }
+};
+
+test "the socket client pings the connected window, runs a job in it, and a wrong token or a closed window fall back to headless" {
+    if (builtin.single_threaded) return error.SkipZigTest;
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const addon = try FakeAddon.init("tok-secret");
+    defer addon.deinit();
+
+    var json_buffer: [256]u8 = undefined;
+    const session = bridge.parseSession(allocator, addon.sessionJson(&json_buffer)).?;
+    try expect(bridge.ping(arena, io, &session));
+    var wrong = session;
+    @memcpy(wrong.token[0..9], "tok-wrong");
+    try expect(!bridge.ping(arena, io, &wrong));
+
+    // A job through the window: the answer's result, and the arguments named.
+    const session_file = try std.fs.path.join(arena, &.{ sandbox.root, "blender-session.json" });
+    try Dir.cwd().writeFile(io, .{ .sub_path = session_file, .data = addon.sessionJson(&json_buffer) });
+    const job: bridge.Job = .{ .kind = "run", .script = "pass", .file = null, .project_root = sandbox.root, .save = true };
+    const job_dir = try bridge.writeJob(arena, io, job);
+    const outcome = (try bridge.runWindow(arena, io, session_file, job, job_dir)) orelse return error.NotConnected;
+    try expect(outcome.ok());
+    try expectEqual(api.BlenderMode.window, outcome.mode);
+    try expectContains(outcome.result_json.?, "\"kind\":\"window\"");
+    addon.mutex.lockUncancelable(io);
+    const last = addon.requests.items[addon.requests.items.len - 1];
+    addon.mutex.unlock(io);
+    try expectContains(last, "\"op\": \"run\"");
+    try expectContains(last, "\"job\": ");
+    try expectContains(last, "\"save\": \"1\"");
+    try expectContains(last, "\"kind\": \"run\"");
+
+    // No session file, or a port nobody answers: not connected (null).
+    try expect((try bridge.runWindow(arena, io, try std.fs.path.join(arena, &.{ sandbox.root, "none.json" }), job, job_dir)) == null);
+    const stale = try std.fs.path.join(arena, &.{ sandbox.root, "stale.json" });
+    try Dir.cwd().writeFile(io, .{ .sub_path = stale, .data = "{\"port\": 1, \"token\": \"x\"}" });
+    try expect((try bridge.runWindow(arena, io, stale, job, job_dir)) == null);
+}
+
+test "adversarial: bridge.request honours budget_ms when a socket accepts and stalls" {
+    if (builtin.single_threaded) return error.SkipZigTest;
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const Stalled = struct {
+        server: std.Io.net.Server,
+        threaded: std.Io.Threaded,
+        fn serve(self: *@This()) void {
+            const server_io = self.threaded.io();
+            const stream = self.server.accept(server_io) catch return;
+            defer stream.close(server_io);
+            std.Io.sleep(server_io, .fromMilliseconds(600), .awake) catch {};
+        }
+    };
+    var stalled: Stalled = .{ .server = undefined, .threaded = .init(std.heap.page_allocator, .{}) };
+    defer stalled.threaded.deinit();
+    const listen_addr = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
+    stalled.server = try listen_addr.listen(stalled.threaded.io(), .{});
+    defer stalled.server.deinit(stalled.threaded.io());
+    const port = stalled.server.socket.address.getPort();
+    const thread = try std.Thread.spawn(.{}, Stalled.serve, .{&stalled});
+    defer thread.join();
+
+    var json_buf: [128]u8 = undefined;
+    const json = try std.fmt.bufPrint(&json_buf, "{{\"port\": {d}, \"token\": \"tok\"}}", .{port});
+    const session = bridge.parseSession(allocator, json).?;
+    const start_ns = std.Io.Timestamp.now(io, .awake).nanoseconds;
+    const outcome = bridge.request(arena, io, &session, "ping", "", 60);
+    const elapsed_ms = @divTrunc(std.Io.Timestamp.now(io, .awake).nanoseconds - start_ns, std.time.ns_per_ms);
+    if (outcome) |_| return error.ExpectedTimeout else |_| {}
+    try expect(elapsed_ms < 400);
+}

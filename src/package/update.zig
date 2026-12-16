@@ -1,0 +1,1851 @@
+//! **Auto-update** — the rule (5), docs/PACKAGING.md → "Updates".
+//!
+//! A packaged game keeps itself current without an installer and without a
+//! service. The whole mechanism is four files and one rule:
+//!
+//! ```
+//! zigame-launch.json   "update": { "url": ".../latest.json", "public_key": "…" }
+//! latest.json          the signed manifest, served static (S3, a Release, any CDN)
+//! .update/<version>/   what was downloaded and verified, next to the executable
+//! .update/pending.json the marker that says "swap this in on the next start"
+//! ```
+//!
+//! > **No `update` block in the launch file means no network, ever.** That is
+//! > the default and it stays the default: a game that phones home without
+//! > being told to is a bug, not a feature (there is a test for it).
+//!
+//! The lifecycle, in the order it happens:
+//!
+//!   1. **start** — before anything else, `applyPendingIn` swaps in a staged
+//!      version if the marker is there, and `sweepIn` deletes the `<Name>.old`
+//!      left by the *previous* swap (Windows cannot delete a running
+//!      executable, but it can rename one — so the swap renames, and the start
+//!      after that cleans up);
+//!   2. **play** — the game starts. The check runs beside it on a worker, never
+//!      before it: `fetch latest.json` (3 s budget) → verify the Ed25519
+//!      signature → compare versions → download the artefact for this os/arch
+//!      into `.update/<version>/` → verify `size` and `sha256` → write the
+//!      marker. Any failure logs one warning and the current version keeps
+//!      playing;
+//!   3. **next start** — step 1 finds the marker and the new version is live.
+//!
+//! Security, deliberately more than "it came over TLS":
+//!
+//!   * the manifest is signed with **Ed25519** over its canonical form
+//!     (`manifest_sign.zig`), so a hijacked bucket cannot publish a version.
+//!     **Nothing in the document is believed before the signature verifies**:
+//!     `parseManifest` reads only what the check itself needs (the format
+//!     marker, the canonical bytes, the signature) and `readTargets` — which
+//!     is what produces a URL to fetch — runs only after `checkSignature`
+//!     answered `.verified`. `writeCanonical` has a depth limit, so a
+//!     deeply-nested document cannot exhaust the stack on the way there;
+//!   * a manifest with **no** signature, while the launch file carries a public
+//!     key, is **ignored** — an attacker must not be able to downgrade the
+//!     check by stripping a field. A launch file with an EMPTY `public_key` is
+//!     "no updater", not "accept anything": `check` itself refuses to fetch
+//!     without a key, so no path into the updater (`runForLaunch`, `run`, the
+//!     launched game's `LaunchCheck`) can stage an unverified download;
+//!   * **`https://` only**, for the manifest and for the artefact, at publish
+//!     (`zigame build --update` refuses an `http://` base URL) and at check;
+//!   * the artefact is checked against the manifest's `size` **and** `sha256`
+//!     before it is ever staged, and a mismatch deletes what was downloaded;
+//!     the marker records both again, and **`applyPendingIn` re-checks the
+//!     staged file before it renames it over the running executable** — the
+//!     window between staging and the next start is somebody else's to write in;
+//!   * one staging run at a time (`.update/stage.lock`), so two copies of the
+//!     game started together cannot `deleteTree` each other's download;
+//!   * everything is written under the executable's own `.update/` folder.
+//!
+//! Testing: everything reaches the network through the `Fetcher` vtable, so the
+//! tests inject bytes (`update_tests.zig`) and only `HttpFetcher` — 40 lines —
+//! talks to `std.http.Client`.
+const std = @import("std");
+const builtin = @import("builtin");
+const copy_file = @import("../util/copy_file.zig");
+const archive = @import("archive.zig");
+const launch_mod = @import("launch.zig");
+const sign = @import("manifest_sign.zig");
+const rename_running = @import("rename_running.zig");
+
+const Allocator = std.mem.Allocator;
+const Dir = std.Io.Dir;
+const Sha256 = std.crypto.hash.sha2.Sha256;
+const log = @import("../util/log.zig").scoped(.update);
+
+/// Value of `zigame_update`; a different one is not this format.
+pub const format_version: u32 = 1;
+
+/// The manifest's file name at the base URL.
+pub const manifest_name = "latest.json";
+
+/// Folder beside the executable holding staged versions and the marker.
+pub const dir_name = ".update";
+
+/// The marker inside `dir_name`.
+pub const pending_name = "pending.json";
+
+/// What a replaced executable is renamed to until the next start.
+pub const old_suffix = ".old";
+
+/// Suffix of the folder `zigame build --update` writes: `<out>/<Name>-update`.
+pub const dir_suffix = "-update";
+
+/// How long the manifest fetch may take before it is abandoned (milliseconds).
+/// A game must not wait on a slow CDN, and the answer is only needed by the
+/// *next* start anyway.
+pub const default_budget_ms: u32 = 3_000;
+
+/// Largest manifest accepted; it is a handful of fields per platform.
+pub const max_manifest_bytes: usize = 256 * 1024;
+
+/// Largest artefact accepted, as declared by the manifest and as received.
+pub const max_artefact_bytes: u64 = 4 << 30;
+
+/// Streaming buffer for downloads, hashing and unpacking.
+const buffer_len = 64 * 1024;
+
+/// What a published single-file artefact is called on this platform.
+pub const single_file_extension = if (builtin.os.tag == .windows) ".exe" else "";
+
+/// What a published folder bundle is called.
+pub const bundle_extension = ".tar.gz";
+
+/// Base name of the download inside `.update/<version>/`.
+pub const staged_stem = "artefact";
+
+/// The in-progress marker inside `dir_name`: one staging run at a time.
+pub const stage_lock_name = "stage.lock";
+
+/// A `stage.lock` older than this was left by a copy that died mid-download;
+/// the next run takes it over rather than never updating again.
+pub const stage_lock_stale_ms: i64 = 30 * 60 * 1000;
+
+/// Deepest JSON nesting `writeCanonical` will walk. A manifest is four levels
+/// at most (`targets` → key → fields); anything deeper is a document built to
+/// exhaust the stack of whoever canonicalises it — which happens BEFORE the
+/// signature can be checked, so it has to be bounded here.
+pub const max_canonical_depth: u32 = 8;
+
+/// The version a launch file carries when it says nothing.
+pub const unknown_version = launch_mod.default_version;
+
+// ─── Targets ─────────────────────────────────────────────────────────────────
+
+/// The manifest key for an operating system and architecture:
+/// `windows-x86_64`, `linux-x86_64`, `macos-aarch64`.
+pub fn targetKey(comptime os: std.Target.Os.Tag, comptime arch: std.Target.Cpu.Arch) []const u8 {
+    return osName(os) ++ "-" ++ archName(arch);
+}
+
+/// The key of the build that is running.
+pub fn hostTargetKey() []const u8 {
+    return comptime targetKey(builtin.os.tag, builtin.cpu.arch);
+}
+
+fn osName(comptime os: std.Target.Os.Tag) []const u8 {
+    return switch (os) {
+        // `macos` rather than the tag's own name would be identical; spelled
+        // out so a tag rename cannot silently change a published key.
+        .windows => "windows",
+        .linux => "linux",
+        .macos => "macos",
+        else => @tagName(os),
+    };
+}
+
+fn archName(comptime arch: std.Target.Cpu.Arch) []const u8 {
+    return switch (arch) {
+        .x86_64 => "x86_64",
+        .aarch64 => "aarch64",
+        else => @tagName(arch),
+    };
+}
+
+// ─── The manifest ────────────────────────────────────────────────────────────
+
+/// One downloadable build.
+pub const Target = struct {
+    /// `windows-x86_64` and friends.
+    key: []const u8,
+    /// Absolute URL of the artefact.
+    url: []const u8,
+    /// Its exact size in bytes.
+    size: u64,
+    /// Its SHA-256, hex.
+    sha256: []const u8,
+
+    /// Whether the URL names a folder bundle (a tarball) or one executable.
+    pub fn kind(self: Target) Kind {
+        return kindFromUrl(self.url);
+    }
+};
+
+/// What an artefact is, which decides how it is staged and swapped.
+pub const Kind = enum {
+    /// One executable carrying its own payload (`build --single-file`).
+    single_file,
+    /// A `.tar.gz` of the folder bundle.
+    bundle,
+
+    /// The name used in the marker file.
+    pub fn text(self: Kind) []const u8 {
+        return switch (self) {
+            .single_file => "single-file",
+            .bundle => "bundle",
+        };
+    }
+
+    /// The extension an artefact of this kind is published with.
+    pub fn extension(self: Kind) []const u8 {
+        return switch (self) {
+            .single_file => single_file_extension,
+            .bundle => bundle_extension,
+        };
+    }
+
+    /// The name the download is staged under.
+    pub fn stagedName(self: Kind) []const u8 {
+        return switch (self) {
+            .single_file => staged_stem ++ single_file_extension,
+            .bundle => staged_stem ++ bundle_extension,
+        };
+    }
+};
+
+/// **HTTPS only.** A signature makes the publisher provable, but a plain-HTTP
+/// URL still lets anyone on the path see and shape the traffic (and downgrade
+/// a redirect), and there is no reason to publish an update over one. Enforced
+/// at publish (`emit`) and again at check (`check`, `stage`) — a manifest that
+/// arrived over TLS can still *name* an `http://` artefact.
+pub fn isSecureUrl(url: []const u8) bool {
+    return std.ascii.startsWithIgnoreCase(url, "https://");
+}
+
+/// A tarball is a folder bundle; anything else is one executable.
+pub fn kindFromUrl(url: []const u8) Kind {
+    const path = std.mem.sliceTo(std.mem.sliceTo(url, '#'), '?');
+    if (std.mem.endsWith(u8, path, ".tar.gz") or std.mem.endsWith(u8, path, ".tar")) return .bundle;
+    return .single_file;
+}
+
+/// A parsed `latest.json`, with the bytes its signature covers.
+///
+/// **`targets` is empty until `readTargets` is called**, and `readTargets` is
+/// only called once `checkSignature` has answered (`check` does it in that
+/// order). The whole point of signing is that nothing in an unverified document
+/// decides anything, and `targets` is the part that produces a URL to fetch and
+/// a digest to trust.
+pub const Manifest = struct {
+    allocator: Allocator,
+    /// Owns every string below.
+    parsed: std.json.Parsed(std.json.Value),
+    /// The manifest with `signature` removed, keys sorted, no whitespace —
+    /// what `signature` is computed over.
+    canonical: []u8,
+    version: []const u8,
+    notes: []const u8,
+    /// Base64 Ed25519 signature, or null when the manifest carries none.
+    signature: ?[]const u8,
+    /// Sorted by key. Empty until `readTargets`; see the type's doc comment.
+    targets: []Target = &.{},
+
+    /// Read the `targets` table out of the parsed document. Call this **after**
+    /// `checkSignature`, never before.
+    pub fn readTargets(self: *Manifest) ParseError!void {
+        self.allocator.free(self.targets);
+        self.targets = &.{};
+        const root = switch (self.parsed.value) {
+            .object => |map| map,
+            else => return,
+        };
+        var targets: std.ArrayList(Target) = .empty;
+        errdefer targets.deinit(self.allocator);
+        if (root.get("targets")) |value| switch (value) {
+            .object => |map| {
+                var iterator = map.iterator();
+                while (iterator.next()) |entry| {
+                    const fields = switch (entry.value_ptr.*) {
+                        .object => |inner| inner,
+                        else => continue,
+                    };
+                    const url = stringOf(fields.get("url")) orelse continue;
+                    const digest = stringOf(fields.get("sha256")) orelse continue;
+                    const size = unsignedOf(fields.get("size")) orelse continue;
+                    try targets.append(self.allocator, .{
+                        .key = entry.key_ptr.*,
+                        .url = url,
+                        .size = size,
+                        .sha256 = digest,
+                    });
+                }
+            },
+            else => {},
+        };
+        std.mem.sort(Target, targets.items, {}, lessThanTarget);
+        self.targets = try targets.toOwnedSlice(self.allocator);
+    }
+
+    /// The build for this os/arch, or null (always null before `readTargets`).
+    pub fn target(self: *const Manifest, key: []const u8) ?Target {
+        for (self.targets) |candidate| {
+            if (std.mem.eql(u8, candidate.key, key)) return candidate;
+        }
+        return null;
+    }
+
+    pub fn deinit(self: *Manifest) void {
+        self.allocator.free(self.canonical);
+        self.allocator.free(self.targets);
+        self.parsed.deinit();
+        self.* = undefined;
+    }
+};
+
+pub const ParseError = error{
+    /// Not JSON, not an object, or not `"zigame_update": 1`.
+    NotAManifest,
+    OutOfMemory,
+};
+
+/// Parse a manifest and compute the bytes its signature covers — and **only**
+/// that: the format marker, the canonical bytes, the version/notes shown in a
+/// report, and the signature. The `targets` table (the part that names a URL
+/// and a digest) is read by `Manifest.readTargets`, after the signature check.
+pub fn parseManifest(allocator: Allocator, bytes: []const u8) ParseError!Manifest {
+    // `.alloc_always`: every string belongs to `parsed`, so the caller may free
+    // the bytes it fetched the moment this returns.
+    var parsed = std.json.parseFromSlice(std.json.Value, allocator, bytes, .{
+        .allocate = .alloc_always,
+    }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.NotAManifest,
+    };
+    errdefer parsed.deinit();
+    const root = switch (parsed.value) {
+        .object => |map| map,
+        else => return error.NotAManifest,
+    };
+    switch (root.get("zigame_update") orelse return error.NotAManifest) {
+        .integer => |number| if (number != format_version) return error.NotAManifest,
+        else => return error.NotAManifest,
+    }
+
+    const canonical = canonicalize(allocator, parsed.value) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return error.NotAManifest,
+    };
+    errdefer allocator.free(canonical);
+
+    return .{
+        .allocator = allocator,
+        .parsed = parsed,
+        .canonical = canonical,
+        .version = stringOf(root.get("version")) orelse "",
+        .notes = stringOf(root.get("notes")) orelse "",
+        .signature = stringOf(root.get("signature")),
+    };
+}
+
+fn lessThanTarget(_: void, left: Target, right: Target) bool {
+    return std.mem.lessThan(u8, left.key, right.key);
+}
+
+fn stringOf(value: ?std.json.Value) ?[]const u8 {
+    return switch (value orelse return null) {
+        .string => |text| text,
+        else => null,
+    };
+}
+
+fn unsignedOf(value: ?std.json.Value) ?u64 {
+    return switch (value orelse return null) {
+        .integer => |number| if (number < 0) null else @intCast(number),
+        else => null,
+    };
+}
+
+/// The canonical form of a manifest: the same JSON with the `signature` member
+/// removed, every object's keys sorted, and no whitespace. Signing and verifying
+/// both go through this, so two JSON writers that disagree about spacing or key
+/// order still produce the same bytes.
+///
+/// It is built from the *parsed document*, not from our own struct, so a member
+/// this engine does not know about is still covered by the signature.
+/// (Numbers are re-emitted from their parsed value: a manifest should carry
+/// integers, which round-trip exactly.)
+/// Fails with `error.TooDeep` past `max_canonical_depth` (see there: this runs
+/// on a document nobody has verified yet).
+pub fn canonicalize(allocator: Allocator, value: std.json.Value) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    var stringify: std.json.Stringify = .{ .writer = &out.writer, .options = .{} };
+    try writeCanonical(allocator, &stringify, value, true, 0);
+    return out.toOwnedSlice();
+}
+
+fn writeCanonical(allocator: Allocator, stringify: *std.json.Stringify, value: std.json.Value, root: bool, depth: u32) !void {
+    if (depth > max_canonical_depth) return error.TooDeep;
+    switch (value) {
+        .object => |map| {
+            var keys: std.ArrayList([]const u8) = .empty;
+            defer keys.deinit(allocator);
+            var iterator = map.iterator();
+            while (iterator.next()) |entry| {
+                if (root and std.mem.eql(u8, entry.key_ptr.*, "signature")) continue;
+                try keys.append(allocator, entry.key_ptr.*);
+            }
+            std.mem.sort([]const u8, keys.items, {}, lessThanKey);
+            try stringify.beginObject();
+            for (keys.items) |key| {
+                try stringify.objectField(key);
+                try writeCanonical(allocator, stringify, map.get(key).?, false, depth + 1);
+            }
+            try stringify.endObject();
+        },
+        .array => |items| {
+            try stringify.beginArray();
+            for (items.items) |item| try writeCanonical(allocator, stringify, item, false, depth + 1);
+            try stringify.endArray();
+        },
+        else => try stringify.write(value),
+    }
+}
+
+fn lessThanKey(_: void, left: []const u8, right: []const u8) bool {
+    return std.mem.lessThan(u8, left, right);
+}
+
+/// What a signature check concluded.
+pub const Signature = enum {
+    /// Signed, and the signature belongs to the configured key.
+    verified,
+    /// The launch file carries no public key, so nothing was checked.
+    unchecked,
+    /// A key is configured but the manifest carries no signature.
+    missing,
+    /// The signature does not match (a tampered or re-signed manifest).
+    bad,
+};
+
+/// Check a manifest against the configured public key (null = none configured).
+pub fn checkSignature(manifest: *const Manifest, public_key: ?[]const u8) Signature {
+    const key = public_key orelse return .unchecked;
+    if (key.len == 0) return .unchecked;
+    const signature = manifest.signature orelse return .missing;
+    if (signature.len == 0) return .missing;
+    sign.verify(manifest.canonical, signature, key) catch return .bad;
+    return .verified;
+}
+
+// ─── Versions ────────────────────────────────────────────────────────────────
+
+/// Is `candidate` a newer version than `current`? Dotted numbers, compared
+/// left to right, missing components read as 0 (`1.2` == `1.2.0`). A `-suffix`
+/// marks a pre-release, which sorts **below** the same numbers (semver's rule),
+/// and `+build` metadata is ignored. Anything unparseable sorts low, so a
+/// malformed manifest can never look newer than what is installed.
+pub fn isNewer(candidate: []const u8, current: []const u8) bool {
+    const left = splitVersion(candidate);
+    const right = splitVersion(current);
+    var left_numbers = std.mem.splitScalar(u8, left.numbers, '.');
+    var right_numbers = std.mem.splitScalar(u8, right.numbers, '.');
+    while (true) {
+        const left_part = left_numbers.next();
+        const right_part = right_numbers.next();
+        if (left_part == null and right_part == null) break;
+        const left_value = numberOf(left_part);
+        const right_value = numberOf(right_part);
+        if (left_value != right_value) return left_value > right_value;
+    }
+    // Same numbers: a release beats a pre-release, and one pre-release beats
+    // another by plain text order (`rc.2` > `rc.1`, `beta` < `rc`).
+    if (left.pre_release == null and right.pre_release == null) return false;
+    if (left.pre_release == null) return true;
+    if (right.pre_release == null) return false;
+    return std.mem.order(u8, left.pre_release.?, right.pre_release.?) == .gt;
+}
+
+const VersionParts = struct {
+    numbers: []const u8,
+    pre_release: ?[]const u8,
+};
+
+fn splitVersion(version: []const u8) VersionParts {
+    const trimmed = std.mem.trim(u8, version, " \t\r\n");
+    const without_build = std.mem.sliceTo(trimmed, '+');
+    if (std.mem.indexOfScalar(u8, without_build, '-')) |dash| {
+        return .{ .numbers = without_build[0..dash], .pre_release = without_build[dash + 1 ..] };
+    }
+    return .{ .numbers = without_build, .pre_release = null };
+}
+
+fn numberOf(part: ?[]const u8) u64 {
+    const text = part orelse return 0;
+    return std.fmt.parseInt(u64, text, 10) catch 0;
+}
+
+// ─── Fetching ────────────────────────────────────────────────────────────────
+
+pub const FetchError = error{
+    /// The URL is not http(s), or is not a URL at all.
+    BadUrl,
+    /// DNS, TLS, connection, a non-200 status, or a body that stopped early.
+    FetchFailed,
+    /// The budget ran out before the answer did.
+    Timeout,
+    /// The sink refused the bytes (out of space, over the size limit).
+    WriteFailed,
+    OutOfMemory,
+};
+
+/// How the updater reaches the network. One method, so a test can be five lines
+/// and the real implementation forty (`HttpFetcher`).
+pub const Fetcher = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// GET `url`, writing the body into `sink`. The sink is flushed by the
+        /// caller; a partial body on error is the caller's to discard.
+        fetch: *const fn (context: *anyopaque, url: []const u8, sink: *std.Io.Writer) FetchError!void,
+        /// `request`, writing the response body into `sink` WHATEVER its
+        /// status, which it answers: an API explains a refusal in the body
+        /// (Tripo, docs/ASSETS.md → "Tripo"). Null for a fetcher that only
+        /// GETs; `send` then refuses rather than send something else.
+        send: ?*const fn (context: *anyopaque, request: SendRequest, sink: *std.Io.Writer) FetchError!u16 = null,
+    };
+
+    pub fn fetch(self: Fetcher, url: []const u8, sink: *std.Io.Writer) FetchError!void {
+        return self.vtable.fetch(self.context, url, sink);
+    }
+
+    /// `VTable.send`, or `FetchFailed` from a fetcher without it.
+    pub fn send(self: Fetcher, request: SendRequest, sink: *std.Io.Writer) FetchError!u16 {
+        const function = self.vtable.send orelse return FetchError.FetchFailed;
+        return function(self.context, request, sink);
+    }
+};
+
+/// One request beyond a plain download (`Fetcher.send`): a method, a bearer
+/// token and a body — an API call on the person's own key.
+pub const SendRequest = struct {
+    method: std.http.Method = .GET,
+    url: []const u8,
+    /// Sent as `Authorization: Bearer <token>`. Never logged; a request that
+    /// carries one follows no redirect, so the token reaches only `url`'s host.
+    bearer: ?[]const u8 = null,
+    content_type: ?[]const u8 = null,
+    body: ?[]const u8 = null,
+};
+
+/// The real fetcher: `std.http.Client` with a wall-clock budget.
+///
+/// The budget is a race between the request and a timer (`std.Io.Select`), and
+/// the loser is cancelled. Measured on the pinned Zig (0.17.0-dev.1963): a
+/// black-holed address is abandoned 1 ms after the 3 s timer fires — the
+/// cancellation really does reach a blocked connect — an unknown host fails in
+/// 33 ms, and a live HTTPS endpoint answers in 364 ms with certificate
+/// validation on (an expired certificate is refused: the spike checked).
+pub const HttpFetcher = struct {
+    allocator: Allocator,
+    io: std.Io,
+    /// Milliseconds for one request. 0 means no budget.
+    budget_ms: u32 = default_budget_ms,
+    /// Sent as the request's only `user-agent`.
+    user_agent: []const u8 = "zigame-updater/1",
+
+    pub fn fetcher(self: *HttpFetcher) Fetcher {
+        return .{ .context = self, .vtable = &.{ .fetch = fetchImpl, .send = sendImpl } };
+    }
+
+    /// Which side of `send`'s budget race answered first.
+    const SendRace = union(enum) {
+        request: FetchError!u16,
+        timer: void,
+    };
+
+    fn sendImpl(context: *anyopaque, call: SendRequest, sink: *std.Io.Writer) FetchError!u16 {
+        const self: *HttpFetcher = @ptrCast(@alignCast(context));
+        if (!std.mem.startsWith(u8, call.url, "http://") and !std.mem.startsWith(u8, call.url, "https://")) return FetchError.BadUrl;
+        if (self.budget_ms == 0) return self.sendRequest(call, sink);
+
+        var results: [2]SendRace = undefined;
+        var select: std.Io.Select(SendRace) = .init(self.io, &results);
+        select.concurrent(.request, HttpFetcher.sendRequest, .{ self, call, sink }) catch {
+            select.cancelDiscard();
+            return self.sendRequest(call, sink);
+        };
+        select.async(.timer, HttpFetcher.wait, .{ self.io, self.budget_ms });
+        const first = select.await() catch {
+            select.cancelDiscard();
+            return FetchError.FetchFailed;
+        };
+        select.cancelDiscard();
+        return switch (first) {
+            .request => |result| result,
+            .timer => FetchError.Timeout,
+        };
+    }
+
+    fn sendRequest(self: *HttpFetcher, call: SendRequest, sink: *std.Io.Writer) FetchError!u16 {
+        var client: std.http.Client = .{ .allocator = self.allocator, .io = self.io };
+        defer client.deinit();
+        var authorization_buffer: [512]u8 = undefined;
+        const authorization: std.http.Client.Request.Headers.Value = if (call.bearer) |token|
+            .{ .override = std.fmt.bufPrint(&authorization_buffer, "Bearer {s}", .{token}) catch return FetchError.BadUrl }
+        else
+            .default;
+        const result = client.fetch(.{
+            .location = .{ .url = call.url },
+            .method = call.method,
+            .payload = call.body,
+            .response_writer = sink,
+            // A bearer goes to `url`'s host and nowhere a redirect points.
+            .redirect_behavior = if (call.bearer != null) .not_allowed else null,
+            .headers = .{
+                .user_agent = .{ .override = self.user_agent },
+                .authorization = authorization,
+                .content_type = if (call.content_type) |value| .{ .override = value } else .default,
+            },
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return FetchError.OutOfMemory,
+            error.WriteFailed => return FetchError.WriteFailed,
+            error.InvalidFormat, error.InvalidPort => return FetchError.BadUrl,
+            else => {
+                // The URL, never the request: its header holds the key.
+                log.warn("{s}: {s}", .{ call.url, @errorName(err) });
+                return FetchError.FetchFailed;
+            },
+        };
+        return @backingInt(result.status);
+    }
+
+    /// Which side of the budget race answered first.
+    const Race = union(enum) {
+        request: FetchError!void,
+        timer: void,
+    };
+
+    fn fetchImpl(context: *anyopaque, url: []const u8, sink: *std.Io.Writer) FetchError!void {
+        const self: *HttpFetcher = @ptrCast(@alignCast(context));
+        if (!std.mem.startsWith(u8, url, "http://") and !std.mem.startsWith(u8, url, "https://")) return FetchError.BadUrl;
+        if (self.budget_ms == 0) return self.request(url, sink);
+
+        var results: [2]Race = undefined;
+        var select: std.Io.Select(Race) = .init(self.io, &results);
+        select.concurrent(.request, HttpFetcher.request, .{ self, url, sink }) catch {
+            // No spare unit of concurrency: do it in line rather than skip the
+            // check. The budget then belongs to the operating system.
+            select.cancelDiscard();
+            return self.request(url, sink);
+        };
+        select.async(.timer, HttpFetcher.wait, .{ self.io, self.budget_ms });
+        const first = select.await() catch {
+            select.cancelDiscard();
+            return FetchError.FetchFailed;
+        };
+        select.cancelDiscard();
+        return switch (first) {
+            .request => |result| result,
+            .timer => FetchError.Timeout,
+        };
+    }
+
+    fn wait(io: std.Io, milliseconds: u32) void {
+        std.Io.sleep(io, .fromMilliseconds(milliseconds), .awake) catch {};
+    }
+
+    fn request(self: *HttpFetcher, url: []const u8, sink: *std.Io.Writer) FetchError!void {
+        var client: std.http.Client = .{ .allocator = self.allocator, .io = self.io };
+        defer client.deinit();
+        const result = client.fetch(.{
+            .location = .{ .url = url },
+            .method = .GET,
+            .response_writer = sink,
+            // ⚠ An OVERRIDE of the client's own user-agent, never an extra
+            // header: two `user-agent` fields got HTTP 400 from GitHub's
+            // release-asset host, so no update from a GitHub release could
+            // ever stage (http_fetcher_tests.zig).
+            .headers = .{ .user_agent = .{ .override = self.user_agent } },
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return FetchError.OutOfMemory,
+            error.WriteFailed => return FetchError.WriteFailed,
+            // `UnexpectedUriComponent` existed on an older pin; this one's
+            // `std.http.Client.fetch` reaches a bad URL through these two.
+            error.InvalidFormat, error.InvalidPort => return FetchError.BadUrl,
+            else => {
+                log.warn("{s}: {s}", .{ url, @errorName(err) });
+                return FetchError.FetchFailed;
+            },
+        };
+        if (result.status != .ok) {
+            log.warn("{s}: HTTP {d}", .{ url, @backingInt(result.status) });
+            return FetchError.FetchFailed;
+        }
+    }
+};
+
+/// A writer that forwards to another and fails once more than `limit` bytes
+/// have passed through — so a server that streams forever cannot fill the disk.
+///
+/// `buffer` must be non-empty: `std.http.Client.fetch` writes its response
+/// body through the generic `std.Io.Reader.stream` path, which asks the
+/// destination writer for a real slice via `writableSliceGreedy` before ever
+/// calling `drain` — an empty buffer makes that assertion-fail (`unreachable`
+/// in `std.Io.Writer.defaultRebase`), a crash the fake-fetcher tests
+/// (`update_tests.zig`) cannot see because they hand `Guarded` its bytes
+/// through `writeAll` and never touch that path at all. Verified against a
+/// real local HTTP server (docs/PACKAGING.md → "Updates").
+///
+/// `drain` follows the same "forward our own pending buffer, then as much of
+/// `data` as `out` accepts, keep whatever `out` short-wrote for next time" shape
+/// as `std.Io.Writer.Hashed` — the only difference is counting bytes instead
+/// of hashing them.
+pub const Guarded = struct {
+    out: *std.Io.Writer,
+    limit: u64,
+    written: u64 = 0,
+    writer: std.Io.Writer,
+
+    pub fn init(out: *std.Io.Writer, limit: u64, buffer: []u8) Guarded {
+        return .{ .out = out, .limit = limit, .writer = .{ .buffer = buffer, .vtable = &.{ .drain = drain } } };
+    }
+
+    fn drain(writer: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
+        const self: *Guarded = @alignCast(@fieldParentPtr("writer", writer));
+        const aux = writer.buffered();
+        const aux_n = try self.out.writeSplatHeader(aux, data, splat);
+        if (aux_n < writer.end) {
+            // `out` short-wrote: none of `data` went through yet.
+            try self.count(aux_n);
+            const remaining = writer.buffer[aux_n..writer.end];
+            @memmove(writer.buffer[0..remaining.len], remaining);
+            writer.end = remaining.len;
+            return 0;
+        }
+        try self.count(aux.len);
+        const n = aux_n - writer.end;
+        writer.end = 0;
+        var remaining: usize = n;
+        for (data[0 .. data.len - 1]) |slice| {
+            if (remaining <= slice.len) {
+                try self.count(remaining);
+                return n;
+            }
+            remaining -= slice.len;
+            try self.count(slice.len);
+        }
+        // Whatever is left came from the trailing splat pattern; its content
+        // does not matter here, only how much of it there was.
+        if (remaining > 0) try self.count(remaining);
+        return n;
+    }
+
+    /// Add `bytes` to the running total; refuses once it exceeds `limit`.
+    fn count(self: *Guarded, bytes: usize) std.Io.Writer.Error!void {
+        self.written += bytes;
+        if (self.written > self.limit) return error.WriteFailed;
+    }
+};
+
+// ─── The check ───────────────────────────────────────────────────────────────
+
+/// What one check concluded. Every value except `available` means "keep
+/// playing what is installed".
+pub const Outcome = enum {
+    /// The launch file has no `update` block: nothing was fetched.
+    disabled,
+    /// The launch file has an `update` block but no public key, so nothing
+    /// could be verified: treated as "no updater", never as "trust anything".
+    no_public_key,
+    /// The manifest URL, or the artefact URL the manifest names, is not
+    /// `https://`.
+    insecure_url,
+    /// Another copy of the game is staging an update right now.
+    busy,
+    /// The manifest could not be fetched inside the budget.
+    unreachable_manifest,
+    /// It was fetched but is not a `zigame_update` document.
+    malformed,
+    /// A public key is configured and the manifest is not signed: ignored.
+    unsigned,
+    /// The signature does not match the configured key.
+    bad_signature,
+    /// Signed and readable, but it names no build for this os/arch.
+    no_target,
+    /// The published version is not newer than the installed one.
+    up_to_date,
+    /// A newer build exists and can be downloaded.
+    available,
+    /// A newer build exists but the download did not verify (or could not be
+    /// written): nothing was staged and the installed game is untouched.
+    not_staged,
+
+    /// One line for a log or the `update-check` command.
+    pub fn describe(self: Outcome) []const u8 {
+        return switch (self) {
+            .disabled => "no update block in the launch file; nothing was fetched",
+            .no_public_key => "the update block carries no public key, so no manifest could be trusted; nothing was fetched",
+            .insecure_url => "the manifest or artefact URL is not https://; nothing was fetched",
+            .busy => "another copy of this game is already staging an update",
+            .unreachable_manifest => "no reachable manifest",
+            .malformed => "the manifest is not a zigame update manifest",
+            .unsigned => "the manifest is not signed and a public key is configured; ignored",
+            .bad_signature => "the manifest's signature does not match the configured key",
+            .no_target => "the manifest names no build for this platform",
+            .up_to_date => "already up to date",
+            .available => "a newer version is available",
+            .not_staged => "a newer version is published but the download did not verify",
+        };
+    }
+};
+
+pub const CheckOptions = struct {
+    allocator: Allocator,
+    fetcher: Fetcher,
+    /// Absolute URL of `latest.json`.
+    url: []const u8,
+    /// Base64 Ed25519 public key from the launch file, or null.
+    public_key: ?[]const u8 = null,
+    /// The version that is installed (the launch file's `version`).
+    current_version: []const u8 = unknown_version,
+    /// Which build to look for; the host's by default.
+    target_key: ?[]const u8 = null,
+};
+
+/// The manifest plus the conclusion. Best-effort: this never returns an error,
+/// because a game must not fail to start over an update check.
+pub const Check = struct {
+    outcome: Outcome,
+    /// Present from `no_target` onwards (the manifest parsed and passed the
+    /// signature rule).
+    manifest: ?Manifest = null,
+    /// The build to download, set when `outcome == .available`.
+    target: ?Target = null,
+    /// The signature verdict, for the report.
+    signature: Signature = .unchecked,
+
+    /// The version the manifest publishes, or "" when there is no manifest.
+    pub fn version(self: *const Check) []const u8 {
+        const manifest = self.manifest orelse return "";
+        return manifest.version;
+    }
+
+    pub fn deinit(self: *Check) void {
+        if (self.manifest) |*manifest| manifest.deinit();
+        self.* = undefined;
+    }
+};
+
+/// Fetch the manifest and decide. One request, no retries: the next start asks
+/// again.
+///
+/// **No key, no check.** A null or empty `public_key` answers `.no_public_key`
+/// before anything is fetched, with one log line: with no key every manifest
+/// that reached the game would be believed, and "check without verifying" is
+/// the downgrade the signature exists to stop. This is the rule for every
+/// path into the updater — `runForLaunch`, `run`, a launched game's
+/// background check — not only for the launch file's (docs/PACKAGING.md →
+/// "Security").
+pub fn check(options: CheckOptions) Check {
+    const allocator = options.allocator;
+    const public_key = options.public_key orelse "";
+    if (public_key.len == 0) {
+        log.warn("update check: {s}", .{Outcome.no_public_key.describe()});
+        return .{ .outcome = .no_public_key };
+    }
+    if (!isSecureUrl(options.url)) {
+        log.warn("update check: {s} ({s})", .{ Outcome.insecure_url.describe(), options.url });
+        return .{ .outcome = .insecure_url };
+    }
+    var body: std.Io.Writer.Allocating = .init(allocator);
+    defer body.deinit();
+    const guard_buffer = allocator.alloc(u8, buffer_len) catch return .{ .outcome = .unreachable_manifest };
+    defer allocator.free(guard_buffer);
+    var guard = Guarded.init(&body.writer, max_manifest_bytes, guard_buffer);
+    options.fetcher.fetch(options.url, &guard.writer) catch |err| {
+        log.warn("update check: {s} ({s})", .{ Outcome.unreachable_manifest.describe(), @errorName(err) });
+        return .{ .outcome = .unreachable_manifest };
+    };
+    guard.writer.flush() catch return .{ .outcome = .unreachable_manifest };
+
+    var manifest = parseManifest(allocator, body.written()) catch {
+        return .{ .outcome = .malformed };
+    };
+
+    const signature = checkSignature(&manifest, public_key);
+    switch (signature) {
+        .verified => {},
+        // Only `.verified` goes on. `.unchecked` cannot happen with the key
+        // required above; were it ever to, it is a manifest nobody verified.
+        .unchecked => return .{ .outcome = .no_public_key, .manifest = manifest, .signature = signature },
+        .missing => return .{ .outcome = .unsigned, .manifest = manifest, .signature = signature },
+        .bad => return .{ .outcome = .bad_signature, .manifest = manifest, .signature = signature },
+    }
+
+    // Only now: the targets table is what names a URL to fetch and a digest to
+    // trust, so it is read after the signature and never before.
+    manifest.readTargets() catch {
+        return .{ .outcome = .malformed, .manifest = manifest, .signature = signature };
+    };
+
+    const key = options.target_key orelse hostTargetKey();
+    const target = manifest.target(key) orelse
+        return .{ .outcome = .no_target, .manifest = manifest, .signature = signature };
+    if (!isSecureUrl(target.url)) {
+        log.warn("update check: {s} ({s})", .{ Outcome.insecure_url.describe(), target.url });
+        return .{ .outcome = .insecure_url, .manifest = manifest, .signature = signature };
+    }
+    if (!isNewer(manifest.version, options.current_version))
+        return .{ .outcome = .up_to_date, .manifest = manifest, .signature = signature };
+    return .{ .outcome = .available, .manifest = manifest, .target = target, .signature = signature };
+}
+
+// ─── Staging ─────────────────────────────────────────────────────────────────
+
+/// The marker `<exe dir>/.update/pending.json`: what to swap in on the next
+/// start.
+pub const Pending = struct {
+    zigame_update_pending: u32 = 0,
+    /// The version that was staged.
+    version: []const u8 = "",
+    /// `single-file` or `bundle`.
+    kind: []const u8 = "",
+    /// Path of the staged artefact, relative to the executable's directory and
+    /// always `/`-separated: the executable for `single-file`, the unpacked
+    /// bundle folder for `bundle`.
+    path: []const u8 = "",
+    /// SHA-256, hex, of **the file that will be renamed over the running
+    /// executable** — the staged artefact for `single-file`, the launcher
+    /// inside the folder for `bundle`. `applyPendingIn` re-checks it (and
+    /// `size`) at the next start, because anything could have written into
+    /// `.update/` in between.
+    sha256: []const u8 = "",
+    /// That same file's exact size in bytes. 0 in a marker written before this
+    /// field existed, which `applyPendingIn` refuses rather than guesses.
+    size: u64 = 0,
+};
+
+/// What `stage` wrote.
+pub const Staged = struct {
+    allocator: Allocator,
+    /// Absolute path of `<exe dir>/.update/<version>`.
+    dir: []u8,
+    /// Absolute path of the artefact (or the unpacked bundle folder).
+    path: []u8,
+    kind: Kind,
+    bytes: u64,
+    /// Files unpacked (0 for a single-file artefact).
+    files: usize,
+
+    pub fn deinit(self: *Staged) void {
+        self.allocator.free(self.dir);
+        self.allocator.free(self.path);
+        self.* = undefined;
+    }
+};
+
+pub const StageError = error{
+    /// The manifest's `size` is absurd, zero, or does not match what arrived.
+    SizeMismatch,
+    /// The bytes do not hash to what the manifest promised.
+    DigestMismatch,
+    /// The tarball holds no `zigame-launch.json`, so it is not a bundle.
+    NotABundle,
+    /// The artefact URL is not `https://` (see `isSecureUrl`).
+    InsecureUrl,
+    /// Another copy of the game holds `.update/stage.lock`.
+    Busy,
+};
+
+pub const StageOptions = struct {
+    allocator: Allocator,
+    io: std.Io,
+    fetcher: Fetcher,
+    /// The directory the running executable sits in.
+    exe_dir: []const u8,
+    version: []const u8,
+    target: Target,
+};
+
+/// Download the target into `<exe dir>/.update/<version>/`, verify it, unpack a
+/// tarball, and write the marker. Anything that fails leaves the staging folder
+/// deleted and no marker — the installed game is never touched.
+pub fn stage(options: StageOptions) !Staged {
+    const allocator = options.allocator;
+    const io = options.io;
+    if (options.target.size == 0 or options.target.size > max_artefact_bytes) return StageError.SizeMismatch;
+    if (!isSecureUrl(options.target.url)) {
+        log.warn("{s}: not https://; refused", .{options.target.url});
+        return StageError.InsecureUrl;
+    }
+
+    // One staging run at a time: `deleteTree` below would otherwise delete the
+    // half-downloaded artefact of a second copy of the game started beside this
+    // one (two shortcuts, a relaunch, a second monitor's session...).
+    var lock = (try acquireStageLock(allocator, io, options.exe_dir)) orelse return StageError.Busy;
+    defer lock.release(allocator, io);
+
+    const version_dir = try stagingDir(allocator, options.exe_dir, options.version);
+    errdefer allocator.free(version_dir);
+    try Dir.cwd().deleteTree(io, version_dir);
+    try Dir.cwd().createDirPath(io, version_dir);
+    errdefer Dir.cwd().deleteTree(io, version_dir) catch {};
+
+    const kind = options.target.kind();
+    const artefact_path = try std.fs.path.join(allocator, &.{ version_dir, kind.stagedName() });
+    defer allocator.free(artefact_path);
+
+    const digest = try download(allocator, io, options.fetcher, options.target, artefact_path);
+    const stat = try Dir.cwd().statFile(io, artefact_path, .{});
+    if (stat.size != options.target.size) {
+        log.warn("{s}: {d} bytes, the manifest says {d}", .{ options.target.url, stat.size, options.target.size });
+        return StageError.SizeMismatch;
+    }
+    if (!eqlHexDigest(&digest, options.target.sha256)) {
+        log.warn("{s}: sha256 {s}, the manifest says {s}", .{ options.target.url, digest, options.target.sha256 });
+        return StageError.DigestMismatch;
+    }
+
+    var staged = Staged{
+        .allocator = allocator,
+        .dir = version_dir,
+        .path = undefined,
+        .kind = kind,
+        .bytes = stat.size,
+        .files = 0,
+    };
+    switch (kind) {
+        .single_file => staged.path = try allocator.dupe(u8, artefact_path),
+        .bundle => {
+            const unpacked = try std.fs.path.join(allocator, &.{ version_dir, "bundle" });
+            defer allocator.free(unpacked);
+            staged.files = try unpackTarGz(allocator, io, artefact_path, unpacked);
+            staged.path = (try bundleRootIn(allocator, io, unpacked)) orelse return StageError.NotABundle;
+            // The tarball has done its job; the folder is what gets swapped in.
+            Dir.cwd().deleteFile(io, artefact_path) catch {};
+        },
+    }
+    errdefer allocator.free(staged.path);
+
+    // What the marker records is what the NEXT START will rename over the
+    // running executable, not what came down the wire: for a bundle those are
+    // different files (the tarball is unpacked and deleted). `applyPendingIn`
+    // re-checks exactly this.
+    const swap_path = try swapSourceIn(allocator, io, staged.path, kind);
+    defer allocator.free(swap_path);
+    const swap_stat = try Dir.cwd().statFile(io, swap_path, .{});
+    const swap_digest = if (kind == .single_file) digest else try hashFile(allocator, io, swap_path);
+
+    const marker_path = try relativeSlashPath(allocator, options.exe_dir, staged.path);
+    defer allocator.free(marker_path);
+    try writePending(allocator, io, options.exe_dir, .{
+        .zigame_update_pending = format_version,
+        .version = options.version,
+        .kind = kind.text(),
+        .path = marker_path,
+        .sha256 = &swap_digest,
+        .size = swap_stat.size,
+    });
+    log.info("staged {s} ({d} bytes) in {s}", .{ options.version, staged.bytes, staged.dir });
+    return staged;
+}
+
+/// The staged file that gets renamed over the running executable: the artefact
+/// itself for `single_file`, the launcher inside the folder for `bundle`.
+/// Caller frees.
+fn swapSourceIn(allocator: Allocator, io: std.Io, staged_path: []const u8, kind: Kind) ![]u8 {
+    return switch (kind) {
+        .single_file => try allocator.dupe(u8, staged_path),
+        .bundle => (try executableIn(allocator, io, staged_path)) orelse StageError.NotABundle,
+    };
+}
+
+/// The `.update/stage.lock` file while this process holds it.
+const StageLock = struct {
+    path: []u8,
+
+    fn release(self: *StageLock, allocator: Allocator, io: std.Io) void {
+        Dir.cwd().deleteFile(io, self.path) catch |err| {
+            log.warn("{s}: not removed ({s}); the next start takes it over once it is stale", .{ self.path, @errorName(err) });
+        };
+        allocator.free(self.path);
+        self.* = undefined;
+    }
+};
+
+/// Take `.update/stage.lock`, or null when another copy holds it. A lock older
+/// than `stage_lock_stale_ms` was left by a run that died and is taken over —
+/// otherwise one crash would stop the game updating for good.
+fn acquireStageLock(allocator: Allocator, io: std.Io, exe_dir: []const u8) !?StageLock {
+    const dir = try std.fs.path.join(allocator, &.{ exe_dir, dir_name });
+    defer allocator.free(dir);
+    try Dir.cwd().createDirPath(io, dir);
+    const path = try std.fs.path.join(allocator, &.{ dir, stage_lock_name });
+    errdefer allocator.free(path);
+
+    var attempts: usize = 0;
+    while (attempts < 2) : (attempts += 1) {
+        if (Dir.cwd().createFile(io, path, .{ .exclusive = true })) |file| {
+            var handle = file;
+            handle.close(io);
+            return .{ .path = path };
+        } else |err| switch (err) {
+            error.PathAlreadyExists => {},
+            else => |other| return other,
+        }
+        const stat = Dir.cwd().statFile(io, path, .{}) catch return null;
+        const age_ms = std.Io.Clock.now(.real, io).toMilliseconds() - stat.mtime.toMilliseconds();
+        if (age_ms < stage_lock_stale_ms) {
+            allocator.free(path);
+            return null;
+        }
+        log.warn("{s}: {d} minutes old; taking it over", .{ path, @divTrunc(age_ms, 60_000) });
+        Dir.cwd().deleteFile(io, path) catch {};
+    }
+    allocator.free(path);
+    return null;
+}
+
+/// `<exe dir>/.update/<version>`, with the version made safe for a folder name.
+fn stagingDir(allocator: Allocator, exe_dir: []const u8, version: []const u8) ![]u8 {
+    var buffer: [64]u8 = undefined;
+    var length: usize = 0;
+    for (version) |byte| {
+        if (length == buffer.len) break;
+        buffer[length] = switch (byte) {
+            'a'...'z', 'A'...'Z', '0'...'9', '.', '-', '_', '+' => byte,
+            else => '_',
+        };
+        length += 1;
+    }
+    const safe = if (length == 0) "unknown" else buffer[0..length];
+    return std.fs.path.join(allocator, &.{ exe_dir, dir_name, safe });
+}
+
+/// Stream the artefact to `path`, hashing as it goes, and stop one byte past
+/// `target.size`. Returns the hex digest; the caller compares it and the size.
+/// Shared with `runtimes.zig`, which fetches a pinned runtime the same way.
+pub fn download(
+    allocator: Allocator,
+    io: std.Io,
+    fetcher: Fetcher,
+    target: Target,
+    path: []const u8,
+) ![Sha256.digest_length * 2]u8 {
+    const buffer = try allocator.alloc(u8, buffer_len);
+    defer allocator.free(buffer);
+    const hash_buffer = try allocator.alloc(u8, buffer_len);
+    defer allocator.free(hash_buffer);
+    const guard_buffer = try allocator.alloc(u8, buffer_len);
+    defer allocator.free(guard_buffer);
+
+    var file = try Dir.cwd().createFile(io, path, .{ .permissions = .executable_file });
+    defer file.close(io);
+    var file_writer = file.writer(io, buffer);
+    var hashed = std.Io.Writer.Hashed(Sha256).initHasher(&file_writer.interface, Sha256.init(.{}), hash_buffer);
+    // One byte more than promised is already a broken download: stop there.
+    var guard = Guarded.init(&hashed.writer, target.size, guard_buffer);
+
+    try fetcher.fetch(target.url, &guard.writer);
+    try guard.writer.flush();
+    try hashed.writer.flush();
+    try file_writer.end();
+
+    var digest: [Sha256.digest_length * 2]u8 = undefined;
+    _ = std.fmt.bufPrint(&digest, "{x}", .{hashed.hasher.finalResult()}) catch unreachable;
+    return digest;
+}
+
+/// Hex comparison that does not care about case and is not fooled by length.
+fn eqlHexDigest(actual: []const u8, expected: []const u8) bool {
+    if (actual.len != expected.len) return false;
+    for (actual, expected) |left, right| {
+        if (std.ascii.toLower(left) != std.ascii.toLower(right)) return false;
+    }
+    return true;
+}
+
+/// Unpack a `.tar.gz` (or plain `.tar`) into `destination`. The same ustar
+/// reader `--single-file` extraction uses, with this pin's gzip decompressor in
+/// front of it (`targz.zig` writes what this reads).
+pub fn unpackTarGz(allocator: Allocator, io: std.Io, archive_path: []const u8, destination: []const u8) !usize {
+    const read_buffer = try allocator.alloc(u8, buffer_len);
+    defer allocator.free(read_buffer);
+    const file_buffer = try allocator.alloc(u8, buffer_len);
+    defer allocator.free(file_buffer);
+
+    var file = try Dir.cwd().openFile(io, archive_path, .{});
+    defer file.close(io);
+    var reader = file.reader(io, read_buffer);
+
+    const gzipped = std.mem.endsWith(u8, archive_path, ".gz");
+    var window: []u8 = &.{};
+    defer allocator.free(window);
+    var decompress: ?*std.compress.flate.Decompress = null;
+    defer if (decompress) |handle| allocator.destroy(handle);
+    if (gzipped) {
+        window = try allocator.alloc(u8, std.compress.flate.max_window_len);
+        const handle = try allocator.create(std.compress.flate.Decompress);
+        handle.* = .init(&reader.interface, .gzip, window);
+        decompress = handle;
+    }
+    const source = if (decompress) |handle| &handle.reader else &reader.interface;
+
+    try Dir.cwd().createDirPath(io, destination);
+    var target = try Dir.cwd().openDir(io, destination, .{});
+    defer target.close(io);
+
+    var entries = archive.Reader{ .in = source };
+    var files: usize = 0;
+    while (try entries.next()) |entry| {
+        switch (entry.kind) {
+            .directory => try target.createDirPath(io, entry.path),
+            .file => {
+                if (std.fs.path.dirname(entry.path)) |parent| try target.createDirPath(io, parent);
+                var out = try target.createFile(io, entry.path, .{
+                    .permissions = if (entry.executable) .executable_file else .default_file,
+                });
+                defer out.close(io);
+                var writer = out.writer(io, file_buffer);
+                try entries.streamEntry(&writer.interface);
+                try writer.end();
+                files += 1;
+            },
+            .other => log.warn("{s}: skipped (not a file)", .{entry.path}),
+        }
+    }
+    return files;
+}
+
+/// The folder inside an unpacked tarball that holds `zigame-launch.json`: the
+/// root itself, or its single top-level folder (which is how `targz.zig` writes
+/// a bundle). Null when there is none. Caller frees.
+fn bundleRootIn(allocator: Allocator, io: std.Io, root: []const u8) !?[]u8 {
+    if (hasLaunchFile(allocator, io, root)) return try allocator.dupe(u8, root);
+    var dir = try Dir.cwd().openDir(io, root, .{ .iterate = true });
+    defer dir.close(io);
+    var iterator = dir.iterate();
+    while (try iterator.next(io)) |entry| {
+        if (entry.kind != .directory) continue;
+        const candidate = try std.fs.path.join(allocator, &.{ root, entry.name });
+        if (hasLaunchFile(allocator, io, candidate)) return candidate;
+        allocator.free(candidate);
+    }
+    return null;
+}
+
+fn hasLaunchFile(allocator: Allocator, io: std.Io, dir: []const u8) bool {
+    const path = std.fs.path.join(allocator, &.{ dir, launch_mod.file_name }) catch return false;
+    defer allocator.free(path);
+    Dir.cwd().access(io, path, .{}) catch return false;
+    return true;
+}
+
+/// `full` relative to `base`, `/`-separated (what the marker stores, so it
+/// reads the same on every platform). Caller frees.
+fn relativeSlashPath(allocator: Allocator, base: []const u8, full: []const u8) ![]u8 {
+    const relative = if (full.len > base.len and std.mem.startsWith(u8, full, base))
+        full[base.len + 1 ..]
+    else
+        full;
+    const owned = try allocator.dupe(u8, relative);
+    for (owned) |*byte| {
+        if (byte.* == '\\') byte.* = '/';
+    }
+    return owned;
+}
+
+fn writePending(allocator: Allocator, io: std.Io, exe_dir: []const u8, pending: Pending) !void {
+    const dir = try std.fs.path.join(allocator, &.{ exe_dir, dir_name });
+    defer allocator.free(dir);
+    try Dir.cwd().createDirPath(io, dir);
+    const path = try std.fs.path.join(allocator, &.{ dir, pending_name });
+    defer allocator.free(path);
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    try std.json.Stringify.value(pending, .{ .whitespace = .indent_2 }, &out.writer);
+    try out.writer.writeByte('\n');
+    try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = out.written() });
+}
+
+/// Read the marker, or null when there is none (or it is not ours).
+pub fn readPending(allocator: Allocator, io: std.Io, exe_dir: []const u8) !?std.json.Parsed(Pending) {
+    const path = try std.fs.path.join(allocator, &.{ exe_dir, dir_name, pending_name });
+    defer allocator.free(path);
+    const bytes = Dir.cwd().readFileAlloc(io, path, allocator, .limited(max_manifest_bytes)) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    defer allocator.free(bytes);
+    var parsed = std.json.parseFromSlice(Pending, allocator, bytes, .{
+        .ignore_unknown_fields = true,
+        .allocate = .alloc_always,
+    }) catch return null;
+    if (parsed.value.zigame_update_pending != format_version or parsed.value.path.len == 0) {
+        parsed.deinit();
+        return null;
+    }
+    return parsed;
+}
+
+// ─── The swap ────────────────────────────────────────────────────────────────
+
+/// Longest version string `Swap.version()` keeps its own copy of. Versions are
+/// short semver strings; anything past this only shortens what gets logged.
+pub const max_swap_version_len: usize = 64;
+
+/// What `applyPendingIn` did.
+pub const Swap = struct {
+    /// True when a new version is now in place.
+    swapped: bool = false,
+    kind: Kind = .single_file,
+    /// Files replaced beside the executable (the launch file, `game/`).
+    replaced: usize = 0,
+    /// The version that was swapped in, copied out of the marker before it is
+    /// freed — a borrowed slice cannot survive the `defer parsed.deinit()` that
+    /// runs on the way out of `applyPendingIn`. Read through `version()`.
+    version_buffer: [max_swap_version_len]u8 = undefined,
+    version_len: usize = 0,
+
+    /// The version that was swapped in ("" when nothing was).
+    pub fn version(self: *const Swap) []const u8 {
+        return self.version_buffer[0..self.version_len];
+    }
+
+    fn withVersion(base: Swap, text: []const u8) Swap {
+        var result = base;
+        result.version_len = @min(text.len, result.version_buffer.len);
+        @memcpy(result.version_buffer[0..result.version_len], text[0..result.version_len]);
+        return result;
+    }
+};
+
+/// **The swap**, run before anything else at start.
+///
+/// Windows cannot delete or overwrite a running executable, but it *can* rename
+/// one — which is the whole trick, and the reason this leaves a `<Name>.old`
+/// behind for `sweepIn` to remove on the start after that (Chrome and VS Code
+/// do the same). On Linux and macOS a running binary can simply be replaced;
+/// renaming first works there too, so there is one code path.
+///
+/// Order: rename the running executable aside, move the new one in, then the
+/// launch file and `game/` for a folder bundle. Best-effort throughout: a
+/// failure logs and leaves the installed game exactly as it was.
+pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8) Swap {
+    var parsed = (readPending(allocator, io, exe_dir) catch return .{}) orelse return .{};
+    defer parsed.deinit();
+    const pending = parsed.value;
+
+    const staged = std.fs.path.join(allocator, &.{ exe_dir, pending.path }) catch return .{};
+    defer allocator.free(staged);
+    Dir.cwd().access(io, staged, .{}) catch {
+        log.warn("update {s}: {s} is gone; the marker is dropped", .{ pending.version, staged });
+        clearPending(allocator, io, exe_dir);
+        return .{};
+    };
+
+    const kind: Kind = if (std.mem.eql(u8, pending.kind, Kind.bundle.text())) .bundle else .single_file;
+
+    // The staging folder has been sitting on disk since the last run, so what
+    // is about to be renamed over the running executable is checked again
+    // against what the (signed) manifest promised, exactly as `stage` did.
+    verifyStaged(allocator, io, staged, kind, pending) catch |err| {
+        log.warn("update {s}: the staged build no longer matches the manifest ({s}); it is dropped", .{ pending.version, @errorName(err) });
+        clearPending(allocator, io, exe_dir);
+        if (std.fs.path.dirname(staged)) |folder| Dir.cwd().deleteTree(io, folder) catch {};
+        return .{};
+    };
+
+    const result = swapIn(allocator, io, exe_dir, exe_name, staged, kind) catch |err| {
+        log.warn("update {s}: not swapped in ({s}); playing the installed version", .{ pending.version, @errorName(err) });
+        return .{};
+    };
+
+    clearPending(allocator, io, exe_dir);
+    // The staged copy has been moved into place; what is left of the folder is
+    // scaffolding. Failing to delete it costs disk, not correctness.
+    if (std.fs.path.dirname(staged)) |folder| Dir.cwd().deleteTree(io, folder) catch {};
+    log.info("update {s} swapped in ({d} files replaced)", .{ pending.version, result });
+    // Copied into `Swap`'s own memory now, while `pending.version` is still
+    // valid — the `defer` above already ran `clearPending` but not
+    // `parsed.deinit()`, which is still pending and would otherwise free the
+    // bytes this slice points to before the caller ever saw them.
+    return Swap.withVersion(.{ .swapped = true, .kind = kind, .replaced = result }, pending.version);
+}
+
+/// Re-check the staged file against the marker's `size` and `sha256` before it
+/// is renamed over the running executable. A marker with no `size` (written by
+/// a build from before this check existed) is refused: an unverifiable swap is
+/// exactly what this is here to prevent.
+fn verifyStaged(allocator: Allocator, io: std.Io, staged: []const u8, kind: Kind, pending: Pending) !void {
+    if (pending.size == 0 or pending.sha256.len == 0) return error.MarkerNotVerifiable;
+    const swap_path = try swapSourceIn(allocator, io, staged, kind);
+    defer allocator.free(swap_path);
+    const stat = try Dir.cwd().statFile(io, swap_path, .{});
+    if (stat.size != pending.size) {
+        log.warn("{s}: {d} bytes, the marker says {d}", .{ swap_path, stat.size, pending.size });
+        return StageError.SizeMismatch;
+    }
+    const digest = try hashFile(allocator, io, swap_path);
+    if (!eqlHexDigest(&digest, pending.sha256)) {
+        log.warn("{s}: sha256 {s}, the marker says {s}", .{ swap_path, digest, pending.sha256 });
+        return StageError.DigestMismatch;
+    }
+}
+
+fn swapIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged: []const u8, kind: Kind) !usize {
+    return switch (kind) {
+        .single_file => swapExecutable(allocator, io, exe_dir, exe_name, staged),
+        .bundle => swapBundle(allocator, io, exe_dir, exe_name, staged),
+    };
+}
+
+/// Move `staged` over `<exe_dir>/<exe_name>`, keeping the old one as
+/// `<exe_name>.old` (it is still running; the next start deletes it).
+///
+/// ⚠ Every rename here goes through `rename_running`, never `Dir.rename`: on
+/// Windows std's rename asks for write access, which a running image refuses
+/// (`FileBusy`), so the swap could never move the executable it exists to move.
+fn swapExecutable(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged: []const u8) !usize {
+    const live = try std.fs.path.join(allocator, &.{ exe_dir, exe_name });
+    defer allocator.free(live);
+    const aside = try std.fmt.allocPrint(allocator, "{s}{s}", .{ live, old_suffix });
+    defer allocator.free(aside);
+    Dir.cwd().deleteFile(io, aside) catch {};
+    try rename_running.rename(allocator, io, live, aside);
+    rename_running.rename(allocator, io, staged, live) catch |err| {
+        // Put the game back rather than leave the folder without a launcher.
+        rename_running.rename(allocator, io, aside, live) catch {};
+        return err;
+    };
+    return 1;
+}
+
+/// The folder-bundle swap: the executable, then `zigame-launch.json`, then
+/// `game/`. The old `game/` is renamed aside first and deleted afterwards, so a
+/// failure half-way still leaves a complete bundle.
+fn swapBundle(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8, staged_root: []const u8) !usize {
+    const staged_exe = (try executableIn(allocator, io, staged_root)) orelse return error.NotABundle;
+    defer allocator.free(staged_exe);
+    var replaced = try swapExecutable(allocator, io, exe_dir, exe_name, staged_exe);
+
+    replaced += try replacePath(allocator, io, staged_root, exe_dir, launch_mod.file_name);
+    replaced += try replacePath(allocator, io, staged_root, exe_dir, launch_mod.default_project_dir);
+    return replaced;
+}
+
+/// Move `<from>/<name>` over `<to>/<name>`, keeping the old one aside until the
+/// move has landed. Returns 1 when something was replaced, 0 when the staged
+/// bundle simply does not carry it.
+fn replacePath(allocator: Allocator, io: std.Io, from: []const u8, to: []const u8, name: []const u8) !usize {
+    const source = try std.fs.path.join(allocator, &.{ from, name });
+    defer allocator.free(source);
+    Dir.cwd().access(io, source, .{}) catch return 0;
+    const destination = try std.fs.path.join(allocator, &.{ to, name });
+    defer allocator.free(destination);
+    const aside = try std.fmt.allocPrint(allocator, "{s}{s}", .{ destination, old_suffix });
+    defer allocator.free(aside);
+
+    Dir.cwd().deleteTree(io, aside) catch {};
+    const had_old = if (Dir.cwd().access(io, destination, .{})) |_| true else |_| false;
+    if (had_old) try Dir.cwd().rename(destination, Dir.cwd(), aside, io);
+    Dir.cwd().rename(source, Dir.cwd(), destination, io) catch |err| {
+        if (had_old) Dir.cwd().rename(aside, Dir.cwd(), destination, io) catch {};
+        return err;
+    };
+    if (had_old) Dir.cwd().deleteTree(io, aside) catch {};
+    return 1;
+}
+
+/// The launcher inside a bundle folder: the one regular file that is not the
+/// launch file. Null when the folder does not look like a bundle. Caller frees.
+fn executableIn(allocator: Allocator, io: std.Io, root: []const u8) !?[]u8 {
+    var dir = try Dir.cwd().openDir(io, root, .{ .iterate = true });
+    defer dir.close(io);
+    var iterator = dir.iterate();
+    var found: ?[]u8 = null;
+    errdefer if (found) |path| allocator.free(path);
+    while (try iterator.next(io)) |entry| {
+        if (entry.kind != .file) continue;
+        if (std.mem.eql(u8, entry.name, launch_mod.file_name)) continue;
+        if (found != null) {
+            // Two candidates: refuse rather than guess which one is the game.
+            log.warn("{s}: more than one file could be the launcher", .{root});
+            return null;
+        }
+        found = try std.fs.path.join(allocator, &.{ root, entry.name });
+    }
+    return found;
+}
+
+fn clearPending(allocator: Allocator, io: std.Io, exe_dir: []const u8) void {
+    const path = std.fs.path.join(allocator, &.{ exe_dir, dir_name, pending_name }) catch return;
+    defer allocator.free(path);
+    Dir.cwd().deleteFile(io, path) catch {};
+}
+
+/// Delete the `<Name>.old` a previous swap left behind. Called at every start,
+/// before the swap: by now the old image is not running any more, so the delete
+/// succeeds; if it does not, the next start tries again.
+pub fn sweepIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8) void {
+    const path = std.fmt.allocPrint(allocator, "{s}{c}{s}{s}", .{ exe_dir, std.fs.path.sep, exe_name, old_suffix }) catch return;
+    defer allocator.free(path);
+    Dir.cwd().deleteFile(io, path) catch return;
+    log.info("removed {s}{s} from the last update", .{ exe_name, old_suffix });
+}
+
+// ─── Check and stage, as one best-effort call ────────────────────────────────
+
+pub const RunOptions = struct {
+    allocator: Allocator,
+    io: std.Io,
+    fetcher: Fetcher,
+    /// Where the game is installed (and where `.update/` goes).
+    exe_dir: []const u8,
+    url: []const u8,
+    public_key: ?[]const u8 = null,
+    current_version: []const u8 = unknown_version,
+};
+
+/// The whole background job: check, and stage what is newer. Returns what it
+/// concluded; it never fails, because nothing here may stop a game.
+pub fn run(options: RunOptions) Outcome {
+    var result = check(.{
+        .allocator = options.allocator,
+        .fetcher = options.fetcher,
+        .url = options.url,
+        .public_key = options.public_key,
+        .current_version = options.current_version,
+    });
+    defer result.deinit();
+    if (result.outcome != .available) {
+        // `check` already said why it would not look (one line, not two).
+        if (result.outcome != .no_public_key) log.info("update check: {s}", .{result.outcome.describe()});
+        return result.outcome;
+    }
+
+    var staged = stage(.{
+        .allocator = options.allocator,
+        .io = options.io,
+        .fetcher = options.fetcher,
+        .exe_dir = options.exe_dir,
+        .version = result.version(),
+        .target = result.target.?,
+    }) catch |err| {
+        if (err == StageError.Busy) {
+            log.info("update {s}: {s}", .{ result.version(), Outcome.busy.describe() });
+            return .busy;
+        }
+        log.warn("update {s}: not staged ({s}); the installed version is untouched", .{ result.version(), @errorName(err) });
+        return .not_staged;
+    };
+    defer staged.deinit();
+    log.info("update {s} is ready; it is swapped in the next time the game starts", .{result.version()});
+    return .available;
+}
+
+/// What a launched game calls: the whole job for one bundle, decided from its
+/// launch file. **A launch file with no `update` block returns `.disabled`
+/// without ever touching the fetcher** — the no-network rule, at the one seam
+/// the CLI uses (there is a test that counts the fetcher's calls). A launched
+/// game reaches it from its own thread through `LaunchCheck`.
+pub fn runForLaunch(
+    allocator: Allocator,
+    io: std.Io,
+    fetcher: Fetcher,
+    exe_dir: []const u8,
+    config: *const launch_mod.Config,
+) Outcome {
+    const block = config.update orelse return .disabled;
+    if (block.url.len == 0) return .disabled;
+    // An empty `public_key` is "this bundle has no updater", never "check
+    // without verifying": with no key, `checkSignature` answers `.unchecked`
+    // and any manifest that reaches the game is believed, which is precisely
+    // the downgrade the signature exists to stop. `zigame build --update`
+    // refuses to publish without a key, so an empty one here is either a
+    // hand-edited launch file or a bundle from before that rule.
+    if (block.public_key.len == 0) {
+        log.warn("update: {s}", .{Outcome.no_public_key.describe()});
+        return .no_public_key;
+    }
+    return run(.{
+        .allocator = allocator,
+        .io = io,
+        .fetcher = fetcher,
+        .exe_dir = exe_dir,
+        .url = block.url,
+        .public_key = block.public_key,
+        .current_version = config.version,
+    });
+}
+
+/// A launched game's background check (`commands.zig`'s `startUpdateCheck`,
+/// the "2. play" step): what the thread needs from the launch file, copied,
+/// because the launch file does not outlive the call that starts the thread.
+///
+/// It is `runForLaunch` and nothing else. The worker once called `run` with
+/// the key turned into null when empty, and `run` then checked NOTHING — an
+/// unsigned manifest was believed and its download staged
+/// (`update_tests.zig`). `init` answers null wherever `runForLaunch` would not
+/// fetch, so no thread is even started for a game with no updater.
+pub const LaunchCheck = struct {
+    exe_dir: []u8,
+    url: []u8,
+    public_key: []u8,
+    version: []u8,
+
+    /// The copies, or null when there is nothing to check: no `update` block
+    /// or an empty URL (silently, the no-network default), or an empty public
+    /// key (one log line saying why — `Outcome.no_public_key`).
+    pub fn init(allocator: Allocator, exe_dir: []const u8, config: *const launch_mod.Config) error{OutOfMemory}!?LaunchCheck {
+        const block = config.update orelse return null;
+        if (block.url.len == 0) return null;
+        if (block.public_key.len == 0) {
+            log.warn("update: {s}", .{Outcome.no_public_key.describe()});
+            return null;
+        }
+        const exe_dir_copy = try allocator.dupe(u8, exe_dir);
+        errdefer allocator.free(exe_dir_copy);
+        const url_copy = try allocator.dupe(u8, block.url);
+        errdefer allocator.free(url_copy);
+        const key_copy = try allocator.dupe(u8, block.public_key);
+        errdefer allocator.free(key_copy);
+        const version_copy = try allocator.dupe(u8, config.version);
+        return .{ .exe_dir = exe_dir_copy, .url = url_copy, .public_key = key_copy, .version = version_copy };
+    }
+
+    /// Check and stage, through `runForLaunch` — the same verified path as
+    /// `zigame update-check`. `fetcher` is the network (`HttpFetcher` in a
+    /// game, a fake in the tests).
+    pub fn run(self: *const LaunchCheck, allocator: Allocator, io: std.Io, fetcher: Fetcher) Outcome {
+        const config = launch_mod.Config{
+            .zigame_launch = launch_mod.format_version,
+            .version = self.version,
+            .update = .{ .url = self.url, .public_key = self.public_key },
+        };
+        return runForLaunch(allocator, io, fetcher, self.exe_dir, &config);
+    }
+
+    pub fn deinit(self: *LaunchCheck, allocator: Allocator) void {
+        allocator.free(self.exe_dir);
+        allocator.free(self.url);
+        allocator.free(self.public_key);
+        allocator.free(self.version);
+        self.* = undefined;
+    }
+};
+
+// ─── Publishing (the `zigame build --update` side) ───────────────────────────
+
+pub const EmitOptions = struct {
+    allocator: Allocator,
+    io: std.Io,
+    /// The folder to write into (created): `<out>/<Name>-update`.
+    out_dir: []const u8,
+    /// The game's sanitised name.
+    name: []const u8,
+    version: []const u8,
+    notes: []const u8 = "",
+    /// Where the folder will be served from, e.g. `https://x.dev/mygame`.
+    base_url: []const u8,
+    /// The artefact to publish (the single-file exe or the bundle tarball).
+    artefact_path: []const u8,
+    kind: Kind,
+    /// The project's signing key, when it has one.
+    key: ?sign.Ed25519.KeyPair = null,
+    /// Which target key the artefact is published under; the host's by default.
+    target_key: ?[]const u8 = null,
+};
+
+/// The update folder that was written.
+pub const Emitted = struct {
+    allocator: Allocator,
+    /// Absolute path of `latest.json`.
+    manifest_path: []u8,
+    /// Absolute path of the published artefact.
+    artefact_path: []u8,
+    /// The URL a launched game fetches.
+    manifest_url: []u8,
+    /// The URL the manifest names for the artefact.
+    artefact_url: []u8,
+    size: u64,
+    sha256: [Sha256.digest_length * 2]u8,
+    /// False when there was no signing key: the manifest is published unsigned
+    /// and a game with a key configured will ignore it.
+    signed: bool,
+    public_key: ?sign.PublicText,
+    target_key: []const u8,
+
+    pub fn deinit(self: *Emitted) void {
+        self.allocator.free(self.manifest_path);
+        self.allocator.free(self.artefact_path);
+        self.allocator.free(self.manifest_url);
+        self.allocator.free(self.artefact_url);
+        self.* = undefined;
+    }
+};
+
+/// Write `<out>/<Name>-update/`: the artefact under a published name, and
+/// `latest.json` naming it with its size, its SHA-256 and (when a key is
+/// configured) an Ed25519 signature over the canonical manifest.
+pub const EmitError = error{
+    /// `--update <base-url>` is not `https://` (see `isSecureUrl`).
+    InsecureUpdateUrl,
+};
+
+pub fn emit(options: EmitOptions) !Emitted {
+    const allocator = options.allocator;
+    const io = options.io;
+    if (!isSecureUrl(options.base_url)) return EmitError.InsecureUpdateUrl;
+    try Dir.cwd().createDirPath(io, options.out_dir);
+
+    const target_key = options.target_key orelse hostTargetKey();
+    const published = try publishedName(allocator, options.name, options.version, target_key, options.kind);
+    defer allocator.free(published);
+    const artefact_path = try std.fs.path.join(allocator, &.{ options.out_dir, published });
+    errdefer allocator.free(artefact_path);
+    try copy_file.copyFile(Dir.cwd(), options.artefact_path, Dir.cwd(), artefact_path, io, .{});
+
+    const stat = try Dir.cwd().statFile(io, artefact_path, .{});
+    const digest = try hashFile(allocator, io, artefact_path);
+
+    const base = std.mem.trimEnd(u8, options.base_url, "/");
+    const manifest_url = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ base, manifest_name });
+    errdefer allocator.free(manifest_url);
+    const artefact_url = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ base, published });
+    errdefer allocator.free(artefact_url);
+
+    const body = try renderManifest(allocator, .{
+        .version = options.version,
+        .notes = options.notes,
+        .target_key = target_key,
+        .url = artefact_url,
+        .size = stat.size,
+        .sha256 = &digest,
+        .key = options.key,
+    });
+    defer allocator.free(body);
+    const manifest_path = try std.fs.path.join(allocator, &.{ options.out_dir, manifest_name });
+    errdefer allocator.free(manifest_path);
+    try Dir.cwd().writeFile(io, .{ .sub_path = manifest_path, .data = body });
+
+    return .{
+        .allocator = allocator,
+        .manifest_path = manifest_path,
+        .artefact_path = artefact_path,
+        .manifest_url = manifest_url,
+        .artefact_url = artefact_url,
+        .size = stat.size,
+        .sha256 = digest,
+        .signed = options.key != null,
+        .public_key = if (options.key) |pair| sign.publicText(pair) else null,
+        .target_key = target_key,
+    };
+}
+
+/// `<Name>-<version>-<target><ext>`, with spaces turned into `_` so the URL
+/// needs no escaping. Caller frees.
+pub fn publishedName(allocator: Allocator, name: []const u8, version: []const u8, target_key: []const u8, kind: Kind) ![]u8 {
+    const joined = try std.fmt.allocPrint(allocator, "{s}-{s}-{s}{s}", .{ name, version, target_key, kind.extension() });
+    for (joined) |*byte| {
+        if (byte.* == ' ') byte.* = '_';
+    }
+    return joined;
+}
+
+/// What `renderManifest` needs: exactly one target, which is all one machine
+/// can build (`zigame build` copies the running binary). A cross-platform
+/// manifest is the three files merged by hand or by CI.
+pub const RenderOptions = struct {
+    version: []const u8,
+    notes: []const u8 = "",
+    target_key: []const u8,
+    url: []const u8,
+    size: u64,
+    sha256: []const u8,
+    key: ?sign.Ed25519.KeyPair = null,
+};
+
+/// The manifest as it is published: indented for a human, with `signature` last
+/// (it covers the canonical form of everything else). Caller frees.
+pub fn renderManifest(allocator: Allocator, options: RenderOptions) ![]u8 {
+    const Entry = struct {
+        url: []const u8,
+        size: u64,
+        sha256: []const u8,
+    };
+    const Targets = std.json.ArrayHashMap(Entry);
+    const Body = struct {
+        zigame_update: u32,
+        version: []const u8,
+        notes: []const u8,
+        targets: Targets,
+    };
+    var targets: Targets = .{};
+    defer targets.map.deinit(allocator);
+    try targets.map.put(allocator, options.target_key, .{
+        .url = options.url,
+        .size = options.size,
+        .sha256 = options.sha256,
+    });
+    const body = Body{
+        .zigame_update = format_version,
+        .version = options.version,
+        .notes = options.notes,
+        .targets = targets,
+    };
+
+    // Sign the canonical form of exactly what will be written.
+    const unsigned = try std.json.Stringify.valueAlloc(allocator, body, .{});
+    defer allocator.free(unsigned);
+    var parsed = try std.json.parseFromSlice(std.json.Value, allocator, unsigned, .{});
+    defer parsed.deinit();
+    const canonical = try canonicalize(allocator, parsed.value);
+    defer allocator.free(canonical);
+
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    if (options.key) |pair| {
+        const signature = try sign.sign(pair, canonical);
+        const Signed = struct {
+            zigame_update: u32,
+            version: []const u8,
+            notes: []const u8,
+            targets: Targets,
+            signature: []const u8,
+        };
+        try std.json.Stringify.value(Signed{
+            .zigame_update = body.zigame_update,
+            .version = body.version,
+            .notes = body.notes,
+            .targets = body.targets,
+            .signature = &signature,
+        }, .{ .whitespace = .indent_2 }, &out.writer);
+    } else {
+        try std.json.Stringify.value(body, .{ .whitespace = .indent_2 }, &out.writer);
+    }
+    try out.writer.writeByte('\n');
+    return out.toOwnedSlice();
+}
+
+/// SHA-256 of a file, hex, streamed.
+pub fn hashFile(allocator: Allocator, io: std.Io, path: []const u8) ![Sha256.digest_length * 2]u8 {
+    const buffer = try allocator.alloc(u8, buffer_len);
+    defer allocator.free(buffer);
+    var file = try Dir.cwd().openFile(io, path, .{});
+    defer file.close(io);
+    var reader = file.reader(io, buffer);
+    var hasher = Sha256.init(.{});
+    while (true) {
+        const chunk = reader.interface.peekGreedy(1) catch |err| switch (err) {
+            error.EndOfStream => break,
+            else => return err,
+        };
+        hasher.update(chunk);
+        reader.interface.toss(chunk.len);
+    }
+    var digest: [Sha256.digest_length * 2]u8 = undefined;
+    _ = std.fmt.bufPrint(&digest, "{x}", .{hasher.finalResult()}) catch unreachable;
+    return digest;
+}

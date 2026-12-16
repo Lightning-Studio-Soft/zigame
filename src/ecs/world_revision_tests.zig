@@ -1,0 +1,468 @@
+//! `World.write_revision` and `World.idLimit()`.
+//!
+//! The revision is only worth having if NOTHING that changes the world can
+//! forget to move it, so the rule is a table over the World's whole public
+//! API: every method that takes `*World` is either a mutating case below —
+//! run on a fresh world and asserted to bump — or named as exempt; every
+//! method that takes `*const World` is a read case asserted NOT to bump. A
+//! comptime walk over `World`'s declarations fails the build of this file
+//! the moment a method is added to neither list, which is how "a new
+//! mutating call cannot be forgotten" is enforced rather than hoped for.
+const std = @import("std");
+const world_mod = @import("world.zig");
+const component_meta = @import("component_meta.zig");
+
+const World = world_mod.World;
+const Entity = world_mod.Entity;
+const allocator = std.testing.allocator;
+
+const Speed = struct { value: f32 = 2.5, boost: bool = false };
+const speed_specs = [_]component_meta.FieldDescriptor{
+    .{ .name = "value", .field_type = .float },
+    .{ .name = "boost", .field_type = .bool },
+};
+const speed_meta = component_meta.describe(Speed, .{ .name = "Speed" }, &speed_specs);
+const Health = struct { current: i32 = 10 };
+
+/// A small world with something of everything: a parent with two children,
+/// a loose root, a named entity, a typed and a by-meta component.
+const Fixture = struct {
+    world: World,
+    parent: Entity,
+    first: Entity,
+    second: Entity,
+    loose: Entity,
+
+    fn init() !Fixture {
+        var world = World.init(allocator);
+        errdefer world.deinit();
+        const parent = try world.createNamedEntity("Parent");
+        const first = try world.createNamedEntity("First");
+        const second = try world.createEntity();
+        const loose = try world.createEntity();
+        try world.setParent(first, parent);
+        try world.setParent(second, parent);
+        try world.setComponent(first, Health, .{});
+        _ = try world.ensureComponentByMeta(loose, &speed_meta);
+        return .{ .world = world, .parent = parent, .first = first, .second = second, .loose = loose };
+    }
+
+    fn deinit(self: *Fixture) void {
+        self.world.deinit();
+    }
+};
+
+const Case = struct {
+    name: []const u8,
+    run: *const fn (fixture: *Fixture) anyerror!void,
+};
+
+/// Every `*World` method, doing something it really does.
+const mutating_cases = [_]Case{
+    .{ .name = "clear", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            fixture.world.clear();
+        }
+    }.run },
+    .{ .name = "createEntity", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            _ = try fixture.world.createEntity();
+        }
+    }.run },
+    .{ .name = "createNamedEntity", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            _ = try fixture.world.createNamedEntity("Late");
+        }
+    }.run },
+    .{ .name = "createEntityWithId", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try fixture.world.createEntityWithId(40);
+        }
+    }.run },
+    .{ .name = "destroyEntity", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            fixture.world.destroyEntity(fixture.loose);
+        }
+    }.run },
+    .{ .name = "setName", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try fixture.world.setName(fixture.loose, "Renamed");
+        }
+    }.run },
+    .{ .name = "removeName", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            fixture.world.removeName(fixture.first);
+        }
+    }.run },
+    .{ .name = "setParent", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try fixture.world.setParent(fixture.loose, fixture.parent);
+        }
+    }.run },
+    .{ .name = "setParentAt", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try fixture.world.setParentAt(fixture.second, fixture.parent, 0);
+        }
+    }.run },
+    .{ .name = "clearParent", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            fixture.world.clearParent(fixture.first);
+        }
+    }.run },
+    .{ .name = "setChildOrder", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try fixture.world.setChildOrder(fixture.parent, &.{ fixture.second, fixture.first });
+        }
+    }.run },
+    .{ .name = "setRootOrder", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try fixture.world.setRootOrder(&.{ fixture.loose, fixture.parent });
+        }
+    }.run },
+    .{
+        .name = "ensureStore",
+        .run = struct {
+            // A caller holds a mutable store after this (the particle pools
+            // build in place through it), so it counts as a write.
+            fn run(fixture: *Fixture) !void {
+                _ = try fixture.world.ensureStore(component_meta.typeId(Health), @sizeOf(Health), @alignOf(Health));
+            }
+        }.run,
+    },
+    .{ .name = "setComponent", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try fixture.world.setComponent(fixture.second, Health, .{ .current = 3 });
+        }
+    }.run },
+    .{
+        .name = "getComponentMut",
+        .run = struct {
+            // A mutable pointer is write access: whoever asked for one is about
+            // to write through it.
+            fn run(fixture: *Fixture) !void {
+                fixture.world.getComponentMut(fixture.first, Health).?.current = 4;
+            }
+        }.run,
+    },
+    .{ .name = "removeComponent", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            fixture.world.removeComponent(fixture.first, Health);
+        }
+    }.run },
+    .{ .name = "ensureComponentByMeta", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            _ = try fixture.world.ensureComponentByMeta(fixture.second, &speed_meta);
+        }
+    }.run },
+    .{ .name = "setComponentByMeta", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            const value = Speed{ .value = 9 };
+            try fixture.world.setComponentByMeta(fixture.loose, &speed_meta, std.mem.asBytes(&value));
+        }
+    }.run },
+    .{ .name = "getComponentByMetaMut", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            _ = fixture.world.getComponentByMetaMut(fixture.loose, &speed_meta).?;
+        }
+    }.run },
+    .{ .name = "getInStoreMut", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            const store = fixture.world.getStore(speed_meta.type_id).?;
+            _ = fixture.world.getInStoreMut(store, fixture.loose).?;
+        }
+    }.run },
+    .{ .name = "removeComponentByMeta", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            fixture.world.removeComponentByMeta(fixture.loose, &speed_meta);
+        }
+    }.run },
+};
+
+/// `*World` methods that are not writes to a live world.
+const exempt = [_][]const u8{
+    // The world is gone afterwards; there is no one left to compare with.
+    "deinit",
+};
+
+/// Every `*const World` method, asked something.
+const read_cases = [_]Case{
+    .{ .name = "isAlive", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expect(fixture.world.isAlive(fixture.first));
+        }
+    }.run },
+    .{ .name = "entityCount", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expectEqual(@as(usize, 4), fixture.world.entityCount());
+        }
+    }.run },
+    .{ .name = "idLimit", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expectEqual(@as(usize, 4), fixture.world.idLimit());
+        }
+    }.run },
+    .{ .name = "entityIterator", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            var iterator = fixture.world.entityIterator();
+            var seen: usize = 0;
+            while (iterator.next()) |_| seen += 1;
+            try std.testing.expectEqual(@as(usize, 4), seen);
+        }
+    }.run },
+    .{ .name = "getName", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expectEqualStrings("First", fixture.world.getName(fixture.first).?);
+        }
+    }.run },
+    .{ .name = "rootOrder", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            _ = fixture.world.rootOrder();
+        }
+    }.run },
+    .{ .name = "rootsAscending", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expect(fixture.world.rootsAscending());
+        }
+    }.run },
+    .{ .name = "appendRoots", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            var roots: std.ArrayList(Entity) = .empty;
+            defer roots.deinit(allocator);
+            try fixture.world.appendRoots(allocator, &roots);
+            try std.testing.expectEqual(@as(usize, 2), roots.items.len);
+        }
+    }.run },
+    .{ .name = "siblingIndex", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expectEqual(@as(?usize, 1), fixture.world.siblingIndex(fixture.second));
+        }
+    }.run },
+    .{ .name = "getParent", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expectEqual(@as(?Entity, fixture.parent), fixture.world.getParent(fixture.first));
+        }
+    }.run },
+    .{ .name = "getChildren", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expectEqual(@as(usize, 2), fixture.world.getChildren(fixture.parent).?.len);
+        }
+    }.run },
+    .{ .name = "getStore", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expect(fixture.world.getStore(component_meta.typeId(Health)) != null);
+        }
+    }.run },
+    .{ .name = "allStores", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expectEqual(@as(usize, 2), fixture.world.allStores().len);
+        }
+    }.run },
+    .{ .name = "storageBytes", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expect(fixture.world.storageBytes() > 0);
+        }
+    }.run },
+    .{ .name = "getComponent", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expectEqual(@as(i32, 10), fixture.world.getComponent(fixture.first, Health).?.current);
+        }
+    }.run },
+    .{ .name = "hasComponent", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expect(fixture.world.hasComponent(fixture.first, Health));
+        }
+    }.run },
+    .{ .name = "componentsWith", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expectEqual(@as(usize, 1), fixture.world.componentsWith(Health).len);
+        }
+    }.run },
+    .{ .name = "entitiesWith", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expectEqual(@as(usize, 1), fixture.world.entitiesWith(Health).len);
+        }
+    }.run },
+    .{ .name = "getComponentByMeta", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expect(fixture.world.getComponentByMeta(fixture.loose, &speed_meta) != null);
+        }
+    }.run },
+    .{ .name = "hasComponentByMeta", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expect(fixture.world.hasComponentByMeta(fixture.loose, &speed_meta));
+        }
+    }.run },
+    .{ .name = "componentsOf", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            var iterator = fixture.world.componentsOf(fixture.first);
+            try std.testing.expectEqual(@as(?u64, component_meta.typeId(Health)), iterator.next());
+        }
+    }.run },
+};
+
+fn listed(comptime name: []const u8, comptime cases: []const Case) bool {
+    for (cases) |case| {
+        if (std.mem.eql(u8, case.name, name)) return true;
+    }
+    return false;
+}
+
+fn listedName(comptime name: []const u8, comptime names: []const []const u8) bool {
+    for (names) |entry| {
+        if (std.mem.eql(u8, entry, name)) return true;
+    }
+    return false;
+}
+
+/// The self parameter's type of a `World` method, or null for a declaration
+/// that is not a method (a type, a constant, `init`).
+fn selfType(comptime name: []const u8) ?type {
+    const value = @field(World, name);
+    const info = @typeInfo(@TypeOf(value));
+    if (info != .@"fn") return null;
+    const params = info.@"fn".param_types;
+    if (params.len == 0) return null;
+    return params[0];
+}
+
+test "every World method is either a write that bumps the revision or a read that does not" {
+    comptime {
+        @setEvalBranchQuota(20_000);
+        // `decl_names` on this master (`decls` is gone; zig-toolchain skill).
+        for (@typeInfo(World).@"struct".decl_names) |decl_name| {
+            const self_type = selfType(decl_name) orelse continue;
+            if (self_type == *World) {
+                if (!listed(decl_name, &mutating_cases) and !listedName(decl_name, &exempt)) {
+                    @compileError("World." ++ decl_name ++ " takes *World: add it to mutating_cases (it must bump write_revision) or to exempt");
+                }
+            } else if (self_type == *const World) {
+                if (!listed(decl_name, &read_cases)) {
+                    @compileError("World." ++ decl_name ++ " takes *const World: add it to read_cases (it must not bump write_revision)");
+                }
+            }
+        }
+        // And no case names a method that is gone.
+        for (mutating_cases ++ read_cases) |case| {
+            if (!@hasDecl(World, case.name)) @compileError("no World." ++ case.name ++ " any more: drop its case");
+        }
+    }
+}
+
+test "every mutating call bumps write_revision" {
+    for (mutating_cases) |case| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const before = fixture.world.write_revision;
+        case.run(&fixture) catch |err| {
+            std.debug.print("World.{s} failed in its revision case: {s}\n", .{ case.name, @errorName(err) });
+            return err;
+        };
+        if (fixture.world.write_revision == before) {
+            std.debug.print("World.{s} changed the world and did not bump write_revision\n", .{case.name});
+            return error.RevisionNotBumped;
+        }
+    }
+}
+
+test "no read bumps write_revision" {
+    for (read_cases) |case| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const before = fixture.world.write_revision;
+        case.run(&fixture) catch |err| {
+            std.debug.print("World.{s} failed in its read case: {s}\n", .{ case.name, @errorName(err) });
+            return err;
+        };
+        if (fixture.world.write_revision != before) {
+            std.debug.print("World.{s} is a read and moved write_revision\n", .{case.name});
+            return error.ReadBumpedRevision;
+        }
+    }
+}
+
+test "a call that changes nothing leaves the revision alone" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const world = &fixture.world;
+    const before = world.write_revision;
+    // Each of these is a no-op on this fixture: dead entity, no parent, no
+    // component, no such store.
+    world.destroyEntity(99);
+    world.clearParent(fixture.loose);
+    world.removeComponent(fixture.second, Health);
+    world.removeComponentByMeta(fixture.first, &speed_meta);
+    try std.testing.expect(world.getComponentMut(fixture.second, Health) == null);
+    try std.testing.expect(world.getComponentByMetaMut(fixture.first, &speed_meta) == null);
+    world.removeName(fixture.second);
+    try std.testing.expectEqual(before, world.write_revision);
+}
+
+test "two worlds never share a revision, so a cache keyed on one cannot mistake the other" {
+    // A consumer caching derived work (the world-matrix pass) keys it on the
+    // revision alone. Two worlds at the same address in turn — a stack World
+    // in a test, a Session reopened — must not collide however many writes
+    // each has seen.
+    var first = World.init(allocator);
+    const first_start = first.write_revision;
+    _ = try first.createEntity();
+    const first_after = first.write_revision;
+    first.deinit();
+
+    var second = World.init(allocator);
+    defer second.deinit();
+    try std.testing.expect(second.write_revision != first_start);
+    try std.testing.expect(second.write_revision != first_after);
+    _ = try second.createEntity();
+    try std.testing.expect(second.write_revision != first_after);
+}
+
+test "idLimit is one past the highest alive id, without a scan" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    try std.testing.expectEqual(@as(usize, 0), world.idLimit());
+
+    var entities: [8]Entity = undefined;
+    for (&entities) |*entity| entity.* = try world.createEntity();
+    try std.testing.expectEqual(@as(usize, 8), world.idLimit());
+
+    // A hole in the middle keeps the bound; losing the top shrinks it to the
+    // next alive id down, past every dead one in between.
+    world.destroyEntity(entities[3]);
+    try std.testing.expectEqual(@as(usize, 8), world.idLimit());
+    world.destroyEntity(entities[6]);
+    world.destroyEntity(entities[7]);
+    try std.testing.expectEqual(@as(usize, 6), world.idLimit());
+    world.destroyEntity(entities[5]);
+    world.destroyEntity(entities[4]);
+    try std.testing.expectEqual(@as(usize, 3), world.idLimit());
+
+    // A scene loader's explicit id past the top raises it.
+    try world.createEntityWithId(20);
+    try std.testing.expectEqual(@as(usize, 21), world.idLimit());
+    world.destroyEntity(20);
+    try std.testing.expectEqual(@as(usize, 3), world.idLimit());
+
+    world.clear();
+    try std.testing.expectEqual(@as(usize, 0), world.idLimit());
+}
+
+test "idLimit agrees with a liveness scan through a long random churn" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    var prng = std.Random.DefaultPrng.init(0x5eed);
+    const random = prng.random();
+    var live: std.ArrayList(Entity) = .empty;
+    defer live.deinit(allocator);
+    for (0..4000) |_| {
+        if (live.items.len == 0 or random.uintLessThan(u32, 3) != 0) {
+            try live.append(allocator, try world.createEntity());
+        } else {
+            const at = random.uintLessThan(usize, live.items.len);
+            world.destroyEntity(live.swapRemove(at));
+        }
+        var scanned: usize = 0;
+        var iterator = world.entityIterator();
+        while (iterator.next()) |entity| scanned = @max(scanned, @as(usize, entity) + 1);
+        try std.testing.expectEqual(scanned, world.idLimit());
+    }
+}

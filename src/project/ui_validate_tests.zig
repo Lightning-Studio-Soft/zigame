@@ -1,0 +1,328 @@
+const std = @import("std");
+const ui_validate = @import("ui_validate.zig");
+const project_mod = @import("project.zig");
+const registry_mod = @import("../ecs/component_registry.zig");
+const world_mod = @import("../ecs/world.zig");
+const serialization = @import("../scene/serialization.zig");
+const components = @import("../components/mod.zig");
+const strings_mod = @import("../ui/strings.zig");
+const fields_registry = @import("../scripting/fields_registry.zig");
+
+const allocator = std.testing.allocator;
+const expect = std.testing.expect;
+const expectEqual = std.testing.expectEqual;
+
+/// A throwaway top-down project, its default scene loaded — the same starting
+/// point `zigame check` has.
+const Fixture = struct {
+    tmp: std.testing.TmpDir,
+    root: []u8,
+    project: project_mod.Project,
+    /// The registry `check` has: the built-ins and every script field the
+    /// project's (packages') scripts declare. Heap: it must not move.
+    fields: *fields_registry.FieldsRegistry,
+    world: world_mod.World,
+    table: strings_mod.Table,
+
+    fn init() !Fixture {
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const length = try tmp.dir.realPath(std.testing.io, &buffer);
+        const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "game" });
+        errdefer allocator.free(root);
+        var project = try project_mod.Project.createWithOptions(allocator, root, "top_down_2d", "Check", .{ .git = false });
+        errdefer project.deinit();
+
+        const fields = try allocator.create(fields_registry.FieldsRegistry);
+        errdefer allocator.destroy(fields);
+        try fields.init(allocator, root);
+        errdefer fields.deinit();
+
+        var world = world_mod.World.init(allocator);
+        errdefer world.deinit();
+        const scene = try project.readFile(allocator, "scenes/main.json", 1 << 20);
+        defer allocator.free(scene);
+        try serialization.worldFromJson(allocator, &world, &fields.registry, scene);
+
+        return .{
+            .tmp = tmp,
+            .root = root,
+            .project = project,
+            .fields = fields,
+            .world = world,
+            .table = strings_mod.empty(allocator),
+        };
+    }
+
+    fn deinit(self: *Fixture) void {
+        self.table.deinit();
+        self.world.deinit();
+        self.fields.deinit();
+        allocator.destroy(self.fields);
+        self.project.deinit();
+        allocator.free(self.root);
+        self.tmp.cleanup();
+    }
+
+    fn run(self: *Fixture) ![]ui_validate.Diagnostic {
+        return ui_validate.diagnose(allocator, &self.project, &self.fields.registry, &self.world, &self.table);
+    }
+
+    fn free(_: *Fixture, list: []ui_validate.Diagnostic) void {
+        for (list) |diagnostic| {
+            allocator.free(diagnostic.message);
+            if (diagnostic.path) |path| allocator.free(path);
+        }
+        allocator.free(list);
+    }
+};
+
+fn mentions(list: []const ui_validate.Diagnostic, needle: []const u8) bool {
+    for (list) |diagnostic| {
+        if (std.mem.indexOf(u8, diagnostic.message, needle) != null) return true;
+    }
+    return false;
+}
+
+fn errorCount(list: []const ui_validate.Diagnostic) usize {
+    var found: usize = 0;
+    for (list) |diagnostic| {
+        if (diagnostic.severity == .err) found += 1;
+    }
+    return found;
+}
+
+test "the template's own screens are clean" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const list = try fixture.run();
+    defer fixture.free(list);
+    for (list) |diagnostic| std.debug.print("unexpected: {s}\n", .{diagnostic.message});
+    try expectEqual(@as(usize, 0), list.len);
+}
+
+test "a screen file the list names but the project does not have is an error" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const owner = components.screens_mod.find(&fixture.world).?;
+    const table = fixture.world.getComponentMut(
+        blk: {
+            for (fixture.world.entitiesWith(components.Screens)) |entity| break :blk entity;
+            return error.NoScreens;
+        },
+        components.Screens,
+    ).?;
+    _ = owner;
+    table.screens[0].setPath("ui/nope.json");
+
+    const list = try fixture.run();
+    defer fixture.free(list);
+    try expect(mentions(list, "ui/nope.json"));
+    try expect(errorCount(list) >= 1);
+}
+
+test "a @key nothing answers is an error, and one the table has is not" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    // Point the title's Play button at a key.
+    const title = try fixture.project.readFile(allocator, "ui/title.json", 1 << 20);
+    defer allocator.free(title);
+    const keyed = try std.mem.replaceOwned(u8, allocator, title, "\"label\": \"Play\"", "\"label\": \"@play\"");
+    defer allocator.free(keyed);
+    try fixture.project.writeFile("ui/title.json", keyed);
+
+    {
+        const list = try fixture.run();
+        defer fixture.free(list);
+        try expect(mentions(list, "@play"));
+        try expect(errorCount(list) >= 1);
+    }
+
+    // …and with the key in the table there is nothing to say.
+    try fixture.table.set("play", "Play");
+    const list = try fixture.run();
+    defer fixture.free(list);
+    try expect(!mentions(list, "@play"));
+}
+
+test "a Bar source that names nothing real is an error, in every shape" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const hud = try fixture.project.readFile(allocator, "ui/hud.json", 1 << 20);
+    defer allocator.free(hud);
+
+    const cases = [_]struct { source: []const u8, needle: []const u8 }{
+        .{ .source = "Player/Healthz.current", .needle = "no component called" },
+        .{ .source = "Player/Health.nope", .needle = "has no field" },
+        .{ .source = "{nothing}", .needle = "declares no variable" },
+        .{ .source = "", .needle = "shows nothing" },
+        .{ .source = "Player/Health", .needle = "not a Component.field" },
+        .{ .source = "Tag.value", .needle = "not a number" },
+    };
+    for (cases) |case| {
+        const replacement = try std.fmt.allocPrint(allocator, "\"source\": \"{s}\"", .{case.source});
+        defer allocator.free(replacement);
+        const broken = try std.mem.replaceOwned(u8, allocator, hud, "\"source\": \"{coins}\"", replacement);
+        defer allocator.free(broken);
+        try fixture.project.writeFile("ui/hud.json", broken);
+        const list = try fixture.run();
+        defer fixture.free(list);
+        if (!mentions(list, case.needle)) {
+            std.debug.print("source \"{s}\": nothing said \"{s}\"; got:\n", .{ case.source, case.needle });
+            for (list) |diagnostic| std.debug.print("  {s}\n", .{diagnostic.message});
+            return error.NotDiagnosed;
+        }
+    }
+}
+
+test "a screen file with no Screen root cannot be shown, and check says so" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.project.writeFile("ui/pause.json",
+        \\{
+        \\  "zigame_scene": 1,
+        \\  "entities": [
+        \\    { "id": 0, "name": "Lonely", "parent": null, "components": { "Text": { "text": "hi" } } }
+        \\  ]
+        \\}
+        \\
+    );
+    const list = try fixture.run();
+    defer fixture.free(list);
+    try expect(mentions(list, "carries a Screen"));
+}
+
+test "a ui file nobody lists is a warning, not an error" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.project.writeFile("ui/orphan.json", "{ \"zigame_scene\": 1, \"entities\": [] }\n");
+    const list = try fixture.run();
+    defer fixture.free(list);
+    try expect(mentions(list, "orphan.json"));
+    try expectEqual(@as(usize, 0), errorCount(list));
+}
+
+test "a theme that is not an object is an error" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const manifest = try fixture.project.readFile(allocator, "project.json", 1 << 20);
+    defer allocator.free(manifest);
+    const broken = try std.mem.replaceOwned(
+        u8,
+        allocator,
+        manifest,
+        "{",
+        "{\n  \"theme\": 3,",
+    );
+    defer allocator.free(broken);
+    try fixture.project.writeFile("project.json", broken);
+    const list = try fixture.run();
+    defer fixture.free(list);
+    try expect(mentions(list, "theme"));
+}
+
+test "a style the theme does not have is a warning, and a panel's picture or a style's that is not there is an error" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const title = try fixture.project.readFile(allocator, "ui/title.json", 1 << 20);
+    defer allocator.free(title);
+    // The screen leaves a style and a picture unwritten (they are newer than
+    // 1.0.0 and at their defaults), so they go in beside keys it has.
+    const styled = try std.mem.replaceOwned(u8, allocator, title, "\"font\": \"\",", "\"font\": \"\", \"style\": \"neno\",");
+    defer allocator.free(styled);
+    try expect(styled.len > title.len);
+    const pictured = try std.mem.replaceOwned(u8, allocator, styled, "\"gap\": 32,", "\"gap\": 32, \"image\": \"assets/textures/frame.png\",");
+    defer allocator.free(pictured);
+    try expect(pictured.len > styled.len);
+    try fixture.project.writeFile("ui/title.json", pictured);
+
+    {
+        const list = try fixture.run();
+        defer fixture.free(list);
+        try expect(mentions(list, "names style \"neno\""));
+        try expect(mentions(list, "assets/textures/frame.png"));
+        for (list) |diagnostic| {
+            if (std.mem.indexOf(u8, diagnostic.message, "neno") != null) try expectEqual(.warn, diagnostic.severity);
+            if (std.mem.indexOf(u8, diagnostic.message, "frame.png") != null) try expectEqual(.err, diagnostic.severity);
+        }
+    }
+
+    // The theme gains the style (its own picture missing) and the panel's picture lands.
+    const manifest = try fixture.project.readFile(allocator, "project.json", 1 << 20);
+    defer allocator.free(manifest);
+    // Once, at the top: every nested object opens with "{\n" too.
+    try expect(std.mem.startsWith(u8, manifest, "{\n"));
+    const themed = try std.mem.concat(allocator, u8, &.{ "{\n  \"theme\": { \"styles\": { \"neno\": { \"glow\": 4, \"image\": \"assets/textures/card.png\" } } },\n", manifest[2..] });
+    defer allocator.free(themed);
+    try fixture.project.writeFile("project.json", themed);
+    try fixture.project.writeFile("assets/textures/frame.png", "not checked here");
+
+    const list = try fixture.run();
+    defer fixture.free(list);
+    try expect(!mentions(list, "names style \"neno\""));
+    try expect(!mentions(list, "frame.png"));
+    try expect(mentions(list, "assets/textures/card.png"));
+    try expect(errorCount(list) >= 1);
+}
+
+test "a font nothing draws is a warning that names what zigame bundles, and a bundled one says how to bring it in" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    // The theme names a bundled face the project has no copy of, a style a
+    // near miss of one, and a screen's Text a face nobody has.
+    const manifest = try fixture.project.readFile(allocator, "project.json", 1 << 20);
+    defer allocator.free(manifest);
+    try expect(std.mem.startsWith(u8, manifest, "{\n"));
+    const themed = try std.mem.concat(allocator, u8, &.{ "{\n  \"theme\": { \"font\": \"Monoton\", \"styles\": { \"title\": { \"font\": \"press-start-2p\" } } },\n", manifest[2..] });
+    defer allocator.free(themed);
+    try fixture.project.writeFile("project.json", themed);
+    const title = try fixture.project.readFile(allocator, "ui/title.json", 1 << 20);
+    defer allocator.free(title);
+    try expect(std.mem.indexOf(u8, title, "\"font\": \"\"") != null);
+    const lettered = try std.mem.replaceOwned(u8, allocator, title, "\"font\": \"\"", "\"font\": \"Papyrus\"");
+    defer allocator.free(lettered);
+    try fixture.project.writeFile("ui/title.json", lettered);
+
+    {
+        const list = try fixture.run();
+        defer fixture.free(list);
+        try expect(mentions(list, "the theme names font \"Monoton\", which zigame bundles"));
+        try expect(mentions(list, "zigame theme <dir> fonts add Monoton"));
+        try expect(mentions(list, "style \"title\" names font \"press-start-2p\""));
+        try expect(mentions(list, "did you mean \"Press Start 2P\""));
+        try expect(mentions(list, "names font \"Papyrus\""));
+        try expect(mentions(list, "Bebas Neue"));
+        for (list) |diagnostic| {
+            if (std.mem.indexOf(u8, diagnostic.message, "names font") != null) try expectEqual(.warn, diagnostic.severity);
+        }
+    }
+
+    // The project has the faces: Monoton as a fonts entry, the style's name
+    // spelled right, the Text's face the engine's own. Nothing is said.
+    try fixture.project.writeFile("assets/fonts/Monoton/Monoton-Regular.ttf", "not read by check");
+    try fixture.project.setFont(allocator, "Monoton", "assets/fonts/Monoton/Monoton-Regular.ttf");
+    const fixed_manifest = try fixture.project.readFile(allocator, "project.json", 1 << 20);
+    defer allocator.free(fixed_manifest);
+    const spelled = try std.mem.replaceOwned(u8, allocator, fixed_manifest, "press-start-2p", "Monoton");
+    defer allocator.free(spelled);
+    try fixture.project.writeFile("project.json", spelled);
+    const plain = try std.mem.replaceOwned(u8, allocator, lettered, "\"font\": \"Papyrus\"", "\"font\": \"mono\"");
+    defer allocator.free(plain);
+    try fixture.project.writeFile("ui/title.json", plain);
+    const list = try fixture.run();
+    defer fixture.free(list);
+    try expect(!mentions(list, "names font"));
+}
+
+test "a Label in the open scene naming a bundled font is told the same" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const entity = try fixture.world.createEntity();
+    var label: components.Label = .{};
+    label.setFont("Creepster");
+    try fixture.world.setComponent(entity, components.Label, label);
+    const list = try fixture.run();
+    defer fixture.free(list);
+    try expect(mentions(list, "names font \"Creepster\", which zigame bundles"));
+}

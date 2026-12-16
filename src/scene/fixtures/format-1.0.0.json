@@ -1,0 +1,1782 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Transform",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "MeshRenderer",
+      "parent": null,
+      "components": {
+        "MeshRenderer": {
+          "mesh": "",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Camera",
+      "parent": null,
+      "components": {
+        "Camera": {
+          "mode": "perspective",
+          "fov": 60,
+          "ortho_size": 10,
+          "near": 0.1,
+          "far": 1000,
+          "priority": 0,
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Light",
+      "parent": null,
+      "components": {
+        "Light": {
+          "kind": "directional",
+          "color": [1, 1, 1, 1],
+          "intensity": 1,
+          "range": 10,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": true,
+          "shadow_cascades": 1,
+          "shadow_distance": 40,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Tag",
+      "parent": null,
+      "components": {
+        "Tag": {
+          "value": ""
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Script",
+      "parent": null,
+      "components": {
+        "Script": {
+          "path": "",
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Spinner",
+      "parent": null,
+      "components": {
+        "Spinner": {
+          "axis": [0, 1, 0],
+          "degrees_per_second": 90,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "RigidBody",
+      "parent": null,
+      "components": {
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Collider",
+      "parent": null,
+      "components": {
+        "Collider": {
+          "shape": "box",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "AudioSource",
+      "parent": null,
+      "components": {
+        "AudioSource": {
+          "clip": "",
+          "bus": "sfx",
+          "load": "decode",
+          "volume": 1,
+          "pitch": 1,
+          "pan": 0,
+          "looping": false,
+          "play_on_start": true,
+          "spatial": false,
+          "attenuation": "inverse",
+          "min_distance": 1,
+          "max_distance": 100,
+          "rolloff": 1,
+          "doppler_factor": 0
+        }
+      }
+    },
+    {
+      "id": 10,
+      "name": "AudioListener",
+      "parent": null,
+      "components": {
+        "AudioListener": {
+          "active": true,
+          "master_volume": 1
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "Label",
+      "parent": null,
+      "components": {
+        "Label": {
+          "text": "",
+          "size": 28,
+          "color": [1, 1, 1, 1],
+          "anchor": "top_left",
+          "offset": [0, 0],
+          "visible": true,
+          "world": false,
+          "world_offset": [0, 1, 0],
+          "max_distance": 0,
+          "hide_offscreen": false,
+          "font": "",
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": [0, 0, 0, 1],
+          "shadow": 0,
+          "shadow_color": [0, 0, 0, 0.6]
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "CharacterBody",
+      "parent": null,
+      "components": {
+        "CharacterBody": {
+          "radius": 0.4,
+          "height": 1.8,
+          "max_slope_deg": 45,
+          "step_height": 0.3,
+          "gravity_scale": 1,
+          "mass": 70,
+          "lock_2d": false,
+          "collide_characters": true,
+          "layer": ""
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "Material",
+      "parent": null,
+      "components": {
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "Animator",
+      "parent": null,
+      "components": {
+        "Animator": {
+          "clip": "",
+          "speed": 1,
+          "playing": true,
+          "loop": true,
+          "time": 0,
+          "fade": 0,
+          "root_motion": false,
+          "step_fps": 0
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "ParticleEmitter",
+      "parent": null,
+      "components": {
+        "ParticleEmitter": {
+          "rate": 8,
+          "burst": 0,
+          "lifetime": 1.5,
+          "lifetime_jitter": 0,
+          "speed": 2,
+          "speed_jitter": 0.5,
+          "direction": [0, 1, 0],
+          "spread_deg": 15,
+          "gravity": [0, -9.81, 0],
+          "drag": 0,
+          "size_start": 0.15,
+          "size_end": 0,
+          "color_start": [1, 1, 1, 1],
+          "color_end": [1, 1, 1, 0],
+          "shape": "point",
+          "shape_size": [0.3, 0.3, 0.3],
+          "local_space": false,
+          "looping": true,
+          "playing": true,
+          "max_particles": 256,
+          "blend": "alpha",
+          "texture": "",
+          "seed": 0,
+          "rotation_deg": 0,
+          "rotation_jitter_deg": 0,
+          "spin_deg": 0,
+          "spin_jitter_deg": 0,
+          "sub_emitter": null,
+          "sub_emit_on": "death",
+          "sub_emit_count": 4,
+          "collision": "none",
+          "ground_height": 0,
+          "bounce": 0.4,
+          "friction": 0.1,
+          "die_on_collision": false,
+          "render": "billboard",
+          "mesh": "",
+          "spin_axis": [0, 0, 0],
+          "trail_seconds": 0.25,
+          "simulation": "cpu"
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "Sprite",
+      "parent": null,
+      "components": {
+        "Sprite": {
+          "texture": "",
+          "size": [1, 1],
+          "pivot": [0.5, 0.5],
+          "color": [1, 1, 1, 1],
+          "flip_x": false,
+          "flip_y": false,
+          "frame": 0,
+          "frames": [1, 1],
+          "layer": 0,
+          "billboard": false,
+          "filter": "auto"
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "Tilemap",
+      "parent": null,
+      "components": {
+        "Tilemap": {
+          "tileset": "",
+          "tile_size": [16, 16],
+          "columns": 1,
+          "width": 1,
+          "height": 1,
+          "cell_size": [1, 1],
+          "layer": 0,
+          "map": "",
+          "filter": "auto",
+          "solid": "none",
+          "solid_first": 0,
+          "solid_last": 0,
+          "solid_depth": 1,
+          "auto_tile": false,
+          "auto_base": 0,
+          "solid_layer": ""
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "PostProcess",
+      "parent": null,
+      "components": {
+        "PostProcess": {
+          "enabled": true,
+          "exposure": 0,
+          "tonemap": "aces",
+          "bloom": 0,
+          "bloom_threshold": 1,
+          "vignette": 0,
+          "saturation": 1,
+          "contrast": 1,
+          "color_tint": [1, 1, 1, 1],
+          "chromatic_aberration": 0,
+          "film_grain": 0,
+          "grain_seed": 0,
+          "fxaa": false,
+          "ssao": 0,
+          "ssao_radius": 0.5,
+          "depth_of_field": 0,
+          "focus_distance": 10,
+          "focus_range": 3,
+          "motion_blur": 0,
+          "taa": false,
+          "edges": 0,
+          "edge_color": [0, 0, 0, 1],
+          "edge_thickness": 1.5,
+          "lut": "",
+          "lut_strength": 1,
+          "pixelate": 0,
+          "posterize": 0,
+          "dither": 0,
+          "halftone": 0,
+          "halftone_size": 6,
+          "painterly": 0,
+          "crt": 0,
+          "crt_curvature": 0,
+          "god_rays": 0,
+          "god_rays_density": 0.9,
+          "speed_lines": 0,
+          "impact_frames": 0,
+          "impact_style": "invert"
+        }
+      }
+    },
+    {
+      "id": 19,
+      "name": "Variables",
+      "parent": null,
+      "components": {
+        "Variables": {
+          "vars": []
+        }
+      }
+    },
+    {
+      "id": 20,
+      "name": "Timer",
+      "parent": null,
+      "components": {
+        "Timer": {
+          "duration": 1,
+          "mode": "once",
+          "running": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 21,
+      "name": "Lifetime",
+      "parent": null,
+      "components": {
+        "Lifetime": {
+          "seconds": 1,
+          "destroy_on_end": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 22,
+      "name": "Trigger",
+      "parent": null,
+      "components": {
+        "Trigger": {
+          "size": [0.5, 0.5, 0.5],
+          "offset": [0, 0, 0],
+          "filter_tag": "",
+          "enabled": true,
+          "once": false,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 23,
+      "name": "Collectible",
+      "parent": null,
+      "components": {
+        "Collectible": {
+          "collector_tag": "player",
+          "radius": 1,
+          "variable": "coins",
+          "amount": 1,
+          "sound": "",
+          "destroy_on_collect": true,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 24,
+      "name": "Mover",
+      "parent": null,
+      "components": {
+        "Mover": {
+          "mode": "waypoints",
+          "enabled": true,
+          "speed": 2,
+          "wait": 0,
+          "loop": "loop",
+          "axis": [0, 1, 0],
+          "amplitude": 1,
+          "period": 2,
+          "degrees_per_second": 90,
+          "target": null,
+          "turn_speed": 180,
+          "points": [],
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 25,
+      "name": "FollowCamera",
+      "parent": null,
+      "components": {
+        "FollowCamera": {
+          "target": null,
+          "preset": "third_person",
+          "offset": [0, 0, 0],
+          "damping": 6,
+          "dead_zone": 0,
+          "look_ahead": 0,
+          "use_bounds": false,
+          "bounds_min": [-100, -100, -100],
+          "bounds_max": [100, 100, 100],
+          "enabled": true,
+          "fade_occluders": true,
+          "fade_radius": 0.75,
+          "fade_near": 1,
+          "fade_opacity": 0.25,
+          "pull_in": true,
+          "pull_in_radius": 0.3
+        }
+      }
+    },
+    {
+      "id": 26,
+      "name": "Health",
+      "parent": null,
+      "components": {
+        "Health": {
+          "max": 100,
+          "current": 100,
+          "invulnerable": 0.5,
+          "destroy_on_death": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 27,
+      "name": "Damage",
+      "parent": null,
+      "components": {
+        "Damage": {
+          "amount": 10,
+          "cooldown": 0.5,
+          "tag_filter": "",
+          "knockback": 0,
+          "destroy_on_hit": false
+        }
+      }
+    },
+    {
+      "id": 28,
+      "name": "Hitbox",
+      "parent": null,
+      "components": {
+        "Hitbox": {
+          "size": [0.5, 0.5, 0.5],
+          "offset": [0, 0, 0],
+          "from_collider": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 29,
+      "name": "Spawner",
+      "parent": null,
+      "components": {
+        "Spawner": {
+          "prefab": null,
+          "prefab_path": "",
+          "interval": 2,
+          "count": 0,
+          "max_alive": 5,
+          "lifetime": 0,
+          "area": [0, 0, 0],
+          "offset": [0, 0, 0],
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 30,
+      "name": "Projectile",
+      "parent": null,
+      "components": {
+        "Projectile": {
+          "speed": 10,
+          "direction": [0, 0, -1],
+          "lifetime": 3,
+          "damage": 10,
+          "radius": 0.3,
+          "hit_tag": "",
+          "gravity": false,
+          "destroy_on_hit": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 31,
+      "name": "Shooter",
+      "parent": null,
+      "components": {
+        "Shooter": {
+          "projectile": null,
+          "rate": 3,
+          "muzzle": [0, 0, -1],
+          "action": "fire",
+          "auto": false,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 32,
+      "name": "Checkpoint",
+      "parent": null,
+      "components": {
+        "Checkpoint": {
+          "size": [0.5, 1, 0.5],
+          "offset": [0, 0, 0],
+          "respawn_offset": [0, 0, 0],
+          "filter_tag": "player",
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 33,
+      "name": "Respawn",
+      "parent": null,
+      "components": {
+        "Respawn": {
+          "delay": 1,
+          "reset_health": true,
+          "point": [0, 0, 0],
+          "has_point": false,
+          "lives": 0,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 34,
+      "name": "Door",
+      "parent": null,
+      "components": {
+        "Door": {
+          "link": "",
+          "open": false,
+          "move": [0, 3, 0],
+          "speed": 2,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 35,
+      "name": "Switch",
+      "parent": null,
+      "components": {
+        "Switch": {
+          "link": "",
+          "trigger": "enter",
+          "size": [0.5, 0.5, 0.5],
+          "offset": [0, 0, 0],
+          "filter_tag": "player",
+          "action": "interact",
+          "toggle": true,
+          "state": false,
+          "momentary": false,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 36,
+      "name": "SceneLoader",
+      "parent": null,
+      "components": {
+        "SceneLoader": {
+          "scene": "",
+          "fade": 0.5,
+          "fade_in": 0.5,
+          "fade_color": [0, 0, 0, 1],
+          "mode": "replace",
+          "on_enter": true,
+          "size": [0.5, 0.5, 0.5],
+          "offset": [0, 0, 0],
+          "filter_tag": "player",
+          "load_now": false,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 37,
+      "name": "SpriteAnimator",
+      "parent": null,
+      "components": {
+        "SpriteAnimator": {
+          "state": "",
+          "playing": true,
+          "speed": 1,
+          "clips": [],
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 38,
+      "name": "Music",
+      "parent": null,
+      "components": {
+        "Music": {
+          "track": "",
+          "volume": 1,
+          "looping": true,
+          "fade_in": 1,
+          "fade_out": 1,
+          "playing": true,
+          "bus": "music"
+        }
+      }
+    },
+    {
+      "id": 39,
+      "name": "PlayerController",
+      "parent": null,
+      "components": {
+        "PlayerController": {
+          "preset": "platformer",
+          "speed": 6,
+          "acceleration": 40,
+          "air_control": 0.6,
+          "jump_height": 1.4,
+          "coyote_time": 0.12,
+          "jump_buffer": 0.12,
+          "variable_jump": true,
+          "jump_cut": 0.4,
+          "rotate_to_move": false,
+          "turn_speed": 720,
+          "look_sensitivity": 180,
+          "pitch_min": -80,
+          "pitch_max": 80,
+          "enabled": true,
+          "horizontal_action": "Horizontal",
+          "vertical_action": "Vertical",
+          "jump_action": "jump",
+          "look_x_action": "LookX",
+          "look_y_action": "LookY",
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 40,
+      "name": "Persist",
+      "parent": null,
+      "components": {
+        "Persist": {
+          "key": "",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 41,
+      "name": "SaveTrigger",
+      "parent": null,
+      "components": {
+        "SaveTrigger": {
+          "slot": "quick",
+          "mode": "save",
+          "size": [0.5, 1, 0.5],
+          "offset": [0, 0, 0],
+          "filter_tag": "player",
+          "cooldown": 2,
+          "now": false,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 42,
+      "name": "Panel",
+      "parent": null,
+      "components": {
+        "Panel": {
+          "color": "",
+          "border_color": "",
+          "border": 0,
+          "radius": -1,
+          "padding": -1,
+          "layout": "absolute",
+          "gap": 8,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [100, 100],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 43,
+      "name": "Bar",
+      "parent": null,
+      "components": {
+        "Bar": {
+          "source": "",
+          "min": 0,
+          "max": 100,
+          "fill_color": "",
+          "color": "",
+          "direction": "left_to_right",
+          "radius": -1,
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [24, 24],
+          "size": [320, 24],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 44,
+      "name": "Image",
+      "parent": null,
+      "components": {
+        "Image": {
+          "texture": "",
+          "fit": "contain",
+          "tint": "",
+          "radius": 0,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [256, 256],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 45,
+      "name": "Button",
+      "parent": null,
+      "components": {
+        "Button": {
+          "label": "",
+          "text_size": 0,
+          "text_color": "",
+          "color": "",
+          "radius": -1,
+          "enabled": true,
+          "focusable": true,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [260, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 46,
+      "name": "Text",
+      "parent": null,
+      "components": {
+        "Text": {
+          "text": "",
+          "text_size": 0,
+          "color": "",
+          "text_align": "center",
+          "wrap": true,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [80, 20],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 47,
+      "name": "Screen",
+      "parent": null,
+      "components": {
+        "Screen": {
+          "name": "",
+          "pauses_world": true,
+          "captures_input": true,
+          "order": 0,
+          "dim": 0,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 48,
+      "name": "Screens",
+      "parent": null,
+      "components": {
+        "Screens": {
+          "pause_screen": "",
+          "pause_action": "",
+          "screens": []
+        }
+      }
+    },
+    {
+      "id": 49,
+      "name": "SaveSlots",
+      "parent": null,
+      "components": {
+        "SaveSlots": {
+          "mode": "list",
+          "row_text": "{slot} · {playtime}",
+          "empty_text": "No saved games",
+          "delete_text": "Delete",
+          "confirm_text": "Confirm",
+          "prompt_text": "Delete {slot}?",
+          "max_rows": 4,
+          "row_height": 0,
+          "gap": 12,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [720, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 50,
+      "name": "Prefab",
+      "parent": null,
+      "components": {
+        "Prefab": {
+          "source": "",
+          "root": null,
+          "local": 0
+        }
+      }
+    },
+    {
+      "id": 51,
+      "name": "Environment",
+      "parent": null,
+      "components": {
+        "Environment": {
+          "sky": "gradient",
+          "sky_color": [0.3, 0.45, 0.7, 1],
+          "zenith_color": [0.06, 0.16, 0.45, 1],
+          "horizon_color": [0.32, 0.4, 0.52, 1],
+          "ground_color": [0.1, 0.09, 0.08, 1],
+          "hdri": "",
+          "hdri_rotation": 0,
+          "sky_intensity": 1,
+          "ambient_intensity": 1,
+          "reflection_intensity": 1,
+          "fog": "none",
+          "fog_color": [0.32, 0.4, 0.52, 1],
+          "fog_start": 10,
+          "fog_end": 80,
+          "fog_density": 0.02,
+          "fog_height": 0,
+          "fog_height_falloff": 0,
+          "shadow_quality": "high",
+          "time_of_day": 12,
+          "day_length": 0,
+          "sun_tilt": 25,
+          "sun_intensity": 20,
+          "atmosphere_height": 0,
+          "atmosphere_density": 1
+        }
+      }
+    },
+    {
+      "id": 52,
+      "name": "SubScenes",
+      "parent": null,
+      "components": {
+        "SubScenes": {
+          "scenes": []
+        }
+      }
+    },
+    {
+      "id": 53,
+      "name": "Joint",
+      "parent": null,
+      "components": {
+        "Joint": {
+          "kind": "hinge",
+          "target": null,
+          "anchor": [0, 0, 0],
+          "axis": [0, 1, 0],
+          "limited": false,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 45,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 54,
+      "name": "Buoyancy",
+      "parent": null,
+      "components": {
+        "Buoyancy": {
+          "size": [5, 1, 5],
+          "offset": [0, 0, 0],
+          "buoyancy": 1.5,
+          "linear_drag": 0.5,
+          "angular_drag": 0.05,
+          "flow": [0, 0, 0],
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 55,
+      "name": "Vehicle",
+      "parent": null,
+      "components": {
+        "Vehicle": {
+          "wheel_radius": 0.4,
+          "wheel_width": 0.3,
+          "half_track": 0.9,
+          "front_axle": -1.3,
+          "rear_axle": 1.3,
+          "wheel_height": 0,
+          "suspension_min": 0.3,
+          "suspension_max": 0.5,
+          "suspension_frequency": 1.5,
+          "suspension_damping": 0.5,
+          "max_steer_deg": 30,
+          "engine_torque": 500,
+          "max_rpm": 6000,
+          "drive": "rear",
+          "brake_torque": 1500,
+          "handbrake_torque": 4000,
+          "anti_roll": 1000,
+          "max_tilt_deg": 60,
+          "throttle": 0,
+          "steering": 0,
+          "brake": 0,
+          "handbrake": 0,
+          "throttle_action": "Vertical",
+          "steer_action": "Horizontal",
+          "brake_action": "",
+          "handbrake_action": "jump",
+          "wheel_front_left": null,
+          "wheel_front_right": null,
+          "wheel_rear_left": null,
+          "wheel_rear_right": null,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 56,
+      "name": "ReverbZone",
+      "parent": null,
+      "components": {
+        "ReverbZone": {
+          "size": [5, 3, 5],
+          "offset": [0, 0, 0],
+          "fade": 1,
+          "wet": 0.35,
+          "room_size": 0.6,
+          "damping": 0.5,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 57,
+      "name": "AudioOcclusion",
+      "parent": null,
+      "components": {
+        "AudioOcclusion": {
+          "volume": 0.4,
+          "cutoff": 1200,
+          "smoothing": 0.1,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 58,
+      "name": "BlendTree",
+      "parent": null,
+      "components": {
+        "BlendTree": {
+          "name": "Blend",
+          "mode": "one_d",
+          "x": 0,
+          "y": 0,
+          "sync": true,
+          "phase": 0,
+          "motions": []
+        }
+      }
+    },
+    {
+      "id": 59,
+      "name": "FootIk",
+      "parent": null,
+      "components": {
+        "FootIk": {
+          "left_foot": "",
+          "right_foot": "",
+          "ray_up": 0.5,
+          "ray_down": 0.5,
+          "weight": 1,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 60,
+      "name": "Morph",
+      "parent": null,
+      "components": {
+        "Morph": {
+          "weights": [0, 0, 0, 0],
+          "more_weights": [0, 0, 0, 0],
+          "replace": false,
+          "named": ""
+        }
+      }
+    },
+    {
+      "id": 61,
+      "name": "Lod",
+      "parent": null,
+      "components": {
+        "Lod": {
+          "mesh1": "",
+          "distance1": 20,
+          "mesh2": "",
+          "distance2": 50,
+          "cull_distance": 0
+        }
+      }
+    },
+    {
+      "id": 62,
+      "name": "Decal",
+      "parent": null,
+      "components": {
+        "Decal": {
+          "texture": "",
+          "color": [1, 1, 1, 1],
+          "size": [1, 1, 1],
+          "blend": "alpha",
+          "normal_fade": 0.5,
+          "order": 0
+        }
+      }
+    },
+    {
+      "id": 63,
+      "name": "Light2D",
+      "parent": null,
+      "components": {
+        "Light2D": {
+          "kind": "point",
+          "color": [1, 1, 1, 1],
+          "intensity": 1,
+          "radius": 5,
+          "falloff": 2,
+          "height": 1
+        }
+      }
+    },
+    {
+      "id": 64,
+      "name": "SpriteLighting",
+      "parent": null,
+      "components": {
+        "SpriteLighting": {
+          "normal_map": "",
+          "normal_strength": 1,
+          "lit": true
+        }
+      }
+    },
+    {
+      "id": 65,
+      "name": "Terrain",
+      "parent": null,
+      "components": {
+        "Terrain": {
+          "size": 64,
+          "resolution": 64,
+          "height": 8,
+          "frequency": 0.05,
+          "octaves": 5,
+          "seed": 1,
+          "material": "ground",
+          "cast_shadows": true,
+          "receive_shadows": true
+        }
+      }
+    },
+    {
+      "id": 66,
+      "name": "Water",
+      "parent": null,
+      "components": {
+        "Water": {
+          "size": [20, 20],
+          "resolution": 64,
+          "color": [0.05, 0.3, 0.45, 0.8],
+          "wave_height": 0.2,
+          "wave_length": 6,
+          "wave_speed": 1.2,
+          "direction": 0,
+          "roughness": 0.08
+        }
+      }
+    },
+    {
+      "id": 67,
+      "name": "ReflectionProbe",
+      "parent": null,
+      "components": {
+        "ReflectionProbe": {
+          "size": [10, 10, 10],
+          "intensity": 1,
+          "resolution": 128,
+          "realtime": false
+        }
+      }
+    },
+    {
+      "id": 68,
+      "name": "Occluder",
+      "parent": null,
+      "components": {
+        "Occluder": {
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 69,
+      "name": "Planet",
+      "parent": null,
+      "components": {
+        "Planet": {
+          "radius": 200,
+          "seed": 1,
+          "max_height": 20,
+          "graph": "",
+          "edits": "",
+          "resolution": 16,
+          "detail": 5,
+          "lod_distance": 1.5,
+          "material": "ground",
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "collision": true,
+          "structures": ""
+        }
+      }
+    },
+    {
+      "id": 70,
+      "name": "TerrainVolume",
+      "parent": null,
+      "components": {
+        "TerrainVolume": {
+          "size": [96, 32, 96],
+          "seed": 1,
+          "max_height": 8,
+          "graph": "",
+          "edits": "",
+          "resolution": 16,
+          "detail": 4,
+          "lod_distance": 1.5,
+          "material": "ground",
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "collision": true,
+          "structures": ""
+        }
+      }
+    },
+    {
+      "id": 71,
+      "name": "Outline",
+      "parent": null,
+      "components": {
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 72,
+      "name": "FaceShading",
+      "parent": null,
+      "components": {
+        "FaceShading": {
+          "enabled": true,
+          "texture": "",
+          "head": null,
+          "softness": 0.02
+        }
+      }
+    },
+    {
+      "id": 73,
+      "name": "HitFlash",
+      "parent": null,
+      "components": {
+        "HitFlash": {
+          "color": [1, 1, 1, 1],
+          "strength": 0,
+          "decay": 6
+        }
+      }
+    },
+    {
+      "id": 74,
+      "name": "PlayerSlot",
+      "parent": null,
+      "components": {
+        "PlayerSlot": {
+          "slot": 1
+        }
+      }
+    },
+    {
+      "id": 75,
+      "name": "Fighter",
+      "parent": null,
+      "components": {
+        "Fighter": {
+          "moveset": "",
+          "player": 1,
+          "input_prefix": "",
+          "turn_model": true,
+          "health": 0,
+          "meter": 0,
+          "combo": 0,
+          "action": "idle"
+        }
+      }
+    },
+    {
+      "id": 76,
+      "name": "FightStage",
+      "parent": null,
+      "components": {
+        "FightStage": {
+          "fighter_a": null,
+          "fighter_b": null,
+          "half_width": 4.5,
+          "max_distance": 3.5,
+          "start_distance": 2.4,
+          "round_seconds": 99,
+          "rounds_to_win": 2,
+          "intro_frames": 60,
+          "outro_frames": 120,
+          "time_left": 99,
+          "round": 1,
+          "wins_a": 0,
+          "wins_b": 0,
+          "phase": "intro",
+          "training": false,
+          "dummy": "player",
+          "advantage": 0
+        }
+      }
+    },
+    {
+      "id": 77,
+      "name": "FightCamera",
+      "parent": null,
+      "components": {
+        "FightCamera": {
+          "stage": null,
+          "distance": 3.2,
+          "max_distance": 6.5,
+          "zoom": 0.6,
+          "height": 1.3,
+          "look_height": 1,
+          "follow": 12,
+          "shake": 0.006,
+          "cinematic": true,
+          "cinematic_offset": [1.1, 1.3, 1.6]
+        }
+      }
+    },
+    {
+      "id": 78,
+      "name": "ActiveRagdoll",
+      "parent": null,
+      "components": {
+        "ActiveRagdoll": {
+          "strength": 1,
+          "max_torque": 20,
+          "frequency": 4,
+          "balance": 1,
+          "limp": false
+        }
+      }
+    },
+    {
+      "id": 79,
+      "name": "Grab",
+      "parent": null,
+      "components": {
+        "Grab": {
+          "grab": false,
+          "target": null,
+          "reach": true,
+          "break_force": 400
+        }
+      }
+    },
+    {
+      "id": 80,
+      "name": "Breakable",
+      "parent": null,
+      "components": {
+        "Breakable": {
+          "pieces": "",
+          "threshold": 10,
+          "piece_mass": 1,
+          "despawn_after": 8,
+          "scatter": 0.5,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 81,
+      "name": "Rope",
+      "parent": null,
+      "components": {
+        "Rope": {
+          "target": null,
+          "anchor": [0, 0, 0],
+          "target_anchor": [0, 0, 0],
+          "length": 3,
+          "winch_speed": 1,
+          "segments": 8,
+          "radius": 0.03,
+          "mass": 1,
+          "stiffness": 0,
+          "material": "",
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 82,
+      "name": "ImpactSound",
+      "parent": null,
+      "components": {
+        "ImpactSound": {
+          "material": "",
+          "clip": "",
+          "threshold": 0.5,
+          "max_impulse": 20,
+          "volume": 1,
+          "pitch_low": 0.85,
+          "pitch_high": 1.15,
+          "cooldown": 0.15,
+          "bus": "",
+          "pairs": []
+        }
+      }
+    },
+    {
+      "id": 83,
+      "name": "FloatingOrigin",
+      "parent": null,
+      "components": {
+        "FloatingOrigin": {
+          "enabled": true,
+          "focus": null,
+          "threshold": 1024,
+          "cell": 512,
+          "origin_x": 0,
+          "origin_y": 0,
+          "origin_z": 0,
+          "shifts": 0
+        }
+      }
+    },
+    {
+      "id": 84,
+      "name": "Crowd",
+      "parent": null,
+      "components": {
+        "Crowd": {
+          "capacity": 10000,
+          "spawn_at_start": 0,
+          "spawn_radius": 5,
+          "region_size": 100,
+          "cell_size": 1,
+          "tick_rate": 30,
+          "speed": 3,
+          "radius": 0.4,
+          "separation": 1,
+          "climb_density": 6,
+          "climb_height": 3,
+          "climb_speed": 1.5,
+          "max_slope": 1,
+          "health": 1,
+          "target_tag": "",
+          "avoid_layers": "",
+          "mesh": "cube",
+          "material": "orange",
+          "unit_height": 0.8,
+          "seed": 1,
+          "attack_damage": 0,
+          "attack_range": 0.6,
+          "attack_tags": "",
+          "followers": 0,
+          "impostor_distance": 0,
+          "model": "",
+          "walk_clip": "",
+          "idle_clip": "",
+          "look": "material",
+          "lod_model": "",
+          "lod_distance": 0,
+          "attack_clip": "",
+          "climb_clip": ""
+        }
+      }
+    },
+    {
+      "id": 85,
+      "name": "CrowdWaves",
+      "parent": null,
+      "components": {
+        "CrowdWaves": {
+          "crowd": null,
+          "enabled": true,
+          "count": 200,
+          "growth": 0,
+          "interval": 30,
+          "next_in": 5,
+          "radius": 5,
+          "waves": 0,
+          "wave": 0
+        }
+      }
+    },
+    {
+      "id": 86,
+      "name": "Replicated",
+      "parent": null,
+      "components": {
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 87,
+      "name": "Levels",
+      "parent": null,
+      "components": {
+        "Levels": {
+          "unlock": "in_order",
+          "score_variable": "",
+          "menu_screen": "title",
+          "hud_screen": "hud",
+          "complete_screen": "level_complete",
+          "finished_screen": "",
+          "levels": [],
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 88,
+      "name": "LevelSelect",
+      "parent": null,
+      "components": {
+        "LevelSelect": {
+          "row_text": "{number}. {name}",
+          "done_text": "{number}. {name} - best {best_time}",
+          "locked_text": "{number}. Locked",
+          "max_rows": 8,
+          "row_height": 0,
+          "gap": 12,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [720, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 89,
+      "name": "Setting",
+      "parent": null,
+      "components": {
+        "Setting": {
+          "setting": "volume.master",
+          "label": "Volume",
+          "step": 0.1,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [720, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 90,
+      "name": "Credits",
+      "parent": null,
+      "components": {
+        "Credits": {
+          "row_text": "{credit}",
+          "empty_text": "",
+          "max_rows": 12,
+          "row_height": 40,
+          "gap": 4,
+          "text_size": 24,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [1200, 0],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 91,
+      "name": "BoneAttachment",
+      "parent": null,
+      "components": {
+        "BoneAttachment": {
+          "target": null,
+          "bone": "",
+          "offset": [0, 0, 0],
+          "follow_rotation": true,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 92,
+      "name": "Cloth",
+      "parent": null,
+      "components": {
+        "Cloth": {
+          "preset": "sheet",
+          "mesh": "",
+          "material": "white",
+          "skeleton": null,
+          "body": null,
+          "cols": 24,
+          "rows": 24,
+          "width": 1,
+          "height": 0.94,
+          "top_radius": 0.165,
+          "bottom_radius": 0.052,
+          "density": 0.22,
+          "shrink": 1,
+          "thickness": 0.008,
+          "stretch_compliance": 0.000005,
+          "shear_compliance": 0.00004,
+          "bend_compliance": 0.0006,
+          "damping": 0.85,
+          "friction": 0.45,
+          "substeps": 8,
+          "wind": [0, 0, 0],
+          "turbulence": 0,
+          "drag": 0.025,
+          "pin_mode": "top",
+          "max_tether": 0,
+          "self_collision": true,
+          "collide_world": true,
+          "layer": 0,
+          "double_sided": true,
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 93,
+      "name": "ClothCollider",
+      "parent": null,
+      "components": {
+        "ClothCollider": {
+          "kind": "tapered_capsule",
+          "target": null,
+          "bone": "",
+          "offset_a": [0, 0, 0],
+          "offset_b": [0, -0.4, 0],
+          "radius_a": 0.09,
+          "radius_b": 0.06,
+          "size": [0.3, 0.3, 0.3],
+          "margin": 0,
+          "friction": 0.45,
+          "enabled": true
+        }
+      }
+    }
+  ]
+}

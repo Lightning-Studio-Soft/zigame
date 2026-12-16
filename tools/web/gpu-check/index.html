@@ -1,0 +1,19 @@
+<!doctype html>
+<!-- The WebGPU bridge's browser check (node tools/web/check.mjs): page.js runs the wasm tests
+     through web/zigame-webgpu.js and leaves the engine's frame on the canvas for the screenshot. -->
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>zigame WebGPU bridge check</title>
+  <style>
+    html, body { margin: 0; background: #202428; color: #d8dde2; font: 12px/1.4 monospace; }
+    #zigame { display: block; }
+    #status { padding: 6px 8px; white-space: pre; }
+  </style>
+</head>
+<body>
+  <canvas id="zigame" width="400" height="300"></canvas>
+  <div id="status">running…</div>
+  <script type="module" src="./page.js"></script>
+</body>
+</html>

@@ -1,0 +1,2271 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Camera",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 1.3, 1.74],
+          "rotation": [-0.04001, 0, 0, 0.9992],
+          "scale": [1, 1, 1]
+        },
+        "Camera": {
+          "mode": "perspective",
+          "fov": 40,
+          "ortho_size": 10,
+          "near": 0.1,
+          "far": 200,
+          "priority": 0,
+          "active": true
+        },
+        "PostProcess": {
+          "enabled": true,
+          "exposure": 0,
+          "tonemap": "aces",
+          "bloom": 0.25,
+          "bloom_threshold": 1,
+          "vignette": 0.28,
+          "saturation": 1.08,
+          "contrast": 1.04,
+          "color_tint": [1, 1, 1, 1],
+          "chromatic_aberration": 0,
+          "film_grain": 0,
+          "grain_seed": 0,
+          "fxaa": true,
+          "ssao": 0,
+          "ssao_radius": 0.5,
+          "depth_of_field": 0,
+          "focus_distance": 10,
+          "focus_range": 3,
+          "motion_blur": 0,
+          "taa": false,
+          "edges": 0.4,
+          "edge_color": [0, 0, 0, 1],
+          "edge_thickness": 1.2,
+          "lut": "",
+          "lut_strength": 1,
+          "pixelate": 0,
+          "posterize": 0,
+          "dither": 0,
+          "halftone": 0,
+          "halftone_size": 6,
+          "painterly": 0,
+          "crt": 0,
+          "crt_curvature": 0,
+          "god_rays": 0,
+          "god_rays_density": 0.9,
+          "speed_lines": 0,
+          "impact_frames": 0,
+          "impact_style": "invert_posterize"
+        },
+        "FightCamera": {
+          "stage": 4,
+          "distance": 3.2,
+          "max_distance": 6.5,
+          "zoom": 0.6,
+          "height": 1.3,
+          "look_height": 1,
+          "follow": 12,
+          "shake": 0.006,
+          "cinematic": true,
+          "cinematic_offset": [1.1, 1.3, 1.6]
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Sun",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 8, 2],
+          "rotation": [-0.4082, 0.2346, 0.1094, 0.8754],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "directional",
+          "color": [1, 0.8, 0.64, 1],
+          "intensity": 2,
+          "range": 10,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": true,
+          "shadow_cascades": 1,
+          "shadow_distance": 20,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Courtyard",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, -0.05, -8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [34, 0.1, 20]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#6f6660",
+          "visible": true,
+          "cast_shadows": false,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.48, 0.66, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Wall",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0.45, -15],
+          "rotation": [0, 0, 0, 1],
+          "scale": [34, 0.9, 0.6]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#7d746f",
+          "visible": true,
+          "cast_shadows": false,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Stage",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, -2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Script": {
+          "path": "scripts/rounds.lua",
+          "enabled": true
+        },
+        "Variables": {
+          "vars": [
+            {
+              "name": "time",
+              "kind": "number",
+              "number": 99,
+              "text": "",
+              "flag": false,
+              "description": "Seconds left in the round"
+            },
+            {
+              "name": "wins_a",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "Rounds Rei has won"
+            },
+            {
+              "name": "wins_b",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "Rounds Kai has won"
+            },
+            {
+              "name": "banner",
+              "kind": "text",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "The big line in the middle: the round, K.O., the winner"
+            }
+          ]
+        },
+        "FightStage": {
+          "fighter_a": 5,
+          "fighter_b": 8,
+          "half_width": 4.5,
+          "max_distance": 3.5,
+          "start_distance": 2.4,
+          "round_seconds": 99,
+          "rounds_to_win": 2,
+          "intro_frames": 60,
+          "outro_frames": 120,
+          "time_left": 99,
+          "round": 1,
+          "wins_a": 0,
+          "wins_b": 0,
+          "phase": "intro",
+          "training": false,
+          "dummy": "player",
+          "advantage": 0
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Rei",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-1.2, 0, -2],
+          "rotation": [0, 0.70711, 0, 0.70711],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "assets/fighters/rei.glb",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.52, 0.42, 0.62, 1],
+          "rim_width": 0.22,
+          "rim_color": [1, 0.75, 0.7, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Animator": {
+          "clip": "idle",
+          "speed": 1,
+          "playing": false,
+          "loop": true,
+          "time": 0,
+          "fade": 0,
+          "root_motion": true,
+          "step_fps": 0
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 3,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": true
+        },
+        "HitFlash": {
+          "color": [1, 0.95, 0.9, 1],
+          "strength": 0,
+          "decay": 7
+        },
+        "Fighter": {
+          "moveset": "assets/fighters/rei.moves.json",
+          "player": 1,
+          "input_prefix": "",
+          "turn_model": true,
+          "health": 0,
+          "meter": 0,
+          "combo": 0,
+          "action": "idle"
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Kai",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1.2, 0, -2],
+          "rotation": [0, -0.70711, 0, 0.70711],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "assets/fighters/kai.glb",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.52, 0.42, 0.62, 1],
+          "rim_width": 0.22,
+          "rim_color": [0.75, 0.85, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Animator": {
+          "clip": "idle",
+          "speed": 1,
+          "playing": false,
+          "loop": true,
+          "time": 0,
+          "fade": 0,
+          "root_motion": true,
+          "step_fps": 0
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 3,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": true
+        },
+        "HitFlash": {
+          "color": [1, 0.95, 0.9, 1],
+          "strength": 0,
+          "decay": 7
+        },
+        "Fighter": {
+          "moveset": "assets/fighters/kai.moves.json",
+          "player": 2,
+          "input_prefix": "p2_",
+          "turn_model": true,
+          "health": 0,
+          "meter": 0,
+          "combo": 0,
+          "action": "idle"
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "Game",
+      "parent": null,
+      "components": {
+        "Screens": {
+          "pause_screen": "",
+          "pause_action": "pause",
+          "screens": [
+            {
+              "name": "hud",
+              "path": "ui/hud.json",
+              "show_on_start": true
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "Sky",
+      "parent": null,
+      "components": {
+        "Environment": {
+          "sky": "gradient",
+          "sky_color": [0.9, 0.5, 0.42, 1],
+          "zenith_color": [0.16, 0.12, 0.34, 1],
+          "horizon_color": [1, 0.62, 0.42, 1],
+          "ground_color": [0.16, 0.11, 0.12, 1],
+          "hdri": "",
+          "hdri_rotation": 0,
+          "sky_intensity": 1,
+          "ambient_intensity": 0.55,
+          "reflection_intensity": 0.5,
+          "fog": "linear",
+          "fog_color": [0.74, 0.44, 0.42, 1],
+          "fog_start": 35,
+          "fog_end": 190,
+          "fog_density": 0.02,
+          "fog_height": 0,
+          "fog_height_falloff": 0,
+          "shadow_quality": "high",
+          "time_of_day": 12,
+          "day_length": 0,
+          "sun_tilt": 25,
+          "sun_intensity": 20,
+          "atmosphere_height": 0,
+          "atmosphere_density": 1
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "Torii",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, -11.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "Torii Pillar",
+      "parent": 13,
+      "components": {
+        "Transform": {
+          "position": [-2.5, 2.55, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.42, 5.1, 0.42]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.62, 0.1, 0.07, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0.15,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "Torii Pillar",
+      "parent": 13,
+      "components": {
+        "Transform": {
+          "position": [2.5, 2.55, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.42, 5.1, 0.42]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.62, 0.1, 0.07, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0.15,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "Torii Kasagi",
+      "parent": 13,
+      "components": {
+        "Transform": {
+          "position": [0, 5.25, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [7.2, 0.34, 0.62]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.1, 0.09, 0.12, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "Torii Shimaki",
+      "parent": 13,
+      "components": {
+        "Transform": {
+          "position": [0, 4.96, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [6.6, 0.24, 0.5]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.62, 0.1, 0.07, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "Torii Nuki",
+      "parent": 13,
+      "components": {
+        "Transform": {
+          "position": [0, 4.1, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [6, 0.24, 0.32]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.62, 0.1, 0.07, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 19,
+      "name": "Torii Gakuzuka",
+      "parent": 13,
+      "components": {
+        "Transform": {
+          "position": [0, 4.53, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.3, 0.62, 0.28]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.62, 0.1, 0.07, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 20,
+      "name": "Lantern",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4.4, 0, -7.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        }
+      }
+    },
+    {
+      "id": 21,
+      "name": "Lantern Base",
+      "parent": 20,
+      "components": {
+        "Transform": {
+          "position": [0, 0.12, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.7, 0.24, 0.7]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.55, 0.53, 0.52, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 22,
+      "name": "Lantern Post",
+      "parent": 20,
+      "components": {
+        "Transform": {
+          "position": [0, 0.7, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.26, 0.95, 0.26]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.55, 0.53, 0.52, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 23,
+      "name": "Lantern Box",
+      "parent": 20,
+      "components": {
+        "Transform": {
+          "position": [0, 1.38, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.62, 0.48, 0.62]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 0.86, 0.55, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [1, 0.62, 0.25, 1],
+          "emissive_strength": 2.2,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 24,
+      "name": "Lantern Roof",
+      "parent": 20,
+      "components": {
+        "Transform": {
+          "position": [0, 1.82, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.05, 0.42, 1.05]
+        },
+        "MeshRenderer": {
+          "mesh": "cone",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.55, 0.53, 0.52, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 25,
+      "name": "Lantern Light",
+      "parent": 20,
+      "components": {
+        "Transform": {
+          "position": [0, 1.4, 0.6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "point",
+          "color": [1, 0.62, 0.3, 1],
+          "intensity": 3,
+          "range": 5,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": false,
+          "shadow_cascades": 1,
+          "shadow_distance": 20,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 26,
+      "name": "Lantern",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [4.4, 0, -7.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        }
+      }
+    },
+    {
+      "id": 27,
+      "name": "Lantern Base",
+      "parent": 26,
+      "components": {
+        "Transform": {
+          "position": [0, 0.12, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.7, 0.24, 0.7]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.55, 0.53, 0.52, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 28,
+      "name": "Lantern Post",
+      "parent": 26,
+      "components": {
+        "Transform": {
+          "position": [0, 0.7, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.26, 0.95, 0.26]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.55, 0.53, 0.52, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 29,
+      "name": "Lantern Box",
+      "parent": 26,
+      "components": {
+        "Transform": {
+          "position": [0, 1.38, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.62, 0.48, 0.62]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 0.86, 0.55, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [1, 0.62, 0.25, 1],
+          "emissive_strength": 2.2,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 30,
+      "name": "Lantern Roof",
+      "parent": 26,
+      "components": {
+        "Transform": {
+          "position": [0, 1.82, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.05, 0.42, 1.05]
+        },
+        "MeshRenderer": {
+          "mesh": "cone",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.55, 0.53, 0.52, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 31,
+      "name": "Lantern Light",
+      "parent": 26,
+      "components": {
+        "Transform": {
+          "position": [0, 1.4, 0.6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "point",
+          "color": [1, 0.62, 0.3, 1],
+          "intensity": 3,
+          "range": 5,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": false,
+          "shadow_cascades": 1,
+          "shadow_distance": 20,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 32,
+      "name": "Cherry Tree",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-8, 0, -10.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        }
+      }
+    },
+    {
+      "id": 33,
+      "name": "Trunk",
+      "parent": 32,
+      "components": {
+        "Transform": {
+          "position": [0, 1.7, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.42, 3.4, 0.42]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.3, 0.18, 0.14, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 34,
+      "name": "Blossom",
+      "parent": 32,
+      "components": {
+        "Transform": {
+          "position": [0, 4.1, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3.6, 2.6, 3.4]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.98, 0.62, 0.74, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0.3,
+          "rim_color": [1, 0.9, 0.95, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 35,
+      "name": "Blossom",
+      "parent": 32,
+      "components": {
+        "Transform": {
+          "position": [1.5, 3.4, 0.8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2.4, 1.9, 2.2]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.98, 0.62, 0.74, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0.3,
+          "rim_color": [1, 0.9, 0.95, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 36,
+      "name": "Blossom",
+      "parent": 32,
+      "components": {
+        "Transform": {
+          "position": [-1.4, 3.5, -0.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2.2, 1.7, 2.1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.98, 0.62, 0.74, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0.3,
+          "rim_color": [1, 0.9, 0.95, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 37,
+      "name": "Cherry Tree",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [8.5, 0, -9.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.15, 1.15, 1.15]
+        }
+      }
+    },
+    {
+      "id": 38,
+      "name": "Trunk",
+      "parent": 37,
+      "components": {
+        "Transform": {
+          "position": [0, 1.7, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.42, 3.4, 0.42]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.3, 0.18, 0.14, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 39,
+      "name": "Blossom",
+      "parent": 37,
+      "components": {
+        "Transform": {
+          "position": [0, 4.1, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3.6, 2.6, 3.4]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.98, 0.62, 0.74, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0.3,
+          "rim_color": [1, 0.9, 0.95, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 40,
+      "name": "Blossom",
+      "parent": 37,
+      "components": {
+        "Transform": {
+          "position": [1.5, 3.4, 0.8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2.4, 1.9, 2.2]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.98, 0.62, 0.74, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0.3,
+          "rim_color": [1, 0.9, 0.95, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 41,
+      "name": "Blossom",
+      "parent": 37,
+      "components": {
+        "Transform": {
+          "position": [-1.4, 3.5, -0.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2.2, 1.7, 2.1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.98, 0.62, 0.74, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0.3,
+          "rim_color": [1, 0.9, 0.95, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 42,
+      "name": "Cherry Tree",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-12.5, 0, -13.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.9, 0.9, 0.9]
+        }
+      }
+    },
+    {
+      "id": 43,
+      "name": "Trunk",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [0, 1.7, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.42, 3.4, 0.42]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.3, 0.18, 0.14, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 44,
+      "name": "Blossom",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [0, 4.1, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3.6, 2.6, 3.4]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.98, 0.62, 0.74, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0.3,
+          "rim_color": [1, 0.9, 0.95, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 45,
+      "name": "Blossom",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [1.5, 3.4, 0.8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2.4, 1.9, 2.2]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.98, 0.62, 0.74, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0.3,
+          "rim_color": [1, 0.9, 0.95, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 46,
+      "name": "Blossom",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [-1.4, 3.5, -0.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2.2, 1.7, 2.1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.98, 0.62, 0.74, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0.3,
+          "rim_color": [1, 0.9, 0.95, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Outline": {
+          "enabled": true,
+          "width": 2,
+          "color": [0, 0, 0, 1],
+          "vertex_alpha_width": false
+        }
+      }
+    },
+    {
+      "id": 47,
+      "name": "Mountain",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-26, 6, -60],
+          "rotation": [0, 0, 0, 1],
+          "scale": [30, 14, 24]
+        },
+        "MeshRenderer": {
+          "mesh": "cone",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": false,
+          "receive_shadows": false
+        },
+        "Material": {
+          "base_color": [0.3, 0.24, 0.42, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 48,
+      "name": "Mountain",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [6, 8, -70],
+          "rotation": [0, 0, 0, 1],
+          "scale": [36, 18, 28]
+        },
+        "MeshRenderer": {
+          "mesh": "cone",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": false,
+          "receive_shadows": false
+        },
+        "Material": {
+          "base_color": [0.3, 0.24, 0.42, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 49,
+      "name": "Mountain",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [34, 5, -58],
+          "rotation": [0, 0, 0, 1],
+          "scale": [26, 12, 22]
+        },
+        "MeshRenderer": {
+          "mesh": "cone",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": false,
+          "receive_shadows": false
+        },
+        "Material": {
+          "base_color": [0.3, 0.24, 0.42, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.5, 0.45, 0.68, 1],
+          "rim_width": 0,
+          "rim_color": [1, 0.9, 0.8, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 50,
+      "name": "Setting Sun",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-14, 9, -110],
+          "rotation": [0, 0, 0, 1],
+          "scale": [16, 16, 16]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": false,
+          "receive_shadows": false
+        },
+        "Material": {
+          "base_color": [1, 0.72, 0.45, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [1, 0.6, 0.35, 1],
+          "emissive_strength": 2.5,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": true,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,259 @@
+//! `zigame check` for the scene-feature render components (docs/RENDERING.md
+//! → "Level of detail" and the sections after it): what no single field's
+//! range can say about itself — a `Lod` with nothing to switch, levels out of
+//! order, a mesh that is not there.
+//!
+//! Called from `validate.zig`'s scene pass with its collector and its asset
+//! checkers, so every finding is an ordinary `path: severity: message`
+//! diagnostic naming the entity, and a missing mesh reads exactly as it does
+//! for a `MeshRenderer`.
+const std = @import("std");
+const components = @import("../components/mod.zig");
+const world_mod = @import("../ecs/world.zig");
+const project_mod = @import("project.zig");
+const asset_path = @import("../assets/asset_path.zig");
+const picture = @import("../image/picture.zig");
+const shader_check = @import("shader_check.zig");
+const cube_lut = @import("../assets/cube_lut.zig");
+
+const World = world_mod.World;
+const Entity = world_mod.Entity;
+
+/// Check every render component of the scene features in `world`.
+/// `collector` has `add(severity, path, line, comptime fmt, args)`;
+/// `checkers.mesh(allocator, collector, project, rel, label, name)` is
+/// validate's own glTF check, run on every mesh name that is not a
+/// primitive, and `checkers.texture` its material-file/PNG check.
+pub fn check(
+    allocator: std.mem.Allocator,
+    collector: anytype,
+    project: *const project_mod.Project,
+    world: *const World,
+    rel: []const u8,
+    comptime checkers: anytype,
+) error{OutOfMemory}!void {
+    var label_buffer: [96]u8 = undefined;
+    for (world.entitiesWith(components.Lod)) |entity| {
+        const lod = world.getComponent(entity, components.Lod) orelse continue;
+        const label = labelOf(world, entity, &label_buffer);
+        try checkLod(allocator, collector, project, world, rel, label, entity, lod, checkers);
+    }
+    for (world.entitiesWith(components.Decal)) |entity| {
+        const decal = world.getComponent(entity, components.Decal) orelse continue;
+        const label = labelOf(world, entity, &label_buffer);
+        try checkPicture(collector, project, rel, label, "Decal.texture", decal.getTexture());
+        if (!world.hasComponent(entity, components.Transform)) {
+            try collector.add(.warn, rel, null, "{s}: a Decal without a Transform is projected from the origin", .{label});
+        }
+    }
+    for (world.entitiesWith(components.Terrain)) |entity| {
+        const terrain = world.getComponent(entity, components.Terrain) orelse continue;
+        const label = labelOf(world, entity, &label_buffer);
+        // A material naming a file reads exactly as a MeshRenderer's does.
+        if (asset_path.isAssetRef(terrain.getMaterial())) try checkers.texture(allocator, collector, project, rel, label, terrain.getMaterial());
+    }
+    for (world.entitiesWith(components.Occluder)) |entity| {
+        const label = labelOf(world, entity, &label_buffer);
+        const renderer = world.getComponent(entity, components.MeshRenderer) orelse {
+            try collector.add(.warn, rel, null, "{s}: an Occluder without a MeshRenderer hides nothing", .{label});
+            continue;
+        };
+        const mesh = renderer.getMesh();
+        if (!std.mem.eql(u8, mesh, "cube") and !std.mem.eql(u8, mesh, "plane")) {
+            try collector.add(.warn, rel, null, "{s}: an Occluder on \"{s}\" is ignored — only a cube or a plane is exactly its box", .{ label, mesh });
+        }
+    }
+    for (world.entitiesWith(components.ReflectionProbe)) |entity| {
+        if (world.hasComponent(entity, components.Transform)) continue;
+        const label = labelOf(world, entity, &label_buffer);
+        try collector.add(.warn, rel, null, "{s}: a ReflectionProbe without a Transform captures from the origin", .{label});
+    }
+    // Phase 22 (docs/RENDERING.md → "Toon shading" and after): a material's
+    // ramp and shader, an outline with nothing to outline, a face with no map
+    // or no toon material, a LUT that is not one.
+    for (world.entitiesWith(components.MaterialComponent)) |entity| {
+        const material = world.getComponent(entity, components.MaterialComponent) orelse continue;
+        const label = labelOf(world, entity, &label_buffer);
+        try checkMaterial(allocator, collector, project, rel, label, material);
+    }
+    for (world.entitiesWith(components.Outline)) |entity| {
+        const outline = world.getComponent(entity, components.Outline) orelse continue;
+        const label = labelOf(world, entity, &label_buffer);
+        const renderer = world.getComponent(entity, components.MeshRenderer) orelse {
+            try collector.add(.warn, rel, null, "{s}: an Outline without a MeshRenderer draws nothing", .{label});
+            continue;
+        };
+        if (outline.vertex_alpha_width and components.mesh_renderer_mod.isPrimitiveMesh(renderer.getMesh())) {
+            try collector.add(.warn, rel, null, "{s}: Outline.vertex_alpha_width on the primitive \"{s}\", which has no vertex colours: the full width is drawn", .{ label, renderer.getMesh() });
+        }
+    }
+    for (world.entitiesWith(components.FaceShading)) |entity| {
+        const face = world.getComponent(entity, components.FaceShading) orelse continue;
+        const label = labelOf(world, entity, &label_buffer);
+        try checkPicture(collector, project, rel, label, "FaceShading.texture", face.getTexture());
+        if (!world.hasComponent(entity, components.MeshRenderer)) {
+            try collector.add(.warn, rel, null, "{s}: FaceShading without a MeshRenderer shades nothing", .{label});
+        }
+        const toon = if (world.getComponent(entity, components.MaterialComponent)) |material| material.isToon() else false;
+        if (!toon) {
+            try collector.add(.warn, rel, null, "{s}: FaceShading needs a Material with model toon on the same entity; this one is shaded PBR", .{label});
+        }
+        if (face.head != @import("../ecs/sparse_set.zig").null_entity and !world.isAlive(face.head)) {
+            try collector.add(.warn, rel, null, "{s}: FaceShading.head names entity {d}, which is not in the scene; the mesh's own axes are used", .{ label, face.head });
+        }
+    }
+    for (world.entitiesWith(components.PostProcess)) |entity| {
+        const post = world.getComponent(entity, components.PostProcess) orelse continue;
+        const label = labelOf(world, entity, &label_buffer);
+        try checkLut(allocator, collector, project, rel, label, post.getLut());
+    }
+    const has_lights_2d = world.entitiesWith(components.Light2D).len > 0;
+    for (world.entitiesWith(components.SpriteLighting)) |entity| {
+        const lighting = world.getComponent(entity, components.SpriteLighting) orelse continue;
+        const label = labelOf(world, entity, &label_buffer);
+        try checkPicture(collector, project, rel, label, "SpriteLighting.normal_map", lighting.getNormalMap());
+        if (!world.hasComponent(entity, components.Sprite) and !world.hasComponent(entity, components.Tilemap)) {
+            try collector.add(.warn, rel, null, "{s}: SpriteLighting without a Sprite or a Tilemap does nothing", .{label});
+        } else if (lighting.normal_map_len > 0 and lighting.lit and !has_lights_2d and !collector.isLevel(rel)) {
+            // A level's lights may be the base scene's; a lone scene has none.
+            try collector.add(.warn, rel, null, "{s}: its normal map shows only under a Light2D, and this scene has none", .{label});
+        }
+    }
+}
+
+/// A `Material`'s Phase 22 fields (docs/RENDERING.md → "Toon shading",
+/// "Custom materials"): the ramp is a PNG that exists; the shader is a `.wgsl`
+/// under `assets/` that exists and keeps the custom material contract
+/// (`shader_check.zig`) — a breach is an error naming the file and its line,
+/// the same words the renderer logs. `rel` is the scene (or the material
+/// file) the finding is reported against.
+pub fn checkMaterial(
+    allocator: std.mem.Allocator,
+    collector: anytype,
+    project: *const project_mod.Project,
+    rel: []const u8,
+    label: []const u8,
+    material: *const components.MaterialComponent,
+) error{OutOfMemory}!void {
+    try checkPicture(collector, project, rel, label, "Material.ramp_texture", material.getRampTexture());
+    const path = material.getShader();
+    if (path.len == 0) return;
+    if (asset_path.escapesProject(path)) {
+        return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\" leaves the project (..)", .{ label, path });
+    }
+    if (asset_path.kindOf(path) != .shader) {
+        return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\" is not a .wgsl under assets/shaders/", .{ label, path });
+    }
+    if (!project.exists(path)) {
+        return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\" does not exist", .{ label, path });
+    }
+    const source = project.readFile(allocator, path, shader_check.max_bytes + 1) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return collector.add(.err, rel, null, "{s}: Material.shader \"{s}\": cannot read ({s})", .{ label, path, @errorName(err) }),
+    };
+    defer allocator.free(source);
+    if (shader_check.check(source)) |finding| {
+        const line: ?u32 = if (finding.line == 0) null else @intCast(finding.line);
+        return collector.add(.err, path, line, "{s}", .{finding.message});
+    }
+}
+
+/// A `PostProcess.lut`: empty is fine; otherwise a `.cube` under `assets/`
+/// that exists and parses (`assets/cube_lut.zig`), or the error with its line.
+fn checkLut(
+    allocator: std.mem.Allocator,
+    collector: anytype,
+    project: *const project_mod.Project,
+    rel: []const u8,
+    label: []const u8,
+    path: []const u8,
+) error{OutOfMemory}!void {
+    if (path.len == 0) return;
+    if (asset_path.escapesProject(path)) {
+        return collector.add(.err, rel, null, "{s}: PostProcess.lut \"{s}\" leaves the project (..)", .{ label, path });
+    }
+    if (asset_path.kindOf(path) != .lut) {
+        return collector.add(.err, rel, null, "{s}: PostProcess.lut \"{s}\" is not a .cube under assets/", .{ label, path });
+    }
+    if (!project.exists(path)) {
+        return collector.add(.err, rel, null, "{s}: PostProcess.lut \"{s}\" does not exist", .{ label, path });
+    }
+    const text = project.readFile(allocator, path, cube_lut.max_bytes) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return collector.add(.err, rel, null, "{s}: PostProcess.lut \"{s}\": cannot read ({s})", .{ label, path, @errorName(err) }),
+    };
+    defer allocator.free(text);
+    var diag = cube_lut.Diag{};
+    var lut = cube_lut.parse(allocator, text, &diag) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => {
+            const line: ?u32 = if (diag.line == 0) null else @intCast(diag.line);
+            return collector.add(.err, path, line, "not a .cube LUT this engine reads: {s}", .{diag.message()});
+        },
+    };
+    lut.deinit();
+}
+
+/// A picture a component names: empty is fine (the component says what that
+/// means); otherwise a .png or .jpg under `assets/` that exists.
+fn checkPicture(collector: anytype, project: *const project_mod.Project, rel: []const u8, label: []const u8, what: []const u8, path: []const u8) error{OutOfMemory}!void {
+    if (path.len == 0) return;
+    if (asset_path.escapesProject(path)) {
+        return collector.add(.err, rel, null, "{s}: {s} \"{s}\" leaves the project (..)", .{ label, what, path });
+    }
+    if (asset_path.kindOf(path) != .picture) {
+        return collector.add(.err, rel, null, "{s}: {s} \"{s}\" is not a " ++ picture.extensions_text ++ " under assets/", .{ label, what, path });
+    }
+    if (!project.exists(path)) {
+        return collector.add(.err, rel, null, "{s}: {s} \"{s}\" does not exist", .{ label, what, path });
+    }
+}
+
+fn checkLod(
+    allocator: std.mem.Allocator,
+    collector: anytype,
+    project: *const project_mod.Project,
+    world: *const World,
+    rel: []const u8,
+    label: []const u8,
+    entity: Entity,
+    lod: *const components.Lod,
+    comptime checkers: anytype,
+) error{OutOfMemory}!void {
+    if (!world.hasComponent(entity, components.MeshRenderer)) {
+        try collector.add(.warn, rel, null, "{s}: Lod without a MeshRenderer does nothing (it switches the MeshRenderer's mesh)", .{label});
+    }
+    // The look the renderer asks for is asked of every one of its meshes.
+    const variant = if (world.getComponent(entity, components.MeshRenderer)) |renderer| renderer.getVariant() else "";
+    for ([_][]const u8{ lod.getMesh1(), lod.getMesh2() }) |mesh| {
+        if (mesh.len == 0) continue;
+        if (components.mesh_renderer_mod.isPrimitiveMesh(mesh)) continue;
+        try checkers.mesh(allocator, collector, project, rel, label, mesh, variant);
+    }
+    if (lod.mesh1_len == 0 and lod.mesh2_len == 0 and lod.cull_distance <= 0) {
+        try collector.add(.warn, rel, null, "{s}: Lod names no mesh and no cull distance, so it changes nothing", .{label});
+    }
+    if (lod.mesh1_len > 0 and lod.mesh2_len > 0 and lod.distance2 <= lod.distance1) {
+        try collector.add(.warn, rel, null, "{s}: Lod.distance2 ({d}) is not past distance1 ({d}), so mesh1 is never drawn", .{ label, lod.distance2, lod.distance1 });
+    }
+    if (lod.cull_distance > 0) {
+        const last: f32 = if (lod.mesh2_len > 0) lod.distance2 else if (lod.mesh1_len > 0) lod.distance1 else 0;
+        if (last > 0 and lod.cull_distance <= last) {
+            try collector.add(.warn, rel, null, "{s}: Lod.cull_distance ({d}) hides the entity before its last level ({d} m) is ever drawn", .{ label, lod.cull_distance, last });
+        }
+    }
+}
+
+/// `"name" (id N)` or `entity N`, the way every other check names an entity.
+fn labelOf(world: *const World, entity: Entity, buffer: []u8) []const u8 {
+    if (world.getName(entity)) |name| {
+        return std.fmt.bufPrint(buffer, "\"{s}\" (id {d})", .{ name, entity }) catch "entity";
+    }
+    return std.fmt.bufPrint(buffer, "entity {d}", .{entity}) catch "entity";
+}
+
+test {
+    _ = @import("render_check_tests.zig");
+    // Phase 22: outlines, face shading, custom shaders, ramps and LUTs.
+    _ = @import("render_check_stylized_tests.zig");
+}

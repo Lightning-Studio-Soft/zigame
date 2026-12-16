@@ -1,0 +1,996 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Screen",
+      "parent": null,
+      "components": {
+        "Screen": {
+          "name": "join",
+          "pauses_world": true,
+          "captures_input": true,
+          "order": 900,
+          "dim": 0.75,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Backdrop",
+      "parent": 0,
+      "components": {
+        "Panel": {
+          "color": "none",
+          "border_color": "none",
+          "border": 0,
+          "radius": 0,
+          "padding": 48,
+          "layout": "column",
+          "gap": 36,
+          "style": "backdrop",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            100
+          ],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Heading",
+      "parent": 1,
+      "components": {
+        "Text": {
+          "text": "Who's playing?",
+          "text_size": 64,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "style": "title",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            90,
+            89
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "SeatsTop",
+      "parent": 1,
+      "components": {
+        "Panel": {
+          "color": "none",
+          "border_color": "none",
+          "border": 0,
+          "radius": 0,
+          "padding": 0,
+          "layout": "row",
+          "gap": 24,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            200
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Seat1",
+      "parent": 3,
+      "components": {
+        "Panel": {
+          "color": "",
+          "border_color": "muted",
+          "border": 3,
+          "radius": 12,
+          "padding": 16,
+          "layout": "column",
+          "gap": 12,
+          "style": "seat",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            300,
+            200
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Seat1Label",
+      "parent": 4,
+      "components": {
+        "Text": {
+          "text": "Player 1",
+          "text_size": 36,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "style": "heading",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            50
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Seat1Name",
+      "parent": 4,
+      "components": {
+        "Text": {
+          "text": "Press a button",
+          "text_size": 28,
+          "color": "muted",
+          "text_align": "center",
+          "wrap": true,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            80
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Seat2",
+      "parent": 3,
+      "components": {
+        "Panel": {
+          "color": "",
+          "border_color": "muted",
+          "border": 3,
+          "radius": 12,
+          "padding": 16,
+          "layout": "column",
+          "gap": 12,
+          "style": "seat",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            300,
+            200
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Seat2Label",
+      "parent": 7,
+      "components": {
+        "Text": {
+          "text": "Player 2",
+          "text_size": 36,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "style": "heading",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            50
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "Seat2Name",
+      "parent": 7,
+      "components": {
+        "Text": {
+          "text": "Press a button",
+          "text_size": 28,
+          "color": "muted",
+          "text_align": "center",
+          "wrap": true,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            80
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 10,
+      "name": "Seat3",
+      "parent": 3,
+      "components": {
+        "Panel": {
+          "color": "",
+          "border_color": "muted",
+          "border": 3,
+          "radius": 12,
+          "padding": 16,
+          "layout": "column",
+          "gap": 12,
+          "style": "seat",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            300,
+            200
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "Seat3Label",
+      "parent": 10,
+      "components": {
+        "Text": {
+          "text": "Player 3",
+          "text_size": 36,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "style": "heading",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            50
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "Seat3Name",
+      "parent": 10,
+      "components": {
+        "Text": {
+          "text": "Press a button",
+          "text_size": 28,
+          "color": "muted",
+          "text_align": "center",
+          "wrap": true,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            80
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "Seat4",
+      "parent": 3,
+      "components": {
+        "Panel": {
+          "color": "",
+          "border_color": "muted",
+          "border": 3,
+          "radius": 12,
+          "padding": 16,
+          "layout": "column",
+          "gap": 12,
+          "style": "seat",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            300,
+            200
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "Seat4Label",
+      "parent": 13,
+      "components": {
+        "Text": {
+          "text": "Player 4",
+          "text_size": 36,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "style": "heading",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            50
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "Seat4Name",
+      "parent": 13,
+      "components": {
+        "Text": {
+          "text": "Press a button",
+          "text_size": 28,
+          "color": "muted",
+          "text_align": "center",
+          "wrap": true,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            80
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "SeatsBottom",
+      "parent": 1,
+      "components": {
+        "Panel": {
+          "color": "none",
+          "border_color": "none",
+          "border": 0,
+          "radius": 0,
+          "padding": 0,
+          "layout": "row",
+          "gap": 24,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            200
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": false
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "Seat5",
+      "parent": 16,
+      "components": {
+        "Panel": {
+          "color": "",
+          "border_color": "muted",
+          "border": 3,
+          "radius": 12,
+          "padding": 16,
+          "layout": "column",
+          "gap": 12,
+          "style": "seat",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            300,
+            200
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "Seat5Label",
+      "parent": 17,
+      "components": {
+        "Text": {
+          "text": "Player 5",
+          "text_size": 36,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "style": "heading",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            50
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 19,
+      "name": "Seat5Name",
+      "parent": 17,
+      "components": {
+        "Text": {
+          "text": "Press a button",
+          "text_size": 28,
+          "color": "muted",
+          "text_align": "center",
+          "wrap": true,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            80
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 20,
+      "name": "Seat6",
+      "parent": 16,
+      "components": {
+        "Panel": {
+          "color": "",
+          "border_color": "muted",
+          "border": 3,
+          "radius": 12,
+          "padding": 16,
+          "layout": "column",
+          "gap": 12,
+          "style": "seat",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            300,
+            200
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 21,
+      "name": "Seat6Label",
+      "parent": 20,
+      "components": {
+        "Text": {
+          "text": "Player 6",
+          "text_size": 36,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "style": "heading",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            50
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 22,
+      "name": "Seat6Name",
+      "parent": 20,
+      "components": {
+        "Text": {
+          "text": "Press a button",
+          "text_size": 28,
+          "color": "muted",
+          "text_align": "center",
+          "wrap": true,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            80
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 23,
+      "name": "Seat7",
+      "parent": 16,
+      "components": {
+        "Panel": {
+          "color": "",
+          "border_color": "muted",
+          "border": 3,
+          "radius": 12,
+          "padding": 16,
+          "layout": "column",
+          "gap": 12,
+          "style": "seat",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            300,
+            200
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 24,
+      "name": "Seat7Label",
+      "parent": 23,
+      "components": {
+        "Text": {
+          "text": "Player 7",
+          "text_size": 36,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "style": "heading",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            50
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 25,
+      "name": "Seat7Name",
+      "parent": 23,
+      "components": {
+        "Text": {
+          "text": "Press a button",
+          "text_size": 28,
+          "color": "muted",
+          "text_align": "center",
+          "wrap": true,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            80
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 26,
+      "name": "Seat8",
+      "parent": 16,
+      "components": {
+        "Panel": {
+          "color": "",
+          "border_color": "muted",
+          "border": 3,
+          "radius": 12,
+          "padding": 16,
+          "layout": "column",
+          "gap": 12,
+          "style": "seat",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            300,
+            200
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 27,
+      "name": "Seat8Label",
+      "parent": 26,
+      "components": {
+        "Text": {
+          "text": "Player 8",
+          "text_size": 36,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "style": "heading",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            50
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 28,
+      "name": "Seat8Name",
+      "parent": 26,
+      "components": {
+        "Text": {
+          "text": "Press a button",
+          "text_size": 28,
+          "color": "muted",
+          "text_align": "center",
+          "wrap": true,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            100,
+            80
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 29,
+      "name": "Hint",
+      "parent": 1,
+      "components": {
+        "Text": {
+          "text": "Start or Enter: play",
+          "text_size": 32,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            90,
+            44
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 30,
+      "name": "Leave",
+      "parent": 1,
+      "components": {
+        "Text": {
+          "text": "B or Esc: give your seat back",
+          "text_size": 26,
+          "color": "",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "style": "hint",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            0
+          ],
+          "size": [
+            90,
+            36
+          ],
+          "width_mode": "percent",
+          "height_mode": "pixels",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    }
+  ]
+}

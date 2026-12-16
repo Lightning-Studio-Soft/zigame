@@ -1,0 +1,116 @@
+version: "3"
+
+vars:
+  NAME: zigame
+  # Always the compiler pinned in .zigversion. go-task runs commands through its own
+  # shell, which cannot execute a bash script on Windows ("not found"), so Windows gets
+  # the .cmd twin of tools/zig; both resolve the same pinned build.
+  ZIG: '{{if eq OS "windows"}}tools\\zig.cmd{{else}}./tools/zig{{end}}'
+
+tasks:
+  default:
+    aliases:
+      - help
+    cmds:
+      - go-task --list
+
+  build:
+    desc: Build (debug)
+    cmds:
+      - "{{.ZIG}} build"
+
+  build:release:
+    desc: Build (release-safe)
+    cmds:
+      - "{{.ZIG}} build -Doptimize=safe"
+
+  build:fast:
+    desc: Build (release-fast)
+    cmds:
+      - "{{.ZIG}} build -Doptimize=fast"
+
+  run:
+    desc: Run the engine
+    cmds:
+      - "{{.ZIG}} build run"
+
+  run:release:
+    desc: Run release build
+    cmds:
+      - "{{.ZIG}} build run -Doptimize=safe"
+
+  test:
+    desc: Core tests (no C deps)
+    cmds:
+      - "{{.ZIG}} build test --summary all"
+
+  test:all:
+    desc: All tests (needs GPU deps)
+    cmds:
+      - "{{.ZIG}} build test:all --summary all"
+
+  # The design system is a sibling repo (clone Lightning-Studio-Soft/dvui-ds next to this one).
+  ds:test:
+    desc: Design-system widget tests (../dvui-ds)
+    dir: ../dvui-ds
+    cmds:
+      - "../zigame/tools/zig build test --summary all"
+
+  ds:screenshots:
+    desc: Render design-system components to ../dvui-ds/ds-screenshots/*.png (headless)
+    dir: ../dvui-ds
+    cmds:
+      - "../zigame/tools/zig build screenshots"
+
+  ds:example:
+    desc: Run the design-system storybook window
+    dir: ../dvui-ds
+    cmds:
+      - "../zigame/tools/zig build example"
+
+  fmt:
+    desc: Format all source files
+    cmds:
+      - "{{.ZIG}} fmt build.zig src/ game/ tools/"
+
+  fmt:check:
+    desc: Check formatting (CI)
+    cmds:
+      - "{{.ZIG}} fmt --check build.zig src/ game/ tools/"
+
+  lint:
+    desc: Format check (zig fmt is the linter)
+    cmds:
+      - task: fmt:check
+
+  clean:
+    desc: Remove build artifacts and caches
+    cmds:
+      - rm -rf zig-out .zig-cache zig-cache zig-pkg
+
+  ci:
+    desc: Full CI pipeline (fmt + test + build)
+    cmds:
+      - task: fmt:check
+      - task: test
+      - task: build
+
+  zig:where:
+    desc: Print the pinned Zig executable
+    cmds:
+      - "{{.ZIG}} --where"
+
+  zig:install:
+    desc: Install the Zig build pinned in .zigversion
+    cmds:
+      - ./tools/zig_bump.sh
+
+  zig:bump:
+    desc: "Move the pin to current master (or: task zig:bump -- <version>)"
+    cmds:
+      - "./tools/zig_bump.sh {{.CLI_ARGS | default \"master\"}}"
+
+  loc:
+    desc: Count lines of code
+    cmds:
+      - find src -name '*.zig' | xargs wc -l | tail -1

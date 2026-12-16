@@ -1,0 +1,1728 @@
+# Scripting (Lua 5.4)
+
+Behaviour in a zigame project is written in Lua. A script is a plain file
+under `scripts/`, attached to an entity with a `Script` component, and reloaded the moment
+you save it. Everything a script can reach is generated from the **Component Registry**, so
+any component the engine knows — including one added yesterday — is readable and writable by
+name, with no binding code in between.
+
+The engine side is `src/scripting/` (`ScriptRuntime`); this file is the language reference.
+
+## Attaching a script
+
+```json
+{ "id": 4, "name": "Coin", "components": {
+    "Transform": { "position": [3, 0.5, -2], "rotation": [0, 0, 0, 1], "scale": [1, 1, 1] },
+    "Script":    { "path": "scripts/coin.lua", "enabled": true }
+} }
+```
+
+`path` is project-relative and may not leave the project. Set `enabled` to `false` to stop a
+script (its `on_destroy` runs); set it back to start it fresh. `runs_while_paused` (off unless
+set) keeps it running behind a pause or options screen ("While the world is paused").
+
+A behaviour from a **package** is named the same way, by its path under `packages/`:
+`"path": "packages/coins/scripts/coin.lua"` (docs/PROJECT_FORMAT.md → "Packages").
+It runs exactly like a script of the project's own; it is tuned through the fields it
+declares (below) and never edited, because `zigame check` holds a package's files to the
+content hash `project.json` pins.
+
+## Lifecycle
+
+| Callback | When |
+| --- | --- |
+| `on_start(self)` | once, the first frame the script is loaded — even behind a screen that pauses the world (a title shown on start), which holds back only `on_update`, timers and coroutines ("While the world is paused" below) |
+| `on_update(self, dt)` | every frame while it is enabled, but not behind a screen that pauses the world unless the script `runs_while_paused`; `dt` is one fixed step, 1/60 s ("Time" below) |
+| `on_destroy(self)` | the entity died, the component was removed, or it was disabled |
+| `on_reload(self)` | after the file changed on disk and was re-run (`on_start` is **not** run again) |
+
+All four are optional; define the ones you need as plain globals.
+
+```lua
+function on_start(self)
+  self.state.spin = 0
+end
+
+function on_update(self, dt)
+  self.state.spin = self.state.spin + dt
+end
+```
+
+Order in a frame: the data-only behaviours run first (`Timer`, `Lifetime`, `Trigger`,
+`Collectible` and their reactions — docs/ARCHITECTURE.md), then instances sync (new scripts
+start, gone ones get `on_destroy`) → queued events → `on_update` for every instance in
+creation order → timers → coroutines. A script created during a frame starts on the **next**
+one, and so does an event emitted during this one. Behind a screen that pauses the world every
+script still syncs and hears its events, and only those that `runs_while_paused` go on to
+`on_update`, timers and coroutines.
+
+Each instance gets its own environment. Globals you declare are private to that instance —
+two entities running the same file do not share `count`. There is no `_G`; use `self.state`
+for your own state and events to talk between entities.
+
+## Time: `dt`, slow motion and pauses
+
+**`dt` is one step, always.** The game advances in fixed steps of 1/60 s, and `on_update`'s
+`dt`, the timers and `zigame.wait` all count those steps: `dt` is 1/60 on every frame, at every
+speed. **Slow motion does not shrink `dt`**: `zigame.time.set_scale(0.25)` (or the editor's
+speed chip) runs a quarter as many steps in a real second, each of them the same 1/60 s step.
+So everything slows together (physics, animation, a script's own clock), the replay of a slow
+run is the replay of a fast one, and a timer of 0.5 s fires after 30 steps, which is two real
+seconds at 0.25. A script that wants real seconds during slow motion divides by the scale,
+`dt / zigame.time.scale()`, while the world runs; behind a screen that pauses it a step is
+already real time (below).
+
+`zigame.time.elapsed()` is the game's time: it does not move while a screen pauses the world.
+`zigame.time.tick()` is the frame number, which does.
+
+### While the world is paused
+
+A screen that `pauses_world` (a pause menu, an options screen, a title, docs/UI.md) freezes
+physics, the behaviours and the game's scripts' updates. A script whose `Script` sets
+**`runs_while_paused`** keeps running behind it:
+
+| | a script | a script that `runs_while_paused` |
+| --- | --- | --- |
+| `on_start` | runs when it loads, paused or not | the same |
+| `on_update(self, dt)` | waits | runs, `dt` 1/60 |
+| its timers and coroutines | wait | run |
+| its `zigame.on` listeners | get an event on the next frame, paused or not | the same |
+
+```json
+"Script": { "path": "scripts/menu.lua", "runs_while_paused": true }
+```
+
+```lua
+-- scripts/menu.lua: the pause menu's lines blink while the fight stands still
+local t = 0
+function on_update(self, dt)
+  if not zigame.time.paused() then return end
+  t = t + dt
+  zigame.ui.set_visible("pause", "Hint", math.floor(t * 2) % 2 == 0)
+end
+```
+
+- `zigame.time.paused()` says whether this frame is one a screen froze the world for.
+- The script can use everything a script can: `zigame.ui.*`, `zigame.vars`, the world. What
+  it writes to the world is state (in the digest, in a replay); physics picks up a moved body
+  when the world runs again.
+- Its sounds: the world's audio buses are paused with the world; `ui` and `music` play on
+  (docs/AUDIO.md), so a menu's sounds go on the `ui` bus.
+- Input: a screen that `captures_input` lets only the six `ui_` actions and the pause action
+  through, for this script as for any other.
+- **Events are delivered right away**, as in Unity and Unreal, where a pause stops only the
+  per-frame update: an event emitted while the world is paused (by the menu, or the
+  `screen_shown` of the pause screen) reaches every listener on the next frame, a paused
+  script's too. That listener runs during the pause; what it writes to the world is state,
+  and anything it starts on a timer or a coroutine waits for play.
+- **A pause runs at real speed.** While a screen pauses the world, a real second is 60 steps
+  whatever the time scale: nothing the scale slows is moving, and the menu answers at the
+  person's speed. The scale itself is kept and comes back with play.
+- Off by default: a game that never sets it keeps every script's `on_update`, timers and
+  coroutines waiting behind the screen. `src/ops/live_pause_tests.zig` walks each of these, a
+  play test and a replay included.
+
+## `self`
+
+| | |
+| --- | --- |
+| `self.id` | the entity id (a number) |
+| `self.name` | the entity's current name, read live from the world (may be `nil`) |
+| `self.state` | a table that is yours; **survives hot reload** |
+| `self.fields` | the values of what this script declared with `zigame.fields` (below) |
+| `self:has(name)` | does the entity have that component |
+| `self:get(name)` | the component as a table, or `nil` |
+| `self:set(name, fields)` | write the listed fields |
+| `self:add(name[, fields])` | add with defaults (then apply `fields`), returns the component table |
+| `self:remove(name)` | remove it; returns whether it was there |
+| `self:parent()` | parent entity handle, or `nil` |
+| `self:set_parent(parent)` | reparent under `parent` (or `nil` for root); returns `bool` |
+| `self:children()` | array of direct child entity handles |
+| `self:find_child(name)` | first child with that name (recursive), or `nil` |
+| `self:world_position()` | composed world position `{x, y, z}` through ancestor transforms |
+| `self:world_rotation()` | composed world quaternion `{x, y, z, w}` through ancestor transforms |
+| `self:destroy_tree()` | destroy this entity and all of its descendants; returns count destroyed |
+| `self:position()` | the Transform's position as three numbers, `x, y, z` (no table is made), or `nil` without a Transform |
+| `self:set_position(x, y [, z])` | write the position; a `nil` keeps that lane. The cheap way to move one thing every step ("What a script costs") |
+| `self:rotation()` / `self:set_rotation(x, y, z, w)` | the same for the rotation quaternion |
+| `self:scale()` / `self:set_scale(x, y, z)` | the same for the scale |
+
+`self` is an **entity handle**, and so is anything `zigame.world` hands back: the same
+methods work on any entity.
+
+```lua
+local player = zigame.world.find("Player")
+if player and player:has("Transform") then
+  local position = player:get("Transform").position
+end
+```
+
+Handles compare by entity (`a == b`), print usefully (`tostring(handle)`), and stay usable
+after the entity is destroyed — reads simply return `nil`.
+
+## Components
+
+`get` returns a table with one key per registered field; `set` takes the same shape and
+writes **only the keys you list**. A name that is not a registered component, or a field that
+component does not have, is an error that names the typo.
+
+| Field type | Lua value |
+| --- | --- |
+| float, int | number (ints must be whole) |
+| bool | boolean (strictly `true`/`false`) |
+| string | string (over-long strings are rejected, not cut) |
+| enum | the variant name, e.g. `"point"` |
+| entity | an entity handle, or `nil` when unset |
+| vec2 / vec3 / vec4 / color | table: `{ x =, y =, z = (, w =) }` |
+
+Vectors also carry their lanes as an array, and colors answer to `r, g, b, a` as well, so
+these are all the same write:
+
+```lua
+self:set("Transform", { position = { x = 1, y = 2, z = 3 } })
+self:set("Transform", { position = { 1, 2, 3 } })
+self:set("Light",     { color = { r = 1, g = 0.5, b = 0.25 } })
+```
+
+A vector write is itself partial: `self:set("Transform", { position = { y = 2 } })` moves y
+and leaves x and z alone.
+
+The table `get` returns is a **snapshot**: changing it does nothing on its own, call `set`
+with what you want written. `set` on a component the entity does not have is an error — use
+`add` first (it is a no-op when the component is already there).
+
+Values are range-checked against the component's metadata (the same limits the inspector
+uses), and a rejected `set` writes **nothing** — a bad field cannot leave a half-applied
+component.
+
+A project's own **native** components (Zig in `src/`, docs/PROJECT_FORMAT.md → "Native code")
+are registered components like any other: `self:get("Wobble").amplitude`, `self:set("Wobble",
+{ amplitude = 2 })`, and `Buoy.Wobble.amplitude` in the console, with their own descriptors'
+ranges. Only their described fields reach Lua; the struct's runtime state does not.
+
+### The built-in components
+
+| Component | Fields |
+| --- | --- |
+| `Transform` | `position` (vec3), `rotation` (vec4 quaternion, identity is `{0,0,0,1}`), `scale` (vec3) |
+| `MeshRenderer` | `mesh`, `material` (strings), `visible`, `cast_shadows`, `receive_shadows` (bools) |
+| `Camera` | `mode` (`"perspective"`/`"orthographic"`), `fov`, `ortho_size`, `near`, `far`, `priority` (int), `active` |
+| `Light` | `kind` (`"directional"`/`"point"`/`"spot"`), `color`, `intensity`, `range`, `inner_cone`, `outer_cone`, `cast_shadows` |
+| `Tag` | `value` (string, ≤ 31 bytes) |
+| `Script` | `path` (string), `enabled` (bool) |
+| `Spinner` | `axis` (vec3), `degrees_per_second` (float), `enabled` (bool) — **superseded by `Mover` in `rotate` mode**; still loads, and an entity with both runs only the `Mover` |
+| `Mover` | `mode` (`"waypoints"`/`"oscillate"`/`"rotate"`/`"look_at"`), `speed`, `wait`, `loop` (`"loop"`/`"ping_pong"`/`"once"`), `axis` (vec3), `amplitude`, `period`, `degrees_per_second`, `target` (entity), `turn_speed`, `enabled` + a `points` table and `reactions` — moves the entity with no script; emits `arrived` and `loop` |
+| `FollowCamera` | `target` (entity), `preset` (`"third_person"`/`"top_down"`/`"side_scroller"`/`"free"`), `offset` (vec3), `damping`, `dead_zone`, `look_ahead`, `use_bounds`, `bounds_min`/`bounds_max` (vec3), `enabled`, `fade_occluders`, `fade_radius`, `fade_near`, `fade_opacity`, `pull_in`, `pull_in_radius` |
+| `Health` | `max`, `current`, `invulnerable`, `destroy_on_death` (bool) + `reactions` — emits `hit` and `death` |
+| `Damage` | `amount`, `cooldown`, `tag_filter` (string), `knockback`, `destroy_on_hit` (bool) |
+| `Hitbox` | `size`/`offset` (vec3), `from_collider`, `enabled` (bools) — applies this entity's `Damage` to every `Health` in the box |
+| `Spawner` | `prefab` (entity), `interval`, `count` (int), `max_alive` (int), `lifetime`, `area`/`offset` (vec3), `enabled` + `reactions` — emits `spawned` |
+| `Projectile` | `speed`, `direction` (vec3), `lifetime`, `damage`, `radius`, `hit_tag` (string), `gravity`, `destroy_on_hit` (bools) + `reactions` |
+| `Shooter` | `projectile` (entity), `rate`, `muzzle` (vec3), `action` (string), `auto`, `enabled` (bools) + `reactions` — emits `fire` |
+| `Checkpoint` | `size`/`offset`/`respawn_offset` (vec3), `filter_tag` (string), `enabled` + `reactions` |
+| `Respawn` | `delay`, `reset_health` (bool), `point` (vec3), `has_point` (bool), `lives` (int) + `reactions` — emits `respawn` |
+| `Door` | `link` (string), `open` (bool), `move` (vec3), `speed`, `enabled` + `reactions` — emits `opened` and `closed` |
+| `Switch` | `link` (string), `trigger` (`"enter"`/`"interact"`/`"hit"`), `size`/`offset` (vec3), `filter_tag`, `action` (strings), `toggle`, `state`, `momentary`, `enabled` (bools) + `reactions` |
+| `SceneLoader` | `scene` (string), `fade`, `fade_in` (numbers), `fade_color` (colour), `mode` (`replace`, `additive`, `swap`), `on_enter` (bool), `size`/`offset` (vec3), `filter_tag` (string), `load_now`, `enabled` (bools) + `reactions` — emits `scene_loading` |
+| `SubScenes` | `scenes` (rows of `path`) — the levels a persistent start scene loads under it (docs/PROJECT_FORMAT.md → "Several scenes at once") |
+| `SpriteAnimator` | `state` (string), `playing` (bool), `speed` + a `clips` table (`name`, `first`, `count`, `fps`, `loop`) and `reactions` — writes `Sprite.frame`, emits `clip_end` |
+| `Music` | `track` (string), `volume`, `looping` (bool), `fade_in`, `fade_out`, `playing` (bool), `bus` (string) — the background track, with a crossfade when `track` changes |
+| `RigidBody` | `motion` (`"static"`/`"kinematic"`/`"dynamic"`), `mass`, `restitution`, `friction`, `linear_damping`, `angular_damping`, `gravity_scale`, `lock_rotation`, `is_trigger` — docs/PHYSICS.md |
+| `Collider` | `shape` (`"box"`/`"sphere"`/`"capsule"`/`"plane"`/`"mesh"`/`"convex"`), `size` (vec3), `radius`, `height`, `offset` (vec3), `mesh`, `layer` (strings), `enabled`, `scaled`, `one_way` (bools), `one_way_normal` (vec3) |
+| `CharacterBody` | `radius`, `height`, `max_slope_deg`, `step_height`, `gravity_scale`, `mass`, `lock_2d`, `collide_characters` (bools), `layer` (string), `crouch_height`, `crouch` (bool) — a walking character; replaces `RigidBody`, docs/PHYSICS.md |
+| `Vehicle` | `wheel_radius`, `wheel_width`, `half_track`, `front_axle`/`rear_axle`, `wheel_height`, `suspension_min`/`suspension_max`, `suspension_frequency`, `suspension_damping`, `max_steer_deg`, `engine_torque`, `max_rpm`, `drive` (`"front"`/`"rear"`/`"all"`), `brake_torque`, `handbrake_torque`, `anti_roll`, `max_tilt_deg`, the driver `throttle`/`steering`/`brake`/`handbrake`, the four `*_action` names (strings; empty leaves that number to the script), `wheel_front_left` … `wheel_rear_right` (entities that draw the wheels), `enabled`, `layout` (`"car"`/`"motorcycle"`/`"tracked"`), `max_lean_deg`, `wheels` (up to eight rows `{position, radius, steer, driven, handbrake, entity}`) — a car, motorcycle or tracked vehicle on a dynamic body, docs/PHYSICS.md → "Vehicle" |
+| `Buoyancy` | `size`/`offset`/`flow` (vec3), `buoyancy`, `linear_drag`, `angular_drag`, `enabled` (bool) — a pool whose top face is the water's surface: every dynamic body reaching into it floats, feels drag and drifts, docs/PHYSICS.md → "Buoyancy" |
+| `Joint` | `kind` (`"fixed"`/`"point"`/`"hinge"`/`"slider"`/`"distance"`/`"cone"`), `target` (entity), `anchor`/`axis`/`target_anchor` (vec3), `limited` (bool), `limit_min`/`limit_max`, `cone_angle`, `min_distance`/`max_distance`, `spring_frequency`, `spring_damping`, `motor` (`"off"`/`"velocity"`/`"position"`), `motor_target`, `motor_max_force`, `friction`, `break_force`, `collide_connected`, `enabled` (bools) — holds this body to another or to the world; `self:set("Joint", { motor_target = 90 })` drives a motor without rebuilding it; emits `broke`, docs/PHYSICS.md → "Joints" |
+| `PlayerController` | `preset` (`"platformer"`/`"top_down"`/`"first_person"`/`"third_person"`), `speed`, `acceleration`, `air_control`, `jump_height`, `coyote_time`, `jump_buffer`, `variable_jump`, `jump_cut`, `rotate_to_move`, `turn_speed`, `look_sensitivity`, `pitch_min`/`pitch_max`, `enabled`, the six `*_action` names, `crouch_speed` + `reactions` — drives a `CharacterBody` from the input map; emits `jumped` and `moved` |
+| `Persist` | `key` (string), `active` (bool) — this entity is part of a saved game (docs/PROJECT_FORMAT.md → "Saves") |
+| `PlayerSlot` | `slot` (int, 1…16) — which player drives this entity: the slot `zigame.input.player(n)` reads and a network peer is given (docs/NETWORKING.md → "Players") |
+| `SaveTrigger` | `slot` (string), `mode` (`"save"`/`"load"`), `size`/`offset` (vec3), `filter_tag` (string), `cooldown`, `now`, `enabled` (bools) + `reactions` — a save point you walk into; emits `saved` / `loaded` |
+| `Prefab` | `source` (string), `root` (entity), `local` (int) — which prefab instance this entity belongs to (docs/PROJECT_FORMAT.md → "Prefabs"). Read it; do not write it — `make_prefab` and `instantiate` do |
+| `AudioSource` | `clip` (string), `bus` (a **name**: `"sfx"`, `"music"`, `"ui"`, `"voice"` or one the project declares), `load` (`"decode"`/`"stream"`), `volume`, `pitch`, `pan`, `looping`, `play_on_start`, `spatial`, `attenuation`, `min_distance`, `max_distance`, `rolloff`, `doppler_factor` — docs/AUDIO.md |
+| `AudioListener` | `active` (bool), `master_volume` (float) |
+| `AudioOcclusion` | `volume`, `cutoff`, `smoothing`, `enabled` (bool) — this `AudioSource` is heard through walls: quieter and muffled while physics finds something between it and the listener, docs/AUDIO.md → "Occlusion" |
+| `ReverbZone` | `size`/`offset` (vec3), `fade`, `wet`, `room_size`, `damping`, `enabled` (bool) — a room: while the listener stands in it, world sounds ring with its reverb, docs/AUDIO.md → "Reverb zones" |
+| `Label` | `text` (string, ≤ 255 bytes), `size` (float, px at 1080p), `color`, `anchor` (`"top_left"` … `"bottom_right"`), `offset` (vec2, px at 1080p), `visible`, `world` (bool), `world_offset` (vec3), `font` (`"sans"`/`"mono"`/a project font), `weight` (`"regular"`/`"bold"`), `outline`/`shadow` (px at 1080p, 0…16), `outline_color`/`shadow_color` — docs/HUD.md |
+| `Animator` | `clip` (string, ≤ 63 bytes), `speed` (float), `playing` (bool), `loop` (bool), `time` (float, seconds), `fade` (float, seconds: cross-fade when `clip` changes), `root_motion` (bool: the clip's travel moves the entity) — plays a glTF animation clip on a skinned `MeshRenderer`, docs/RENDERING.md → "Animation" |
+| `Morph` | `weights` (vec4: morph targets 0–3), `more_weights` (vec4: 4–7), `replace` (bool) — a glTF mesh's blend-shape weights, added to its clip's or instead of them, docs/RENDERING.md → "Animation" → "Morph targets" |
+| `FootIk` | `left_foot`, `right_foot` (joint names), `ray_up`, `ray_down` (metres), `weight` (0..1), `enabled` (bool) — plants a skinned character's feet on the ground under them, docs/RENDERING.md → "Animation" → "Foot IK" |
+| `BlendTree` | `name` (string: what `Animator.clip` plays it by, `"Blend"`), `mode` (`"one_d"`/`"two_d"`), `x`, `y` (the parameters), `sync` (bool), `phase` (0..1) + a `motions` table (`clip`, `x`, `y`, `speed`) — blends clips by a speed or a stick, docs/RENDERING.md → "Animation" → "Blend trees" |
+| `ParticleEmitter` | `rate`, `burst` (int), `lifetime`, `lifetime_jitter`, `speed`, `speed_jitter`, `direction` (vec3), `spread_deg`, `gravity` (vec3), `drag`, `size_start`, `size_end`, `color_start`/`color_end` (colors), `shape` (`"point"`/`"sphere"`/`"box"`), `shape_size` (vec3), `local_space`, `looping`, `playing` (bools), `max_particles` (int), `blend` (`"alpha"`/`"additive"`), `texture` (string), `seed` (int), `rotation_deg`, `rotation_jitter_deg`, `spin_deg`, `spin_jitter_deg`, `sub_emitter` (entity), `sub_emit_on` (`"death"`/`"collision"`), `sub_emit_count` (int), `collision` (`"none"`/`"ground"`/`"physics"`), `ground_height`, `bounce`, `friction`, `die_on_collision` (bool), `render` (`"billboard"`/`"mesh"`/`"ribbon"`/`"trail"`), `mesh` (string), `spin_axis` (vec3), `trail_seconds`, `simulation` (`"cpu"`/`"gpu"`) — a particle fountain/burst, docs/RENDERING.md → "Particles" |
+| `Sprite` | `texture` (string), `size`/`pivot` (vec2), `color`, `flip_x`/`flip_y` (bools), `frame` (int), `frames` (vec2), `layer` (int), `billboard` (bool), `filter` (`"linear"`/`"nearest"`) — a flat textured quad, docs/RENDERING.md → "Sprites and tilemaps" |
+| `Tilemap` | `tileset` (string), `tile_size` (vec2), `columns`/`width`/`height` (int), `cell_size` (vec2), `layer` (int), `map` (string), `filter` (`"linear"`/`"nearest"`) — a grid of tiles cut from one sheet, docs/RENDERING.md → "Sprites and tilemaps" |
+| `PostProcess` | `enabled` (bool), `exposure` (float, EV), `tonemap` (`"aces"`/`"reinhard"`/`"none"`), `bloom`/`bloom_threshold`, `vignette`, `saturation`, `contrast`, `color_tint` (color), `chromatic_aberration`, `film_grain`, `grain_seed`, `fxaa` (bool) — screen-space post-processing on a camera entity, docs/RENDERING.md → "Post-processing" |
+| `Environment` | `sky` (`"color"`/`"gradient"`/`"hdri"`/`"atmosphere"`), `sky_color`/`zenith_color`/`horizon_color`/`ground_color` (colors, linear light), `hdri` (string), `hdri_rotation`, `sky_intensity`/`ambient_intensity`/`reflection_intensity`, `fog` (`"none"`/`"linear"`/`"exponential"`), `fog_color`, `fog_start`/`fog_end`/`fog_density`/`fog_height`/`fog_height_falloff`, `shadow_quality` (`"low"`/`"medium"`/`"high"`), and for the atmosphere sky `time_of_day` (hours; the tick advances it by `day_length`), `day_length`, `sun_tilt`, `sun_intensity`, `atmosphere_height`, `atmosphere_density` — the scene's sky, sky lighting, fog and shadow quality, one per scene, docs/RENDERING.md → "Environment" |
+| `FloatingOrigin` | `enabled` (bool), `focus` (entity), `threshold`, `cell`, `origin_x`/`origin_y`/`origin_z` (ints, cells), `shifts` (int) — keeps a big world near zero while playing: past the threshold every root `Transform` shifts back by whole cells, so a world position is `origin × cell + position`; one per scene, docs/PROCGEN.md → "The floating origin" |
+| `Crowd` | `capacity`, `spawn_at_start` (ints), `spawn_radius`, `region_size`, `cell_size`, `tick_rate`, `speed`, `radius`, `separation`, `climb_density`/`climb_height`/`climb_speed`, `max_slope`, `health`, `target_tag`/`avoid_layers` (strings), `mesh`/`material` (strings), `unit_height`, `seed` (int), `attack_damage`, `attack_range`, `attack_tags` (string, comma list) — the settings of up to a million units; the units themselves are `zigame.crowd.*` (below, docs/SCALE.md) |
+| `CrowdWaves` | `crowd` (entity), `enabled` (bool), `count`/`growth` (ints), `interval`, `next_in` (seconds), `radius`, `waves`/`wave` (ints) — a spawn point sending a crowd growing waves on the crowd's clock; `wave` is how many came, docs/SCALE.md → "Waves" |
+| `Cloth` | `preset` (`"mesh"`/`"sheet"`/`"tube"`/`"skirt"`/`"pants"`), `mesh`/`material` (strings), `skeleton`/`body` (entities), `cols`/`rows`/`substeps`/`layer` (ints), `width`/`height`/`top_radius`/`bottom_radius`/`density`/`shrink`/`thickness`/`stretch_compliance`/`shear_compliance`/`bend_compliance`/`damping`/`friction`/`turbulence`/`drag`/`max_tether`, `wind` (vec3), `pin_mode`, `self_collision`/`collide_world`/`double_sided`/`cast_shadows`/`receive_shadows`/`enabled` (bools) — real-time XPBD garment simulation; interactive controls live in `zigame.cloth.*`, docs/CLOTH.md |
+| `ClothCollider` | `kind` (`"tapered_capsule"`/`"capsule"`/`"sphere"`/`"box"`/`"plane"`/`"mesh"`), `target` (entity), `bone` (string), `offset_a`/`offset_b`/`size` (vec3), `radius_a`/`radius_b`/`margin`/`friction`, `enabled` (bool) — anatomical body collider for `Cloth`, docs/CLOTH.md |
+| `Lod` | `mesh1`/`mesh2` (strings, the names `MeshRenderer.mesh` takes), `distance1`/`distance2`, `cull_distance` (metres; 0 never hides) — simpler meshes farther from the camera, docs/RENDERING.md → "Level of detail" |
+| `Decal` | `texture` (string), `color`, `size` (vec3: width X, depth Y, height Z), `blend` (`"alpha"`/`"multiply"`), `normal_fade` (0..1), `order` (int) — a picture projected down its box onto opaque surfaces, docs/RENDERING.md → "Decals" |
+| `Light2D` | `kind` (`"point"`/`"ambient"`), `color`, `intensity`, `radius`, `falloff`, `height` — a light for sprites and tile maps; the first one turns 2D lighting on, docs/RENDERING.md → "2D lighting" |
+| `SpriteLighting` | `normal_map` (string), `normal_strength`, `lit` (bool) — how the `Sprite`/`Tilemap` beside it takes the 2D lights |
+| `Terrain` | `size`, `resolution` (int), `height`, `frequency`, `octaves` (int), `seed` (int), `material` (string), `cast_shadows`/`receive_shadows` (bools) — ground generated from noise, docs/RENDERING.md → "Terrain and water" |
+| `Water` | `size` (vec2), `resolution` (int), `color`, `wave_height`, `wave_length`, `wave_speed`, `direction` (degrees), `roughness` — moving water driven by the scene clock |
+| `ReflectionProbe` | `size` (vec3), `intensity`, `resolution` (int), `realtime` (bool) — a local reflection captured at the entity, docs/RENDERING.md → "Reflection probes" |
+| `Occluder` | `enabled` (bool) — marks an opaque cube or plane as hiding what is behind it from the draw lists, docs/RENDERING.md → "Occlusion culling" |
+| `Fighter` | `moveset` (string), `player` (int), `input_prefix` (string), `turn_model` (bool); live and written by the fight each frame: `health`, `meter`, `combo` (ints), `action` (`"idle"`, `"attack"`, `"hitstun"`, `"ko"`, …) — a character in a fight, docs/FIGHTING.md |
+| `FightCamera` | `stage` (entity), `distance`, `max_distance`, `zoom`, `height`, `look_height`, `follow`, `shake`, `cinematic` (bool), `cinematic_offset` (vec3) — frames a FightStage's fighters, shakes on hits, cuts to a close shot for supers, docs/FIGHTING.md → "Presentation" |
+| `FightStage` | `fighter_a`/`fighter_b` (entities), `half_width`, `max_distance`, `start_distance`, `round_seconds`, `rounds_to_win`, `intro_frames`, `outro_frames` (ints); live: `time_left`, `round`, `wins_a`, `wins_b` (ints), `phase` (`"intro"`/`"fight"`/`"round_over"`/`"match_over"`); training: `training` (bool), `dummy` (`"player"`/`"stand"`/`"crouch"`/`"jump"`/`"block_all"`/`"record"`/`"playback"`), live `advantage` (int) — two fighters and their rounds, docs/FIGHTING.md → "In a scene" |
+| `Variables` | `vars` (a row table: `name`, `kind`, `number`, `text`, `flag`, `description`) — the game's own numbers; read and written with `zigame.vars.*` rather than `self:get` |
+| `Timer` | `duration`, `mode` (`"once"`/`"repeat"`), `running` (bool), `reactions` (rows) — emits `timer` |
+| `Lifetime` | `seconds`, `destroy_on_end` (bool), `reactions` (rows) — emits `death`, then removes the entity |
+| `Trigger` | `size`/`offset` (vec3), `filter_tag` (string), `enabled`, `once` (bools), `reactions` (rows) — emits `enter`, `stay`, `exit` |
+| `Collectible` | `collector_tag` (string), `radius`, `variable` (string), `amount`, `sound` (string), `destroy_on_collect`, `enabled` (bools), `reactions` (rows) — emits `collect` |
+
+`zigame schema <dir> <Component>` prints the authoritative field list for any of them.
+
+Like every component, `Animator` is plain data through `self:get`/`self:set` — no dedicated
+`zigame.animation.*` API. A script switching gaits when the player starts moving — with
+`fade` set, the old clip keeps running and blends out over a quarter of a second instead of
+cutting:
+
+```lua
+function on_update(self, dt)
+  local moving = self.state.speed > 0.1
+  local anim = self:get("Animator")
+  local wanted = moving and "Run" or "Idle"
+  if anim.clip ~= wanted then
+    self:set("Animator", { clip = wanted, time = 0, fade = 0.25 })
+  end
+end
+```
+
+A `BlendTree` does the in-between for you: give the entity one with Idle at 0, Walk at 2 and
+Run at 5 on its `motions`, set `Animator.clip` to the tree's name (`"Blend"`), and feed it
+the speed every frame — at 3.5 it is half Walk, half Run, the two kept in step:
+
+```lua
+function on_update(self, dt)
+  self:set("BlendTree", { x = self.state.speed })
+end
+```
+
+`Sprite` is the same story: there is no dedicated `zigame.sprite.*` API either, so a sheet
+animates by writing `frame` on a timer. A 4-frame walk cycle (`frames = {4, 1}`) that loops
+at 8 frames per second:
+
+```lua
+-- On an entity with a Sprite (texture = "assets/walk.png", frames = {4, 1}).
+local fps = 8
+
+function on_start(self)
+  self.state.watch = zigame.every(1 / fps, function()
+    local sprite = self:get("Sprite")
+    self:set("Sprite", { frame = (sprite.frame + 1) % 4 })
+  end)
+end
+```
+
+`PostProcess` is the same story again: no dedicated `zigame.postprocess.*` API, just
+`self:set`/`self:add`/`zigame.world.find` on whichever entity carries the camera's
+`CameraComponent`. A trigger script reaching the camera from elsewhere (the `PostProcess`
+component must already be on it — add it in the scene, or `self:add` first if the script runs
+on the camera itself):
+
+```lua
+zigame.world.find("Camera"):set("PostProcess", { vignette = 0.4 })
+```
+
+`Environment` too: a cave entrance that thickens the fog as the player walks in is one
+`set` on the scene's `Environment` entity (the sun presets are the `set_environment` op,
+not a Lua call — they also turn the sun, which is a second entity):
+
+```lua
+zigame.world.find("Environment"):set("Environment", { fog = "exponential", fog_density = 0.08 })
+```
+
+## The world
+
+| | |
+| --- | --- |
+| `zigame.world.find(name)` | first entity with that name, or `nil` |
+| `zigame.world.get(id)` | entity handle for numeric id if alive, or `nil` |
+| `zigame.world.spawn([name])` | create an entity (claimed by the caller's scene), returns its handle |
+| `zigame.world.spawn_prefab(path [, pos [, name]])` | instantiate a prefab file under `prefabs/`, returning its root handle or `nil` |
+| `zigame.world.destroy(entity)` | destroy it; returns whether it was alive |
+| `zigame.world.entities()` | an array of every alive entity handle |
+| `zigame.world.find_by_tag(tag)` | array of entities whose `Tag.value` matches `tag` |
+| `zigame.world.find_with(component)` | array of entities carrying `component` |
+| `zigame.world.find_in_radius(center, radius [, tag])` | array of entities within `radius` metres of `center` (optionally filtered by `tag`) |
+| `zigame.world.get_many(entities, component, field [, out...])` | one field of many entities in one call, as one array per lane ("Many entities in one call") |
+| `zigame.world.set_many(entities, component, field, lane...)` | write one field of many entities in one call |
+
+### Many entities in one call
+
+A script that moves hundreds or thousands of things every step should not call `set` once per
+thing: every call crosses from Lua into the engine. `get_many` and `set_many` read or write one
+field of a whole list of entities in one crossing, as arrays, one per lane:
+
+```lua
+function on_start(self)
+  local ids, xs, ys = {}, {}, {}
+  for i = 1, 1000 do
+    local dot = zigame.world.spawn("Dot")
+    dot:add("Transform", { position = { i, 0, 0 } })
+    dot:add("Sprite", { size = { 8, 8 } })
+    ids[i], xs[i], ys[i] = dot.id, i, 0
+  end
+  self.state.ids, self.state.xs, self.state.ys = ids, xs, ys
+end
+
+function on_update(self, dt)
+  local s = self.state
+  local t = zigame.time.elapsed()
+  for i = 1, #s.ids do s.ys[i] = math.sin(t + i) end
+  zigame.world.set_many(s.ids, "Transform", "position", s.xs, s.ys) -- z stays as it is
+end
+```
+
+- `entities` is an array of entity handles or plain ids (`handle.id`, the cheaper of the two).
+- A vector field takes one array per lane, `x, y, z` (and `w`), a colour `r, g, b, a`; a number
+  or boolean field takes one. String, enum and entity fields are refused: use `get` and `set`.
+- `get_many` answers new arrays, or fills the arrays you pass after the field name (elements 1
+  to `#entities`) and answers those, so a script that reads every step can reuse its tables.
+- `set_many` keeps a lane you pass as `nil`: `set_many(ids, "Transform", "position", nil, ys)`
+  moves only y. Every value is checked as `set` checks it (a number field's range, an int's
+  whole number, a boolean strictly `true` or `false`), every entity must be alive and have the
+  component, and the first wrong one is an error naming it (`Transform.position y[12] must be
+  a number (got nil)`, `entities[3] (entity 17) has no Sprite`): nothing is written.
+- The arrays are read raw: a metatable on them is not consulted.
+- Keep the state in plain arrays and loop with a numeric `for i = 1, #xs`: `ipairs` calls a
+  function for every element.
+
+### Shared modules, time, navigation, and app control
+
+| | |
+| --- | --- |
+| `math.random()` / `math.random(n)` / `math.random(m, n)` | a random number: from 0 to 1, a whole one from 1 to `n`, or from `m` to `n`. Seeded by `project.json`'s `seed`, so a replay draws the same numbers |
+| `zigame.require(path)` | load and cache a project-relative `.lua` module (e.g. `"scripts/lib.lua"`); rejects circular dependencies and clears on Stop / hot reload; reads only `.lua` files, never through a symbolic link ("The sandbox") |
+| `zigame.time.elapsed()` | elapsed simulation seconds (it stands still while a screen pauses the world) |
+| `zigame.time.tick()` | current simulation tick count (it counts every step, paused ones too) |
+| `zigame.time.scale()` / `zigame.time.set_scale(s)` | read or set how fast the game runs: slow motion is `set_scale(0.25)`, a quarter speed: how many steps a real second holds, never the length of `dt` ("Time" above) |
+| `zigame.time.paused()` | whether a screen froze the world on this frame ("While the world is paused" above) |
+| `zigame.app.quit()` | request clean host exit |
+| `zigame.nav.find_path(from, to [, opts])` | the way around the walls from one point to another, for an enemy that chases the player or a unit sent somewhere: a deterministic 2D/XZ grid A* path over static `Collider`s and solid `Tilemap` cells; returns array of `{x, y, z}` waypoints or `nil`. `opts`: `{ cell_size, radius, max_nodes, plane = "xz" \| "xy", bounds }`. An end, bound, margin or radius that is not finite or is past 10,000 km (`grid_nav.max_coordinate`) is `nil`, never an error |
+
+```lua
+local pickup = zigame.world.spawn("Pickup")
+pickup:add("Transform", { position = { x = 0, y = 1, z = 0 } })
+pickup:add("MeshRenderer", { mesh = "sphere", material = "gold" })
+```
+
+## Logging
+
+| | |
+| --- | --- |
+| `zigame.log(...)` | one line in the engine log; `print` is the same function |
+
+`zigame.log(...)` writes one line to the engine log (the editor's log drawer, `zigame logs`),
+prefixed with the script's path. `print` is the same function — nothing goes to stdout.
+
+## Timers
+
+| | |
+| --- | --- |
+| `zigame.after(seconds, fn)` | run `fn` once, later |
+| `zigame.every(seconds, fn)` | run `fn` every `seconds` |
+| `zigame.cancel(handle)` / `handle:cancel()` | stop it |
+
+Both return a handle. Callbacks take no arguments — capture what you need:
+
+```lua
+function on_start(self)
+  self.state.blink = zigame.every(0.5, function()
+    local renderer = self:get("MeshRenderer")
+    self:set("MeshRenderer", { visible = not renderer.visible })
+  end)
+  zigame.after(3, function() self.state.blink:cancel() end)
+end
+```
+
+Timers belong to the instance that made them: they stop when the script is destroyed, and a
+hot reload cancels them (the closures came from the old version of the file — register them
+again from the chunk's top level or from `on_reload`).
+
+## Coroutines
+
+| | |
+| --- | --- |
+| `zigame.spawn(fn)` | run `fn` as a coroutine, stepped once a frame; returns a handle with `cancel()` |
+| `zigame.wait(seconds)` | inside a `zigame.spawn` coroutine: pause it for `seconds` of play |
+
+`zigame.spawn(fn)` runs `fn` as a coroutine that is stepped once per frame, and
+`zigame.wait(seconds)` suspends it. This is how a sequence reads as a sequence:
+
+```lua
+function on_start(self)
+  zigame.spawn(function()
+    self:set("Light", { intensity = 0 })
+    zigame.wait(0.25)
+    self:set("Light", { intensity = 4 })
+    zigame.wait(0.1)
+    self:set("Light", { intensity = 1 })
+  end)
+end
+```
+
+`zigame.spawn` returns a cancel handle. `zigame.wait` only works inside a `zigame.spawn`
+coroutine (elsewhere it is an error, never a hang). The plain `coroutine` library is also
+available if you want to drive one yourself.
+
+## Events
+
+| | |
+| --- | --- |
+| `zigame.emit(name [, payload])` | send a custom event with a payload, delivered at the start of the next frame |
+| `zigame.on(name, fn)` | listen for an event, the game's own or the engine's (`hit`, `collect`, `enter`, `screen_shown`…); `fn` gets its payload |
+
+`zigame.emit(name, payload)` and `zigame.on(name, fn)` are a world-wide bus. Events are
+delivered at the **start of the next frame**, in the order they were emitted, to every
+listener in the order they subscribed — so an emit during delivery lands on the frame after,
+never in a loop.
+
+```lua
+-- coin.lua
+function on_destroy(self)
+  zigame.emit("coin:collected", { id = self.id, value = 10 })
+end
+
+-- score.lua
+function on_start(self)
+  self.state.score = 0
+  zigame.on("coin:collected", function(event)
+    self.state.score = self.state.score + event.value
+    zigame.log("score", self.state.score)
+  end)
+end
+```
+
+The payload is any Lua value (or none) and every listener sees the same table.
+
+**The engine's own events arrive on the same bus**, so a script can listen for what
+the data-only behaviours say without any of them knowing it exists:
+
+| name | emitted by | `other` |
+| --- | --- | --- |
+| `enter` / `exit` / `stay` | `Trigger`, `Checkpoint`, `Switch` | what is inside |
+| `hit` | `Hitbox`, `Projectile` (about the victim **and** about the attacker) | the other party |
+| `death` | `Health` at zero, `Lifetime` running out | what killed it |
+| `collect` | `Collectible` | who took it |
+| `timer` | `Timer` | — |
+| `variable` | any write to a game variable | — |
+| `arrived` / `loop` | `Mover` | — |
+| `spawned` | `Spawner` | the new entity |
+| `fire` | `Shooter` | the projectile |
+| `clip_end` | `SpriteAnimator` | — |
+| `landed` / `fell` | `CharacterBody` | the ground it landed on |
+| `broke` | `Joint` past its `break_force` | the joint's target |
+| `respawn` | `Respawn` | — |
+| `opened` / `closed` | `Door` | — |
+| `scene_loading` | `SceneLoader` when its fade starts | — |
+| `jumped` / `moved` | `PlayerController` (`moved` once, when it starts moving) | — |
+| `saved` / `loaded` | `SaveTrigger` | — |
+| `out_of_lives` | `Respawn`, for the death after the last of its `lives` | — |
+| `level_started` / `level_completed` / `game_completed` | `Levels` | — (`value` is the level's number) |
+| `screen_shown` / `screen_hidden` | a screen coming up or going down; the payload is `{ screen }`, its name | — |
+
+```lua
+zigame.on("landed", function(event)
+  zigame.audio.play("assets/thump.wav")
+end)
+```
+
+**The engine's own events arrive the same way.** A `Timer` firing, a `Trigger`
+being entered, a `Collectible` taken, a `Lifetime` running out and a variable
+changing are all events on the same bus, so a script subscribes to them exactly
+as it does to its own — and the `Reactions` rows on those components are the
+other door onto the same event (docs/PROJECT_FORMAT.md → "Reactions"):
+
+| Event | Emitted by | Payload |
+| --- | --- | --- |
+| `enter` / `stay` / `exit` | a `Trigger` | `source` (the trigger), `other` (who is inside) |
+| `timer` | a `Timer` | `source`, `value` (how many times it has fired) |
+| `death` | a `Lifetime` running out | `source` |
+| `collect` | a `Collectible` | `source` (the pickup), `other` (the collector), `value` (its amount) |
+| `variable` | any write to a game variable | `source` (the entity holding the table), `event` (the variable's name), `value` |
+| anything else | `zigame.emit`, or an `emit_event` reaction | whatever the emitter said |
+
+```lua
+function on_start(self)
+  zigame.on("collect", function(event)
+    zigame.log("picked up", tostring(event.source), "worth", event.value)
+  end)
+end
+```
+
+Every payload carries `source` and `other` as entity handles (`other` is `nil`
+when there is none), `value` as a number, and `event` as the name it was
+delivered under. A script's own `zigame.emit` also reaches the reaction rows, so
+`{ on = custom, event = "boss:down" }` answers it with no Lua at all.
+
+## The game's variables
+
+The numbers a game keeps — score, lives, coins — live in one `Variables`
+component (the templates put it on an entity called `Game`), not in a script's
+`self.state`, so the HUD can bind to them, a reaction row can add to them, the
+drawer can show them and `zigame test` can assert on them.
+
+| | |
+| --- | --- |
+| `zigame.vars.get(name)` | read a game variable: the number, the word or the flag; `nil` when the scene has no such variable |
+| `zigame.vars.set(name, value)` | write it (a number, a string or a boolean) |
+| `zigame.vars.add(name, delta)` | add to a number, and return the new value |
+
+A name the scene does not declare is an **error naming it**, not a new variable:
+the component is the list of what this game has, and a typo must not quietly
+join it. Add the variable in the drawer, in the scene file, or with the
+`set_variable` tool's `declare`.
+
+```lua
+function on_start(self)
+  zigame.vars.set("coins", 0)
+end
+
+function on_update(self, dt)
+  if reached_the_chest then zigame.vars.add("coins", 10) end
+end
+```
+
+A `Label` whose text holds `{coins}` follows the variable on its own — see
+docs/HUD.md and docs/PROJECT_FORMAT.md → "Variables".
+
+## Script fields
+
+| | |
+| --- | --- |
+| `zigame.fields { name = default, … }` | at the top of a script: its own tunable values, shown in the inspector and set per entity in the scene; read them as `self.fields.name` |
+
+A script can declare its own tweakable numbers at the top of the file:
+
+```lua
+zigame.fields {
+  speed  = { 5, min = 0, max = 20, desc = "metres per second" },
+  colour = { { 1, 0.8, 0.2, 1 } },
+  chatty = true,
+  title  = "Hello",
+}
+
+function on_update(self, dt)
+  local position = self:get("Transform").position
+  self:set("Transform", { position = { x = position.x + self.fields.speed * dt } })
+end
+```
+
+What that buys: the declared fields become **fields of that entity's `Script`
+component**. They show in the drawer with their range and their description, the
+agent sees them in `get_entity` and can write them with `set_component`, they
+are validated against `min`/`max` with a diagnostic that names the range, and
+**their values live in the scene file, never in the script** — so two entities
+running the same behaviour can have different speeds, and changing one is not
+editing code.
+
+- **The shape of an entry** is a value (`chatty = true`), or a table whose first
+  item is the default with `min`, `max`, `step`, `desc` and `kind` beside it.
+  The kind is inferred from the default — a number, a boolean, a string, a table
+  of 2/3/4 numbers (vec2, vec3, colour) — or named outright with
+  `kind = "number" | "bool" | "string" | "color" | "vec2" | "vec3" | "entity"`.
+- **Read them as `self.fields.<name>`**, a snapshot like `self:get(…)`. To
+  change one from Lua, write the component: `self:set("Script", { speed = 9 })`.
+- **The order is alphabetical.** A Lua table has no order to read back, so the
+  fields sort by name; that is what keeps the layout, and therefore every saved
+  scene, identical on every machine.
+- **Up to 32 fields per script, in 256 bytes**: a number or an entity
+  takes 4 bytes, a boolean 1, a vector or a colour 16, a string 33, so
+  a whole controller's tunables fit. Past either limit the rest are dropped, with a
+  logged warning that says so. The declaration is read *without running the file*, so the
+  drawer never has to execute a game to know what to draw.
+- **Saving the file re-reads the declaration**, and every value already set is
+  carried across by name: renaming a field forgets its value, adding one starts
+  it at its declared default.
+
+## Input
+
+**A game reads ACTIONS, never keys.** `jump`, `fire`, `Horizontal` — what
+presses them is `project.json`'s input map (docs/PROJECT_FORMAT.md → "Input
+map"), so a person can rebind everything, a gamepad works with no change to any
+script, and a recorded session survives the rebinding.
+
+| | |
+| --- | --- |
+| `zigame.input.action(name)` | is this action down right now |
+| `zigame.input.pressed(name)` | it went down this frame |
+| `zigame.input.released(name)` | it came up this frame |
+| `zigame.input.axis(name)` | an axis action's value, −1…1 (0 when there is no such axis) |
+| `zigame.input.down(name)` | the same as `action`, falling back to a raw key |
+| `zigame.input.mouse_pos()` | `{x, y}`: the pointer in viewport pixels, from the top left |
+| `zigame.input.mouse_delta()` | `{x, y}`: how far the mouse moved this frame (mouse look) |
+| `zigame.input.mouse_wheel()` | how far the wheel turned this frame |
+| `zigame.input.set_cursor_locked(on)` | capture the mouse for looking around, and let it go; a screen that captures input frees it while it is up. In the editor the lock waits for a click on the playing picture, and `Esc` gives the mouse back without reaching the game (docs/EDITOR.md → "Play and test") |
+| `zigame.input.set_cursor_visible(on)` | show or hide the pointer |
+| `zigame.input.player(n)` | **player slot `n`'s** input (1 … 16): a table with the same `action`, `pressed`, `released`, `axis` and `down`, read from that slot's own state; `player(1)` is what `zigame.input` reads (docs/NETWORKING.md → "Players") |
+| `zigame.input.rumble([low [, high [, seconds [, pad]]]])` | shake player 1's controller: motors 0…1, seconds 0…10; `player(2).rumble(low, high, seconds)` shakes player 2's |
+| `zigame.input.local_players([n])` | how many people play at this machine; with `n` (1 … 8), that many do from here on, each on their own controller (docs/PROJECT_FORMAT.md → "Gamepads") |
+| `zigame.input.controllers()` | every controller there has been: `{ number, name, player, connected }`, `player` 0 for nobody's. Empty in a network match |
+| `zigame.input.move_controller(number, player)` | give a controller to another player (0: nobody); false when there is no such controller or player |
+| `zigame.input.seats()` | who holds each player's seat: one row a player from 1, `{ player, device, name }` — `device` 0 for the keyboard (and a phone's touch controls), else the controller's number; an empty seat has only `player` |
+| `zigame.input.joining()` | the join screen is up: seats are being picked and no player's input reaches the game |
+| `zigame.input.join()` | put the join screen up now, every seat empty (a "pick seats again" button); false with one player or in a network match |
+
+A title screen that picks "Two players", and a game that pauses when a controller
+is pulled out:
+
+```lua
+zigame.on("two_players", function() zigame.input.local_players(2) end)
+zigame.on("controller_left", function(event)   -- event.value: the controller's number
+  zigame.ui.show("pause")
+end)
+```
+
+In a person's window, a game that becomes two players goes to the **join screen**
+(docs/PROJECT_FORMAT.md → "The join screen"); the game hears `players_joined` when
+everyone has sat down, and `join_cancelled` when Back left it with nobody seated (the
+seats dealt, the project's own number of players: go back to the title). A seat a
+keyboard hand holds has `hand` (from 1) and the hand's label as its `name`:
+
+```lua
+zigame.on("players_joined", function(event)    -- event.value: how many sat down
+  for _, seat in ipairs(zigame.input.seats()) do
+    if not seat.device then zigame.vars.set("cpu" .. seat.player, 1) end  -- an empty seat: the computer plays it
+  end
+end)
+zigame.on("join_cancelled", function() zigame.ui.show("title") end)  -- event.value: 0
+```
+
+```lua
+function on_update(self, dt)
+  local transform = self:get("Transform")
+  local speed = 4 * dt
+  self:set("Transform", {
+    position = { x = transform.position.x + zigame.input.axis("Horizontal") * speed },
+  })
+  if zigame.input.pressed("jump") then zigame.emit("player:jump") end
+end
+```
+
+The twelve actions every project gets without configuring anything are in
+docs/PROJECT_FORMAT.md; the ones a script reaches for most are `Horizontal` and
+`Vertical` (−1, 0 or 1 from the keyboard, anything in between from a stick),
+`jump`, `fire`, `interact` and `pause`.
+
+**Players.** A session has sixteen player slots, each with its own action state fed
+from the same input map: `zigame.input` is slot 1 and `zigame.input.player(n)` the
+others, so a script that drives player 2's entity reads
+`zigame.input.player(2).axis("Horizontal")` — or, generically, the slot its
+`PlayerSlot` component names: `zigame.input.player(self:get("PlayerSlot").slot)`.
+The functions are the same five; `p.pressed("jump")` and `p:pressed("jump")` both
+work. A slot outside 1 … 16 is a script error naming the range. A play test drives a
+slot with `t.player(2).press("right", 0.5)` and the agent with `inject_input`'s
+`player`; a `.replay` row records which slot a press was for (docs/TESTING.md →
+"Replays", docs/NETWORKING.md → "Players").
+
+**Rumble** is the one thing `zigame.input` sends the other way:
+
+```lua
+zigame.on("hit", function(event)
+  if event.source.id == self.id then
+    zigame.input.rumble(0.8, 0.4, 0.3)   -- heavy motor, light motor, seconds
+  end
+end)
+zigame.input.rumble(0.6)                 -- both motors at 0.6 for 0.25 s
+zigame.input.rumble()                    -- 0.5 / 0.5 for 0.25 s
+```
+
+One number drives both motors; missing ones default. `pad` (a 4th argument,
+counted from 1) picks one controller; without it the rumble is player 1's, which
+in a one-player game is every connected controller. A value out of range is a script error that
+names the rule (`zigame.input.rumble: low is a strength from 0 to 1`), never a
+silent clamp. **It returns nothing, on purpose**: whether a pad was plugged in is
+the host's business, and a script that could branch on it would make the same
+replay play differently on a desk with a controller. Every call is a `rumble`
+row in the event trace (about this script's entity), so a play test checks it
+with `t.rumbles()`; a project with `"input": { "haptics": false }` records the
+row and sends nothing (docs/PROJECT_FORMAT.md → "Rumble").
+
+⚠ **Reading a raw key is deprecated.** `zigame.input.down("Space")`,
+`.pressed("W")` and `.released("Escape")` still answer — an action is looked up
+first and a key second — but a key cannot be rebound, a controller cannot press
+one, and `zigame check` names any script that asks for one:
+
+> `scripts/player.lua:12: reads the key "Space" directly; bind an action in project.json "input" and use zigame.input.action("jump") (docs/PROJECT_FORMAT.md -> "Input map")`
+
+In the editor the input reaches scripts only while the preview owns it (pointer
+over the preview or the preview clicked, and the scene playing); the standalone
+window (`zigame run`) always feeds it. Both feed the keyboard, every connected
+controller and the mouse's movement, and both apply the same map.
+
+## Physics
+
+Everything about a body is component data — `self:set("RigidBody", { gravity_scale = 0 })`
+works with no binding code — so `zigame.physics` is only the things a component cannot
+express: a push, a velocity, a ray, and driving a character.
+
+| | |
+| --- | --- |
+| `zigame.physics.apply_impulse(entity, {x, y, z})` | an instantaneous push, newton-seconds |
+| `zigame.physics.set_velocity(entity, {x, y, z})` | metres per second |
+| `zigame.physics.get_velocity(entity)` / `.velocity(entity)` | `{x, y, z}`, or `nil` for something that does not move |
+| `zigame.physics.apply_force(entity, {x, y, z})` | a push in newtons for this step; call it every frame for a steady one (a wind, a thruster) |
+| `zigame.physics.apply_force_at_point(entity, force, point)` | the same at a world point, so it turns the body too |
+| `zigame.physics.apply_impulse_at_point(entity, impulse, point)` | an instantaneous push at a world point |
+| `zigame.physics.apply_torque(entity, {x, y, z})` | a turning push for this step, newton-metres |
+| `zigame.physics.apply_angular_impulse(entity, {x, y, z})` | an instantaneous spin |
+| `zigame.physics.set_angular_velocity(entity, {x, y, z})` | how fast it spins, radians per second about each axis |
+| `zigame.physics.get_angular_velocity(entity)` / `zigame.physics.angular_velocity(entity)` | `{x, y, z}`, or `nil` for something that does not move |
+| `zigame.physics.teleport(entity, {x, y, z} [, rotation])` | put a body at a world position at once (a respawn, a portal), with a quaternion `{x =, y =, z =, w =}` if it turns; returns whether it moved |
+| `zigame.physics.gravity()` / `zigame.physics.set_gravity({x, y, z})` | read or set the world's gravity, metres per second squared |
+| `zigame.physics.raycast(origin, direction, max_distance [, filter])` | `{entity, point, normal, distance}` or `nil`; `direction` need not be normalised, `max_distance` defaults to 1000; the filter is docs/PHYSICS.md's (`layer`, `ignore`, …) |
+| `zigame.physics.raycast_all(origin, direction [, max_distance [, filter]])` | every hit along the ray, the closest first: an array of `{entity, point, normal, distance}`, at most 64 |
+| `zigame.physics.sphere_cast(origin, radius, direction [, max_distance [, filter]])` | a thick ray: the first thing a moving sphere would touch, `{entity, point, normal, distance}` or `nil` |
+| `zigame.physics.overlap_sphere(center, radius [, filter])` | every body inside a sphere right now, an array of entity handles (an explosion, who is near) |
+| `zigame.physics.overlap_box(center, half_extents [, rotation] [, filter])` | every body inside a box right now, an array of entity handles |
+| `raycast(…, { as_seen_by = slot })`, `overlap_sphere(…, { as_seen_by = slot })` | **lag compensation** (docs/NETWORKING.md → "Lag compensation"): in a state-sync match the host tests the other players where that slot's client drew them when it pressed this frame (rewound up to `rewind_max_ms`), the rest of the world as it is; a client gets `nil` (an empty list) — the hit is the host's. Offline it is the plain query |
+| `zigame.physics.move(entity, {x, y, z})` | the horizontal speed a `CharacterBody` walks at, **relative to what it stands on**: on a moving platform the engine adds the platform's motion itself (docs/PHYSICS.md → "Moving platforms") — never add it |
+| `zigame.physics.jump(entity, speed)` | leave the ground at `speed` m/s above the ground's own speed: a jump off a moving platform keeps the platform's velocity until it lands |
+| `zigame.physics.is_grounded(entity)` | whether it is standing on the ground: `true`/`false`, or `nil` if it is not a character |
+| `zigame.physics.crouch(entity, true\|false)` | ask a `CharacterBody` to crouch (its top comes down to `crouch_height`, the feet stay) or to stand up, which waits by itself while something is overhead (docs/PHYSICS.md → "Crouching"). `true` when it reached a character |
+| `zigame.physics.is_crouched(entity)` | whether it is down **now** — still `true` for one that wants to stand under a low ceiling; `nil` if it is not a character |
+| `zigame.physics.ground(entity)` | `{grounded, entity, normal, velocity}` — **what it is standing on**; `entity` is `nil` in the air, `normal` is the surface, `velocity` how fast it moves under the feet (zero in the air; already carried — read it, never add it). `nil` for something that is not a character |
+| `zigame.physics.wall(entity)` | `{touching, entity, normal}`: the steep wall a character is against (a wall jump); `nil` without a `CharacterBody` |
+| `zigame.physics.overlaps(a, b)` | `true` while the two are touching |
+| `zigame.physics.break_now(entity)` | shatter a `Breakable` now; returns how many pieces, or `nil` |
+| `zigame.physics.joint(entity)` | `{value, broken}` — a `Joint` as the last step left it: a hinge's angle in degrees, a slider's position or a distance joint's length in metres. `nil` without a `Joint` |
+| `zigame.physics.vehicle(entity)` | `{speed, rpm, gear, wheels_down}` — a `Vehicle`'s gauges (speed in m/s along its forward, `gear` negative in reverse). `nil` without a `Vehicle` |
+| `zigame.ragdoll.set_pose(root, {part = pose, …})` | **an active ragdoll's pose by part name** (docs/PHYSICS.md → "Active ragdolls"): a number is a hinge's angle in degrees (`ForearmLeft = 90`), three numbers a cone's degrees about the part's own axes (`UpperArmRight = {0, 60, 0}`), `{angle = …, strength = …}` or `{degrees = {…}, strength = …}` with a per-joint strength, `false` back to the rest pose. Live state, gone at Stop. An error names a part the ragdoll does not have |
+| `zigame.ragdoll.strength(root, s)` / `.balance(root, b)` | the `ActiveRagdoll`'s dials, 0 to 2 (held to that range) |
+| `zigame.ragdoll.limp(root, true\|false)` | go limp (an ordinary ragdoll), or stand back up |
+| `zigame.ragdoll.state(root)` | `{standing, strength, balance, limp}`, or `nil` without an `ActiveRagdoll` |
+| `zigame.ragdoll.held(hand)` | the entity a `Grab` hand is holding, or `nil` |
+
+Vectors accept `{x = …, y = …, z = …}`, `{1, 2, 3}` or three loose numbers, and come
+back carrying both spellings — the same convention component vector fields use.
+
+**A platformer player.** A `CharacterBody` is an upright capsule that walks, climbs
+steps and never tips over. `move` sets the horizontal speed and is sticky, so calling
+it every frame with the current input is the whole of "walk and stop"; `jump` sets the
+upward speed and does not check the ground itself, so gating it on `is_grounded` is
+what gives you a single jump.
+
+```lua
+-- scripts/player.lua, on an entity with a Transform and a CharacterBody
+function on_update(self, dt)
+  local h = zigame.input.axis("Horizontal")
+  zigame.physics.move(self.id, { x = h * 6, y = 0, z = 0 })
+  if zigame.input.pressed("Space") and zigame.physics.is_grounded(self.id) then
+    zigame.physics.jump(self.id, 7)
+  end
+end
+```
+
+**Collecting coins.** A `RigidBody` with `is_trigger = true` overlaps without pushing
+and still reports contacts, including with characters:
+
+```lua
+function on_start(self)
+  self.state.score = 0
+  zigame.on("collision", function(event)
+    if not event.began then return end
+    local other = event.a.id == self.id and event.b or event.a
+    if other:get("Tag") and other:get("Tag").value == "coin" then
+      self.state.score = self.state.score + 1
+      zigame.world.destroy(other)
+      self:set("Label", { text = "Score: " .. self.state.score })
+    end
+  end)
+end
+```
+
+A `collision` event carries `a`, `b` (entity handles), `began` (a contact starting or
+ending), `point` and `normal`; an ended contact has no point or normal. `docs/PHYSICS.md`
+is the full reference — components, units, the tick order and the 2D switch.
+
+## Procedural worlds
+
+The `Planet` and `TerrainVolume` a scene carries (docs/PROCGEN.md) take a gameplay edit
+from a script — a shovel, an explosion, a builder:
+
+| Call | Answers |
+| --- | --- |
+| `zigame.planet.dig(x, y, z, r)` or `dig({x=, y=, z=}, r)` | makes a sphere of `r` metres (1 by default) air, in whichever world holds the world point; the number of chunks rebuilt, 0 when none is there |
+| `zigame.planet.fill(x, y, z, r)` | the same sphere made rock |
+| `zigame.planet.smooth(x, y, z, r)` | the same sphere smoothed |
+| `zigame.planet.dig_box(center, half_extents)` | carves an axis-aligned box; chunks rebuilt |
+| `zigame.planet.fill_box(center, half_extents)` | fills an axis-aligned box; chunks rebuilt |
+| `zigame.planet.density(x, y, z)` | the density at a world point: negative inside rock, positive in air, about 0 on the surface; `nil` where no world is |
+| `zigame.planet.biome(x, y, z)` | biome index (`0..7`) at a world point, or `nil` |
+| `zigame.planet.normal(x, y, z)` | outward surface normal `{x, y, z}` from the density gradient, or `nil` |
+| `zigame.planet.ground(x, y, z)` | the ground under the point (over it, when the point is in rock) along the world's up there — a planet's radius, a volume's +Y — digs included, as `{x, y, z}`; from orbit too; `nil` when there is no world |
+| `zigame.planet.up(x, y, z)` | the world's up at the point: away from a planet's centre, a volume's +Y |
+| `zigame.planet.structures()` | every ruin the worlds placed by rule (docs/PROCGEN.md → "Structures by rule"): `{x, y, z, pieces}` each, in world space, in placement order |
+| `zigame.planet.nearest_structure(x, y, z)` | the structure nearest the point: `{x, y, z, pieces, index, distance}`, or `nil` |
+| `zigame.terrain.height(x, z [, entity])` | world Y height of a standard `Terrain` heightfield at `(x, z)`, or `nil` |
+| `zigame.terrain.normal(x, z [, entity])` | world-space unit surface normal `{x, y, z}` of a standard `Terrain` heightfield, or `nil` |
+
+A script's edit is the running game's, like every change a script makes: nothing is written
+and Stop forgets it. The person's and the agent's edits while stopped go through the
+`edit_planet` tool and are saved with the project. A read-only chunk (the console's watch,
+`eval`) may read `density` and not dig.
+
+## Audio
+
+Sound attached to an entity is component data, so it needs no binding:
+`self:set("AudioSource", { clip = "assets/hum.ogg", looping = true })` plays it, and
+setting `play_on_start` back to `true` on a stopped source replays it. For a sound with
+no entity behind it — a pickup, a UI click — play it and keep the handle to change it:
+
+| | |
+| --- | --- |
+| `zigame.audio.play(path [, opts])` | play a sound once, mixed flat; returns its handle (0: it did not play) |
+| `zigame.audio.play_at(path, {x, y, z} [, opts])` | the same, placed in the world |
+| `zigame.audio.stop_all()` | cut every sound |
+| `zigame.audio.stop(handle)` | stop one sound |
+| `zigame.audio.is_playing(handle)` | whether it is still sounding |
+| `zigame.audio.set_paused(handle, on)` | pause one sound, or go on |
+| `zigame.audio.set_volume(handle, volume)` | how loud one playing sound is, linear |
+| `zigame.audio.set_pitch(handle, pitch)` | its pitch, a ratio: 2 is an octave up |
+| `zigame.audio.set_position(handle, {x, y, z})` | move a sound `play_at` placed |
+| `zigame.audio.set_bus_volume(bus, volume)` | one mixer slider |
+| `zigame.audio.get_bus_volume(bus)` | a bus's volume, or `nil` with no audio |
+| `zigame.audio.set_bus_paused(bus, on)` / `zigame.audio.is_bus_paused(bus)` | pause a whole bus (every `sfx`), and ask |
+
+`opts` is `{ volume = 1, pitch = 1, bus = "sfx" }` (any key may be omitted) and `bus` is
+a **name**: the five that always exist (`master`, `sfx`, `music`, `ui`, `voice`) or one
+the project declares under `"audio"` in `project.json` — anything else is an error
+saying which ones do exist. `set_bus_volume` takes the same names, and `"master"` is a
+multiplier over all the others. Volumes are linear gain (0 silent, 1 as recorded);
+pitch is a ratio.
+
+```lua
+function on_update(self, dt)
+  if zigame.input.pressed("Space") then
+    zigame.audio.play("assets/jump.wav", { volume = 0.8 })
+  end
+end
+```
+
+Audio runs **last** in the frame, after scripts, so a sound asked for in `on_update` is
+in that same frame's mix. In a session with no working audio engine these calls do
+nothing rather than fail the script. The full reference, including spatial sound and the
+device rule, is `docs/AUDIO.md`.
+
+## Saving the game
+
+| | |
+| --- | --- |
+| `zigame.save.write(slot)` | write the game to a slot; true when it landed |
+| `zigame.save.read(slot)` | read one back into the live world |
+| `zigame.save.list()` | the slot names, as an array, newest first (by the file's modified time) |
+| `zigame.save.delete(slot)` | throw one away |
+
+A save holds the scene's game variables and every entity carrying a `Persist`
+component, with all of its components (docs/PROJECT_FORMAT.md → "Saves"). A slot
+is a **name**, not a path: letters, digits, `.`, `-` and `_`.
+
+```lua
+function on_update(self, dt)
+  if zigame.input.pressed("interact") then
+    if zigame.save.write("quick") then zigame.log("saved") end
+  end
+end
+
+-- A continue button, from the slot list.
+local slots = zigame.save.list()
+if #slots > 0 then zigame.save.read(slots[1]) end
+```
+
+Every call **answers** rather than throwing: a game must not die because a disk
+is full, and a script run without a session (a unit test) gets `false` and an
+empty list. Loading replaces entities, so it happens at the end of the frame,
+not in the middle of one — the values a script reads after calling `read` are
+this frame's, and the loaded ones arrive on the next.
+
+A save keeps `self.state` as plain data. A state that holds itself (`self.state.me =
+self.state`, or any table that leads back to one around it) or is larger than a save may be
+(8 MiB, after at most ~4 million entries looked at: a table kept under several keys is written
+once per key) is not written: `write` answers `false` and why, as a second value — `local ok,
+why = zigame.save.write("quick")`. Before, eight keys back to the root asked for 8^16 rows and
+hung the game. The `save_game` op (the editor, the CLI, the agent's tool)
+refuses the same state as a bad field, with the reason in the log.
+
+Nothing here is needed for the common case: `save_game` and `load_game` are
+reaction actions, and a `SaveTrigger` is a save point you walk into. Reach for
+Lua when the moment to save is something only a script knows.
+
+## Particles
+
+An emitter is component data like any other — start, stop or retune a fountain with
+`self:set("ParticleEmitter", { playing = true })` or `self:set("ParticleEmitter", { rate =
+40, color_start = { 1, 0.8, 0.3, 1 } })` — plus calls for the things a field cannot
+express, the first of them firing the emitter's `burst` count on demand, whatever `playing` is:
+
+| | |
+| --- | --- |
+| `zigame.particles.burst(entity)` | fire `ParticleEmitter.burst` particles right now |
+| `zigame.particles.burst_at(entity, {x, y, z} [, count])` | emit at a world point instead: one emitter serves every impact (`count` in place of its `burst`) |
+| `zigame.particles.clear(entity)` | remove its live particles at once |
+| `zigame.particles.count(entity)` | how many are alive now (CPU emitters) |
+
+`entity` is a handle or a raw id, the same convention every other `zigame.*` call taking an
+entity uses. A coin that pops a burst of sparks when collected, and stays inert (no
+continuous `rate` emission) until then:
+
+```lua
+-- scripts/coin.lua, on an entity with a ParticleEmitter (rate = 0, burst = 12, playing = true)
+function on_start(self)
+  self.state.watch = zigame.every(0.25, function()
+    local player = zigame.world.find("Player")
+    if not player then return end
+    local here, there = self:get("Transform").position, player:get("Transform").position
+    local dx, dy, dz = here.x - there.x, here.y - there.y, here.z - there.z
+    if math.sqrt(dx * dx + dy * dy + dz * dz) < 1.0 then
+      zigame.particles.burst(self)
+      self:set("MeshRenderer", { visible = false })
+      self.state.watch:cancel()
+      zigame.after(1.0, function() zigame.world.destroy(self) end) -- let the sparks finish
+    end
+  end)
+end
+```
+
+Runtime particles are not scene data — a `ParticleEmitter`'s live particles reset on Stop
+and on a scene reload, same as physics bodies and script state, and are never written to the
+saved scene file. The full reference, including the simulation model and the GPU billboard
+pipeline, is `docs/RENDERING.md` → "Particles".
+
+## Crowds
+
+A `Crowd` (docs/SCALE.md) is component data — retune it with `self:set("Crowd", { speed = 4 })`
+— but its units are rows outside the ECS, so a script reaches them through `zigame.crowd.*`.
+`crowd` is the entity carrying the component (a handle or an id); a session with no crowds, or an
+entity without one, answers nothing (0, `{}`, `nil`) rather than failing the script:
+
+| | |
+| --- | --- |
+| `zigame.crowd.count(crowd)` | live units |
+| `zigame.crowd.spawn(crowd, count [, {x, y, z} [, radius]])` | units in a disc on the ground (at the crowd entity when no point is given), up to the capacity; how many fit |
+| `zigame.crowd.in_radius(crowd, {x, y, z}, radius [, max])` | an array of `{id, x, y, z, health}`, at most `max` (64) of them |
+| `zigame.crowd.in_cone(crowd, apex, {x, z}, radius, angle_degrees [, max])` | the rows within `radius` of the apex and `angle_degrees / 2` either side of the direction (`{x, y, z}` works too; y is ignored) |
+| `zigame.crowd.count_in(crowd, corner, corner)` | live units in the box between two points on the ground |
+| `zigame.crowd.raycast(crowd, origin, direction, max_distance [, hit_radius])` | the first unit along a ray on the ground, or `nil` |
+| `zigame.crowd.damage(crowd, {x, y, z}, radius [, amount])` | hurt every unit in the 3D sphere (`amount` 0 or omitted kills); how many were hit. The dead are reaped by this frame's crowd step, firing `zigame.on("crowd_death", fn)` (`{crowd, unit, x, y, z, more}`) and `crowd_death` trace rows |
+| `zigame.crowd.damage_unit(crowd, id [, amount])` | deal `amount` damage (0 or omitted kills) to a single unit by stable id; `false` if gone |
+| `zigame.crowd.kill(crowd, id)` | one unit by id; `false` when it is already gone |
+| `zigame.crowd.clear(crowd)` | remove all live units immediately without emitting death records; returns count removed |
+| `zigame.crowd.set_target(crowd, pos_or_nil)` | override (or clear with `nil`) the flow-field target directly from Lua |
+| `zigame.crowd.flow_at(crowd, pos)` | sample flow-field steering direction `{x, z}` at a world point, or `nil` outside the field |
+| `zigame.crowd.unit(crowd, id)` | one `{id, x, y, z, health}`, or `nil` — an id is stable for the unit's life |
+| `zigame.crowd.nearest(crowd, {x, y, z}, radius)` | the nearest live unit within `radius` on the ground, `{id, x, y, z, health}`, or `nil` (the lower row on a tie): what a turret aims at |
+| `zigame.crowd.stats(crowd)` | `{alive, capacity, spawned, died}` over the crowd's life: a score's and a wave counter's numbers |
+
+Waves are data, not a script: a `CrowdWaves` spawn point sends `count`, then `count + growth`, …
+units every `interval` seconds; `self:get("CrowdWaves").wave` is how many came, and writing
+`{ wave = 0, next_in = 5 }` starts it over (docs/SCALE.md → "Waves"). A crowd with
+`attack_damage` hurts every `Health` tagged one of its `attack_tags` that its units reach — a
+`hit` about the target from the crowd's entity, `zigame.on("hit", …)` hears it.
+
+A turret that fires at the nearest unit in front of it every quarter second:
+
+```lua
+-- scripts/turret.lua, on an entity facing +X; the scene has a Crowd entity called "Swarm"
+function on_start(self)
+  self.state.fire = zigame.every(0.25, function()
+    local swarm = zigame.world.find("Swarm")
+    if not swarm then return end
+    local here = self:get("Transform").position
+    local seen = zigame.crowd.in_cone(swarm, here, { x = 1, z = 0 }, 30, 60, 1)
+    if seen[1] then
+      zigame.crowd.kill(swarm, seen[1].id)
+      zigame.particles.burst(self)
+    end
+  end)
+end
+```
+
+## Cloth
+
+A `Cloth` garment (docs/CLOTH.md) runs real-time XPBD simulation with zero-interpenetration body, self, and layered garment collision. Live runtime queries and try-on interactions go through `zigame.cloth.*`:
+
+| Call | Returns |
+| --- | --- |
+| `zigame.cloth.stats(cloth)` | `{particles, triangles, substeps, body_contacts, self_contacts, layer_contacts, max_body_penetration, max_chord_penetration, max_self_penetration, mean_fold_angle, last_tick_ms, ticks}`, or `nil` |
+| `zigame.cloth.set_wind(cloth, {x, y, z} [, turbulence])` | sets ambient wind and optional spatial gust turbulence (clamped to 0..50, the field's range); `true` if applied |
+| `zigame.cloth.impulse(cloth, center, radius, {x, y, z})` | applies a radial velocity impulse to dynamic particles; count affected |
+| `zigame.cloth.grab(cloth, pos, radius, target [, strength])` | pulls dynamic particles within `radius` toward `target` (for interactive try-on adjustment); count affected |
+| `zigame.cloth.pin(cloth, index, {x, y, z})` | locks simulation particle `index` at a world position; `bool` (`false` for an index no particle has, past 32 bits too) |
+| `zigame.cloth.unpin(cloth, index)` | releases a pinned particle back to dynamic simulation; `bool` (`false` for an index no particle has) |
+| `zigame.cloth.reset(cloth)` | snaps the garment back to its rest pose at the entity's transform; `bool` |
+| `zigame.cloth.particle(cloth, index)` | `{x, y, z, vx, vy, vz, pinned}` for particle `index`, or `nil` (also for an index no particle has) |
+
+A vector, radius, strength or turbulence that is NaN or infinite is an error for the script ("needs finite numbers"): one NaN reaching the solver fills every particle with NaN on the next tick. Each call reads all its arguments before it takes the garment ("The sandbox"). In a read-only line (a watch, the agent's `eval`) the six calls that change a garment raise, and `stats` / `particle` answer `nil` for a garment not built yet rather than build it.
+
+## Fighting
+
+`zigame.fight.*` reads and drives a fight: a `FightStage` and its two `Fighter`s
+(docs/FIGHTING.md; in a project, the recipe `.zigame/recipes/fighting.md` and the moves file's
+format in `.zigame/fighting/moves.md`). The fight runs **before** the scripts of the same frame, so
+`on_update` sees this frame's fight, and what it presses is read on the next.
+
+| Call | Returns |
+| --- | --- |
+| `zigame.fight.state(fighter)` | a table, or `nil` when the entity has no `Fighter`: `health`, `max_health`, `meter`, `max_meter`; `state` (`"idle"`, `"walk_forward"`, `"walk_back"`, `"crouch"`, `"jump"`, `"landing"`, `"attack"`, `"hitstun"`, `"blockstun"`, `"thrown"`, `"knockdown"`, `"ko"`); `move` (the move's name, `""` outside one) and `frame` (of the move or the state); `facing` (1 right, -1 left); `hitstun`, `blockstun`, `stun` (frames left); `combo` (hits taken in this one); `grounded`; `throw_invuln`; `x`, `y`, `vx`, `vy` (metres from the stage's origin, metres a frame). On a stage also `rounds` (it has won), `round`, `round_state` (the stage's `phase`), `match_over`, `time_left` |
+| `zigame.fight.stage(stage)` | a table, or `nil`: `phase` (`"intro"`, `"fight"`, `"round_over"`, `"match_over"`), `round`, `wins_a`, `wins_b`, `time_left` (seconds), `hitstop` and `shake` (frames left), `match_over`, `training`, `advantage`, `fighter_a`, `fighter_b` (handles) |
+| `zigame.fight.projectiles(stage)` | a list, one `{owner, side, x, y, vx, vy, width, height, remaining, hits_left}` for each projectile in flight, in world metres: the fight draws none, so a script places a model on each |
+| `zigame.fight.set_input(fighter, input)` | presses for that fighter on the next frame only, in place of its player: call it every `on_update`. `dir` is a number-pad direction the way it faces (6 forward, 4 back, 2 down, 8 up), or `left`, `right`, `up`, `down` as booleans on the stage; `buttons` is a list of letters or action names (`{"L"}`, `{"light"}`), of 1-based numbers, or a bit mask. A button left out for a frame is let go, which a second press of it needs. `bool` |
+| `zigame.fight.rematch(stage)` | starts the match again: rounds, wins, meter, projectiles; `bool` |
+
+Input counts only in the `"fight"` phase. A read-only line (a watch, the agent's `eval`) has the
+first three, and reads them as `fight.state(...)` too.
+
+The fight's own events come through `zigame.on`: `fight_hit`, `fight_block`, `fight_throw`,
+`fight_tech` (a throw broken), `fight_ko`, `round_start`, `round_end`, `match_end`. The payload
+has `kind`, `attacker`, `defender`, `stage`, `move`, `damage`, `hitstop`, `counter_hit` and where,
+`x`, `y` (from the stage's origin); on a round's and the match's end the `attacker` is the one
+who won it.
+
+A model is turned to face its opponent, never mirrored: one that holds its guard to one side
+shows its back to the camera from the other. `.zigame/fighting/facing.lua` on the model plays
+a mirrored copy of each clip while it faces left, and `.zigame/fighting/cpu.lua` is an opponent.
+
+## HUD text
+
+Text on screen is component data too, so it needs no binding either: give the entity a
+`Label` and write to it.
+
+```lua
+local score = 0
+local elapsed = 0
+
+function on_start(self)
+  self:set("Label", { text = "Score: 0" })
+end
+
+function on_update(self, dt)
+  elapsed = elapsed + dt
+  if elapsed >= 1 then
+    elapsed = elapsed - 1
+    score = score + 1
+    self:set("Label", { text = "Score: " .. score })
+  end
+end
+```
+
+`size` and `offset` are pixels at 1080p and are scaled by the height of whatever the
+game is drawn into, so one HUD reads the same in the editor preview, in a screenshot and
+in the standalone window. `anchor` picks one of nine points of the screen and pins that
+same point of the text to it, so a `"bottom_right"` label grows up and to the left and
+stays in frame:
+
+```lua
+self:set("Label", {
+  text = "01:23",
+  anchor = "bottom_right",
+  offset = { -24, -24 },   -- +x right, +y down, whatever the anchor
+  font = "mono",           -- steady digits for counters and timers
+  color = { r = 1, g = 0.77, b = 0.36 },
+})
+```
+
+One label is one line: there is no wrapping and no newline escape. Several lines are
+several entities, which is also how each gets its own anchor. `visible = false` hides a
+label without removing it. The full reference is `docs/HUD.md`.
+
+`world = true` makes it a **name tag** instead: the label is placed over the entity's own
+position (plus `world_offset`, a metre up by default) and follows it, clamped to the edge
+of the frame rather than drawn outside it.
+
+```lua
+self:set("Label", { text = "Boss", world = true, world_offset = { 0, 2.2, 0 } })
+```
+
+## Screens
+
+Menus, a pause screen, a HUD with bars and buttons are `ui/<name>.json` files — scenes of
+their own, listed by the scene's `Screens` component (docs/UI.md). Nothing about them
+needs a script: a button carries reaction rows and the engine shows, hides and navigates
+them. When a script does need to reach one, it is four calls and two questions:
+
+```lua
+zigame.ui.show("pause")            -- put a screen up            -> true when it went up
+zigame.ui.hide("pause")            -- take one down; no name = the front one
+zigame.ui.toggle("pause")          -- up if it is down, down if it is up
+zigame.ui.shown("pause")           -- is it up?
+zigame.ui.focus("pause")           -- the name of the focused widget, or nil
+```
+
+| | |
+| --- | --- |
+| `zigame.ui.show(screen)` | put a screen of `ui/` up; `true` when it went up |
+| `zigame.ui.hide([screen])` | take one down, the front one with no name |
+| `zigame.ui.toggle(screen)` | up if it is down, down if it is up |
+| `zigame.ui.shown(screen)` | whether it is up |
+| `zigame.ui.focus(screen)` | the name of the focused widget, or `nil` |
+| `zigame.ui.set_focus([screen,] widget)` | move the focus to a widget of a shown screen |
+| `zigame.ui.set_text([screen,] widget, text)` / `zigame.ui.get_text([screen,] widget)` | write or read a widget's words on a shown screen |
+| `zigame.ui.set_visible([screen,] widget, on)` | show or hide one widget |
+| `zigame.ui.set_image([screen,] widget, texture)` | change an `Image`'s picture |
+| `zigame.ui.set_bar([screen,] widget, value [, max])` | set how full a `Bar` is |
+| `zigame.ui.fade(alpha [, seconds [, color]])` | fade the whole screen to a colour (1) and back (0) |
+
+They are the same ops the MCP tools, the CLI and a `show_screen` reaction row take, so
+"the script showed it" and "the agent showed it" mean exactly the same thing. Everything
+else about a screen is component data on its own entities — a `Text`'s line, a `Bar`'s
+`source`, a `Button`'s label — so it is `self:set` once the screen is open, and usually a
+`{variable}` binding rather than a script at all.
+
+## Scenes
+
+A persistent start scene with levels loaded under it (docs/PROJECT_FORMAT.md → "Several
+scenes at once") needs no script: its `SubScenes` list brings the first level, and a
+`SceneLoader` in `swap` mode is the door to the next. When a script does decide, it is two
+requests and one question:
+
+```lua
+zigame.scene.load("scenes/level2.json", "additive") -- join the loaded scenes   -> true when queued
+zigame.scene.load("scenes/level2.json", "swap")     -- …and unload the scene THIS entity is in
+zigame.scene.load("scenes/title.json")              -- "replace" (the default): everything goes
+zigame.scene.unload("scenes/level1.json")           -- take one loaded scene out
+zigame.scene.loaded()                               -- { "scenes/game.json", "scenes/level1.json" }
+zigame.scene.set_persistent(entity, true)           -- survive additive scene unloads
+```
+
+| | |
+| --- | --- |
+| `zigame.scene.load(path [, mode])` | load a scene after the frame: `"replace"` (the default), `"additive"`, or `"swap"` (and unload the scene this entity is in) |
+| `zigame.scene.unload(path)` | take one loaded scene out |
+| `zigame.scene.loaded()` | an array of the loaded scenes' paths, the base first |
+| `zigame.scene.set_persistent(entity, on)` | keep an entity and its children when scenes are unloaded |
+
+A load or an unload is a **request performed after the frame**, exactly like a
+`load_scene` reaction row — a world cannot change under the script walking it — so the
+entities of a scene loaded this frame are there on the next one. `additive`, `unload` and
+`swap` keep the game playing; `replace` stops it, like every whole-world load. An unknown
+mode is a script error naming the three it takes. `loaded()` lists the base first.
+
+## Levels
+
+A game's levels — the start scene's `Levels` list, the player's progress in each
+(docs/PROJECT_FORMAT.md → "Levels and progression") — need no script: a `start_level`
+row on Play, a `complete_level` row on the goal. When a script decides, it is three requests
+and two questions:
+
+```lua
+zigame.levels.start()            -- continue: the first level not yet completed   -> true when queued
+zigame.levels.start(2)           -- a level by its number, its name ("The Gap"), "next" or "current"
+zigame.levels.complete()         -- the level being played is won: time and score kept, the next opens
+zigame.levels.leave()            -- back to the menu
+zigame.levels.current()          -- { number = 2, name = "The Gap", scene = "scenes/level2.json", time = 12.5 } or nil
+zigame.levels.list()             -- { { number, name, scene, unlocked, completed, best_time, best_score }, ... }
+```
+
+| | |
+| --- | --- |
+| `zigame.levels.start([level])` | start a level by its number, its name, `"next"` or `"current"`; nothing continues at the first not yet completed |
+| `zigame.levels.complete()` | the level being played is won: time and score kept, the next one opens |
+| `zigame.levels.leave()` | back to the menu |
+| `zigame.levels.current()` | `{number, name, scene, time}` of the level being played, or `nil` |
+| `zigame.levels.list()` | every level in order: `{number, name, scene, unlocked, completed, best_time, best_score}` |
+
+The three requests are **performed after the frame**, like the rows (a level start loads and
+unloads scenes); a locked level is refused with a warning in the log. `time` is seconds of
+play in the level, a pause not counted. `best_time` and `best_score` are nil until the
+player has one. The `custom` events `level_started`, `level_completed` and `game_completed`
+reach `zigame.on` with the level's number as the event's `value`.
+
+## The camera
+
+Following, orbiting and framing are components (`FollowCamera`, `Camera`); a script asks the
+active camera where things are on the picture, and shakes it:
+
+| | |
+| --- | --- |
+| `zigame.camera.world_to_screen({x, y, z})` | `{x, y, on_screen, distance}`: where a world point is on the picture, in viewport pixels (an arrow to a goal), or `nil` |
+| `zigame.camera.screen_to_ray(x, y)` | `{origin, direction}`: the ray under a pixel, for `zigame.physics.raycast` (click to pick) |
+| `zigame.camera.viewport_size()` | `{width, height}` of the picture in pixels |
+| `zigame.camera.shake(intensity [, seconds [, camera]])` | shake the active camera (or the one named), dying down over `seconds` (0.25) |
+
+## Animation
+
+Which clip plays is the `Animator`'s fields (`self:set("Animator", { clip = "Run" })`,
+docs/RENDERING.md); these ask about it:
+
+| | |
+| --- | --- |
+| `zigame.animation.clips(entity)` | an array of the model's clip names |
+| `zigame.animation.duration(entity [, clip])` | a clip's length in seconds, or `nil` |
+| `zigame.animation.is_finished(entity)` | whether a clip that does not loop reached its end (the `animation_finished` event says it once) |
+| `zigame.animation.bone_transform(entity, bone)` | `{position, rotation}` of a named bone in the world, or `nil`; to fix a thing to a bone use `BoneAttachment` |
+
+## Tilemaps
+
+| | |
+| --- | --- |
+| `zigame.tilemap.get(entity, col, row)` | the tile at a cell of a `Tilemap`, or `nil` outside it |
+| `zigame.tilemap.set(entity, col, row, tile)` | change one tile while playing (a wall broken, a door opened): drawn and solid at once |
+| `zigame.tilemap.world_to_cell(entity, {x, y, z})` | `{col, row}` under a world point, or `nil` |
+| `zigame.tilemap.cell_to_world(entity, col, row)` | the world position of a cell, or `nil` |
+
+## Playing over the network
+
+Two players on one network connection, and what a script may ask; the models, the rows that host
+and join without a script, and who may open a connection are docs/NETWORKING.md:
+
+| | |
+| --- | --- |
+| `zigame.net.host([port [, opts]])` | open the game to others: `opts` is `{model = "state_sync", players = 2, max_players = 8}`; `false` where a game may not use the network |
+| `zigame.net.join(address [, opts])` | join a host, `"192.168.1.20:4242"`; `false` where it may not |
+| `zigame.net.leave()` | leave the match |
+| `zigame.net.is_networked()` / `zigame.net.is_host()` | whether a match is running, and whether this side decides (true offline) |
+| `zigame.net.role()` | `"offline"`, `"host"` or `"client"` |
+| `zigame.net.model()` | the match's netcode (`"state_sync"`…), or `nil` offline |
+| `zigame.net.local_slot()` | this machine's player number |
+| `zigame.net.peer_count()` / `zigame.net.players()` | how many play, and a row each: `{peer, slot, rtt_ms}` |
+| `zigame.net.rtt()` | the round trip to the host, milliseconds |
+| `zigame.net.send(slot, topic [, text])` | a reliable message to one player; they hear the `net_message` event (`{from_slot, peer, topic, data}`) |
+| `zigame.net.broadcast(topic [, text])` | the same to everyone |
+
+## Packages
+
+A package's behaviours are Lua files like any other, with one discipline that makes them
+shareable: **every knob is a `zigame.fields` field**. The values then live in each scene
+that uses the behaviour, a person tunes them in the drawer, and the package's files — which
+`zigame check` holds to the hash they were pinned at — never change. The coin of the
+platformer template (the `coins` package) is the worked example:
+
+```lua
+zigame.fields {
+  pickup_range = { 1.0, min = 0.1, max = 10, desc = "metres, centre to centre: how forgiving the grab is" },
+  spin_speed = { 160, min = 0, max = 1440, step = 10, desc = "degrees per second" },
+  sound = { "", desc = "a wav or ogg in the project played on pickup; empty is a silent coin" },
+}
+
+function on_update(self, dt)
+  local knobs = self.fields
+  -- … spin by knobs.spin_speed, collect within knobs.pickup_range …
+  if knobs.sound ~= "" then zigame.audio.play(knobs.sound) end
+end
+```
+
+A package reads nothing of the project it lands in by assumption — the coin's `sound`
+defaults to silence, and the template sets `assets/coin.wav` on its own coins. Write a
+package the same way: a default that works anywhere, and a field for everything a project
+would want to change.
+
+## Project tools
+
+A file in `tools/` gives the project's agent a tool of its own (docs/PROJECT_FORMAT.md →
+"Project tools" has the rules: names, the schema subset, the approval, the checkpoint):
+
+```lua
+-- tools/waves.lua
+register_tool {
+  name = "spawn_wave",                                   -- over MCP: project_spawn_wave
+  description = "Spawn a wave of enemies in a row along x.",
+  schema = {                                             -- JSON Schema, a table or JSON text
+    properties = {
+      count = { type = "integer", minimum = 1, maximum = 20 },
+      kind = { type = "string", enum = { "slime", "bat" } },
+    },
+    required = { "count" },
+  },
+  handler = function(args)
+    for index = 1, args.count do
+      local enemy = zigame.world.spawn((args.kind or "slime") .. "_" .. index)
+      enemy:add("Transform", { position = { x = index * 2, y = 0.5, z = 0 } })
+    end
+    return { spawned = args.count }
+  end,
+}
+```
+
+- **`register_tool{…}`** takes exactly `name`, `description`, `schema` (optional) and
+  `handler`; anything else, a name that is not 1–40 lower-case letters, digits and `_`, an
+  empty description or a handler that is not a function is an error naming the rule, and
+  the file registers nothing.
+- **The top level only registers.** It runs with the libraries and `register_tool` but
+  WITHOUT `zigame` — touching it is the error `zigame is not available while a tools file
+  loads` — because the tools are read every time they are listed, and a list must never
+  move the world. Locals at the top level are fine and are shared by the file's handlers.
+- **`handler(args)`** gets the arguments as a table, already checked against the schema
+  (numbers, strings, booleans, tables; a JSON `null` is simply absent), and runs in the
+  game's own state with the scripts' whole API: `zigame.world`, `zigame.vars`,
+  `zigame.physics`, `zigame.audio`, `zigame.ui`, `zigame.save` — with no `self` (a tool is
+  not on an entity) and no timers (`zigame.after` refuses: a call owns none).
+  It runs under the same instruction budget and memory cap as a script.
+- **What it returns is the answer**, as JSON: `nil` is `null`; booleans, integers, finite
+  numbers and UTF-8 strings are themselves; a table `1..n` is a list; any other table is an
+  object with its keys sorted (so the same table always answers the same text; an empty
+  table is `{}`); an entity handle is its id. A function, a coroutine, `nan`, a string that
+  is not UTF-8 or a table that contains itself is refused with the reason.
+- **An error is the answer too**: `error("no arena in this scene")` comes back as
+  `tools/waves.lua:12: no arena in this scene`, and the game's scripts never see it.
+
+## The sandbox
+
+Scripts run in a restricted environment, on purpose:
+
+- **Libraries opened:** `math`, `string`, `table`, `coroutine`, `utf8`, and the safe part of
+  the base library (`assert`, `error`, `pcall`, `xpcall`, `ipairs`, `pairs`, `next`,
+  `select`, `tostring`, `tonumber`, `type`, `raw*`, `setmetatable`, `getmetatable`).
+- **Not available:** `io`, `os`, `package`, `debug`, `require`, `dofile`, `loadfile`, `load`,
+  `loadstring`, `collectgarbage`, `_G`. A script cannot touch the file system, the network,
+  the process, or load compiled bytecode. (The one door to the network is a match:
+  `zigame.net.host` / `join`, only in the person's own play of a trusted project, or in
+  the agent's run once the person allows that request; docs/NETWORKING.md.)
+- **`zigame` is read-only:** assigning to it (or to `zigame.world`, `zigame.input`) is an
+  error, so one script cannot reshape the API for the others.
+- **Instruction budget:** ~5 million VM instructions per call (per `on_update`, per timer,
+  per coroutine resume). Past that the call is aborted with
+  `script exceeded N instructions in one tick` — an infinite loop costs one frame, not the
+  editor. **Over budget stays over** until the next call starts: the hook then runs on every
+  instruction, so a `pcall` that catches the error buys one instruction, not a fresh budget
+  (`while true do pcall(f) end` used to run forever). The two library functions that loop
+  in C, where no instruction is counted — `string.rep` and `table.move` — refuse more than
+  16,777,216 repeats or elements (`limits.bounded_libraries`); `string.rep("", 1 << 62)`
+  passed Lua's own size check and spun for 2^62 steps, and a `zigame.fields` default of
+  `(""):rep(1e18)` hung the editor when it opened the project. Pattern
+  matching (`string.find`/`match`/`gsub`) still runs in C unbounded: keep patterns simple.
+- **Memory cap:** 64 MB of live Lua memory. Exhaustion becomes a normal Lua error
+  (`not enough memory`), not a crash.
+- Both limits are configurable by the host (`ScriptRuntime.Options`).
+- **A number becomes an integer field only when it fits:** `self:set("Camera", { priority =
+  1e19 })` on a field with no declared range is an error for the script — it used to be a
+  panic in `@intFromFloat` — and an `entity` default in `zigame.fields` is clamped.
+ A binding that takes a number as a count, index or mask reads a NaN,
+  an infinity or a value no 64-bit integer holds as no value (`bindings.intPart`):
+  `zigame.fight.set_input(f, { dir = 1e10 })` is no direction, not a crash, and
+  `zigame.tilemap.world_to_cell` answers nil for a point no cell holds (huge, infinite or
+  NaN) — it is on the read-only list, so a watch reached it. `zigame.camera.shake` ignores a
+  NaN or infinite intensity or duration (`CameraComponent.triggerShake`).
+- **A binding reads its arguments before it holds the world.** Reading a table field runs its
+  `__index`, which is the script's own code and may spawn, add or remove components; a
+  binding takes its component or instance pointer after the last such read, and from there
+  reads only raw. `fight.set_input` with an `__index` that added 64 Fighters wrote into the
+  freed store, and the crowd queries (`flow_at`, `in_radius`, `nearest`, …) read a simulation
+  that a point whose `__index` removed the Crowd had freed. A string read
+  out of a table is copied before the binding reads on (`tableString`): once popped it is
+  Lua's to collect, and `net.host` handed the session a freed model name.
+- **A binding copies what it reads before it builds its answer.** Every table, string or
+  handle it pushes is a Lua allocation, and an allocation may run a `__gc` finalizer — the
+  script's own code again. `entity:children()` held the children slice while it made one
+  handle per child, and a finalizer that reparented entities moved it; the result builders
+  (`children`, `ragdoll.state`, `fight.state`/`stage`/`projectiles`, `cloth.stats`/`particle`,
+  `crowd.stats` and the crowd queries' rows) copy first.
+- **Script files are `.lua` files in the project, reached through no link:** a `Script`'s
+  file and `zigame.require` read nothing else, and refuse a path with a symbolic link or
+  junction on the way (`ScriptRuntime.readScript`, `project.linkOnTheWay`), in every project,
+  trusted or not. `require(".env")` used to read the file, and Lua's syntax error quoted its
+  words to the console; a cloned `scripts/x.lua -> ~/.ssh/id_ed25519` read the key.
+
+## The console
+
+The editor's log drawer has a console, and the agent has
+the same Lua, read-only, through the `eval` tool; `zigame eval <dir> <expression>` is the
+third door. A line runs in **this** state — the game's own — against the live
+world:
+
+```text
+Enemy.Transform.position.y          -- an entity by name, a component, a field
+vars.coins                          -- a game variable
+entity("Start Flag").Transform      -- a name that is not an identifier
+entity(12).name                     -- an entity by id
+physics.is_grounded(Player)         -- the read-only physics questions
+crowd.count(Swarm)                  -- the crowd's questions: count, in_radius, in_cone, count_in, raycast, unit, nearest, stats, flow_at
+cloth.stats(Tights)                 -- read-only cloth telemetry: stats, particle (docs/CLOTH.md)
+world.find_by_tag("enemy")          -- read-only world queries, time.*, nav.find_path, planet.*, terrain.*
+Player:position()                   -- the Transform shortcuts that read: position, rotation, scale
+world.get_many(world.find_by_tag("enemy"), "Health", "current") -- one field of many entities
+```
+
+An unknown global is an entity by name, so `Player` is the entity called `Player` (nil when
+there is none). A line is tried as an expression first and as a statement second, and the
+answer is rendered compactly: `0.6`, `"Player"`, `(0, 0.6, 2)` for a vector, `{a = 1, b = 2}`
+for a table, several results joined with commas.
+
+**Read-only unless the person typed it.** Watches and the agent's `eval` see snapshots: a
+component read is a copy, `Player.Transform = …`, `vars.coins = 3`, `Player:set(…)` and
+defining a global are errors, `zigame` is not there, the shared libraries are read-only, and
+`math.random` is gone — a watch that drew a number would shift every number the game draws
+after it. **Read-only is the runtime's rule** (`ScriptRuntime.read_only`), not the shape of
+the environment: every binding that changes the game — a handle's `set`/`add`/`remove`,
+`zigame.world.spawn`/`destroy`, the timers, `emit`, `vars.set`/`add`, save, scene, ui,
+audio, particles, the crowd's spawn/damage/kill, the cloth's wind/impulse/grab/pin/unpin/reset, rumble and
+the physics pushes — raises during a read-only line, so an
+entity handle found INSIDE a component (`Cam.FollowCamera.target`) or handed back by
+`physics.raycast` cannot write either. Until 2026-09-26 only the handles the console made
+itself were wrapped, and `eval` could write through the others. A line typed into the console can write: `Player.Transform = { position = { y = 5 } }`
+(the fields you list, as `set` does; the component is added when missing), `vars.coins = 3`,
+the handle methods, the whole `zigame` API, and globals of its own that last the session
+(`speed = 2`). While the game plays, what it changes is a play-mode edit the Keep card offers
+back at Stop; while stopped, it is one `edit:` checkpoint.
+
+The same sandbox holds: the instruction budget stops `while true do end`, the memory cap
+applies, and a console line owns no timers (`zigame.after` refuses). A console error is
+reported as `console:1: …` and is never a script failure.
+
+The console's writes are the person's. When the agent changes the game with Lua it uses its
+own door, `run_lua` (next section); `eval` stays the read-only watch language.
+
+## The agent's Lua
+
+`run_lua` runs a **chunk** — statements, not one line — in the game's own state with a
+script's API, and answers what the chunk returned plus every entity it touched. It is an MCP tool, `zigame lua <dir> "<chunk>"`
+and the chat's `/lua`:
+
+```lua
+-- a row of coins along x, and everything that moves twice as fast
+for index = 1, 5 do
+  local coin = zigame.world.spawn("Coin " .. index)
+  coin:add("Transform", { position = { x = index * 2, y = 1, z = 0 } })
+  coin:add("MeshRenderer", { mesh = "sphere", material = "gold" })
+end
+local faster = 0
+for _, enemy in ipairs(zigame.world.entities()) do
+  if enemy:has("Mover") then
+    enemy:set("Mover", { speed = enemy:get("Mover").speed * 2 })
+    faster = faster + 1
+  end
+end
+return { coins = 5, faster = faster }
+```
+
+The tool answers one JSON object:
+
+```json
+{"value": {"coins": 5, "faster": 2},
+ "touched": [{"entity": 7, "name": "Enemy", "set": ["Mover"]},
+             {"entity": 9, "name": "Coin 1", "spawned": true}]}
+```
+
+- **When to use it.** A change to many entities, or one worked out by a formula, is one chunk;
+  a few fields of one entity are `set_component`, which is typed, validated field by field and
+  auto-approved. `run_lua` is a mutating tool the hosted CLI asks about (it is not on the
+  allowlist), so the person sees the chunk before it runs; "always allow" in the CLI is theirs.
+- **The environment is a script's**, made fresh for every chunk: `zigame.world`, an entity's
+  `:get`/`:set`/`:add`/`:remove`/`:has`, `zigame.vars`, `physics`, `audio`, `ui`, `save`,
+  `scene`, the safe base library and `math`/`string`/`table`/`utf8`/`coroutine`. No `io`, `os`,
+  `package`, `debug`, `load`, `require` or `dofile` (the same list as "The sandbox"). Two
+  differences from a script, both about what a chunk may not leave behind: the five shared
+  libraries are **read-only** (`string.format = nil` is `string is shared by every script`),
+  and the chunk's **globals die with it** (the next chunk does not see `speed = 2`). It runs
+  with no `self` and owns no timers (`zigame.after` refuses).
+- **The budget is a script's**: ~5 million instructions per chunk, over-budget-stays-over (a
+  `pcall` loop cannot buy a fresh budget), `string.rep`/`table.move` bounded, the 64 MB memory
+  cap. `while true do end` answers `script exceeded 5000000 instructions in one tick` (the
+  scripts' own words) and the game goes on.
+- **The answer**: one value is its JSON, several are a list, none is `null`; an entity handle
+  is its id (the conversions of "Project tools"). An answer past 256 KiB is refused with the
+  reason: return a count or a few fields, not the world. A chunk up to 64 KiB is compiled; a
+  lone expression is returned without `return`, as in the console.
+- **An error** is the tool's error — `run_lua:3: attempt to index a nil value` — followed by
+  the same JSON, because **what the chunk changed before the error stays changed** (there is
+  no transaction, as there is none for a script). `touched` says what. The command line does
+  not commit a failed chunk, and its process ends with the change unsaved.
+- **A read-only turn refuses it** (Explain; `AgentSession.toolGate`), like every mutating tool.
+- **Stopped**, the world is the scene: the change is made and the **next checkpoint carries
+  it** — the turn's own at the end of the agent's reply, a `/lua` row's `edit:` one, or the
+  command line's `edit: Lua: <first line>`. That commit's message body names every chunk whose
+  change it holds, one line each: `run_lua: <first line of the chunk> (3 changes)`
+  (`Session.lua_notes`; the history reads subjects only, so the body is for `git log`).
+- **While the game plays**: the agent's chunk that changes a component of an
+  entity that was there at Play changes it in the scene Stop restores too — what the agent was
+  asked for is a change to the scene — and the turn's checkpoint commits it. An entity the
+  chunk spawns or destroys, or one the game made after Play, stays in the running game; the
+  answer's `playing` object counts both (`kept_in: "scene"`, `kept`, `running_only`). An id the
+  game recycled is not taken for the scene's entity: the running entity is matched by id AND
+  name. `ops/run_lua_ops.zig` (`applyToScene`) parses the play snapshot once and writes it once
+  for the whole chunk, never once per change. `"running_only":
+  true` keeps the whole chunk to the running game, for a test's set-up Stop should throw away.
+  The person's `/lua` typed while playing follows the console's rule instead: play-mode edits
+  the Keep card offers back at Stop (`kept_in: "keep_card"`).
+- A chunk's write is not in a `.replay`, as a console write is not: a recording of a session
+  the agent changed with Lua will not reproduce past that frame.
+
+## When a script fails
+
+Nothing a script does can take the engine down. An error is caught, recorded with the
+entity, the file, the phase (`load`, `start`, `update`, `destroy`, `timer`, `event`), the
+line and the Lua traceback, and written to the engine log. **The instance is then skipped**
+until the file is reloaded — one error, not one per frame. Other scripts keep running.
+
+Fix the file and save: the watcher reloads it, the failure clears, and `self.state` is still
+there.
+
+## What a script costs
+
+Every call the runtime makes into a script — `on_update`, a timer, an event listener, a
+coroutine's resume, and on its first frame the chunk and `on_start` — is timed and added to
+**that instance's** cost for the frame (`ScriptRuntime.slowest` answers the costliest). The
+editor's perf overlay and its budget warning read it: when the game stays over its frame
+budget and scripts took the time, the warning names the entity whose script cost the most
+across the slow frames, with the script's path (docs/TESTING.md → "The perf monitor"). A timer or a coroutine is billed to the script that
+started it. Nothing about the cost is visible to the script itself.
+
+**How many entities Lua can move.** 20 script instances move 10,000 or 100,000 sprites
+bouncing in a 1280x720 view, three ways, measured 2026-12-09 with `zigame bench`
+(ReleaseFast, headless, a Ryzen AI Max+ 395): the median of three runs, each next to a run of
+the build before Lua's patch (in brackets). The machine was busy with other builds (a load of
+65-103), so read the milliseconds against each other: on 2026-12-08, at a load of 15-20 and
+before `set` got cheaper, the first row cost 7.3 ms and 60 ms. The instruction counts do not
+depend on the load.
+
+| How each step writes | Scripts, 10,000 | Scripts, 100,000 | CPU instructions, whole frame, 10,000 |
+|---|---|---|---|
+| `b:set("Transform", t)` per sprite | 10.2 ms (11.4) | 126 ms (139) | 55 M (68 M; 85 M before `set` got cheaper) |
+| `b:set_position(x, y)` per sprite | 7.1 ms (8.1) | 97 ms (107) | 35 M (48 M) |
+| arrays, and one `zigame.world.set_many(ids, "Transform", "position", xs, ys)` per instance | 1.4 ms (1.9) | 20 ms (28) | 20 M (26 M) |
+
+So: move one thing with `set_position` (no table is built or read), and many things that move
+every step with `set_many`, which crosses into the engine once for the whole list ("Many
+entities in one call"). What is left is Lua running the script's own loop. The instruction
+budget (what stops `while true do end`) is counted inside Lua's own instruction loop, a
+decrement per instruction: zigame's Lua carries a small patch for it (vendor/lua/PORTING.md).
+Stock Lua's count hook sent every instruction through a function call. With the patch the
+frames above run 20-27 % fewer instructions and 6-17 % fewer cycles (at 10,000 and 100,000),
+2-4 % more instructions than a measurement build that set no hook at all.
+For more than about 100,000 entities moving every step, write the system in native code
+(docs/PROJECT_FORMAT.md → "Native code"): with the same 100,000 sprites moved there, the whole
+step took 2.9 ms on 2026-12-08. The perf-check `sprites` scenario holds the `set` row at 10,000
+and `sprites_batch` the `set_many` row (docs/TESTING.md).
+
+**What a table costs.** A component read returns tables: `get("Transform")` is 11 blocks of Lua
+memory, a vector 3, an entity handle 2. They come from memory the script runtime keeps and
+reuses (`src/scripting/block_pool.zig`), so a running script asks the system for nothing, but
+each one is still garbage the collector has to clear. `zigame bench` prints them as `script mem`
+(blocks per frame; docs/TESTING.md → "What is counted, and what is not"). The habits that lower
+it are the ones above: `set_position` over `set("Transform", t)`, one `get` kept in a local over
+several in the same step, and the batch calls for many entities.
+
+**Native code in the browser.** The browser build carries it too: `zigame build --web` links
+`src/` into the page's module for a trusted project (docs/WEB.md → "Native code"), so a loop moved
+to Zig runs in a web game as well, with the same digests. The project guide's `native` recipe walks
+the move.
+
+## Hot reload
+
+Saving a script re-runs its chunk in a fresh environment for every entity using it, then
+calls `on_reload(self)` if the file defines it. **`on_start` does not run again**: the
+instance has already started. What survives: `self.state`, and every component value (that
+lives in the ECS, not in Lua). What does not: the chunk's locals and the instance's globals,
+its timers, its coroutines and its event subscriptions — re-register those from the chunk's
+top level or in `on_reload`. So setup `on_start` keeps in a local is gone after a save (the
+next use reads "attempt to index a nil value"): keep it in `self.state`, or build it again
+in `on_reload`.
+
+```lua
+local signs -- a local: a hot reload starts it over as nil
+
+function on_start(self)
+  self.state.round = 1     -- survives a hot reload
+  signs = find_signs()     -- does not: rebuilt below
+end
+
+function on_reload(self)
+  signs = find_signs()
+end
+```
+
+## A complete example
+
+`scripts/coin.lua` — a coin that spins, pulses while the player is near, and collects itself
+when the player is within a metre.
+
+```lua
+-- Tuning lives at the top level: it is re-read on every hot reload.
+local pickup_range = 1.0
+local spin_speed = 120
+
+function on_start(self)
+  self.state.collected = false
+  self:add("Spinner", { axis = { 0, 1, 0 }, degrees_per_second = spin_speed })
+
+  -- Cheap proximity check four times a second instead of every frame.
+  self.state.watch = zigame.every(0.25, function()
+    if self.state.collected then return end
+    local player = zigame.world.find("Player")
+    if not player then return end
+
+    local here = self:get("Transform").position
+    local there = player:get("Transform").position
+    local dx, dy, dz = here.x - there.x, here.y - there.y, here.z - there.z
+    local distance = math.sqrt(dx * dx + dy * dy + dz * dz)
+
+    if distance < pickup_range then
+      self.state.collected = true
+      self.state.watch:cancel()
+      zigame.emit("coin:collected", { id = self.id, value = 10 })
+      zigame.log("collected by", tostring(player))
+      zigame.world.destroy(self)
+    elseif distance < pickup_range * 4 then
+      -- Near: spin faster the closer the player gets.
+      self:set("Spinner", { degrees_per_second = spin_speed * (2 - distance / (pickup_range * 4)) })
+    else
+      self:set("Spinner", { degrees_per_second = spin_speed })
+    end
+  end)
+end
+
+function on_destroy(self)
+  if not self.state.collected then zigame.log("coin removed before it was collected") end
+end
+```
+
+The scene needs an entity named `Player` with a `Transform`, and the coin needs a `Transform`
+plus `Script { path = "scripts/coin.lua" }`. A `score.lua` on any entity can listen for
+`coin:collected` (see [Events](#events)).
+
+## Testing a script
+
+A script is verified the same way a person plays: press something, step, look at what
+happened. The whole harness is [TESTING.md](TESTING.md); this is the part that touches Lua.
+
+**A play test is Lua too.** Put it in `tests/` and run `zigame test .` (or `zigame check .`,
+which runs them, or ask the agent — it is the `run_tests` tool). Every template ships one.
+
+```lua
+-- tests/coin.lua
+test("a coin collects itself when the player reaches it", function(t)
+  t.load("scenes/main.json")
+  t.press("right", 0.5)          -- press an ACTION for half a second, and step through it
+  t.step(30)
+  t.expect_event("script_event", 60)                 -- the coin emitted something
+  t.expect(t.component("Score", "Label"):find("Coins: 1") ~= nil, "one coin")
+end)
+```
+
+The `t` table is a different API from the `zigame` one your game scripts use: it drives the
+engine from **outside** the world (load, inject input, step, assert), while `zigame.*` runs
+**inside** it. A test file has no `self` and no `on_update`. The full list of `t.*` calls is
+in [TESTING.md](TESTING.md#the-dsl).
+
+**Randomness is seeded.** `math.random` starts from `project.json`'s `seed` (default `1`) at
+every state creation, so two runs of the same input draw the same numbers and a `.replay`
+reproduces exactly. Change `seed` to shuffle a playtest — and remember that changing it
+changes every state digest.
+
+**`zigame.emit` is traced.** Every emitted event becomes a `script_event` row with the frame
+it happened on, so `zigame events .`, the `events` tool and `t.events{ kind = "script_event" }`
+all show it. That is usually the fastest way to answer "did my reaction fire at all?" —
+faster than adding a `zigame.log`.
+
+**A failing script is an event, not a hang.** The instruction hook (5 M VM instructions per
+call) turns an infinite loop into an ordinary Lua error inside the enclosing `pcall`: it
+becomes a `script_error` row with the file and line, `check` lists it, the instance is
+skipped from then on, and the engine keeps running. The memory cap works the same way. So
+`t.events{ kind = "script_error" }` returning an empty array is a real assertion — several
+templates make it one.
+
+**When a value goes NaN**, the engine names it for you: a `nan_guard` event says which
+entity, component, field and lane went non-finite (`Transform.position.y is not a number`),
+which is almost always a divide by a zero-length vector in a script.
+
+## A table's metamethods run inside `self:set`
+
+When a script passes a table with a metatable to `self:set`/`self:add`, its `__index` (and any
+`__gc` a Lua allocation triggers) runs while the engine reads it. The engine therefore applies the
+table to a COPY of the component and writes the copy back afterwards, so a metamethod that spawns
+or adds components cannot corrupt the one being edited (a use-after-free the tests pin since
+3dab065). Nothing changes for ordinary tables.

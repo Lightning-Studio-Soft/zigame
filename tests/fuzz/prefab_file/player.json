@@ -1,0 +1,15 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    { "id": 0, "name": "Player", "parent": null, "children": [2, 1], "components": {
+        "Transform": { "position": [0, 0, 0] },
+        "MeshRenderer": { "mesh": "cube", "material": "blue" },
+        "Tag": { "value": "player" },
+        "Mover": { "mode": "look_at", "target": 1 } } },
+    { "id": 1, "name": "Hat", "parent": 0, "components": {
+        "Transform": { "position": [0, 1, 0] },
+        "MeshRenderer": { "mesh": "cone", "material": "red" } } },
+    { "id": 2, "name": "Eyes", "parent": 0, "components": {
+        "Transform": { "position": [0, 0.5, 0.4] } } }
+  ]
+}

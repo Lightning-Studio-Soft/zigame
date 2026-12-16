@@ -1,0 +1,18 @@
+{
+  "credits": [
+    {
+      "path": "assets/kenney_platformer-kit/",
+      "title": "Platformer Kit",
+      "author": "Kenney",
+      "source": "https://kenney.nl/assets/platformer-kit",
+      "license": "CC0-1.0"
+    },
+    {
+      "path": "assets/models/fox.glb",
+      "author": "PixelMannen, tomkranis",
+      "source": "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox",
+      "license": "CC-BY-4.0",
+      "attribution": "\"Fox\" by PixelMannen (model) and tomkranis (rig and animation), CC BY 4.0"
+    }
+  ]
+}
