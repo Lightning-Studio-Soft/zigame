@@ -24,8 +24,8 @@ expect() {
     else
         echo "FAIL $name"
         echo "  paths: $*"
-        echo "  want:  $(echo $expected)"
-        echo "  got:   $(echo $got)"
+        echo "  want:  $(printf %s "$expected" | tr "\n" " ")"
+        echo "  got:   $(printf %s "$got" | tr "\n" " ")"
         failed=$((failed + 1))
     fi
 }

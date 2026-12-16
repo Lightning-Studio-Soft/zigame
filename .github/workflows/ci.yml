@@ -2,32 +2,99 @@ name: ci
 
 on:
   push:
-    branches: [master, main]
+    branches: [main]
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-# A new push to a pull request stops the run of the old one.
+# A new push to a pull request cancels the run of its old one. A run on main is never cancelled
+# or held back behind another: each has a group of its own, so every merged commit is checked.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # Which checks this change needs, from the paths it changes against its base:
+  # tools/ci/changes.sh, whose table docs/TESTING.md -> "CI" lists. A push to main and a run by
+  # hand get everything.
+  changes:
+    name: changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.pick.outputs.full }}
+      core: ${{ steps.pick.outputs.core }}
+      docs: ${{ steps.pick.outputs.docs }}
+      tools: ${{ steps.pick.outputs.tools }}
+      web: ${{ steps.pick.outputs.web }}
+    steps:
+      # The pull request's merge commit and both its parents, as trees: only tools/ci's files.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: tools/ci
+
+      - name: Test the table and the retry
+        run: for test in tools/ci/*_test.sh; do bash "$test" || exit 1; done
+
+      - name: Pick the checks
+        id: pick
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          if [ "$EVENT" = pull_request ]; then
+            git diff --no-renames --name-only HEAD^1 HEAD > changed.txt
+          else
+            echo "a $EVENT runs everything"
+            : > changed.txt
+          fi
+          bash tools/ci/changes.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
+
   build:
     name: ${{ matrix.os }}
+    needs: changes
+    # Even when `changes` failed: the two checks main requires then report red, never nothing.
+    if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # The pin is in .zigversion, and its archives' SHA-256 in tools/zig_sums.txt.
-      - name: Set up the pinned Zig and FreeType's sources
+      # What this runner does for this change; every step below asks it. Windows runs only for a
+      # change that needs everything; the partial checks run on Linux.
+      - name: What this change runs here
+        id: run
         shell: bash
-        run: tools/zig_bump.sh
+        env:
+          DECIDED: ${{ needs.changes.result }}
+          FULL: ${{ needs.changes.outputs.full }}
+          CORE: ${{ needs.changes.outputs.core }}
+          DOCS: ${{ needs.changes.outputs.docs }}
+          TOOLS: ${{ needs.changes.outputs.tools }}
+          WEB: ${{ needs.changes.outputs.web }}
+        run: |
+          if [ "$DECIDED" != success ]; then
+            echo "::error::the changes job did not say what to run ($DECIDED)"
+            exit 1
+          fi
+          here() { [ "$FULL" = true ] || { [ "$1" = true ] && [ "$RUNNER_OS" = Linux ]; }; }
+          core=false tools=false docs=false web=false any=false
+          here "$CORE" && core=true
+          # `zig build test` runs the tools' tests too.
+          [ "$core" = false ] && here "$TOOLS" && tools=true
+          here "$DOCS" && docs=true
+          here "$WEB" && web=true
+          case "$core$tools$docs$web" in *true*) any=true ;; esac
+          printf '%s\n' "full=$FULL" "core=$core" "tools=$tools" "docs=$docs" "web=$web" "any=$any" | tee -a "$GITHUB_OUTPUT"
+          [ "$any" = true ] || echo "this change needs nothing on $RUNNER_OS"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.run.outputs.any == 'true'
 
       # GitHub's Windows runners ship MSVC, so Zig resolves the native target to
       # x86_64-windows-msvc, where Debug links against wgpu_native.lib fail (Zig bug,
@@ -35,10 +102,10 @@ jobs:
       # The Windows image also puts Strawberry Perl's pkg-config.BAT on PATH, and it
       # fails ("Can't find C:\Strawberry\perl\bin\pkg-config.BAT on PATH"): Zig's
       # build treats a FAILING pkg-config as an error but a MISSING one as "not
-      # available" and goes on, so PKG_CONFIG names a program that does not exist
-      # (the first Windows run since early September lost two of three attempts to it).
+      # available" and goes on, so PKG_CONFIG names a program that does not exist.
       - name: Target flags
         id: tgt
+        if: steps.run.outputs.any == 'true'
         shell: bash
         run: |
           if [ "${{ runner.os }}" = "Windows" ]; then
@@ -48,88 +115,112 @@ jobs:
             echo "flags=" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Cache Zig packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Two caches, each saved by runs on main only and restored by every run. A pull request's
+      # own cache would be readable by that pull request alone, and its gigabytes would push
+      # main's out of the repository's 10 GB.
+      # - The packages (zig-pkg/) and Zig's global cache, keyed by the dependency manifests: a
+      #   changed manifest still restores the last one, so only the new package is fetched and a
+      #   mirror outage cannot fail a run that already had the tarball.
+      # - The build cache (.zig-cache/), keyed by the Zig pin: Jolt, Lua, Box2D, miniaudio, the
+      #   translated C headers and every tool and test binary whose inputs did not change come
+      #   from it instead of being compiled again.
+      - name: Restore the Zig packages
+        id: pkg
+        if: steps.run.outputs.any == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/zig
             ~/AppData/Local/zig
             zig-pkg
-          key: zig-pkg-${{ runner.os }}-${{ hashFiles('**/build.zig.zon', '.zigversion') }}
-          # A changed zon (a new dependency) still restores the previous cache, so only
-          # the new package is fetched; a mirror outage (Savannah 502s for FreeType,
-          # 2026-09-03) then cannot fail a run that already had the tarball.
-          restore-keys: |
-            zig-pkg-${{ runner.os }}-
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon', 'vendor/*/build.zig.zon', '.zigversion') }}
+          restore-keys: zig-pkg-${{ runner.os }}-
+
+      - name: Restore the build cache
+        id: build-cache
+        if: steps.run.outputs.any == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .zig-cache
+          key: zig-cache-${{ runner.os }}-${{ hashFiles('.zigversion') }}-${{ github.sha }}
+          restore-keys: zig-cache-${{ runner.os }}-${{ hashFiles('.zigversion') }}-
+
+      # Nothing in a cache entry is ever thrown out (a dropped output under a kept manifest
+      # would break the build), so on main a build cache past 4 GB is started again from
+      # empty: that run compiles everything, and the cache it saves holds only what is used.
+      - name: Size of the restored caches
+        if: steps.run.outputs.any == 'true'
+        shell: bash
+        run: |
+          du -sh zig-pkg .zig-cache ~/.cache/zig ~/AppData/Local/zig 2>/dev/null || true
+          if [ "${{ github.event_name }}" = push ] && [ -d .zig-cache ] &&
+             [ "$(du -sk .zig-cache | cut -f1)" -gt 4194304 ]; then
+            echo "the build cache is past 4 GB: starting it again"
+            rm -rf .zig-cache
+          fi
+
+      # The pin is in .zigversion, and its archives' SHA-256 in tools/zig_sums.txt.
+      - name: Set up the pinned Zig and FreeType's sources
+        if: steps.run.outputs.any == 'true'
+        shell: bash
+        run: tools/zig_bump.sh
 
       - name: Format check
+        if: steps.run.outputs.any == 'true'
         shell: bash
         run: zig fmt --check build.zig src/ game/ tools/
 
-      # Package fetches go over https/git+https to GitHub, Codeberg and tarball mirrors
-      # and occasionally drop or 502 ("unable to discover remote git server
-      # capabilities", "bad HTTP response code: '502 Bad Gateway'"); a short retry
-      # covers a dropped connection and a longer one a mirror hiccup, without hiding
-      # real failures (the same error three times is still red).
-      # An attempt normally takes about 22 minutes on Windows. Twice on that runner
-      # (2026-10-01 and 2026-10-03) `zig build test` went silent until the step's
-      # timeout, and it never hangs locally, not even on two cores: so an attempt
-      # gets 40 minutes, and one that runs out prints every zig, build-runner and
-      # test process still alive with its command line (whether the compiler or a
-      # test binary is stuck, and which), stops them by id and tries again.
-      - name: Core tests (Lua from source; no GPU deps)
-        timeout-minutes: 130
+      # Every package the steps below need, before any of them: the network's step. It and
+      # every build below go through tools/ci/retry.sh, which runs a command again only when
+      # its output names a failed fetch (a dropped connection, a mirror's 502) or it hung; a
+      # compile error or a failing test fails at once.
+      - name: Fetch the packages
+        id: fetch
+        if: steps.run.outputs.any == 'true'
+        timeout-minutes: 10
         shell: bash
-        run: |
-          for wait in 20 90 0; do
-            if /usr/bin/timeout 2400 zig build test --summary all ${{ steps.tgt.outputs.flags }}; then exit 0; else code=$?; fi
-            if [ "$code" = 124 ]; then
-              echo "::warning::zig build test did not finish in 40 minutes; still running:"
-              if [ "${{ runner.os }}" = "Windows" ]; then
-                powershell -NoProfile -Command '$alive = Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(zig|maker|test|translate-c)" }; $alive | Format-List ProcessId,ParentProcessId,CreationDate,CommandLine; $alive | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }'
-              else
-                ps -eo pid,ppid,etime,args | grep -E "zig|maker|/test" | grep -v grep || true
-                pkill -f "zig-cache/o/.*/test" || true
-              fi
-            fi
-            [ "$wait" = 0 ] && exit 1
-            echo "::warning::zig build test failed (exit $code); retrying in ${wait}s in case a package fetch dropped"
-            sleep "$wait"
-          done
+        run: bash tools/ci/retry.sh zig build --fetch ${{ steps.tgt.outputs.flags }}
+
+      # A normal run takes about 6 minutes on Linux and 9 on Windows. Twice on a Windows
+      # runner `zig build test` went silent until the step's timeout, and it never hangs
+      # locally: so a run that passes 25 minutes has every zig, build-runner and test process
+      # still alive printed with its command line (whether the compiler or a test binary is
+      # stuck, and which), stopped by id, and runs again.
+      - name: Core tests (Lua from source; no GPU deps)
+        if: steps.run.outputs.core == 'true'
+        timeout-minutes: 55
+        shell: bash
+        run: bash tools/ci/retry.sh --hang-after 1500 zig build test --summary all ${{ steps.tgt.outputs.flags }}
+
+      # The release tools' tests on their own, when nothing else ran them (`zig build test` does).
+      - name: Tools tests
+        if: steps.run.outputs.tools == 'true'
+        timeout-minutes: 15
+        shell: bash
+        run: bash tools/ci/retry.sh zig build test:tools --summary all ${{ steps.tgt.outputs.flags }}
 
       # The core stays free of everything a browser lacks.
       # Compiles src/core_web.zig for wasm32-freestanding and asserts the artefact
       # imports NOTHING — no libc, no WASI, no JS glue. The assertion is a Zig test
       # over the emitted bytes, so this needs no Node, no browser and no second
       # toolchain; it prints the size of the wasm. docs/WEB.md says what is covered.
-      # Same retry as above: it configures the same build.zig, so it can hit the same
-      # package-fetch flakiness. On a real regression the error names the std file
-      # that freestanding lacks — re-run locally with `-freference-trace=25` and the
-      # trace names ours.
+      # On a real regression the error names the std file that freestanding lacks —
+      # re-run locally with `-freference-trace=25` and the trace names ours.
       - name: Browser-clean core (wasm32-freestanding)
+        if: steps.run.outputs.web == 'true'
+        timeout-minutes: 15
         shell: bash
-        run: |
-          for wait in 20 90 0; do
-            zig build web-check --summary all ${{ steps.tgt.outputs.flags }} && exit 0
-            [ "$wait" = 0 ] && exit 1
-            echo "::warning::zig build web-check failed; retrying in ${wait}s in case a package fetch dropped"
-            sleep "$wait"
-          done
+        run: bash tools/ci/retry.sh zig build web-check --summary all ${{ steps.tgt.outputs.flags }}
 
       # The core tier's tests compiled and linked for aarch64-macos (docs/RENDERING.md ->
       # "The surface, per platform"): no Mac and no Apple SDK needed, so a change that
       # breaks the macOS build of the core is caught here. One runner is enough; the step
       # picks its own target, so the target flags are not passed.
       - name: macOS compile check (core tier, aarch64-macos)
-        if: runner.os == 'Linux'
+        if: steps.run.outputs.full == 'true' && runner.os == 'Linux'
+        timeout-minutes: 20
         shell: bash
-        run: |
-          for wait in 20 90 0; do
-            zig build mac-check --summary all && exit 0
-            [ "$wait" = 0 ] && exit 1
-            echo "::warning::zig build mac-check failed; retrying in ${wait}s in case a package fetch dropped"
-            sleep "$wait"
-          done
+        run: bash tools/ci/retry.sh zig build mac-check --summary all
 
       # Fuzzing (docs/TESTING.md -> "Fuzzing"). `zig build test` above already ran every
       # parser of a stranger's file over its corpus at the defaults. Here, on one runner:
@@ -139,7 +230,8 @@ jobs:
       # is discarded: both outputs are printed on failure, with the last input run (a
       # crash cannot report its own input; ZIGAME_FUZZ_CURRENT keeps it on disk).
       - name: Fuzz every parser of a stranger's file
-        if: runner.os == 'Linux'
+        if: steps.run.outputs.full == 'true' && runner.os == 'Linux'
+        timeout-minutes: 30
         shell: bash
         run: |
           set -uo pipefail
@@ -161,22 +253,19 @@ jobs:
           fi
           tail -25 fuzz-guided.out
 
-
-      # The release tools. Their unit tests ran in
-      # `zig build test` above; here the tools themselves run as a release would run
-      # them. `changelog -- check` validates CHANGELOG.md's shape (the "commits not in
-      # it yet" count is information: this clone is shallow). `docs-site` renders every
-      # docs/*.md, README, AGENTS.md, CHANGELOG.md and the component reference, reads
-      # the output back and fails on any broken link or anchor. Nothing here uploads it.
+      # The release tools. Their unit tests ran in `zig build test` or `test:tools` above;
+      # here the tools themselves run as a release would run them. `changelog -- check`
+      # validates CHANGELOG.md's shape (the "commits not in it yet" count is information:
+      # this clone is shallow). `docs-site` renders every docs/*.md, README, AGENTS.md,
+      # CHANGELOG.md and the component reference, reads the output back and fails on any
+      # broken link or anchor. Nothing here uploads it.
       - name: Changelog and docs site
+        if: steps.run.outputs.docs == 'true'
+        timeout-minutes: 15
         shell: bash
         run: |
-          for wait in 20 90 0; do
-            zig build changelog ${{ steps.tgt.outputs.flags }} -- check && zig build docs-site ${{ steps.tgt.outputs.flags }} && exit 0
-            [ "$wait" = 0 ] && exit 1
-            echo "::warning::a release tool failed; retrying in ${wait}s in case a package fetch dropped"
-            sleep "$wait"
-          done
+          bash tools/ci/retry.sh zig build changelog ${{ steps.tgt.outputs.flags }} -- check &&
+            bash tools/ci/retry.sh zig build docs-site ${{ steps.tgt.outputs.flags }}
 
       # The harness (docs/TESTING.md). Building the binary is what makes the next
       # two steps possible: `zigame test` runs each template's tests/*.lua play
@@ -185,20 +274,18 @@ jobs:
       # those tests SKIP with a reason rather than fail — the same behaviour a
       # developer gets on a machine without one.
       - name: Build the zigame binary
+        if: steps.run.outputs.full == 'true'
+        timeout-minutes: 30
         shell: bash
-        run: |
-          for wait in 20 90 0; do
-            zig build ${{ steps.tgt.outputs.flags }} && exit 0
-            [ "$wait" = 0 ] && exit 1
-            echo "::warning::zig build failed; retrying in ${wait}s in case a package fetch dropped"
-            sleep "$wait"
-          done
+        run: bash tools/ci/retry.sh zig build ${{ steps.tgt.outputs.flags }}
 
       # `CI` is set by GitHub Actions, and the harness reads it: frame budgets
       # are MEASURED and logged here but never asserted, because a shared
       # runner's scheduling stalls land inside whichever frame was unlucky
       # (docs/TESTING.md -> "Performance"). Everything else is asserted as usual.
       - name: Play tests for every template
+        if: steps.run.outputs.full == 'true'
+        timeout-minutes: 20
         shell: bash
         run: |
           set -euo pipefail
@@ -230,6 +317,8 @@ jobs:
       # agent's fix, where every play test must pass. Both outputs are kept and
       # printed when anything is off.
       - name: Phase 13 gate (the enemy on the walkway)
+        if: steps.run.outputs.full == 'true'
+        timeout-minutes: 10
         shell: bash
         run: |
           set -uo pipefail
@@ -257,6 +346,8 @@ jobs:
       # left was the exit code. Keep every diagnostic, and print what the run
       # actually said when it fails.
       - name: Determinism (replay the platformer twice)
+        if: steps.run.outputs.full == 'true'
+        timeout-minutes: 10
         shell: bash
         run: |
           set -uo pipefail
@@ -318,6 +409,8 @@ jobs:
       # a machine that is not shared. That is not this step, and pretending
       # otherwise is what made it flake.
       - name: Bench (counts gated, timings printed)
+        if: steps.run.outputs.full == 'true'
+        timeout-minutes: 10
         shell: bash
         run: |
           set -uo pipefail
@@ -372,6 +465,8 @@ jobs:
       # build's two runs of this scene differ by ~0.2), the clock is printed.
       # No --render: a runner has no GPU to measure.
       - name: Bench the scale scene (counts gated, timings printed)
+        if: steps.run.outputs.full == 'true'
+        timeout-minutes: 15
         shell: bash
         run: |
           set -uo pipefail
@@ -398,3 +493,28 @@ jobs:
           b=$(grep -oE '"allocations_per_frame": [0-9.]+' scale-compare.json | awk '{print $2}')
           grep -oE '"(ms_per_frame|open_ms|load_ms)": [0-9.]+' scale-compare.json | sed 's/^/this runner: /'
           echo "scale scene: 10,502 entities, $a then $b allocations per frame"
+
+      # The caches main saves, also after a failed step: a compiled object or a fetched
+      # package is as good after a red test as after a green one. The packages only when
+      # their fetch finished, since their key does not change until a manifest does.
+      - name: Size of the caches
+        if: ${{ !cancelled() && steps.run.outputs.any == 'true' }}
+        shell: bash
+        run: du -sh zig-pkg .zig-cache ~/.cache/zig ~/AppData/Local/zig 2>/dev/null || true
+
+      - name: Save the Zig packages
+        if: ${{ !cancelled() && github.event_name == 'push' && steps.fetch.outcome == 'success' && steps.pkg.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/zig
+            ~/AppData/Local/zig
+            zig-pkg
+          key: ${{ steps.pkg.outputs.cache-primary-key }}
+
+      - name: Save the build cache
+        if: ${{ !cancelled() && github.event_name == 'push' && steps.fetch.outcome == 'success' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .zig-cache
+          key: ${{ steps.build-cache.outputs.cache-primary-key }}
