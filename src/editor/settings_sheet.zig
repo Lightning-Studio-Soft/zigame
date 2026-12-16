@@ -702,8 +702,8 @@ pub const SettingsSheet = struct {
             }
         }
         caption(@src(), 0, "Turns the frosted blur off. Same tint, same hairline.");
-        // ─── Reduced motion (the `motion` work's one row; docs/EDITOR.md →
-        // "Motion"). The same shape as the transparency row above.
+        // Reduced motion (docs/EDITOR.md → "Motion"): the same shape as the
+        // transparency row above.
         {
             var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
                 .expand = .horizontal,
