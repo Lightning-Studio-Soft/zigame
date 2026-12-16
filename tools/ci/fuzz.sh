@@ -3,7 +3,8 @@
 #
 #   TARGETS     `all`, or target names (`.name` in src/fuzz/targets/*.zig), space-separated
 #   ITERATIONS  variants of each target's corpus to run
-#   GUIDED      `true`: then Zig's coverage-guided fuzzer, for a fixed budget (Linux only)
+#   GUIDED      `true`: then Zig's coverage-guided fuzzer, --fuzz=50K (Linux only), failing when it
+#               has not finished in GUIDED_MINUTES (50)
 #
 # The seed is the run number, printed with the command that reproduces a finding. Nothing is
 # discarded: a failing run's output is printed, with the last input it ran (a crash cannot
@@ -39,8 +40,15 @@ fi
 [ "$failed" = 0 ] || exit 1
 
 if [ "${GUIDED:-false}" = true ]; then
-    if ! timeout 1200 zig build fuzz --fuzz=50K --summary line > fuzz-guided.out 2>&1; then
-        echo "::error::the coverage-guided fuzzer found something (or ran out of time)"
+    minutes="${GUIDED_MINUTES:-50}"
+    timeout "$((minutes * 60))" zig build fuzz --fuzz=50K --summary line > fuzz-guided.out 2>&1
+    code=$?
+    if [ "$code" = 124 ]; then
+        echo "::error::the coverage-guided fuzzer did not finish --fuzz=50K in $minutes minutes (it prints nothing until it ends)"
+        cat fuzz-guided.out
+        exit 1
+    elif [ "$code" != 0 ]; then
+        echo "::error::the coverage-guided fuzzer found something (exit $code)"
         cat fuzz-guided.out
         exit 1
     fi

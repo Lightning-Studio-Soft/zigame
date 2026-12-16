@@ -2344,13 +2344,14 @@ gate and a determinism check that replays the platformer twice and diffs the per
 (`tools/ci/harness.sh`). The `fuzz` job runs **`zig build fuzz`** from a fresh seed each run
 (the run number, printed so a finding reproduces): 1,000 variants of each target that imports
 a changed file (`tools/ci/fuzz.sh`). The merge queue, `main` and the nightly run add the macOS
-compile check, 5,000 variants of every target and then the coverage-guided `--fuzz` for a
-fixed budget ("Fuzzing" above), the benches (`tools/ci/bench.sh`: the counts and the
-report's shape gate, three timed samples are printed, then the same for the scale scene,
-`zig build fixtures -- --scale`, 10,502 entities: "Targets" above), and the Windows binary
-with its play tests, gate, determinism check and benches. The runners have no GPU adapter,
-so the pixel and golden assertions skip there with a reason — the same behaviour a developer
-gets on a machine without one — and `CI` being set turns frame budgets into measurements.
+compile check, 5,000 variants of every target, the benches (`tools/ci/bench.sh`: the counts
+and the report's shape gate, three timed samples are printed, then the same for the scale
+scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets" above), and the Windows
+binary with its play tests, gate, determinism check and benches. The nightly run adds the
+coverage-guided `zig build fuzz --fuzz=50K` ("Fuzzing" above), failing when it has not
+finished in 50 minutes. The runners have no GPU adapter, so the pixel and golden assertions
+skip there with a reason — the same behaviour a developer gets on a machine without one — and
+`CI` being set turns frame budgets into measurements.
 
 **The two checks `main` requires**, `ubuntu-latest` and `windows-latest`, are one job each that
 passes when every job of its runner passed or had nothing to do, and fails when `changes` did

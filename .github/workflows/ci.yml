@@ -5,8 +5,9 @@ name: ci
 #   changed file, split into shards on both runners, and on Linux the binary, the play tests
 #   and the fuzz targets that import one;
 # - the merge queue, a push to main and the nightly run run everything, with the macOS
-#   compile, the long fuzz, the benches and Windows' binary on top: a pull request lands only
-#   after that passes on what main will be.
+#   compile, every fuzz target, the benches and Windows' binary on top, and the nightly run
+#   the coverage-guided fuzzer too: a pull request lands only after that passes on what main
+#   will be.
 # `ubuntu-latest` and `windows-latest`, the checks main requires, are one job each that
 # passes when every job of its runner passed or had nothing to do.
 on:
@@ -299,16 +300,17 @@ jobs:
   # stranger's file over its corpus at the defaults. Here, from a seed that changes every run
   # (printed, so a finding is a (target, seed, iteration) triple anyone re-runs): on a pull
   # request, 1,000 variants of each target whose files import a changed file; in the merge
-  # queue, on main and nightly, 5,000 of every target, then Zig's coverage-guided fuzzer for a
-  # fixed budget (`--fuzz` exists only off Windows on this pin). Nothing is discarded: the
-  # output is printed on failure, with the last input run (a crash cannot report its own
-  # input; ZIGAME_FUZZ_CURRENT keeps it on disk).
+  # queue and on main, 5,000 of every target. The nightly run adds Zig's coverage-guided fuzzer
+  # (`--fuzz` exists only off Windows on this pin), which no one waits on: on the public runner
+  # `--fuzz=50K` over every target ran past 20 minutes, printing nothing until it ends. Nothing
+  # is discarded: the output is printed on failure, with the last input run (a crash cannot
+  # report its own input; ZIGAME_FUZZ_CURRENT keeps it on disk).
   fuzz:
     name: fuzz
     needs: changes
     if: needs.changes.outputs.fuzz != '' || needs.changes.outputs.extras == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: ${{ github.event_name == 'schedule' && 80 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -318,11 +320,12 @@ jobs:
           cache: fuzz
 
       - name: Fuzz the parsers
-        timeout-minutes: 35
+        timeout-minutes: ${{ github.event_name == 'schedule' && 70 || 35 }}
         env:
           TARGETS: ${{ needs.changes.outputs.extras == 'true' && 'all' || needs.changes.outputs.fuzz }}
           ITERATIONS: ${{ needs.changes.outputs.extras == 'true' && '5000' || '1000' }}
-          GUIDED: ${{ needs.changes.outputs.extras }}
+          GUIDED: ${{ github.event_name == 'schedule' }}
+          GUIDED_MINUTES: 50
         run: bash tools/ci/fuzz.sh
 
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' }}
