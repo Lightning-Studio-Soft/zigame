@@ -1032,8 +1032,10 @@ pub const WorldRenderer = struct {
         if (!self.capturing) self.view_frame +%= 1;
         self.frame_time = time;
         // Whatever the background loader finished since the last frame is
-        // uploaded now, on this thread, before anything is looked up — the
-        // sky's maps too (their build has a worker of its own).
+        // uploaded now, on this thread, before anything is looked up. The
+        // sky's maps (their build has a worker of its own) are only taken
+        // here: `environment_maps.prepare` uploads them right before the bind
+        // below, since the pipeline names the old ones until then.
         self.assets.pump();
         self.environment_maps.pump();
 
