@@ -724,9 +724,13 @@ const StubOps = struct {
     fn capture(_: *anyopaque, _: std.mem.Allocator, _: api.CaptureRequest) api.Error!api.CaptureResult {
         return error.NotSupported;
     }
+    fn checkEngineUpdate(_: *anyopaque, _: std.mem.Allocator) api.Error![]u8 {
+        return error.NotSupported;
+    }
 
     const vtable = api.Ops.VTable{
         .capture = capture,
+        .checkEngineUpdate = checkEngineUpdate,
         .listEntities = listEntities,
         .getEntity = getEntity,
         .spawn = spawn,
