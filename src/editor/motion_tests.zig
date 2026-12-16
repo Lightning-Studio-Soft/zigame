@@ -302,6 +302,8 @@ test "a row menu, a lane menu or the version line fades in over fast, and again 
 test "the drawer slides on the default curve, turns around where it is, and arrives at once under reduced motion" {
     defer ds.motion.setReduced(false);
     ds.motion.setReduced(false);
+    // The slide takes `normal`, like every other panel.
+    try std.testing.expectApproxEqAbs(@as(f32, @floatFromInt(ds.motion.normal)) / 1_000_000, inspect_drawer.slide_seconds, 0.000001);
     var drawer = inspect_drawer.InspectDrawer{};
     drawer.state.open = true;
     drawer.advance(inspect_drawer.slide_seconds / 2);
