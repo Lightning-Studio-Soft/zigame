@@ -2337,9 +2337,9 @@ machine without one — and `CI` being set turns frame budgets into measurements
 failed fetch (a dropped connection, a mirror's 502); a compile error or a failing test fails at
 once, and so does a `zig build test` that runs past its limit, after printing every process
 still alive (`bash tools/ci/retry_test.sh` tests it). On Windows, Defender's real-time scanning
-is off for the job. Runs on `main` save
-two caches that every run restores: the packages with Zig's global cache, and the build cache
-`.zig-cache/` (started again from empty on `main` once it passes 4 GB).
+is off for the job. Runs on `main` save two caches that every run restores: the packages with
+Zig's global cache, and the build cache `.zig-cache/` (started again from empty on `main` once
+it passes 4 GB).
 
 **No CI step discards a stream.** An early version piped the replay runs through
 `2>/dev/null`; a Linux-only panic then showed up as a bare `exit 1` with no message

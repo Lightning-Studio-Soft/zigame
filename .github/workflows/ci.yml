@@ -185,16 +185,18 @@ jobs:
         shell: bash
         run: zig fmt --check build.zig src/ game/ tools/
 
-      # Every package the steps below need, before any of them: the network's step. It and
-      # every build below go through tools/ci/retry.sh, which runs a command again only when
-      # its output names a failed fetch (a dropped connection, a mirror's 502) or it hung; a
-      # compile error or a failing test fails at once.
+      # Every package the steps below need, before any of them: the network's step. Listing
+      # the steps runs the build script, which fetches each package it asks for, the lazy ones
+      # too (the design system, SDL, FreeType, Lua's sources; `zig build --fetch` leaves those
+      # out). It and every build below go through tools/ci/retry.sh, which runs a command
+      # again only when its output names a failed fetch (a dropped connection, a mirror's
+      # 502); a compile error or a failing test fails at once.
       - name: Fetch the packages
         id: fetch
         if: steps.run.outputs.any == 'true'
         timeout-minutes: 10
         shell: bash
-        run: bash tools/ci/retry.sh zig build --fetch ${{ steps.tgt.outputs.flags }}
+        run: bash tools/ci/retry.sh zig build -l ${{ steps.tgt.outputs.flags }}
 
       # Twice on a Windows runner `zig build test` went silent until the step's timeout, and
       # it never hangs locally: so a run that passes its runner's core-minutes, less two, has
