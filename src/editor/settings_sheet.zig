@@ -52,6 +52,8 @@ pub const sheet_tag = "settings-sheet";
 pub const first_bus_tag = "settings-bus";
 /// The reduced-transparency checkbox.
 pub const transparency_tag = "settings-transparency";
+/// The reduced-motion checkbox.
+pub const motion_tag = "settings-motion";
 /// The interface size's `−` and `+` buttons and the readout between them.
 pub const ui_smaller_tag = "settings-ui-smaller";
 pub const ui_larger_tag = "settings-ui-larger";

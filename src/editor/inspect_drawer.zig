@@ -965,7 +965,7 @@ pub const InspectDrawer = struct {
 
     /// Logical pixels of the preview the drawer currently covers.
     pub fn coverWidth(self: *const InspectDrawer) f32 {
-        return self.drawn_width * self.reveal;
+        return self.drawn_width * self.slid();
     }
 
     /// What a field row is given at the width the drawer is drawn at.
@@ -1036,6 +1036,13 @@ pub const InspectDrawer = struct {
                 else => {},
             }
         }
+    }
+
+    /// **How far it has slid in**, 0..1, eased (`ds.motion.default`): `reveal`
+    /// is the time-linear progress, this is where it is drawn. One curve both
+    /// ways, so a slide turned around mid-way goes back from where it is.
+    pub fn slid(self: *const InspectDrawer) f32 {
+        return self.reveal;
     }
 
     /// True once anything of the drawer is on screen.
@@ -1135,7 +1142,7 @@ pub const InspectDrawer = struct {
         self.drawn_width = widthFor(viewport.w, self.chosen_width, dvui.windowNaturalScale());
         var panel = ds.glass(@src())
             .rect(.{
-                .x = layout.snap(viewport.x + viewport.w - self.drawn_width * self.reveal),
+                .x = layout.snap(viewport.x + viewport.w - self.drawn_width * self.slid()),
                 .y = layout.snap(viewport.y),
                 .w = self.drawn_width,
                 .h = layout.snap(viewport.h),

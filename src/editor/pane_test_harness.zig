@@ -81,6 +81,14 @@ pub const Harness = struct {
     /// What every frame starts from, as the editor clears its window
     /// (`title_bar.pageColor`): opaque black unless a test sets it.
     clear: dvui.Color = .{ .r = 0, .g = 0, .b = 0, .a = 255 },
+    /// **Animations run (true) or are still (false, the default).** A test
+    /// opens a sheet and clicks in it, or dumps the frame after a few, and
+    /// expects it where it lands: still, every change shows its last state on
+    /// the frame it is asked for, exactly as under the person's "Reduced
+    /// motion" (docs/EDITOR.md → "Motion"). Set on every `open`, so no test
+    /// leaves motion on for the next; a test of a transition sets this, and
+    /// `fixed_clock` so frame N is always the same point of it.
+    motion: bool = false,
 
     /// A `width × height` window at scale 1 (one dvui unit is one pixel, so a
     /// test can name a point in the same numbers the layout uses).
@@ -134,6 +142,9 @@ pub const Harness = struct {
 
     pub fn deinit(self: *Harness) void {
         self.target.deinit();
+        // The still flag is a process global too (`motion`): a test after
+        // this one that never opens a harness starts from the editor's default.
+        ds.motion.setReduced(false);
         // ⚠ **A destroyed window must not stay current.** `dvui.current_window`
         // is a process global that `Window.begin` sets and nothing clears, so
         // after this harness is gone it pointed into freed memory — and a later
@@ -196,6 +207,7 @@ pub const Harness = struct {
         self.overlay.renderer.setRenderPass(self.pass);
         self.overlay.renderer.setCommandEncoder(self.encoder, self.target.view);
 
+        ds.motion.setReduced(!self.motion);
         self.overlay.win.begin(self.frameTime()) catch return error.FrameFailed;
         // The window describes the TARGET, not the hidden 64×64 SDL window
         // dvui just measured — the three assignments `HudOverlay.beginFrame`
