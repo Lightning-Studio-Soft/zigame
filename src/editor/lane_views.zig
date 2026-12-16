@@ -28,6 +28,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
+const motion = @import("motion.zig");
 const layout = @import("layout.zig");
 const api = @import("../ops/api.zig");
 const math = @import("../math/vec.zig");
@@ -1122,8 +1123,17 @@ pub const LaneViews = struct {
     /// The `⋯` menu of the view it was opened on, and Play's list: floating,
     /// over every view. Draw after the grid.
     pub fn drawMenus(self: *LaneViews, trusted: bool) void {
-        if (self.menu_view) |view| self.drawLaneMenu(view, trusted);
-        if (self.play_menu_open) self.drawPlayMenu();
+        // Each fades in (docs/EDITOR.md → "Motion"); a pick closes it on the click.
+        if (self.menu_view) |view| {
+            const fade = motion.fadeIn("lane_menu", .menu);
+            defer fade.restore();
+            self.drawLaneMenu(view, trusted);
+        }
+        if (self.play_menu_open) {
+            const fade = motion.fadeIn("lane_play_menu", .menu);
+            defer fade.restore();
+            self.drawPlayMenu();
+        }
     }
 
     fn drawLaneMenu(self: *LaneViews, view: usize, trusted: bool) void {

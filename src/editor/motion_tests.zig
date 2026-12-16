@@ -255,6 +255,50 @@ test "a page switched to fades in over normal; the first page and a still editor
     try expectEqual(@as(f32, 1), probe.alpha);
 }
 
+/// Something drawn on some frames only, faded in each time it shows.
+const FadeInProbe = struct {
+    drawn: bool = false,
+    alpha: f32 = 0,
+
+    pub fn draw(self: *FadeInProbe) void {
+        var box = dvui.box(@src(), .{}, .{ .expand = .both });
+        defer box.deinit();
+        if (!self.drawn) return;
+        const fade = motion.fadeIn("test_fade_in", .menu);
+        defer fade.restore();
+        self.alpha = dvui.alpha(1);
+    }
+};
+
+test "a row menu, a lane menu or the version line fades in over fast, and again each time it shows" {
+    var harness = harness_mod.openShared(allocator, 320, 240) catch |err| switch (err) {
+        error.SkipZigTest => return error.SkipZigTest,
+        else => return err,
+    };
+    defer harness.deinit();
+    harness.fixed_clock = true;
+    harness.motion = true;
+
+    var probe: FadeInProbe = .{ .drawn = true };
+    try harness.frame(&probe);
+    try expect(probe.alpha < 0.01);
+    try harness.settle(&probe, framesFor(ds.motion.fast));
+    try expectEqual(@as(f32, 1), probe.alpha);
+    // Gone for a frame or two, then shown again: from nothing once more.
+    probe.drawn = false;
+    try harness.settle(&probe, 2);
+    probe.drawn = true;
+    try harness.frame(&probe);
+    try expect(probe.alpha < 0.01);
+
+    harness.motion = false;
+    probe.drawn = false;
+    try harness.settle(&probe, 2);
+    probe.drawn = true;
+    try harness.frame(&probe);
+    try expectEqual(@as(f32, 1), probe.alpha);
+}
+
 test "the drawer slides on the default curve, turns around where it is, and arrives at once under reduced motion" {
     defer ds.motion.setReduced(false);
     ds.motion.setReduced(false);
@@ -420,4 +464,72 @@ test "Settings → General → Appearance: the Reduced motion box saves the pref
     try fixture.click(settings_sheet.motion_tag);
     try expect(!fixture.store.current.reduced_motion);
     try expect(!ds.motion.reduced());
+}
+
+/// Microseconds per frame over `frames` frames of `run`, toggling the F1
+/// sheet every `toggle_every` frames (0: never).
+fn timeFrames(run: *ui_dump.Run, frames: usize, toggle_every: usize) !f64 {
+    const io = std.testing.io;
+    const started = std.Io.Timestamp.now(io, .awake);
+    for (0..frames) |index| {
+        if (toggle_every > 0 and index % toggle_every == 0) {
+            run.scene.preview.show_shortcuts = !run.scene.preview.show_shortcuts;
+        }
+        try run.settle(1);
+    }
+    const elapsed: f64 = @floatFromInt(started.durationTo(std.Io.Timestamp.now(io, .awake)).toNanoseconds());
+    return elapsed / 1000 / @as(f64, @floatFromInt(frames));
+}
+
+test "motion pictures and costs, on request: the F1 sheet part way in, and a frame's cost still and moving" {
+    // `ZIGAME_MOTION_SHOTS=<folder>` writes the pane at four points of the
+    // sheet's rise; `ZIGAME_MOTION_MEASURE=1` prints what a frame costs with
+    // nothing open, with the sheet coming and going, and the same still.
+    const shots: ?[]const u8 = if (std.c.getenv("ZIGAME_MOTION_SHOTS")) |value| std.mem.span(value) else null;
+    const measure = std.c.getenv("ZIGAME_MOTION_MEASURE") != null;
+    if (shots == null and !measure) return error.SkipZigTest;
+
+    var root: []u8 = undefined;
+    try makeProject(&root);
+    defer allocator.free(root);
+    const session = try ops_mod.Session.open(allocator, blocking_io.io(), root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+    var run = ui_dump.Run.open(allocator, session, .preview, 1.75, .rest) catch |err| switch (err) {
+        error.SkipZigTest => return error.SkipZigTest,
+        else => return err,
+    };
+    defer run.deinit();
+    run.harness.fixed_clock = true;
+    run.harness.motion = true;
+    try run.settle(ui_dump.Run.settle_frames);
+
+    if (shots) |folder| {
+        run.scene.preview.show_shortcuts = true;
+        var drawn: usize = 0;
+        for ([_]usize{ 1, 3, 6, 14 }) |at| {
+            if (at > drawn + 1) try run.settle(at - drawn - 1);
+            var image = try run.shot(allocator);
+            defer image.deinit(allocator);
+            drawn = at;
+            var name_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+            const path = try std.fmt.bufPrint(&name_buffer, "{s}/sheet-frame-{d:0>2}.png", .{ folder, at });
+            try ui_dump.writeShot(allocator, image, path);
+        }
+        run.scene.preview.show_shortcuts = false;
+        try run.settle(framesFor(ds.motion.normal));
+    }
+
+    if (measure) {
+        const frames = 240;
+        const idle = try timeFrames(&run, frames, 0);
+        const moving = try timeFrames(&run, frames, framesFor(ds.motion.normal));
+        run.harness.motion = false;
+        const still_idle = try timeFrames(&run, frames, 0);
+        const still_toggling = try timeFrames(&run, frames, framesFor(ds.motion.normal));
+        std.debug.print(
+            "motion measure (us/frame, preview at 1.75): idle {d:.0}, sheet coming and going {d:.0}; reduced motion: idle {d:.0}, same toggling {d:.0}\n",
+            .{ idle, moving, still_idle, still_toggling },
+        );
+    }
 }
