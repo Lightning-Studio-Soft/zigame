@@ -55,5 +55,5 @@ body:
     attributes:
       label: Replay, pictures and logs
       description: |
-        For a bug in a running game, a [replay](https://github.com/Lightning-Studio-Soft/zigame/blob/master/docs/TESTING.md#replays--the-bug-report-format) helps most: `Ctrl+Shift+R` records one. Zip it and drop it here.
+        For a bug in a running game, a [replay](https://github.com/Lightning-Studio-Soft/zigame/blob/main/docs/TESTING.md#replays--the-bug-report-format) helps most: `Ctrl+Shift+R` records one. Zip it and drop it here.
         Look through what you attach first: a replay, a log or a project can hold file paths from your machine.
