@@ -57,7 +57,8 @@ tools/graph show|outline|def|refs|callers|calls|examples|cap|tests|imports|impor
                                 # tree's .zig-cache/graph/bin/ when missing or stale, for every worktree; `tools/zig build graph`
                                 # installs it — docs/TESTING.md -> "Finding code: tools/graph"
 tools/graph plan [--shards N] [--shard-tests M] [--json] [changed file …]   # CI's shards of the core tier: every test file, or those
-                                # that import a changed file at any depth, as `-Dtest-filter` words in up to N shards of about M
+                                # that import a changed file at any depth (a file that is not Zig: through the Zig that embeds it)
+                                # and the ones that read src/ when they run, as `-Dtest-filter` words in up to N shards of about M
                                 # tests, and the fuzz targets that import one; exit 1, naming it, on a test file no filter finds
 tools/zig fmt build.zig src/ game/ tools/ && tools/zig fmt --check build.zig src/ game/ tools/
 tools/verify.sh [--core]        # the local verification before a push: fmt, web-check, web-test, mac-check, test, test:all,

@@ -2329,10 +2329,13 @@ each a list of `-Dtest-filter` words; `tools/ci/plan.sh` turns that into each ru
 (`bash tools/ci/plan_test.sh` tests it). Each shard is one job, `zig build test:core` with
 its words, and one more job runs `zig build test:rest` (the release tools', perf-check's and
 the server's tests). The files most of the engine imports reach most of the tests, so a
-change to one runs most of the tier, in up to five shards a runner. A path under `src/` that
-is not Zig (a shader, a template) can be read by any test, so it runs every test file. A test
-file no filter can find would be in no shard, so the plan fails on one by name ("A test file
-a filter cannot find" above).
+change to one runs most of the tier, in up to five shards a runner. A test that opens the
+source tree when it runs (one that names `"src"` in a string: the scans for blocking calls,
+libc's environ, shader writes) runs for every change. A file under `src/` that is not Zig
+(a shader, a fixture) is followed through the Zig files that `@embedFile` it; one nothing
+embeds (a C source build.zig compiles, a note) runs every test file. A test file no filter
+can find would be in no shard, so the plan fails on one by name ("A test file a filter
+cannot find" above).
 
 **What else runs where.** One more Linux job runs `zig fmt --check`, the docs checks, `zig
 build web-check`, `zig build test:tools` when no `rest` job ran, and for a change to `src/` or
