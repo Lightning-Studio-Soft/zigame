@@ -50,7 +50,7 @@ fn makeProject(root_out: *[]u8) !void {
 
 /// The physical rect of the widget tagged `tag` in one more frame, or null
 /// when that frame does not draw it.
-fn rectOf(run: *ui_dump.Run, tag: []const u8) !?dvui.Rect.Physical {
+fn rectOf(run: *ui_dump.Run, tag: []const u8) !?ui_lint.Rect {
     var dump = try run.capture(allocator);
     defer dump.deinit();
     for (dump.frame.widgets) |*widget| {
@@ -76,10 +76,7 @@ test "a sheet rises into place within normal, turns around where it is, sinks aw
     defer session.deinit();
     try session.loadDefaultScene();
 
-    var run = ui_dump.Run.open(allocator, session, .preview, 1.0, .rest) catch |err| switch (err) {
-        error.SkipZigTest => return error.SkipZigTest,
-        else => return err,
-    };
+    var run = try ui_dump.Run.open(allocator, session, .preview, 1.0, .rest);
     defer run.deinit();
     run.harness.fixed_clock = true;
     const tag = preview_pane.shortcut_sheet_tag;
@@ -147,10 +144,7 @@ test "a menu stays on its way out for fast, no longer, and goes at once under re
     defer session.deinit();
     try session.loadDefaultScene();
 
-    var run = ui_dump.Run.open(allocator, session, .preview, 1.0, .rest) catch |err| switch (err) {
-        error.SkipZigTest => return error.SkipZigTest,
-        else => return err,
-    };
+    var run = try ui_dump.Run.open(allocator, session, .preview, 1.0, .rest);
     defer run.deinit();
     run.harness.fixed_clock = true;
     run.harness.motion = true;
@@ -193,10 +187,7 @@ const Probe = struct {
 };
 
 test "a menu fades in over fast and a sheet over normal, each from nothing" {
-    var harness = harness_mod.openShared(allocator, 320, 240) catch |err| switch (err) {
-        error.SkipZigTest => return error.SkipZigTest,
-        else => return err,
-    };
+    var harness = try harness_mod.openShared(allocator, 320, 240);
     defer harness.deinit();
     harness.fixed_clock = true;
     harness.motion = true;
@@ -232,10 +223,7 @@ const PageProbe = struct {
 };
 
 test "a page switched to fades in over normal; the first page and a still editor do not fade" {
-    var harness = harness_mod.openShared(allocator, 320, 240) catch |err| switch (err) {
-        error.SkipZigTest => return error.SkipZigTest,
-        else => return err,
-    };
+    var harness = try harness_mod.openShared(allocator, 320, 240);
     defer harness.deinit();
     harness.fixed_clock = true;
     harness.motion = true;
@@ -271,10 +259,7 @@ const FadeInProbe = struct {
 };
 
 test "a row menu, a lane menu or the version line fades in over fast, and again each time it shows" {
-    var harness = harness_mod.openShared(allocator, 320, 240) catch |err| switch (err) {
-        error.SkipZigTest => return error.SkipZigTest,
-        else => return err,
-    };
+    var harness = try harness_mod.openShared(allocator, 320, 240);
     defer harness.deinit();
     harness.fixed_clock = true;
     harness.motion = true;
@@ -332,10 +317,7 @@ test "reduced motion is an editor preference: it round-trips and reaches the des
     try expect(back.appearancePreferences().reduced_motion);
     try expect(!(try settings.parse(allocator, "{}")).reduced_motion);
 
-    var harness = harness_mod.openShared(allocator, 320, 240) catch |err| switch (err) {
-        error.SkipZigTest => return error.SkipZigTest,
-        else => return err,
-    };
+    var harness = try harness_mod.openShared(allocator, 320, 240);
     defer harness.deinit();
     defer appearance.forget();
     _ = appearance.apply(harness.window(), .{ .reduced_motion = true });
@@ -443,10 +425,7 @@ const SettingsFixture = struct {
 };
 
 test "Settings → General → Appearance: the Reduced motion box saves the preference and stills the editor" {
-    var harness = harness_mod.openShared(allocator, 1100, 900) catch |err| switch (err) {
-        error.SkipZigTest => return error.SkipZigTest,
-        else => return err,
-    };
+    var harness = try harness_mod.openShared(allocator, 1100, 900);
     defer harness.deinit();
     var fixture = try SettingsFixture.init(&harness);
     defer fixture.deinit();
@@ -497,10 +476,7 @@ test "motion pictures and costs, on request: the F1 sheet part way in, and a fra
     const session = try ops_mod.Session.open(allocator, blocking_io.io(), root);
     defer session.deinit();
     try session.loadDefaultScene();
-    var run = ui_dump.Run.open(allocator, session, .preview, 1.75, .rest) catch |err| switch (err) {
-        error.SkipZigTest => return error.SkipZigTest,
-        else => return err,
-    };
+    var run = try ui_dump.Run.open(allocator, session, .preview, 1.75, .rest);
     defer run.deinit();
     run.harness.fixed_clock = true;
     run.harness.motion = true;
