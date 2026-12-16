@@ -81,7 +81,7 @@ with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
 
 ## Send a pull request
 
-- Branch from `master`, and keep one change per pull request.
+- Branch from `main`, and keep one change per pull request.
 - A pull request is merged as one commit and its title is that commit's, so name it like the ones
   already here: `fix(physics): …`, `feat(editor): …`, `docs: …`.
 - Say what changed, why, and how you tested it. CI has no graphics card: it runs the core tests and

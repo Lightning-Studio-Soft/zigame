@@ -15,8 +15,8 @@ Linux and macOS. The bar for a game made with it: `docs/GAME_QUALITY.md`. How to
    visual work by rendering and reading the PNG (`zigame screenshot`), or by numbers (`zigame ui
    dump` / `ui lint`, `zigame screen <p> layout <name>`), never by reading code.
 2. **Never commit or push without the go-ahead of the person you work for**; commit by explicit path.
-   **Every change reaches `master` through a pull request**: branch from `master`, push the branch, open
-   the pull request (CONTRIBUTING.md → "Send a pull request"); never push to `master` directly, and never
+   **Every change reaches `main` through a pull request**: branch from `main`, push the branch, open
+   the pull request (CONTRIBUTING.md → "Send a pull request"); never push to `main` directly, and never
    merge without that go-ahead. No link to a chat or agent session goes in a commit or a pull request.
 3. **Every capability is one `ops` function** behind a click, a CLI command and an MCP tool; the
    project stays plain files; the agent verifies its own work; two panes (`src/ops/CLAUDE.md`).
