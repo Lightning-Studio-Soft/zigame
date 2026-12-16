@@ -37,6 +37,7 @@ const ui_layout = @import("../ui/layout.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const components = @import("../components/mod.zig");
 const project_fonts = @import("../project/fonts.zig");
+const text_outline = @import("text_outline.zig");
 
 const log = @import("../util/log.zig").scoped(.hud);
 
@@ -474,33 +475,165 @@ pub const TextStyle = struct {
     shadow: f32 = 0,
     shadow_color: [4]f32 = .{ 0, 0, 0, 0 },
 
-    /// How far outside the text box this style paints.
+    /// How far outside the text box this style paints: the outline with its
+    /// soft edge (`outlineMargin`), then the shadow.
     pub fn margin(self: TextStyle) f32 {
-        return @ceil(@max(self.outline, 0) + @max(self.shadow, 0));
+        const outline: f32 = if (self.outline > 0) outlineMargin(outlineRadius(self.outline, 1)) else 0;
+        return outline + @ceil(@max(self.shadow, 0));
     }
 };
 
-/// The eight directions an outline is stamped in.
+/// The eight directions the fallback outline is stamped in.
 const outline_directions = [_][2]f32{ .{ -1, -1 }, .{ 0, -1 }, .{ 1, -1 }, .{ -1, 0 }, .{ 1, 0 }, .{ -1, 1 }, .{ 0, 1 }, .{ 1, 1 } };
 
 /// How many `id_extra`s one painted line uses: the shadow, eight outline
-/// stamps and the fill. Callers space consecutive lines this far apart.
-pub const line_ids: usize = 10;
+/// stamps (only where no outline picture can be made), the letters an outline
+/// picture is made from, and the fill. Callers space consecutive lines this
+/// far apart.
+pub const line_ids: usize = 11;
 
 /// **The one text painter** (docs/HUD.md → "Style", docs/UI.md): the shadow
-/// first, then the outline stamped in eight directions, then the text itself
-/// on top. `rect` is relative to the caller's parent widget; `id_base` keeps a
-/// line's ten draws apart from the next line's.
+/// first, then the outline (`paintOutline`), then the text itself on top.
+/// `rect` is relative to the caller's parent widget; `id_base` keeps a line's
+/// draws apart from the next line's.
 fn paintLine(id_base: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, style: TextStyle) void {
     if (style.shadow > 0 and style.shadow_color[3] > 0) {
         paintText(id_base, text, font, rect, style.shadow_color, style.shadow, style.shadow);
     }
     if (style.outline > 0 and style.outline_color[3] > 0) {
-        for (outline_directions, 0..) |direction, pass| {
-            paintText(id_base + pass + 1, text, font, rect, style.outline_color, direction[0] * style.outline, direction[1] * style.outline);
-        }
+        paintOutline(id_base + 1, text, font, rect, style.outline_color, style.outline);
     }
     paintText(id_base + line_ids - 1, text, font, rect, style.color, 0, 0);
+}
+
+// ---------------------------------------------------------------------------
+// Outline (docs/HUD.md -> "Weight, outline and shadow")
+// ---------------------------------------------------------------------------
+
+/// One line's outline, kept between frames: its letters grown by a disc of the
+/// outline's thickness, in white, redrawn as one quad tinted the outline's
+/// colour until what it was made from changes (`key`).
+const OutlinePicture = struct {
+    texture: ?dvui.Texture = null,
+    key: u64 = 0,
+};
+
+/// dvui frees a held outline once its line stops being drawn.
+fn releaseOutline(pointer: *anyopaque) void {
+    const held: *OutlinePicture = @ptrCast(@alignCast(pointer));
+    if (held.texture) |texture| dvui.textureDestroyLater(texture);
+    held.* = undefined;
+}
+
+/// An outline `thickness` units thick, in whole pixels at `scale`: never
+/// rounded to nothing, never past `text_outline.max_radius`.
+fn outlineRadius(thickness: f32, scale: f32) u32 {
+    const pixels = thickness * scale;
+    if (!(pixels > 0)) return 0;
+    return @intFromFloat(@max(1, @min(@round(pixels), @as(f32, @floatFromInt(text_outline.max_radius)))));
+}
+
+/// How far past the letters an outline of `radius` pixels paints: its
+/// copies reach at most one pixel past `radius` (`text_outline_tests.zig`),
+/// and the letters' soft edge one more.
+fn outlineMargin(radius: u32) f32 {
+    return @floatFromInt(radius + 2);
+}
+
+/// **The outline**: the line's letters grown by a disc `thickness` pixels
+/// wide (`text_outline.plan`), in `color`, under the letters. Round wherever
+/// the letters are round, as far out at a corner as along a side, and with no
+/// gap where a stroke is thinner than the outline — what eight stamped copies
+/// could not be. The grown picture is made once (`growOutline`) and kept until
+/// the words, the face or the thickness change, so a still line pays one quad
+/// a frame for it. It is placed on the whole pixel dvui snaps the letters to,
+/// so it stays on them wherever the line moves. Where no picture can be made
+/// the outline is eight stamped copies, as it was before.
+fn paintOutline(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, color: [4]f32, thickness: f32) void {
+    const parent = dvui.parentGet();
+    const scale = parent.data().contentRectScale();
+    const radius = outlineRadius(thickness, scale.s);
+    if (radius == 0) return;
+    const margin = outlineMargin(radius);
+    const line = scale.rectToPhysical(rect);
+    const area: dvui.Rect.Physical = .{ .x = @round(line.x) - margin, .y = @round(line.y) - margin, .w = @ceil(line.w) + margin * 2, .h = @ceil(line.h) + margin * 2 };
+
+    var hasher = dvui.fnv.init();
+    hasher.update(text);
+    hasher.update(std.mem.asBytes(&font.hash()));
+    hasher.update(std.mem.asBytes(&[_]f32{ @floatFromInt(radius), area.w, area.h, scale.s }));
+    const wanted = hasher.final();
+
+    const held_id = parent.extendId(@src(), id);
+    const held = dvui.dataGetPtrDefault(null, held_id, "zigame_outline", OutlinePicture, .{});
+    dvui.dataSetDeinitFunction(null, held_id, "zigame_outline", &releaseOutline);
+    if (held.texture == null or held.key != wanted) {
+        const made = growOutline(id + outline_directions.len, text, font, rect, area, radius) orelse {
+            for (outline_directions, 0..) |direction, stamp| {
+                paintText(id + stamp, text, font, rect, color, direction[0] * thickness, direction[1] * thickness);
+            }
+            return;
+        };
+        if (held.texture) |old| dvui.textureDestroyLater(old);
+        held.texture = made;
+        held.key = wanted;
+    }
+    const texture = held.texture orelse return;
+    dvui.renderTexture(texture, .{ .r = area, .s = scale.s }, .{ .colormod = colorOf(color) }) catch {};
+}
+
+/// The line's letters drawn white into a picture covering `area`, grown by
+/// `text_outline.plan(radius)`. Null when the backend cannot draw into a
+/// texture.
+fn growOutline(letters_id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, area: dvui.Rect.Physical, radius: u32) ?dvui.Texture {
+    var picture = dvui.Picture.start(area) orelse return null;
+    {
+        // All of the picture, even where it is off the frame: it is kept, and
+        // must still be whole once the line moves into view.
+        const clip = dvui.clipGet();
+        dvui.clipSet(area);
+        defer dvui.clipSet(clip);
+        paintText(letters_id, text, font, rect, .{ 1, 1, 1, 1 }, 0, 0);
+    }
+    picture.stop();
+    const letters = dvui.textureFromTarget(picture.texture) catch return null;
+    const plan = text_outline.plan(radius);
+    return dilated(letters, &plan);
+}
+
+/// `source` (consumed) through every pass of `plan`: each pass draws the
+/// picture so far once per offset, whole pixels off, into a fresh texture of
+/// its size. Whole pixels keep every copy exact; drawing over is the union,
+/// since the picture is white. The target the caller had is restored.
+fn dilated(source: dvui.Texture, plan: *const text_outline.Plan) ?dvui.Texture {
+    const rendering = dvui.renderingSet(true);
+    defer _ = dvui.renderingSet(rendering);
+    const clip = dvui.clipGet();
+    defer dvui.clipSet(clip);
+    var restore: ?dvui.RenderTarget = null;
+    defer if (restore) |target| {
+        _ = dvui.renderTarget(target);
+    };
+
+    var current = source;
+    for (plan.items()) |*pass| {
+        current = copiedAt(current, pass.items(), &restore) orelse return null;
+    }
+    return current;
+}
+
+/// One pass of `dilated`: `source` (consumed) drawn at each of `offsets` into a
+/// new texture of its size.
+fn copiedAt(source: dvui.Texture, offsets: []const text_outline.Offset, restore: *?dvui.RenderTarget) ?dvui.Texture {
+    defer dvui.textureDestroyLater(source);
+    const target = beginStep(source.width, source.height, restore) orelse return null;
+    const width: f32 = @floatFromInt(source.width);
+    const height: f32 = @floatFromInt(source.height);
+    for (offsets) |offset| {
+        const placed: dvui.Rect.Physical = .{ .x = @floatFromInt(offset.x), .y = @floatFromInt(offset.y), .w = width, .h = height };
+        dvui.renderTexture(source, .{ .r = placed }, .{}) catch {};
+    }
+    return dvui.textureFromTarget(target) catch null;
 }
 
 /// **One screen's widgets**, in the order the layout produced them (parents
@@ -626,7 +759,11 @@ fn drawLabel(index: usize, box: dvui.Rect, node: ui_layout.Node, align_x: f32) v
         const words: GlowWords = .{ .index = index, .box = box, .node = &node, .font = font, .lines = &lines, .align_x = align_x };
         drawGlow(index, box, node.glow, node.glow_strength, words.key(), words);
     }
-    const clip = dvui.clip(.{ .x = box.x, .y = box.y, .w = box.w, .h = box.h });
+    // The words are clipped to their box grown by what the style paints past
+    // the letters: a line too long still stops there, and its outline and
+    // shadow are never cut off at the box's edge.
+    const reach = style.margin();
+    const clip = dvui.clip(.{ .x = box.x - reach, .y = box.y - reach, .w = box.w + reach * 2, .h = box.h + reach * 2 });
     defer dvui.clipSet(clip);
     // A parent id for this node keeps repeated outline/shadow draws disjoint
     // from every other widget, even when a paragraph wraps to many lines.
@@ -839,11 +976,14 @@ const GlowWords = struct {
     }
 
     fn paint(self: GlowWords, grown: dvui.Rect) void {
-        const clip = dvui.clip(dvui.parentGet().data().contentRectScale().rectToPhysical(self.box));
+        const lit: TextStyle = .{ .color = self.node.glow_color, .outline = self.node.outline, .outline_color = self.node.glow_color };
+        // The words' own clip (`drawLabel`), so only ink that shows is lit.
+        const reach = lit.margin();
+        const shown: dvui.Rect = .{ .x = self.box.x - reach, .y = self.box.y - reach, .w = self.box.w + reach * 2, .h = self.box.h + reach * 2 };
+        const clip = dvui.clip(dvui.parentGet().data().contentRectScale().rectToPhysical(shown));
         defer dvui.clipSet(clip);
         var group = dvui.overlay(@src(), .{ .id_extra = self.index, .rect = grown, .padding = .{}, .margin = .{}, .border = .{} });
         defer group.deinit();
-        const lit: TextStyle = .{ .color = self.node.glow_color, .outline = self.node.outline, .outline_color = self.node.glow_color };
         const shift_x = self.box.x - grown.x;
         const shift_y = self.box.y - grown.y;
         for (self.lines.items[0..self.lines.len], 0..) |line, number| {
@@ -1131,6 +1271,10 @@ test {
     _ = @import("../ui/hot_reload_render_tests.zig");
     // A style's glow around words and around a panel's border, in pixels.
     _ = @import("../ui/glow_render_tests.zig");
+    // Where a round outline's copies go (no GPU), and the thickest outline
+    // round a Label and a Text, measured from the letters.
+    _ = text_outline;
+    _ = @import("text_outline_render_tests.zig");
     // A SceneLoader's fade through the screen overlay, in pixels.
     _ = @import("scene_fade_render_tests.zig");
     // Which scene's Environment is drawn with several loaded (D19 x D20).
