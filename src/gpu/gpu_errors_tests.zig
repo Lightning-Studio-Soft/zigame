@@ -65,6 +65,30 @@ test "a GPU error marks only the work recorded before the next submit" {
     try std.testing.expectEqual(@as(u32, 1), gpu_errors.count());
 }
 
+test "a device destroyed or released on purpose is not a lost one, and every later submit still draws" {
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+
+    // The editor makes and drops headless devices (a screenshot, a capture);
+    // dropping one may be reported with either of these reasons.
+    gpu_errors.reportLost(wgpu.WGPUDeviceLostReason_Destroyed, "Device was destroyed.");
+    gpu_errors.reportLost(wgpu.WGPUDeviceLostReason_CallbackCancelled, "The callback was cancelled.");
+    try std.testing.expect(!gpu_errors.deviceLost());
+    try std.testing.expect(!gpu_errors.takeSuspect());
+    try std.testing.expectEqual(@as(u32, 0), gpu_errors.count());
+
+    gpu_errors.reportLost(wgpu.WGPUDeviceLostReason_Unknown, "the driver was reset");
+    try std.testing.expect(gpu_errors.deviceLost());
+    try std.testing.expect(gpu_errors.takeSuspect());
+    try std.testing.expect(gpu_errors.takeSuspect());
+
+    gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    gpu_errors.reportLost(wgpu.WGPUDeviceLostReason_FailedCreation, "no adapter could make the device");
+    try std.testing.expect(gpu_errors.deviceLost());
+}
+
 /// A folder under a temp dir for the crash reports, and the switch turned on
 /// with a project folder that must never appear in a note.
 const Reports = struct {

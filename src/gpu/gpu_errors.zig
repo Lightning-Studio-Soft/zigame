@@ -15,8 +15,9 @@
 //!    `submit.submitEncoder` drops that command buffer instead of handing it
 //!    to `wgpuQueueSubmit` — which wgpu-native treats as FATAL for an invalid
 //!    buffer, callback or not. The next frame records afresh and draws;
-//!  - on a lost device, say so plainly and stop every later submit
-//!    (`deviceLost`), which would otherwise be fatal too;
+//!  - on a lost device (not one destroyed or released on purpose), say so
+//!    plainly and stop every later submit (`deviceLost`), which would
+//!    otherwise be fatal too;
 //!  - when crash reports are on, write the message beside them
 //!    (`crash_report.writeNote`, the same scrubs), so it outlives the process.
 //!
@@ -147,16 +148,30 @@ fn onError(_: [*c]const wgpu.WGPUDevice, kind: wgpu.WGPUErrorType, message: wgpu
     report(kindName(kind), stringView(message));
 }
 
-fn onLost(_: [*c]const wgpu.WGPUDevice, _: wgpu.WGPUDeviceLostReason, message: wgpu.WGPUStringView, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
-    // wgpu-native calls this only for a real loss (a driver reset, a GPU
-    // removed), never when a device is released.
+fn onLost(_: [*c]const wgpu.WGPUDevice, reason: wgpu.WGPUDeviceLostReason, message: wgpu.WGPUStringView, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+    reportLost(reason, stringView(message));
+}
+
+/// Record a lost device as the callback does. The callback's body, and the
+/// door a test uses to stand in for a driver.
+///
+/// ⚠ **Only a loss nobody asked for counts.** A device destroyed or released
+/// on purpose (`Destroyed`, `CallbackCancelled`) — the editor makes and drops
+/// headless devices for screenshots and captures — changes nothing: `lost` is
+/// one flag for the process, and setting it would drop every later submit of
+/// every device, a preview frozen for good. `Unknown`, `FailedCreation` and
+/// any reason this file does not know are a real loss.
+pub fn reportLost(reason: wgpu.WGPUDeviceLostReason, message: []const u8) void {
+    if (reason == wgpu.WGPUDeviceLostReason_Destroyed or reason == wgpu.WGPUDeviceLostReason_CallbackCancelled) {
+        log.debug("A GPU device was released on purpose (reason {d}): {s}", .{ reason, message });
+        return;
+    }
     lost.store(true, .release);
     suspect.store(true, .release);
     _ = errors.fetchAdd(1, .acq_rel);
-    const text = stringView(message);
-    keep(text);
-    log.err("The GPU device was lost ({s}); the preview stops drawing. Save your work and restart zigame.", .{text});
-    note("gpu-device-lost", text);
+    keep(message);
+    log.err("The GPU device was lost ({s}); the preview stops drawing. Save your work and restart zigame.", .{message});
+    note("gpu-device-lost", message);
 }
 
 fn note(kind: []const u8, message: []const u8) void {
