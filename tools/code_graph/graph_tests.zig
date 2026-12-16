@@ -2,6 +2,7 @@
 //! for each query, and checks against this checkout that stay true.
 test {
     _ = @import("fixture_tests.zig");
+    _ = @import("plan_tests.zig");
     _ = @import("show_tests.zig");
     _ = @import("call_tests.zig");
     _ = @import("c_extract.zig");
