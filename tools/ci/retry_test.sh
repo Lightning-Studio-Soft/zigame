@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# Tests for tools/ci/retry.sh: CI tries a command again only when a package fetch failed or it hung.
+#
+#   bash tools/ci/retry_test.sh
+set -uo pipefail
+cd "$(dirname "$0")/../.." || exit 2
+
+scratch="$(mktemp -d)"
+trap 'rm -rf "$scratch"' EXIT
+export ZIGAME_CI_RETRY_WAITS="0 0"
+# Never stop the runner's processes from a test: a hang here is this test's own `sleep`.
+unset GITHUB_ACTIONS
+
+passed=0
+failed=0
+
+# A command that fails with $2 (exit $3) on its first $1 runs, then passes; it counts its runs.
+cat > "$scratch/flaky.sh" <<'EOF'
+#!/usr/bin/env bash
+runs="$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 ))"
+echo "$runs" > "$COUNT"
+if [ "$runs" -le "$1" ]; then echo "$2" >&2; exit "$3"; fi
+echo "Build Summary: 3/3 steps succeeded"
+EOF
+
+# expect <name> <exit code> <runs> <command...>
+expect() {
+    local name="$1" want_code="$2" want_runs="$3" code runs
+    shift 3
+    export COUNT="$scratch/count-$((passed + failed))"
+    bash tools/ci/retry.sh "$@" > "$scratch/out" 2>&1
+    code=$?
+    runs="$(cat "$COUNT" 2>/dev/null || echo 0)"
+    if [ "$code" = "$want_code" ] && [ "$runs" = "$want_runs" ]; then
+        passed=$((passed + 1))
+    else
+        echo "FAIL $name: exit $code after $runs runs, want exit $want_code after $want_runs"
+        sed 's/^/  | /' "$scratch/out" | tail -8
+        failed=$((failed + 1))
+    fi
+}
+
+flaky="$scratch/flaky.sh"
+expect "a command that passes runs once" 0 1 bash "$flaky" 0 "" 0
+expect "a compile error fails at once" 1 1 bash "$flaky" 9 "src/ops/mailbox_tests.zig:728:34: error: missing struct field: checkEngineUpdate" 1
+expect "a failing test fails at once, with its own exit code" 3 1 bash "$flaky" 9 "error: 'test' failed: 1 of 900 tests failed" 3
+expect "a 502 from a mirror is tried again" 0 2 bash "$flaky" 1 "error: bad HTTP response code: '502 Bad Gateway'" 1
+expect "a dropped git connection is tried again" 0 3 bash "$flaky" 2 "error: unable to discover remote git server capabilities: ConnectionResetByPeer" 1
+expect "a failed connection is tried again" 0 2 bash "$flaky" 1 "error: server connection failed: ConnectionTimedOut" 1
+expect "a cut-off download is tried again" 0 2 bash "$flaky" 1 "error: unable to decompress tarball: EndOfStream" 1
+expect "a fetch that fails every time stops after three runs" 1 3 bash "$flaky" 9 "error: HTTP request failed: ConnectionRefused" 1
+
+if command -v timeout > /dev/null || [ -x /usr/bin/timeout ]; then
+    cat > "$scratch/hang.sh" <<'EOF'
+#!/usr/bin/env bash
+runs="$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 ))"
+echo "$runs" > "$COUNT"
+[ "$runs" -le "$1" ] && sleep 30
+echo done
+EOF
+    expect "a run that hangs is stopped and tried again" 0 2 --hang-after 1 bash "$scratch/hang.sh" 1
+    expect "a run that hangs every time stops after three" 124 3 --hang-after 1 bash "$scratch/hang.sh" 9
+else
+    echo "skip: no timeout command here, so the hang tests do not run"
+fi
+
+bash tools/ci/retry.sh > /dev/null 2>&1
+if [ $? = 2 ]; then passed=$((passed + 1)); else echo "FAIL no command is a usage error"; failed=$((failed + 1)); fi
+
+echo "tools/ci/retry_test.sh: $passed passed, $failed failed"
+[ "$failed" = 0 ]
