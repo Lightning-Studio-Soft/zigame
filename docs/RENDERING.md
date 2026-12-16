@@ -2363,7 +2363,8 @@ queued on **a worker of the sky's own** (`assets/sky_build.zig`'s `Background`):
 read, the Radiance decode and the full convolution all run there — 0.24 s in Debug for a
 512×256 file, seconds for a big one, and the asset loader's single worker would hold every
 model and texture behind it — and `EnvironmentMaps.pump`, first thing every `WorldRenderer.render`,
-uploads the maps when they land. **No frame waits on the file.** Meanwhile the frame draws
+takes the maps when they land; the frame's `prepare` uploads them right before the bind (see
+"Traps": the old maps live until the next frame). **No frame waits on the file.** Meanwhile the frame draws
 the sky's **own gradient** — its colours, lighting and all: byte for byte the frame of an
 HDRI that cannot load — or, on a hot reload of the file already on screen, **the old sky**
 until the new one lands, as a reloaded texture does (`sky_build.whileLoading`). A sky
@@ -3677,6 +3678,15 @@ on every kit.
   exit code 9 — found by the IBL cache test switching an HDRI sky to a gradient).
   `ForwardPipeline.bindEnvironmentMaps` rebinds on the maps' build generation as well as the
   views. Anything that caches a bind group by view pointer has the same hole.
+- ⚠ **Free a view only when nothing can name it any more.** The forward pipeline keeps the
+  environment maps' views (not references) from one `bindEnvironmentMaps` to the next, and
+  rebuilds the scene bind group from them whenever the sun's shadow map is resized or the
+  light buffers grow. A background HDRI used to be uploaded first thing in the frame, which
+  freed the old maps eighty lines before the bind: on the frame it landed together with a
+  `shadow_quality` or cascade change, the bind group was built from released views and the
+  editor died in wgpu-native (a Rust panic, `0xc0000409`). Maps change only inside
+  `EnvironmentMaps.prepare`, whose answer is bound on the next line, and the maps it replaces
+  live until the next `prepare` (`gpu/environment_land_tests.zig`).
 - ⚠ **`std.math.clamp` launders a NaN into the upper bound.** It is `@max(lower, @min(val,
   upper))` and `@max`/`@min` return the non-NaN operand, so `clamp(NaN, 0, 1)` is **1**: a
   NaN `bloom` was full bloom, a NaN `vignette` a black frame edge. Test for finiteness

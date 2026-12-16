@@ -2294,6 +2294,8 @@ test {
     _ = @import("game_screen_picture_tests.zig");
     _ = @import("selection_sync_tests.zig");
     _ = @import("preview_pane_tests.zig");
+    // An agent's HDRI sky set while the preview draws (no GPU error).
+    _ = @import("hdri_live_tests.zig");
     // Time controls through the pane harness.
     _ = @import("time_controls_tests.zig");
     // Snapshot and Load snapshot, clicked.
