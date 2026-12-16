@@ -8,6 +8,7 @@ const calls = @import("calls.zig");
 const examples = @import("examples.zig");
 const files_query = @import("files_query.zig");
 const tests_query = @import("tests_query.zig");
+const plan_query = @import("plan_query.zig");
 const doc_query = @import("doc_query.zig");
 const cap_query = @import("cap_query.zig");
 const libs = @import("libs.zig");
@@ -43,6 +44,8 @@ pub const usage =
     \\  imports <file>        what a file imports, and its layer (can the core tier reach it?)
     \\  importers <file>      who imports a file
     \\  doc <path|word>       the doc that covers a folder or file; where the docs mention a word
+    \\  plan [--shards N] [--shard-tests M] [file…]  the core tier as -Dtest-filter words in shards:
+    \\                        every test file, or those importing a changed file at any depth (CI)
     \\  stats                 the index: files, declarations, libraries, timings
     \\
     \\`--` puts several queries in one command: show a b -- refs c --no-tests.
@@ -185,7 +188,7 @@ pub const Context = struct {
     }
 };
 
-const Query = enum { show, outline, def, refs, callers, calls, examples, cap, tests, imports, importers, doc, stats, help };
+const Query = enum { show, outline, def, refs, callers, calls, examples, cap, tests, imports, importers, doc, plan, stats, help };
 
 /// Answer every query of one command, `--` between them, then write it all.
 /// Exit 0 when they answered (a "nothing found" is an answer), 2 on a usage
@@ -294,7 +297,7 @@ const Session = struct {
             return 2;
         }
         const query = std.meta.stringToEnum(Query, words.items[0]) orelse {
-            try out.print("graph: unknown query `{s}`: show, outline, def, refs, callers, calls, examples, cap, tests, imports, importers, doc or stats (--help)\n", .{words.items[0]});
+            try out.print("graph: unknown query `{s}`: show, outline, def, refs, callers, calls, examples, cap, tests, imports, importers, doc, plan or stats (--help)\n", .{words.items[0]});
             return 2;
         };
         if (query == .help) {
@@ -309,7 +312,7 @@ const Session = struct {
             else => {},
         };
         const rest = words.items[1..];
-        if (query != .stats and rest.len == 0) return usageError(out, "this query needs a name or a path");
+        if (query != .stats and query != .plan and rest.len == 0) return usageError(out, "this query needs a name or a path");
 
         try session.open(switch (query) {
             .show, .outline, .def, .callers, .calls, .examples, .stats => true,
@@ -354,6 +357,7 @@ const Session = struct {
             .imports => try files_query.imports(ctx, phrase),
             .importers => try files_query.importers(ctx, phrase),
             .doc => try doc_query.doc(ctx, phrase),
+            .plan => return plan_query.plan(ctx, rest),
             .stats => try stats(ctx),
             .help => unreachable,
         }
