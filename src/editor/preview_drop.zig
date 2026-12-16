@@ -8,6 +8,7 @@ const std = @import("std");
 const import_mod = @import("../assets/import.zig");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
+const motion = @import("motion.zig");
 const layout = @import("layout.zig");
 const api = @import("../ops/api.zig");
 const Session = @import("../ops/ops.zig").Session;
@@ -248,7 +249,13 @@ pub fn drawDropOutline(self: *PreviewPane, rect: dvui.Rect.Physical) void {
 /// free area — where the status pills already are, so a person's eye is
 /// there.
 pub fn drawDropPill(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
-    if (self.drop_point == null or self.drop_hint_len == 0) return;
+    // It fades in (docs/EDITOR.md → "Motion"); its words go with the drag,
+    // so it does not linger after it.
+    const shown = self.drop_point != null and self.drop_hint_len != 0;
+    const presence = motion.present("drop_pill", shown, .menu);
+    if (!shown) return;
+    const fade = ds.appear(presence orelse return);
+    defer fade.end();
     const theme = ds.tokens.current;
     const scale = dvui.windowNaturalScale();
     const text = self.dropHintText();

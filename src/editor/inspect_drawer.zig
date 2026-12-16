@@ -68,6 +68,7 @@ const transcript_window = @import("transcript_window.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const png = @import("../image/png.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const motion = @import("motion.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
 const scene_set = @import("../scene/scene_set.zig");
 /// Only for `noteTextWidth`: what a field shows and how wide that is, so the
@@ -1042,7 +1043,7 @@ pub const InspectDrawer = struct {
     /// is the time-linear progress, this is where it is drawn. One curve both
     /// ways, so a slide turned around mid-way goes back from where it is.
     pub fn slid(self: *const InspectDrawer) f32 {
-        return self.reveal;
+        return ds.motion.default(std.math.clamp(self.reveal, 0, 1));
     }
 
     /// True once anything of the drawer is on screen.
@@ -1078,9 +1079,11 @@ pub const InspectDrawer = struct {
 
     /// Advance the slide. Called once per frame from the settle pass, so the
     /// two draws of one frame show the same position.
+    /// Under reduced motion (docs/EDITOR.md → "Motion") it is where it is
+    /// going on the frame it is asked to go.
     pub fn advance(self: *InspectDrawer, dt: f32) void {
-        const step = if (slide_seconds > 0) dt / slide_seconds else 1;
         const target: f32 = if (self.state.open) 1 else 0;
+        const step = if (slide_seconds > 0 and !motion.reduced()) dt / slide_seconds else 1;
         const was_hidden = !self.visible();
         if (self.reveal < target) {
             self.reveal = @min(target, self.reveal + step);

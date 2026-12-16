@@ -6,6 +6,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
+const motion = @import("motion.zig");
 const layout = @import("layout.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const shortcuts = @import("shortcuts.zig");
@@ -183,8 +184,15 @@ pub fn drawStatusStrip(self: *PreviewPane, ctx: *Context) void {
     // checkpoint and the agent's context got. At most `notice_share` of the
     // row, elided past it, so a long caption cannot take the status line's
     // room as well as its own.
-    if (self.shownNotice()) |notice| {
-        dvui.labelNoFmt(@src(), notice, .{ .ellipsize = true }, .{
+    //
+    // It fades in, and out once its time is up (docs/EDITOR.md → "Motion"):
+    // the words stay in `notice` until the next one. A new note fades in
+    // again, keyed by when it was made.
+    const notice_key: usize = @truncate(@as(u64, @bitCast(self.notice_at)));
+    if (motion.presentKeyed("notice", notice_key, self.shownNotice() != null, .menu)) |shown| {
+        const fade = ds.appear(shown);
+        defer fade.end();
+        dvui.labelNoFmt(@src(), self.notice[0..self.notice_len], .{ .ellipsize = true }, .{
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = theme.accent },
             .gravity_x = 1,

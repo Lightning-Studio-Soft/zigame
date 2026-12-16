@@ -8,6 +8,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
+const editor_motion = @import("motion.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const sdl3 = @import("sdl3");
 const api = @import("../ops/api.zig");
@@ -778,7 +779,11 @@ fn dropKey(held: *input_map.HostInput, name: []const u8) void {
 /// **"Esc releases the mouse"**, on a glass pill at the top of the picture
 /// while a game holds the pointer: the one way out, said where the eye is.
 pub fn drawLockHint(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
-    if (!self.pointer_lock.locked) return;
+    // It fades in and out (docs/EDITOR.md → "Motion"), dropping from the top
+    // edge it hangs under.
+    const shown = editor_motion.present("lock_hint", self.pointer_lock.locked, .menu) orelse return;
+    const fade = ds.appear(shown);
+    defer fade.end();
     const theme = ds.tokens.current;
     const scale = dvui.windowNaturalScale();
     const text = "Esc releases the mouse";
@@ -787,7 +792,7 @@ pub fn drawLockHint(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHan
     var panel = ds.glass(@src())
         .rect(.{
             .x = layout.snap(free.x + (free.w - width) / 2),
-            .y = layout.snap(free.y + theme.space_md),
+            .y = layout.snap(free.y + theme.space_md - ds.anim.Appear.offset(shown.phase) / 2),
             .w = width,
             .h = height,
         })

@@ -81,3 +81,13 @@ pub fn pageFade(comptime name: []const u8, page: usize) ds.Opacity {
     }
     return ds.withOpacity(phase);
 }
+
+/// **Fade in on the frame it first draws**, for something whose way out is
+/// its caller's business (a line the chat lays out, a pill whose words go
+/// with a drag): call it every frame it is drawn and `restore()` after. Once
+/// a frame goes by without it, dvui forgets the state and the next showing
+/// fades in again.
+pub fn fadeIn(comptime name: []const u8, kind: Kind) ds.Opacity {
+    const phase = if (present(name, true, kind)) |shown| shown.phase else 1;
+    return ds.withOpacity(phase);
+}

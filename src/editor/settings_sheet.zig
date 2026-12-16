@@ -702,6 +702,37 @@ pub const SettingsSheet = struct {
             }
         }
         caption(@src(), 0, "Turns the frosted blur off. Same tint, same hairline.");
+        // ─── Reduced motion (the `motion` work's one row; docs/EDITOR.md →
+        // "Motion"). The same shape as the transparency row above.
+        {
+            var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
+                .expand = .horizontal,
+                .min_size_content = .{ .w = 0, .h = layout.control_height },
+            });
+            defer line.deinit();
+            var still = if (store) |live| live.current.reduced_motion else ds.motion.reduced();
+            var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .min_size_content = .{ .w = 0, .h = layout.control_height },
+                .gravity_y = 0.5,
+                .tag = motion_tag,
+            });
+            const toggled = ds.checkbox(@src(), &still)
+                .size(.sm)
+                .label("Reduced motion")
+                .draw();
+            cell.deinit();
+            if (toggled) {
+                // At once, not at the next frame's `appearance.apply`: the
+                // box itself is the first thing that should stop moving.
+                ds.motion.setReduced(still);
+                if (store) |live| {
+                    live.current.reduced_motion = still;
+                    live.save();
+                }
+                outcome = .preference;
+            }
+        }
+        caption(@src(), 0, "Sheets, menus and pages appear at once, without easing in or out.");
 
         section(@src(), 3, "Snapping");
         {

@@ -8,6 +8,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
+const motion = @import("motion.zig");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
@@ -429,6 +430,9 @@ pub fn drawTree(self: *InspectDrawer, ctx: *Context, session: *Session) void {
         if (context_menu.activePoint()) |point| {
             self.row_menu_target = rowMenuTarget(self.row_menu_target, self.hover_entity_next orelse self.hover_entity);
             if (self.row_menu_target) |entity| {
+                // It fades in (docs/EDITOR.md → "Motion"); a pick closes it on the click.
+                const fade = motion.fadeIn("row_context_menu", .menu);
+                defer fade.restore();
                 var floating = dvui.floatingMenu(@src(), .{ .from = dvui.Rect.Natural.fromPoint(point) }, .{});
                 defer floating.deinit();
                 self.drawRowMenu(ctx, session, entity, row_menu_id, floating);
@@ -671,6 +675,9 @@ pub fn drawTreeRow(
         // buttons use (`control_height`, `icon_sm`), so the three buttons
         // at the end of a row finally match.
         if (rowMenuButton(index)) |from| {
+            // It fades in (docs/EDITOR.md → "Motion"); a pick closes it on the click.
+            const fade = motion.fadeIn("row_menu", .menu);
+            defer fade.restore();
             var floating = dvui.floatingMenu(@src(), .{ .from = from }, .{});
             defer floating.deinit();
             self.drawRowMenu(ctx, session, row.entity, index, floating);

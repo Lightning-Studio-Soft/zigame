@@ -173,3 +173,16 @@ in docs/PRIVACY.md.
 
 The whole editor works from the keyboard: `Tab` moves between controls and `F6` between panels.
 Settings has an interface size from 80 to 200 % and a high-contrast theme.
+
+## Motion
+
+Nothing in the editor changes on one frame. A sheet rises 8 px into place and fades in over 200 ms,
+and sinks and fades on its way out; a menu, a pill or a notice fades over 100 ms; a page, a tour step
+and the inspect drawer move on the same eased curve. A panel turned around half way goes back from
+where it is. A closing panel takes no clicks, so a click behind it lands on the frame it happens.
+Nothing asks for a frame once everything is still.
+
+**Reduced motion** (Settings → General → Appearance, `reduced_motion` in `editor.json`) makes every
+animation still: each change shows its last state on the frame it is asked for. It is the design
+system's `ds.motion.reduced()`, which dvui's own widgets read too. A pane test runs still unless it
+sets `harness.motion` (`src/editor/motion.zig`, `motion_tests.zig`).
