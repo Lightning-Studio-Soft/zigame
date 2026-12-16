@@ -26,6 +26,9 @@ tools/zig build test:all        # all tests, needs GPU deps (headless render, st
                                 # game (`web`'s wasm32-wasi module): a thread or process spawn reachable from the Session
                                 # fails there and nowhere else — `web-check` covers the core tier only
 tools/zig build test:all -Dtest-filter="name"   # COMPILE only the tests whose name contains this: 30 s, not 17 min
+tools/zig build test -Dtest-filter=a_tests -Dtest-filter=b.c_tests.test   # given again, a test runs when its name contains any word
+tools/zig build test:core       # the core tier's own binary only (src/core.zig), and `test:rest` the rest of `test`: CI runs
+                                # `test:core` in shards, each a list of filters from `tools/graph plan` (docs/TESTING.md -> "CI")
 tools/zig build fuzz            # the fuzz tests alone: every parser of a stranger's file, corpus mode, ~10 s (also inside `test`)
 ZIGAME_FUZZ_ITERATIONS=20000 ZIGAME_FUZZ_SEED=7 tools/zig build fuzz   # longer, from elsewhere; ZIGAME_FUZZ_ONLY=<target>,
                                 # ZIGAME_FUZZ_REPRO=<iteration> + ZIGAME_FUZZ_CURRENT=<file> turn a report into a corpus file
@@ -53,6 +56,9 @@ tools/graph show|outline|def|refs|callers|calls|examples|cap|tests|imports|impor
                                 # filter word, imports and layer, the doc of a folder. Builds the binary (ReleaseFast) into the main
                                 # tree's .zig-cache/graph/bin/ when missing or stale, for every worktree; `tools/zig build graph`
                                 # installs it — docs/TESTING.md -> "Finding code: tools/graph"
+tools/graph plan [--shards N] [--shard-tests M] [--json] [changed file …]   # CI's shards of the core tier: every test file, or those
+                                # that import a changed file at any depth, as `-Dtest-filter` words in up to N shards of about M
+                                # tests, and the fuzz targets that import one; exit 1, naming it, on a test file no filter finds
 tools/zig fmt build.zig src/ game/ tools/ && tools/zig fmt --check build.zig src/ game/ tools/
 tools/verify.sh [--core]        # the local verification before a push: fmt, web-check, web-test, mac-check, test, test:all,
                                 # one line per step, logs in .zig-cache/verify/; --core runs fmt, web-check and test only

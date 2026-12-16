@@ -14,8 +14,8 @@ expect() {
     local name="$1" want="$2" got line expected="" check
     shift 2
     got="$(printf '%s\n' "$@" | bash tools/ci/changes.sh 2>/dev/null)" || { echo "FAIL $name: changes.sh exited $?"; failed=$((failed + 1)); return; }
-    [ "$want" = all ] && want="full core docs tools web"
-    for check in full core docs tools web; do
+    [ "$want" = all ] && want="full core src docs tools web"
+    for check in full core src docs tools web; do
         case " $want " in *" $check "*) line="$check=true" ;; *) line="$check=false" ;; esac
         expected="$expected$line"$'\n'
     done
@@ -41,12 +41,13 @@ expect "the notices the engine embeds run the core tests" "core" THIRD_PARTY_NOT
 expect "the licence the engine embeds runs the core tests" "core" LICENSE
 expect "a .github Markdown file runs the docs checks" "docs tools" .github/SECURITY.md
 expect "the folder guides in src/ run the tools tests (the graph reads them)" "tools" src/CLAUDE.md src/ops/CLAUDE.md
-expect "a guide inside a template is part of the engine" all src/templates/swarmfall/CLAUDE.md
+expect "a guide inside a template is part of the engine" "src docs web" src/templates/swarmfall/CLAUDE.md
 expect "agent files and dev-shell files run nothing" none CLAUDE.md .claude/skills/graph/SKILL.md flake.nix flake.lock .gitignore Taskfile.yml
 expect "issue templates, CODEOWNERS and dependabot run nothing" none .github/ISSUE_TEMPLATE/bug_report.yml .github/CODEOWNERS .github/dependabot.yml
 
 # Code.
-expect "engine code runs everything" all src/ops/ops.zig
+expect "engine code runs the tests that can see it, the binary, the docs site and the wasm check" "src docs web" src/ops/ops.zig
+expect "an engine shader is engine code too" "src docs web" src/shaders/pbr.wgsl
 expect "the runner runs everything" all game/main.zig
 expect "a vendored port runs everything" all vendor/lua/PORTING.md
 expect "a test fixture runs everything" all tests/ui/lint-baseline.json
@@ -72,12 +73,13 @@ expect "the web page is compiled into the engine" "web core" web/page.zig web/zi
 
 # Several paths add up; anything unknown runs everything.
 expect "a doc and a web tool add up" "docs tools core web" docs/EDITOR.md tools/web/check.mjs
-expect "a doc and a code change run everything" all docs/EDITOR.md src/ops/ops.zig
+expect "a doc and a code change add up" "src docs tools core web" docs/EDITOR.md src/ops/ops.zig
+expect "code and the build script run everything" all src/ops/ops.zig build.zig
 expect "an unknown folder runs everything" all examples/new.zig
 expect "a name only like a known one runs everything" all README.md.orig
 expect "no paths at all run everything" all ""
 got="$(printf 'docs/EDITOR.md\r\n' | bash tools/ci/changes.sh 2>/dev/null | tr '\n' ' ')"
-if [ "$got" = "full=false core=true docs=true tools=true web=false " ]; then passed=$((passed + 1)); else echo "FAIL a CRLF path is read as its path: $got"; failed=$((failed + 1)); fi
+if [ "$got" = "full=false core=true src=false docs=true tools=true web=false " ]; then passed=$((passed + 1)); else echo "FAIL a CRLF path is read as its path: $got"; failed=$((failed + 1)); fi
 
 # Every file in the tree is named by a rule, so the fallback is never what decides.
 unlisted="$(git ls-tree -r --name-only HEAD | bash tools/ci/changes.sh --unlisted)"
