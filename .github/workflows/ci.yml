@@ -59,11 +59,19 @@ jobs:
     # Even when `changes` failed: the two checks main requires then report red, never nothing.
     if: ${{ !cancelled() }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.job-minutes }}
     strategy:
       fail-fast: false
+      # The limits, from green runs of everything: the core tests take about 20 minutes on
+      # Linux and an hour on Windows, the whole job 40 and 85.
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+            job-minutes: 75
+            core-minutes: 40
+          - os: windows-latest
+            job-minutes: 140
+            core-minutes: 95
     steps:
       # What this runner does for this change; every step below asks it. Windows runs only for a
       # change that needs everything; the partial checks run on Linux.
@@ -92,6 +100,13 @@ jobs:
           case "$core$tools$docs$web" in *true*) any=true ;; esac
           printf '%s\n' "full=$FULL" "core=$core" "tools=$tools" "docs=$docs" "web=$web" "any=$any" | tee -a "$GITHUB_OUTPUT"
           [ "$any" = true ] || echo "this change needs nothing on $RUNNER_OS"
+
+      # Defender scans every file the compiler and the tests write. The runner is thrown away
+      # after the job, so its real-time scanning is off for the job.
+      - name: Real-time scanning off (Windows)
+        if: steps.run.outputs.any == 'true' && runner.os == 'Windows'
+        shell: pwsh
+        run: Set-MpPreference -DisableRealtimeMonitoring $true
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: steps.run.outputs.any == 'true'
@@ -181,16 +196,15 @@ jobs:
         shell: bash
         run: bash tools/ci/retry.sh zig build --fetch ${{ steps.tgt.outputs.flags }}
 
-      # A normal run takes about 6 minutes on Linux and 9 on Windows. Twice on a Windows
-      # runner `zig build test` went silent until the step's timeout, and it never hangs
-      # locally: so a run that passes 25 minutes has every zig, build-runner and test process
-      # still alive printed with its command line (whether the compiler or a test binary is
-      # stuck, and which), stopped by id, and runs again.
+      # Twice on a Windows runner `zig build test` went silent until the step's timeout, and
+      # it never hangs locally: so a run that passes its runner's core-minutes, less two, has
+      # every zig, build-runner and test process still alive printed with its command line
+      # (whether the compiler or a test binary is stuck, and which), and fails.
       - name: Core tests (Lua from source; no GPU deps)
         if: steps.run.outputs.core == 'true'
-        timeout-minutes: 55
+        timeout-minutes: ${{ matrix.core-minutes }}
         shell: bash
-        run: bash tools/ci/retry.sh --hang-after 1500 zig build test --summary all ${{ steps.tgt.outputs.flags }}
+        run: bash tools/ci/retry.sh --hang-after $(( (${{ matrix.core-minutes }} - 2) * 60 )) zig build test --summary all ${{ steps.tgt.outputs.flags }}
 
       # The release tools' tests on their own, when nothing else ran them (`zig build test` does).
       - name: Tools tests
