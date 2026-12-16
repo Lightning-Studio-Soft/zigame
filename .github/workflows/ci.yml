@@ -503,7 +503,7 @@ jobs:
         run: du -sh zig-pkg .zig-cache ~/.cache/zig ~/AppData/Local/zig 2>/dev/null || true
 
       - name: Save the Zig packages
-        if: ${{ !cancelled() && github.event_name == 'push' && steps.fetch.outcome == 'success' && steps.pkg.outputs.cache-hit != 'true' }}
+        if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') && steps.fetch.outcome == 'success' && steps.pkg.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -513,7 +513,7 @@ jobs:
           key: ${{ steps.pkg.outputs.cache-primary-key }}
 
       - name: Save the build cache
-        if: ${{ !cancelled() && github.event_name == 'push' && steps.fetch.outcome == 'success' }}
+        if: ${{ !cancelled() && (github.event_name == 'push' || github.event_name == 'pull_request') && steps.fetch.outcome == 'success' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .zig-cache
