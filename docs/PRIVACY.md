@@ -283,8 +283,15 @@ project's own native code says "the project's own code", never its name. `fatal_
 holds the print lock and reads both back (Linux; a Mac runs the same handler on a signal that kills
 nobody, because it shows "quit unexpectedly" for a crash).
 
+**A GPU error the editor survives** (docs/RENDERING.md → "GPU errors") is not a crash, but with
+the switch on its message is written beside the reports too, as `gpu-error-<UTC time>.txt` (a lost
+device as `gpu-device-lost-…`): the same header, the same scrubs, wgpu's own message where a report
+has its stack, at most four per run. Off, nothing is written.
+
 Limits, stated plainly: a stack overflow on Windows gets its line on stderr and no report, for
-want of a stack to write it from. Code built without frame pointers (a graphics driver) hides its
+want of a stack to write it from. A panic inside wgpu-native (a Rust abort, exit code `0xc0000409` on
+Windows) ends the process where no handler sees it: no report, and its message went to stderr,
+which a launch from the file manager does not have. Code built without frame pointers (a graphics driver) hides its
 callers; the report then lists the calls of zigame's own still on the stack, and says some of them
 had returned. Packaged games and every other `zigame` command never write a report — only the
 editor turns the switch on.

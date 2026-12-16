@@ -1,5 +1,5 @@
 //! **An agent's HDRI sky, set while the preview draws, never takes the editor
-//! down** (docs/RENDERING.md → "Environment").
+//! down** (docs/RENDERING.md → "Environment", "GPU errors").
 //!
 //! The agent's call, as it was made: `set_environment` with an HDRI it had
 //! just imported and high shadows, then `aim` and a `Light` edit (two
@@ -20,6 +20,7 @@ const components = @import("../components/mod.zig");
 const fixtures = @import("../assets/fixtures.zig");
 const decode = @import("../assets/decode.zig");
 const compute = @import("../gpu/compute.zig");
+const gpu_errors = @import("../gpu/gpu_errors.zig");
 const api = @import("../ops/api.zig");
 
 const Session = ops_mod.Session;
@@ -234,4 +235,24 @@ test "an agent's HDRI sky landing on the frame of its PostProcess edit never err
 
 test "an agent's HDRI sky and its lighting edits, on the editor's own timing, never error the preview" {
     try agentScript(.free);
+}
+
+test "a GPU error the preview survives is a note in its status strip" {
+    var harness = try harness_mod.openShared(allocator, 1280, 800);
+    defer harness.deinit();
+    var gate: Gate = .{};
+    gate.opened.store(true, .release);
+    var rig = try Rig.init(&harness, &gate);
+    defer rig.deinit();
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    try rig.frames(2);
+    try expect(rig.preview.shownNotice() == null);
+
+    // What the device's callback does with an error no scope caught.
+    gpu_errors.report("validation", "a bind group names a released view");
+    try rig.frame();
+    const note = rig.preview.shownNotice() orelse return error.NoNotice;
+    try expect(std.mem.indexOf(u8, note, "GPU error") != null);
 }

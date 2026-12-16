@@ -3600,6 +3600,25 @@ skinned custom material keeps the hull's limits ("Outlines"); a script that buil
 runtime is not dressed; the styles' numbers were tuned on the swatch scene under a noon sky, not
 on every kit.
 
+## GPU errors
+
+A device the engine makes (the editor's window, `zigame mcp`, `screenshot`, the tests' shared one) is
+given the callbacks in `gpu/gpu_errors.zig`, never wgpu-native's defaults, which panic on the first
+error nothing catches. A GPU error no error scope catches is logged with wgpu's own message (the
+first eight, then one in a hundred) and counted, and the work recorded since the last submit is
+dropped: `submit.submitEncoder` does not hand that command buffer to `wgpuQueueSubmit`, which
+wgpu-native treats as fatal for an invalid buffer, callback or not. The next frame records afresh
+and draws, so a frame that fails every time shows the last good picture and the editor stays
+usable (undo the change that broke it) rather than stopping the preview. A lost device is said
+plainly ("save your work and restart") and nothing is submitted after it. With crash reports on,
+the first few messages are also written beside them as `gpu-error-<UTC time>.txt` (docs/PRIVACY.md).
+
+What the callback cannot catch, and must be fixed where it is: a panic inside wgpu-native that is
+not a reported error (a released handle used again, `Storage::get` "is no longer alive"; see
+"Traps"), and an invalid buffer handed to one of the submits that do not go through
+`submit.submitEncoder`. Tests keep their error scopes; a test with none that meets a GPU error
+fails, that test only (`gpu_errors_tests.zig`).
+
 ## Traps
 
 - ⚠ **A GPU-driven draw has no instances in the instance buffer.** A pass that walks

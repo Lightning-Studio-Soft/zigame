@@ -14,6 +14,7 @@ const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const sdl3 = @import("sdl3");
 const wgpu = @import("wgpu");
+const gpu_errors = @import("../gpu/gpu_errors.zig");
 const api = @import("../ops/api.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
 const Session = @import("../ops/ops.zig").Session;
@@ -834,6 +835,8 @@ pub const PreviewPane = struct {
     /// `Session.error_trips` as last seen, so a pause on error is answered
     /// (drawer open, row revealed, a note) exactly once.
     seen_error_trips: u32 = 0,
+    /// `gpu_errors.count()` as last seen: a new GPU error is a note, once.
+    seen_gpu_errors: u32 = 0,
     /// The tool bar drew its compact tier this frame (`BarPlan.compact`): the
     /// `⋯` menu then carries Speed, the axes and the camera as well.
     bar_compact: bool = false,
@@ -1058,6 +1061,7 @@ pub const PreviewPane = struct {
         const rendered = self.scene.render();
         if (timed) picture.frame_clock.end();
         try rendered;
+        self.noteGpuErrors();
         const stats = self.scene.renderer.frameStats();
         const elapsed = clock.now() - started;
         session.noteRender(.{
@@ -1075,6 +1079,19 @@ pub const PreviewPane = struct {
             .crowd_culled = stats.crowd.culled(),
             .crowd_occluded = stats.crowd.occluded,
         });
+    }
+
+    /// A GPU error since the last frame (`gpu_errors.zig`: logged, its frame
+    /// dropped, the editor kept running) is a note in the status strip, once;
+    /// a lost device says what to do.
+    fn noteGpuErrors(self: *PreviewPane) void {
+        const seen = gpu_errors.count();
+        if (seen == self.seen_gpu_errors) return;
+        self.seen_gpu_errors = seen;
+        self.setNotice(if (gpu_errors.deviceLost())
+            "The GPU device was lost: save your work and restart zigame"
+        else
+            "A GPU error made the preview skip a frame (the log has the message)");
     }
 
     /// Draw the pane into the current dvui parent.
