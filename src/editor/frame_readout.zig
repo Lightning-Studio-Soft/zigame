@@ -1,4 +1,5 @@
 //! **The status strip's frame rate, steady enough to read.**
+//! (A trial change for CI timing; this pull request is closed unmerged.)
 //!
 //! The strip used to print the host's frame time every frame, and a number
 //! that changes sixty times a second cannot be read. This keeps the frames of
