@@ -166,8 +166,9 @@ pub fn widthFor(picture_w: f32, chosen: ?f32, scale: f32) f32 {
     const ceiling = @max(min_width, @min(max_width, picture_w * max_picture_share));
     return layout.snapAt(std.math.clamp(wanted, min_width, ceiling), scale);
 }
-/// Slide in/out duration in seconds.
-pub const slide_seconds: f32 = 0.16;
+/// Slide in/out duration in seconds: the design system's `normal` (200 ms),
+/// like every panel (docs/EDITOR.md → "Motion").
+pub const slide_seconds: f32 = @as(f32, @floatFromInt(ds.motion.normal)) / 1_000_000;
 /// **The most rows the scene tree ever shows**, so the list never ends on a
 /// half one and a tall window does not give the tree a screenful it has no use
 /// for.
