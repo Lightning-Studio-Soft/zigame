@@ -176,11 +176,13 @@ Settings has an interface size from 80 to 200 % and a high-contrast theme.
 
 ## Motion
 
-Nothing in the editor changes on one frame. A sheet rises 8 px into place and fades in over 200 ms,
-and sinks and fades on its way out; a menu, a pill or a notice fades over 100 ms; a page, a tour step
-and the inspect drawer move on the same eased curve. A panel turned around half way goes back from
-where it is. A closing panel takes no clicks, so a click behind it lands on the frame it happens.
-Nothing asks for a frame once everything is still.
+Panels that come and go move instead of jumping. A sheet rises 8 px into place and fades in over
+200 ms, and sinks and fades on its way out; a menu, a pill or a notice fades over 100 ms; a tour step
+fades in and the inspect drawer slides over 200 ms, on the same eased curve. A panel turned around
+half way goes back from where it is. A closing panel takes no clicks, so a click behind it lands on
+the frame it happens. Nothing asks for a frame once everything is still. The log drawer, the lane grid
+and photo mode change on one frame: they re-lay out the live picture, which would otherwise resize
+the game's render target every frame.
 
 **Reduced motion** (Settings → General → Appearance, `reduced_motion` in `editor.json`) makes every
 animation still: each change shows its last state on the frame it is asked for. It is the design
