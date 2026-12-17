@@ -129,6 +129,8 @@ const project_edits = [_][]const u8{
     "make_texture",
     // Many of the entity edits above in one call, all or nothing.
               "edit_entities",
+    // One Spawner's copies made ordinary entities in the scene.
+             "unpack_spawner",
 };
 
 test "a project edit runs without a card, for Claude Code and for Codex" {

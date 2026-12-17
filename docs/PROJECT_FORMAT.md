@@ -1205,7 +1205,8 @@ at the next Play.
 - **`unpack_spawner`** (MCP, `/unpack_spawner`, `zigame scene <dir> unpack <id>`) makes the
   burst ordinary entities where the editor drew them, in one undo step, and sets the burst to
   0: from then on they are saved, and each can be edited alone. It is refused while the game
-  plays and for a spawner with no burst or no template.
+  plays and for a spawner with no burst or no template. The agent's call raises no approval
+  card, for Claude Code or Codex, as `edit_entities` and `spawn` do.
 - An agent that spawns the fifth entity in a row with the same components gets a `next:` line
   naming the Spawner (`CheckpointReminder.noteSpawn`).
 

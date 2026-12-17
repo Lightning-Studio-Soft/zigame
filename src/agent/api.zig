@@ -522,6 +522,8 @@ pub const auto_approved_mutators = [_][]const u8{
     "destroy",
     // A list of the entity edits above, all or nothing, as one edit.
     "edit_entities",
+    // A Spawner's copies written into the scene as ordinary entities, one edit.
+    "unpack_spawner",
     "save_scene",
     "create_scene",
     "duplicate_scene",
