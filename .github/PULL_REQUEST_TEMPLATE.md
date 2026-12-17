@@ -1,7 +1,7 @@
 <!-- The title is the commit's subject: fix(physics): …, feat(editor): …, docs: …
      The description becomes the commit's message. Keep it to about 100 words for a small change and
-     250 at most; past that, split the pull request. Leave out how you found the problem and what the
-     diff already shows. Delete these comments. -->
+     250 at most; a pull request that groups an area gives each change one bullet. Leave out how you
+     found the problem and what the diff already shows. Delete these comments. -->
 
 ## Problem
 
