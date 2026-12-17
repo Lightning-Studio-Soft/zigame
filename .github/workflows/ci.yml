@@ -160,7 +160,7 @@ jobs:
           STEP: ${{ matrix.kind == 'core' && 'test:core' || 'test:rest' }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1200 zig build "$STEP" --summary line $FILTERS ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1200 zig build "$STEP" --summary new $FILTERS ${{ steps.zig.outputs.flags }}
 
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && (matrix.kind == 'rest' || startsWith(matrix.name, '1/')) }}
         uses: ./.github/actions/zig-save
@@ -201,7 +201,7 @@ jobs:
           STEP: ${{ matrix.kind == 'core' && 'test:core' || 'test:rest' }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1500 zig build "$STEP" --summary line $FILTERS ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1500 zig build "$STEP" --summary new $FILTERS ${{ steps.zig.outputs.flags }}
 
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && (matrix.kind == 'rest' || startsWith(matrix.name, '1/')) }}
         uses: ./.github/actions/zig-save

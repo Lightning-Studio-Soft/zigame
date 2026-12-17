@@ -2330,9 +2330,10 @@ tools/ci/changes_test.sh` fails until a rule names it; run it after you change t
 changed file at any depth, and splits them into shards of about the same number of tests,
 each a list of `-Dtest-filter` words; `tools/ci/plan.sh` turns that into each runner's matrix
 (`bash tools/ci/plan_test.sh` tests it). Each shard is one job, `zig build test:core` with
-its words, and one more job runs `zig build test:rest` (the release tools', perf-check's and
-the server's tests). The files most of the engine imports reach most of the tests, so a
-change to one runs most of the tier, in up to five shards a runner. A test that opens the
+its words (`--summary new` prints each step it built or ran and how long that took), and one more
+job runs `zig build test:rest` (the release tools', perf-check's and the server's tests). The
+files most of the engine imports reach most of the tests, so a change to one runs most of the
+tier, in up to five shards a runner. A test that opens the
 source tree when it runs (one that names `"src"` in a string: the scans for blocking calls,
 libc's environ, shader writes) runs for every change. A file under `src/` that is not Zig
 (a shader, a fixture) is followed through the Zig files that `@embedFile` it; one nothing
