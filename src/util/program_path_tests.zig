@@ -71,6 +71,23 @@ test "the first absolute entry that holds the program wins" {
     try std.testing.expect(std.mem.startsWith(u8, found, second.path()));
 }
 
+test "a folder named like the program is passed over for the next entry's file" {
+    var first = try Folder.init();
+    defer first.deinit();
+    var second = try Folder.init();
+    defer second.deinit();
+    try first.tmp.dir.createDir(io, tool_file, .default_dir);
+    try second.tmp.dir.writeFile(io, .{ .sub_path = tool_file, .data = "x" });
+    const separator = if (is_windows) ";" else ":";
+    const path_value = try std.mem.concat(allocator, u8, &.{ first.path(), separator, second.path() });
+    defer allocator.free(path_value);
+    const found = (try program_path.findIn(allocator, io, "tool", path_value, ".EXE")) orelse return error.NotFound;
+    defer allocator.free(found);
+    try std.testing.expect(std.mem.startsWith(u8, found, second.path()));
+    // Nor is a name that is not there at all.
+    try std.testing.expectEqual(@as(?[]u8, null), try program_path.findIn(allocator, io, "absent-tool", path_value, ".EXE"));
+}
+
 test "Windows: every PATHEXT extension is tried, in order" {
     if (!is_windows) return error.SkipZigTest;
     var bin = try Folder.init();
