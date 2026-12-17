@@ -19,8 +19,14 @@ test {
     _ = @import("shard_tests.zig");
 }
 
-/// What the fixture holds: ten tests, one skipped and one failing.
-const fixture_test_count = 10;
+/// What the fixture holds: eleven tests, one failing, and one skipped (two
+/// off Windows, where the one that leaves a program running skips).
+const fixture_test_count = 11;
+const fixture_skips: usize = if (builtin.os.tag == .windows) 1 else 2;
+
+/// How long the runner's output may stay open after it exits. The program the
+/// fixture leaves running lives about a minute.
+const output_ends_within_ms = 15_000;
 
 /// A folder for the worlds, and the environment the fixture starts with: the
 /// runner's world must replace its temp folder and home and drop a settings
@@ -88,6 +94,7 @@ fn serve(rig: *Rig, shard: ?[]const u8, world: []const u8) !Served {
     defer argv.deinit(allocator);
     try argv.append(allocator, runner_paths.fixture_exe);
     if (shard) |text| try argv.append(allocator, text);
+    if (shard != null) try rig.environ.put("FIXTURE_SHARDED", "1") else _ = rig.environ.swapRemove("FIXTURE_SHARDED");
     const world_arg = try rig.worldArg(world);
     defer allocator.free(world_arg);
     try argv.appendSlice(allocator, &.{ world_arg, "--seed=0x2a", "--listen=-" });
@@ -108,7 +115,7 @@ fn serve(rig: *Rig, shard: ?[]const u8, world: []const u8) !Served {
 
     var header = try client.receiveMessage();
     try expectEqual(std.zig.Server.Message.Tag.zig_version, header.tag);
-    client.in.toss(header.bytes_len);
+    try client.in.discardAll(header.bytes_len);
 
     try client.serveBodylessMessage(.query_test_metadata);
     header = try client.receiveMessage();
@@ -136,7 +143,7 @@ fn serve(rig: *Rig, shard: ?[]const u8, world: []const u8) !Served {
         try client.serveRunTest(@intCast(local));
         header = try client.receiveMessage();
         try expectEqual(std.zig.Server.Message.Tag.test_started, header.tag);
-        client.in.toss(header.bytes_len);
+        try client.in.discardAll(header.bytes_len);
         header = try client.receiveMessage();
         try expectEqual(std.zig.Server.Message.Tag.test_results, header.tag);
         const results = try client.in.takeStruct(std.zig.Server.Message.TestResults, .little);
@@ -145,9 +152,23 @@ fn serve(rig: *Rig, shard: ?[]const u8, world: []const u8) !Served {
         try served.statuses.append(allocator, results.flags.status);
     }
     try client.serveBodylessMessage(.exit);
+    // The output ends when the runner exits, whatever its tests left running.
+    const asked = std.Io.Timestamp.now(io, .awake).toMilliseconds();
+    _ = try reader.interface.discardRemaining();
+    try expectPromptEnd(asked);
     const term = try child.wait(io);
     try expect(term.success());
     return served;
+}
+
+/// Fails when the runner's output stayed open long past its exit: a program
+/// a test left running held it (the fixture leaves one for about a minute).
+fn expectPromptEnd(since_ms: i64) !void {
+    const waited = std.Io.Timestamp.now(io, .awake).toMilliseconds() - since_ms;
+    if (waited > output_ends_within_ms) {
+        std.debug.print("the runner's output stayed open {d} ms\n", .{waited});
+        return error.OutputHeldOpen;
+    }
 }
 
 fn countOf(statuses: []const Status, wanted: Status) usize {
@@ -191,8 +212,8 @@ test "over zig build's protocol, three shards report and run every test of the b
     try expectEqual(@as(usize, fixture_test_count), total);
     for (seen) |times| try expectEqual(@as(u32, 1), times);
     try expectEqual(countOf(whole.statuses.items, .pass), passed);
-    try expectEqual(@as(usize, 8), passed);
-    try expectEqual(@as(usize, 1), skipped);
+    try expectEqual(fixture_test_count - 1 - fixture_skips, passed);
+    try expectEqual(fixture_skips, skipped);
     try expectEqual(@as(usize, 1), failed);
     // The world test ran in one shard and found every folder in that shard's world.
     try expectEqual(@as(usize, 1), world_passes);
@@ -218,10 +239,13 @@ test "a plain run of one shard runs only its tests, says which shard it is, and 
     for ([_][]const u8{ "--shard=1/2", "--shard=2/2" }, [_][]const u8{ "1/2", "2/2" }, [_][]const u8{ "a", "b" }) |shard, label, world| {
         const world_arg = try rig.worldArg(world);
         defer allocator.free(world_arg);
+        try rig.environ.put("FIXTURE_SHARDED", "1");
+        const started = std.Io.Timestamp.now(io, .awake).toMilliseconds();
         const result = try std.process.run(allocator, io, .{
             .argv = &.{ runner_paths.fixture_exe, shard, world_arg },
             .environ_map = &rig.environ,
         });
+        try expectPromptEnd(started);
         defer allocator.free(result.stdout);
         defer allocator.free(result.stderr);
         const header = try std.fmt.allocPrint(allocator, "shard {s}: ", .{label});

@@ -1985,6 +1985,17 @@ keeps Zig's own cache where it was. So a new test:
   from `std.testing.random_seed` is the same port in all of them;
 - never counts on another test having run before it: that test may be in another process.
 
+**The clock is busy in a shard.** Its siblings load the machine, so the runner sets
+`ZIGAME_BUSY=1` in every shard of more than one: a wall-clock budget (`t.expect_frame_ms`,
+a pacing or overlay timing) is measured and printed there, never failed on, as on CI. Run
+with `-Dtest-jobs=1` on an idle machine to hold the budgets.
+
+**What a test leaves running dies with its shard** (Windows). A program a test starts
+inherits the shard's pipes to `zig build`, and `zig build` reads them until every holder has
+closed them: one still running a minute after the shard's last test failed the shard with
+"test runner failed to respond". The runner puts itself and everything it starts in a job
+that Windows kills when the runner exits. A test still waits for what it starts.
+
 ## A test file nobody imports
 
 **Every `*_tests.zig` under `src/` is in the `zig build test:all` binary**, kept there by

@@ -109,6 +109,7 @@ pub fn main(init: std.process.Init.Minimal) void {
     }
 
     selection = selectTests(weights_path);
+    if (builtin.os.tag == .windows) leftovers.dieWithThisProcess();
     test_environ = if (world_path) |path| world.enter(init.environ, path) else init.environ;
     if (times_path) |path| openTimes(path);
 
@@ -165,6 +166,58 @@ fn now() Io.Clock.Timestamp {
 fn elapsedSince(start: Io.Clock.Timestamp) u64 {
     return @intCast(@max(0, start.durationTo(now()).raw.nanoseconds));
 }
+
+/// **What a test leaves running dies with the runner** (Windows). A program a
+/// test starts inherits every inheritable handle of this process (std spawns
+/// with `bInheritHandles`), the build runner's pipes among them, and the build
+/// runner reads those until every holder has closed them, so one left running
+/// past this process's exit keeps a shard's output open, and zig build gives
+/// up on it after a minute ("test runner failed to respond"). This process and all it
+/// starts go in a job that is killed when its one handle, held here, closes at
+/// exit. POSIX spawns pass only the three standard descriptors, which a test's
+/// program gets from its own options.
+const leftovers = struct {
+    const JobObjectExtendedLimitInformation: i32 = 9;
+    const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
+
+    const BasicLimits = extern struct {
+        per_process_user_time_limit: i64 = 0,
+        per_job_user_time_limit: i64 = 0,
+        limit_flags: u32 = 0,
+        minimum_working_set_size: usize = 0,
+        maximum_working_set_size: usize = 0,
+        active_process_limit: u32 = 0,
+        affinity: usize = 0,
+        priority_class: u32 = 0,
+        scheduling_class: u32 = 0,
+    };
+    const ExtendedLimits = extern struct {
+        basic: BasicLimits = .{},
+        io_counters: [6]u64 = @splat(0),
+        process_memory_limit: usize = 0,
+        job_memory_limit: usize = 0,
+        peak_process_memory_used: usize = 0,
+        peak_job_memory_used: usize = 0,
+    };
+    comptime {
+        if (@sizeOf(usize) == 8) std.debug.assert(@sizeOf(ExtendedLimits) == 144);
+    }
+
+    extern "kernel32" fn CreateJobObjectW(attributes: ?*anyopaque, name: ?[*:0]const u16) callconv(.winapi) ?std.os.windows.HANDLE;
+    extern "kernel32" fn SetInformationJobObject(job: std.os.windows.HANDLE, class: i32, info: *const anyopaque, length: u32) callconv(.winapi) i32;
+    extern "kernel32" fn AssignProcessToJobObject(job: std.os.windows.HANDLE, process: std.os.windows.HANDLE) callconv(.winapi) i32;
+
+    /// Best effort: without a job (one the runner is in forbids it) the
+    /// tests run as before.
+    fn dieWithThisProcess() void {
+        // Not inheritable, and never closed: the process's exit closes it.
+        const job = CreateJobObjectW(null, null) orelse return;
+        var limits: ExtendedLimits = .{};
+        limits.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, @sizeOf(ExtendedLimits)) == 0) return;
+        _ = AssignProcessToJobObject(job, std.os.windows.GetCurrentProcess());
+    }
+};
 
 /// A process's own world (`--world=<dir>`): the folders a test or a program it
 /// starts might write to outside its own temporary directory, made in a new
@@ -231,6 +284,11 @@ const world = struct {
             map.put(folder[0], full) catch @panic("OOM");
         }
         for (dropped) |name| _ = map.swapRemove(name);
+        // The other shards load the machine, so a wall-clock budget cannot
+        // hold: measured and printed, never failed on (docs/TESTING.md ->
+        // "Guards"). A frame budget asserted under fifteen sibling shards failed
+        // a play test on a machine where it passes alone.
+        if (shard.count > 1) map.put("ZIGAME_BUSY", "1") catch @panic("OOM");
 
         if (builtin.os.tag == .windows) {
             // Windows reads the live block (the PEB) every time, and a child
@@ -238,6 +296,7 @@ const world = struct {
             setWindows(gpa, "ZIG_GLOBAL_CACHE_DIR", map.get("ZIG_GLOBAL_CACHE_DIR"));
             for (folders) |folder| setWindows(gpa, folder[0], map.get(folder[0]));
             for (dropped) |name| setWindows(gpa, name, null);
+            if (map.get("ZIGAME_BUSY")) |value| setWindows(gpa, "ZIGAME_BUSY", value);
             return original;
         }
         const block = map.createPosixBlock(gpa, .{}) catch @panic("OOM");
@@ -253,11 +312,16 @@ const world = struct {
     }
 
     extern "kernel32" fn SetEnvironmentVariableW(name: [*:0]const u16, value: ?[*:0]const u16) callconv(.winapi) i32;
+    extern "c" fn _wputenv_s(name: [*:0]const u16, value: [*:0]const u16) c_int;
 
     fn setWindows(gpa: std.mem.Allocator, name: []const u8, value: ?[]const u8) void {
         const name_w = std.unicode.wtf8ToWtf16LeAllocZ(gpa, name) catch @panic("OOM");
         const value_w: ?[*:0]const u16 = if (value) |text| (std.unicode.wtf8ToWtf16LeAllocZ(gpa, text) catch @panic("OOM")).ptr else null;
         if (SetEnvironmentVariableW(name_w, value_w) == 0 and value != null) fatal("--world: could not set {s}", .{name});
+        // The C runtime keeps its own copy, read by `getenv` (`std.c.getenv`
+        // in src/, C code): an empty value removes the name there.
+        if (builtin.link_libc and _wputenv_s(name_w, value_w orelse std.unicode.utf8ToUtf16LeStringLiteral("")) != 0)
+            fatal("--world: could not set {s} in the C runtime", .{name});
     }
 
     /// Removes this process's world at the end of its run. A file a program

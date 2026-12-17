@@ -52,6 +52,41 @@ test "fixture world: the temp folder, home and app data are the shard's own, and
     defer dir.close(io);
     // Left for the runner to remove with the world.
     try dir.writeFile(io, .{ .sub_path = "world-probe", .data = "here" });
-    // libc's copy says the same: C code and `processEnviron` read that one.
-    if (!is_windows) try std.testing.expectEqualStrings(temp, std.mem.span(std.c.getenv("TMPDIR").?));
+    // The C runtime's copy says the same: C code and `std.c.getenv` in src/
+    // read that one (POSIX `processEnviron` too).
+    try std.testing.expectEqualStrings(temp, try cGetenv(if (is_windows) "TEMP" else "TMPDIR"));
+    if (std.c.getenv("ZIGAME_PERMISSIONS") != null) return error.SettingsPathCameIn;
+
+    // A shard's clock is busy: its siblings load the machine.
+    const sharded = try std.testing.environ.contains(gpa, "FIXTURE_SHARDED");
+    if (sharded) {
+        const busy = try std.testing.environ.getAlloc(gpa, "ZIGAME_BUSY");
+        defer gpa.free(busy);
+        try std.testing.expectEqualStrings("1", busy);
+        try std.testing.expectEqualStrings("1", try cGetenv("ZIGAME_BUSY"));
+    }
+}
+
+test "fixture leaves a program running" {
+    // On Windows the program inherits the runner's pipes to zig build; POSIX
+    // gives it only the descriptors its options name, here none of them.
+    if (!is_windows) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const root = try std.testing.environ.getAlloc(gpa, "SystemRoot");
+    defer gpa.free(root);
+    const ping = try std.fs.path.join(gpa, &.{ root, "System32", "PING.EXE" });
+    defer gpa.free(ping);
+    // About a minute, and never waited for.
+    _ = try std.process.spawn(std.testing.io, .{
+        .argv = &.{ ping, "-n", "60", "127.0.0.1" },
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+}
+
+/// The C runtime's value of `name`.
+fn cGetenv(name: [*:0]const u8) ![]const u8 {
+    const value = std.c.getenv(name) orelse return error.MissingInTheCRuntime;
+    return std.mem.span(value);
 }
