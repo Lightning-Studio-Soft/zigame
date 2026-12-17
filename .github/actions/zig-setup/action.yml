@@ -91,6 +91,15 @@ runs:
       shell: bash
       run: tools/zig_bump.sh
 
+    # When the packages cache missed, the packages come from this repository's release
+    # `ci-packages` (tools/ci/packages.sh): one asset per set of pins, and each package goes into
+    # zig-pkg/ only after Zig's own hash of it matches its name. With no asset for these pins it
+    # says so and the next step fetches from the network as before.
+    - name: Restore the packages from the release
+      if: steps.pkg.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash tools/ci/packages.sh restore
+
     # Every package the job's builds need, before any of them: the network's step. Listing the
     # steps runs the build script, which fetches each package it asks for, the lazy ones too
     # (the design system, SDL, FreeType, Lua's sources; `zig build --fetch` leaves those out).
