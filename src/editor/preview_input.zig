@@ -33,6 +33,16 @@ const PreviewPane = preview_pane.PreviewPane;
 const scenePoint = preview_pane.scenePoint;
 const boxTravelled = preview_pane.boxTravelled;
 
+/// **Is the pointer on a window drawn over the picture?** A popover (the
+/// agent and model picker), a menu or a dialog over the picture owns the
+/// mouse under it: a wheel that scrolls the picker's list must not also move
+/// the camera or reach the game, and a click on it picks nothing behind it.
+/// dvui marks every mouse event with the window on top at its point; the
+/// picture is in the window it is drawn in (`eventMatch` checks the same).
+fn overAnotherWindow(mouse: dvui.Event.Mouse) bool {
+    return mouse.floating_win != dvui.subwindowCurrentId();
+}
+
 /// Click-to-pick, the gizmo, box select, the camera (look / orbit / pan /
 /// dolly) and the keyboard. Called *after* the overlay bar and the drawer
 /// have drawn (see the call site in `draw`), so a click, drag or wheel
@@ -109,6 +119,10 @@ pub fn processInput(self: *PreviewPane, ctx: *Context, area: *dvui.WidgetData, r
         // Locked, the pointer is the game's wherever it was left: every
         // button and the wheel go to it, and to nothing of the editor's.
         const locked = self.pointer_lock.locked;
+        // A drag the picture holds keeps its events wherever the pointer
+        // goes; otherwise a window over the picture owns what is under it.
+        const held = if (event.target_widgetId) |id| id == area.id else false;
+        if (!locked and !held and !self.looking and overAnotherWindow(mouse)) continue;
         if (!event.handled and (locked or scenePoint(viewport, self.bar_rect, mouse.p))) {
             if (session.play_state == .playing) switch (mouse.action) {
                 .press => switch (mouse.button) {
@@ -563,6 +577,7 @@ pub fn pointerMovedOnto(viewport: dvui.Rect.Physical, bar: ?dvui.Rect.Physical) 
     if (!dvui.mouseTotalMotion().nonZero()) return false;
     for (dvui.events()) |*event| {
         if (event.evt != .mouse or event.evt.mouse.action != .position) continue;
+        if (overAnotherWindow(event.evt.mouse)) continue;
         if (scenePoint(viewport, bar, event.evt.mouse.p)) return true;
     }
     return false;
@@ -649,7 +664,7 @@ fn noteGameFocus(self: *PreviewPane, viewport: dvui.Rect.Physical) void {
         if (event.evt != .mouse or event.evt.mouse.action != .press) continue;
         const point = event.evt.mouse.p;
         if (self.bar_rect) |bar| if (bar.contains(point)) continue;
-        self.game_focused = self.pointer_lock.locked or (!event.handled and scenePoint(viewport, self.bar_rect, point));
+        self.game_focused = self.pointer_lock.locked or (!event.handled and !overAnotherWindow(event.evt.mouse) and scenePoint(viewport, self.bar_rect, point));
     }
 }
 
@@ -673,7 +688,7 @@ fn stepPointerLock(self: *PreviewPane, ctx: *Context, area: *dvui.WidgetData, re
         if (event.handled) continue;
         switch (event.evt) {
             .mouse => |mouse| {
-                if (mouse.action == .press and clicked == null and scenePoint(viewport, self.bar_rect, mouse.p)) clicked = event.num;
+                if (mouse.action == .press and clicked == null and !overAnotherWindow(mouse) and scenePoint(viewport, self.bar_rect, mouse.p)) clicked = event.num;
             },
             .key => |key| {
                 if (key.action == .down and key.code == .escape and escape == null) escape = event;

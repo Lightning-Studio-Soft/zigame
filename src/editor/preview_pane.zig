@@ -2304,6 +2304,7 @@ test {
     _ = @import("screen_editor_tests.zig");
     _ = @import("save_slots_editor_tests.zig");
     _ = @import("play_keys_tests.zig");
+    _ = @import("popover_over_preview_tests.zig");
     _ = @import("play_camera_tests.zig");
     _ = @import("play_quit_tests.zig");
     _ = @import("status_strip_tests.zig");

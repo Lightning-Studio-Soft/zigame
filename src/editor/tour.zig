@@ -296,6 +296,16 @@ pub const Tour = struct {
             .background = false,
         });
         defer floating.deinit();
+        // **A press on the bubble gives the tour the keys back.** A
+        // `FloatingWidget` never focuses itself, and the picture under the
+        // bubble leaves a press on another window alone, so without this the
+        // composer would keep the keyboard and the tour would never see a key.
+        const bubble_id = floating.data().id;
+        for (dvui.events()) |*event| {
+            if (event.evt != .mouse) continue;
+            const mouse = event.evt.mouse;
+            if (mouse.action == .press and mouse.floating_win == bubble_id) dvui.focusSubwindow(bubble_id, event.num);
+        }
 
         const radius = layout.snap(theme.radius_lg);
         var frame = dvui.box(@src(), .{ .dir = .vertical }, .{
