@@ -7,6 +7,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const runner_paths = @import("runner_paths");
 const fileOf = @import("shard.zig").fileOf;
+const Weights = @import("shard.zig").Weights;
 
 const testing = std.testing;
 const expect = testing.expect;
@@ -301,15 +302,18 @@ test "--times writes each test's wall time, and next to it what each cost: CPU t
     defer allocator.free(result.stdout);
     defer allocator.free(result.stderr);
 
-    // The weights' shape, unchanged: `<nanoseconds>\t<name>`, a line a test.
+    // The weights' shape, unchanged: `<nanoseconds>\t<name>`, a line a test
+    // (and a `# started` line before each, which the next test reads).
     const times = try rig.tmp.dir.readFileAlloc(io, "times/all-1-of-1.tsv", allocator, .limited(1 << 20));
     defer allocator.free(times);
     var timed: usize = 0;
     var time_lines = std.mem.tokenizeScalar(u8, times, '\n');
-    while (time_lines.next()) |line| : (timed += 1) {
+    while (time_lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "# started ")) continue;
         var fields = std.mem.splitScalar(u8, line, '\t');
         _ = try std.fmt.parseUnsigned(u64, fields.first(), 10);
         try expect(std.mem.indexOf(u8, fields.rest(), "test.fixture ") != null);
+        timed += 1;
     }
     try expectEqual(@as(usize, fixture_test_count), timed);
 
@@ -342,6 +346,48 @@ test "--times writes each test's wall time, and next to it what each cost: CPU t
     try expect(process_line);
     // Windows counts the programs a test started (the fixture's ping).
     if (builtin.os.tag == .windows) try expectEqual(@as(u64, 1), programs_started);
+}
+
+test "a times file names each test as it starts, so a run cut short names the test it was in, and still reads as weights" {
+    var rig = try Rig.init();
+    defer rig.deinit();
+    const world_arg = try rig.worldArg("times");
+    defer allocator.free(world_arg);
+    const times_path = try std.fs.path.join(allocator, &.{ rig.root, "times.tsv" });
+    defer allocator.free(times_path);
+    const times_arg = try std.fmt.allocPrint(allocator, "--times={s}", .{times_path});
+    defer allocator.free(times_arg);
+    const result = try std.process.run(allocator, io, .{
+        .argv = &.{ runner_paths.fixture_exe, world_arg, times_arg },
+        .environ_map = &rig.environ,
+    });
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    const bytes = try rig.tmp.dir.readFileAlloc(io, "times.tsv", allocator, .limited(1 << 20));
+    defer allocator.free(bytes);
+    // `# started <name>` before each test, `<nanoseconds>\t<name>` after it.
+    var started: usize = 0;
+    var timed: usize = 0;
+    var open: ?[]const u8 = null;
+    var lines = std.mem.splitScalar(u8, bytes, '\n');
+    while (lines.next()) |line| {
+        if (line.len == 0) continue;
+        if (std.mem.startsWith(u8, line, "# started ")) {
+            try expectEqual(@as(?[]const u8, null), open);
+            open = line["# started ".len..];
+            started += 1;
+            continue;
+        }
+        const tab = std.mem.indexOfScalar(u8, line, '\t') orelse return error.MalformedTimesLine;
+        try testing.expectEqualStrings(open orelse return error.TimeBeforeStart, line[tab + 1 ..]);
+        open = null;
+        timed += 1;
+    }
+    try expectEqual(@as(usize, fixture_test_count), started);
+    try expectEqual(@as(usize, fixture_test_count), timed);
+    var weights = try Weights.parse(allocator, bytes);
+    defer weights.deinit(allocator);
+    try expectEqual(@as(u32, fixture_test_count), weights.map.count());
 }
 
 test "a shard that is not i/n is refused before any test runs" {

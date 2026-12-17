@@ -2,7 +2,7 @@
 # deal the heaviest out first (docs/TESTING.md -> "Shards"). Each line:
 # nanoseconds, a tab, a file's name (or one test's). Remake it from a run with
 # -Dtest-times=<dir>, keeping every file of a tenth of a second or more:
-#   cat <dir>/*.tsv | awk -F'\t' '{f=$2; i=index(f,".test."); if (!i) i=index(f,".decltest."); if (i) f=substr(f,1,i-1); s[f]+=$1} END {for (f in s) if (s[f]>=1e8) print s[f]"\t"f}' | sort -rn
+#   grep -hv '^#' <dir>/*.tsv | awk -F'\t' '{f=$2; i=index(f,".test."); if (!i) i=index(f,".decltest."); if (i) f=substr(f,1,i-1); s[f]+=$1} END {for (f in s) if (s[f]>=1e8) print s[f]"\t"f}' | sort -rn
 280435627500	gpu.gate22_tests
 213298742800	blender.made_art_tests
 132848861900	gpu.d3d12_fxc_pipelines_tests
