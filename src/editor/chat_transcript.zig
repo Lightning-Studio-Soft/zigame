@@ -342,6 +342,13 @@ fn replySrc() std.builtin.SourceLocation {
 /// that pass: the rows after it sit where the spacer said they would, its
 /// insides are measured and clipped away (`drawEntry`), and it takes its own
 /// height on the next pass.
+///
+/// **Not under Reduced motion** (`hidesFirstPass`): nothing glides there for
+/// that pass to steady. It would only hold the follow back a pass, so the
+/// cards above the new row reach their place a pass later, and a click aimed
+/// at one as the row arrives misses (`time_controls_tests.zig`,
+/// `gate13_tests.zig`, `checkpoint_summary_tests.zig`). The row reports what
+/// it measured on its first pass, and the follow meets the end on the next.
 pub fn entryRow(self: *const ChatPane, index: usize) *dvui.BoxWidget {
     const src = entryRowSrc();
     const remembered = self.transcript_heights.slice();
@@ -351,7 +358,7 @@ pub fn entryRow(self: *const ChatPane, index: usize) *dvui.BoxWidget {
             .id_extra = index,
             .expand = .horizontal,
             .min_size_content = .{ .w = 0, .h = height },
-            .max_size_content = .{ .w = dvui.max_float_safe, .h = height },
+            .max_size_content = .{ .w = dvui.max_float_safe, .h = if (hidesFirstPass(self)) height else dvui.max_float_safe },
         });
     }
     // A reply whose words still arrive is exactly as tall as it measured on
@@ -370,6 +377,12 @@ pub fn entryRow(self: *const ChatPane, index: usize) *dvui.BoxWidget {
         .expand = .horizontal,
         .min_size_content = .{ .w = 0, .h = @max(layout.snappedHeight(src, index, 0), collapsing) },
     });
+}
+
+/// Whether a row dvui does not know yet is held at its remembered height and
+/// clipped for that pass (`entryRow`): only while the chat moves.
+fn hidesFirstPass(self: *const ChatPane) bool {
+    return !chat_activity.reduced(self);
 }
 
 fn drawToolCard(self: *ChatPane, tool: *conversation.Tool, index: usize) void {
@@ -489,7 +502,7 @@ pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void
     const first_pass = dvui.minSizeGet(row.data().id) == null;
     const held = self.motion.ratchet.held(index);
     if (first_pass or held == @as(f32, 0)) self.motion.unmeasured = true;
-    const clip_before: ?dvui.Rect.Physical = if (first_pass or held != null) dvui.clip(row.data().borderRectScale().r) else null;
+    const clip_before: ?dvui.Rect.Physical = if ((first_pass and hidesFirstPass(self)) or held != null) dvui.clip(row.data().borderRectScale().r) else null;
     defer if (clip_before) |clip| dvui.clipSet(clip);
     switch (entry.*) {
         .user => |user| {
