@@ -47,8 +47,9 @@ delta 300
 EOF
 
 # The fake zig: logs each call, and plays the fuzzer: a finding in FAKE_FIND, a run that outlives
-# the clock in FAKE_SLOW, else a report for each target it was given. Like the pinned Zig's build
-# runner under --fuzz=<limit>, it reports a finding and still exits 0: only its words tell.
+# the clock in FAKE_SLOW, else a report. Like the pinned Zig's build runner under --fuzz=<limit>, it
+# reports a finding and still exits 0 (only its words tell), and its report has one entry for the
+# whole run, named after its first target, with counts kept from earlier runs (1000 runs before).
 cat > "$scratch/bin/zig" <<'EOF'
 #!/usr/bin/env bash
 fuzz=""
@@ -67,9 +68,8 @@ for target in ${ZIGAME_FUZZ_ONLY:-}; do
     [ "$target" = "${FAKE_SLOW:-}" ] && sleep 30
 done
 echo "======= FUZZING REPORT ======="
-for target in ${ZIGAME_FUZZ_ONLY:-}; do
-    printf 'Step: run test fuzz\nFuzz test: "fuzz.fuzz_tests.test.fuzz: %s, coverage-guided" (1f)\nRuns: 0 -> %s\nUnique runs: 0 -> 9\nCoverage: 0/400 -> 100/400 (25.00%%)\n------------------------------\n' "$target" "$fuzz"
-done
+set -- ${ZIGAME_FUZZ_ONLY:-}
+printf 'Step: run test fuzz\nFuzz test: "fuzz.fuzz_tests.test.fuzz: %s, coverage-guided" (1f)\nRuns: 1000 -> %s\nUnique runs: 0 -> 9\nCoverage: 90/400 -> 100/400 (25.00%%)\n------------------------------\n' "$1" "$((1000 + fuzz * $#))"
 echo "Build Summary: 48/48 steps succeeded; 502/572 tests passed (70 skipped)"
 EOF
 chmod +x "$scratch/bin/zig"
@@ -89,8 +89,8 @@ if [ "$code" = 0 ] && grep -qx "only=alpha beta fuzz=5000" "$FAKE_LOG" && grep -
     [ "$(grep -c 'fuzz=5000\|fuzz=300' "$FAKE_LOG")" = 2 ]; then ok; else
     fail "the targets with the same budget run together, once, for that budget, and pass" "$out"; cat "$FAKE_LOG"
 fi
-if grep -qF "alpha: 5000 runs, coverage 100/400 (25.00%)" "$out" && grep -q "delta: 300 runs" "$out"; then ok; else
-    fail "a run that ends its budget prints each target's runs and coverage" "$out"
+if grep -qxF "  the group: 10000 runs, coverage 100/400 (25.00%)" "$out" && grep -qxF "  the group: 600 runs, coverage 100/400 (25.00%)" "$out"; then ok; else
+    fail "a run that ends its budget prints each group's runs this time and its coverage" "$out"
 fi
 
 export FAKE_FIND=gamma

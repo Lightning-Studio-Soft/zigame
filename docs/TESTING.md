@@ -2261,7 +2261,7 @@ ZIGAME_FUZZ_ONLY=png ZIGAME_FUZZ_INPUT=fuzz-finding-png.bin tools/zig build fuzz
 
 **In CI**, the nightly run: `tools/ci/fuzz.sh` builds the instrumented binary once, then runs
 the targets that share a budget in `tools/ci/fuzz_budgets.txt` together, for that many inputs
-each. A run that ends its budget passes and prints each target's runs and coverage; only a
+each. A run that ends its budget passes and prints each group's runs and coverage; only a
 finding fails. The budgets are measured: on a runner three times slower than the machine they
 were measured on, the whole step (the corpus pass, the build and these runs) ends within a third
 of its time limit. A run still going at `GUIDED_MINUTES`, counted from the step's start and set

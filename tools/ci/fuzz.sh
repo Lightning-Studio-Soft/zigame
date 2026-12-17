@@ -115,10 +115,10 @@ guided() {
             found=1
         elif [ "$code" = 0 ]; then
             echo "$budget iterations each, $(($(date +%s) - started)) s: $names"
-            # One line per target from the fuzzer's report: runs, and coverage reached.
-            awk '/^Fuzz test:/ { name = $0; sub(/.*fuzz: /, "", name); sub(/, coverage-guided.*/, "", name) }
-                 /^Runs:/ { runs = $NF }
-                 /^Coverage:/ { print "  " name ": " runs " runs, coverage " $(NF-1) " " $NF }' \
+            # The fuzzer's report has one entry for the group, named after its first target, with
+            # counts carried over from earlier runs: "Runs: <before> -> <after>".
+            awk '/^Runs:/ { runs = $4 - $2 }
+                 /^Coverage:/ { print "  the group: " runs " runs, coverage " $(NF-1) " " $NF }' \
                 "fuzz-guided-$group_count.out"
         else
             echo "$budget iterations each: stopped $seconds s after the start: $names"
