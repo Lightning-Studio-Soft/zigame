@@ -84,17 +84,18 @@ with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
 - Branch from `master`, and keep one change per pull request.
 - A pull request is merged as one commit and its title is that commit's, so name it like the ones
   already here: `fix(physics): …`, `feat(editor): …`, `docs: …`.
-- Say what changed, why, and how you tested it. CI has no graphics card: it runs the core tests and
-  the templates' play tests, so run `test:all` yourself if you can. It runs only what your change
-  can affect: a docs change runs the docs checks, a code change the tests that import what it
-  changed ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)).
+- Fill in the template briefly: the problem, the fix, how you tested it and how to try it. It becomes
+  the merged commit's message, so keep it to about 100 words for a small change and 250 at most, and
+  leave out how you found the problem and what the diff already shows. CI has no graphics card: it
+  runs the core tests and the templates' play tests, so run `test:all` yourself if you can. It runs
+  only what your change can affect: a docs change runs the docs checks, a code change the tests that
+  import what it changed ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)).
 - An approved pull request goes into the merge queue, which runs everything on what the main branch
   will be. It lands when that passes; when it fails, it leaves the queue and the run says why.
-- **A change to what a person sees shows it.** Put screenshots in the description, before and after.
-  Take them from a scratch home with the example projects (`zigame screenshot`, or the pictures the UI
-  tests write), so nothing of yours is in them. Look at each picture before you post it, and blur or
-  crop out anything personal that is still there: a name, email, account, home folder, machine name,
-  a project of your own, a token.
+- **A change to what a person sees shows it**: screenshots, before and after, taken from a scratch
+  home with the example projects (`zigame screenshot`, or the pictures the UI tests write). Look at
+  each one and blur or crop anything personal: a name, email, account, home folder, machine name, a
+  project of your own, a token.
 - AI-written code is fine. You answer for it, so read it and run it first.
 
 By contributing, you agree that your work is released under the [MIT licence](LICENSE).

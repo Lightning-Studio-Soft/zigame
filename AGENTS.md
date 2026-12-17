@@ -43,11 +43,12 @@ Linux and macOS. The bar for a game made with it: `docs/GAME_QUALITY.md`. How to
     commit messages included: no one's name, email, account, home folder, machine name or
     address, no session link, and nothing about the person you work for, what they said, or
     their machines. Say the case in general words ("an update can leave an older copy behind").
-12. **A pull request that changes what a person sees shows it**: screenshots in its description,
-    before and after, taken from a scratch home with the example projects (`zigame screenshot`, the
-    pictures the UI tests write). Look at each one before it goes up, and blur or crop out anything
-    personal still in it: a name, email, account, home folder, machine name, a project that isn't an
-    example, a token.
+12. **A pull request's description is short** (`.github/PULL_REQUEST_TEMPLATE.md`): the problem, the
+    fix, the testing and how to try it, in about 100 words and 250 at most; the squash commit on `main`
+    takes it. Leave out how you found the problem and what the diff shows. **One that changes what a
+    person sees shows it**: screenshots, before and after, from a scratch home with the example
+    projects. Look at each one, and blur or crop anything personal: a name, email, account, home
+    folder, machine name, a project that isn't an example, a token.
 
 ## Build and check
 
