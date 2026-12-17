@@ -34,6 +34,15 @@ const schema = @import("../schema/schema.zig");
 const components = @import("../components/mod.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const history_git = @import("../history/git.zig");
+
+/// Set once a new project's first commit found that git has no identity on
+/// this machine: later projects commit as the engine without asking again
+/// (one `git` fewer each). Only "none" is remembered: an identity can come
+/// from a setting that holds in some folders only, so "has one" is asked
+/// every time. An identity set while the process runs reaches first commits
+/// from the next start; a first commit is the engine's own either way.
+var no_identity_here: std.atomic.Value(bool) = .init(false);
 
 pub const Manifest = manifest_mod.Manifest;
 pub const ComponentRegistry = registry_mod.ComponentRegistry;
@@ -875,7 +884,12 @@ pub const Project = struct {
         };
     }
 
-    /// `git init` and a first commit of everything in the root.
+    /// `git init` and a first commit of everything in the root. The commit
+    /// goes through `history/git.zig`'s `Runner`, which asks git once whether
+    /// it has an identity here and commits as the engine
+    /// (`zigame <zigame@localhost>`) when it has none. Trying the commit first
+    /// and making it again cost a refused `git` on every machine without one
+    /// (every CI runner) and printed git's "Please tell me who you are" block.
     fn gitInit(self: *const Project, template_name: []const u8) !void {
         try self.git(&.{ "init", "-q" });
         // The engine and the agents write LF; a Windows-global core.autocrlf=true
@@ -885,11 +899,11 @@ pub const Project = struct {
         try self.git(&.{ "add", "-A" });
         var message_buffer: [128]u8 = undefined;
         const message = std.fmt.bufPrint(&message_buffer, "zigame: new project from template {s}", .{template_name}) catch "zigame: new project";
-        self.git(&.{ "commit", "-q", "-m", message }) catch |err| switch (err) {
-            // No identity configured: commit as the engine.
-            error.GitFailed => try self.git(&.{ "-c", "user.name=zigame", "-c", "user.email=zigame@localhost", "commit", "-q", "-m", message }),
-            else => |other| return other,
-        };
+        var runner: history_git.Runner = .{ .io = blocking_io.io(), .root = self.root };
+        if (no_identity_here.load(.monotonic)) runner.identity = .fallback;
+        const said = try runner.output(self.allocator, &.{ "commit", "-q", "-m", message });
+        self.allocator.free(said);
+        if (runner.identity == .fallback) no_identity_here.store(true, .monotonic);
     }
 
     /// Run `git <args>` in the root; `error.GitFailed` on a non-zero exit.

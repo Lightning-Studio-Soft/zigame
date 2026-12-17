@@ -2580,8 +2580,11 @@ undoes it with a revert. Code: `Session.opCheckpoint` / `Session.undoLastCheckpo
   (`agent: <summary>`) or `.direct_edit` (`edit: <summary>` — the editor's gizmo drags,
   inspector changes and drops). The history model reads the kind back off the subject, so
   those two strings are the only ones the engine writes.
-- Both need `git` on `PATH` and a commit identity (`user.name` / `user.email`); the
-  engine's first commit falls back to `zigame <zigame@localhost>`, checkpoints do not.
+- Both need `git` on `PATH`. With no commit identity (`user.name` / `user.email`) the
+  engine's first commit and checkpoints commit as `zigame <zigame@localhost>`: git is asked
+  once whether it has one, never tried and retried (a refused commit prints git's "Please
+  tell me who you are"). Once a process has met a machine with none, later first commits
+  skip the question.
 - **The git is the project's own.** Every project git invocation goes through
   `util/git_process.zig`, which runs at the project root with `--git-dir=.git
   --work-tree=.` (overriding an inherited `GIT_DIR` / `GIT_WORK_TREE`) and runs only the
