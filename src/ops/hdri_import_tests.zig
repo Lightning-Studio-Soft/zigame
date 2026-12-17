@@ -9,6 +9,7 @@
 //! failed with `InvalidField` ("not a file type this engine knows") or read
 //! the kind as `other`. Kinds are compared by NAME so that run compiled.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
@@ -23,10 +24,7 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
 fn hasGit() bool {
-    const result = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 /// A git-backed project and a folder OUTSIDE it holding the files to import.
@@ -46,8 +44,12 @@ const Fixture = struct {
         const outside = try std.fs.path.join(allocator, &.{ buffer[0..length], "downloads" });
         errdefer allocator.free(outside);
         try std.Io.Dir.cwd().createDirPath(blocking_io.io(), outside);
-        var project = try Project.createWithOptions(allocator, root, template, "proj", .{ .git = hasGit() });
-        project.deinit();
+        if (hasGit()) {
+            try test_project.createWithGit(root, template, "proj");
+        } else {
+            var project = try Project.createWithOptions(allocator, root, template, "proj", .{ .git = false });
+            project.deinit();
+        }
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();

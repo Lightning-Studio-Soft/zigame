@@ -1,6 +1,7 @@
 //! A lane's folder, branch, record and register (`lane.zig`), on scratch
 //! repositories made by `Project.create` (git through `util/git_process.zig`).
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const lane = @import("lane.zig");
 const Project = @import("../project/project.zig").Project;
 const git_mod = @import("../history/git.zig");
@@ -23,8 +24,12 @@ const Repo = struct {
         const length = try tmp.dir.realPath(testing.io, &buffer);
         const root = try std.fs.path.join(testing.allocator, &.{ buffer[0..length], "proj" });
         errdefer testing.allocator.free(root);
-        var project = try Project.createWithOptions(testing.allocator, root, "empty", "proj", .{ .git = with_git });
-        project.deinit();
+        if (with_git) {
+            try test_project.createWithGit(root, "empty", "proj");
+        } else {
+            var project = try Project.createWithOptions(testing.allocator, root, "empty", "proj", .{ .git = false });
+            project.deinit();
+        }
         return .{ .tmp = tmp, .root = root, .arena = .init(testing.allocator) };
     }
 

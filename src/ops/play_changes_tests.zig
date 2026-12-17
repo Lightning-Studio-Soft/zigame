@@ -7,6 +7,7 @@
 //! whether it kept it. They read the answer out of git and out of the world,
 //! never out of the op's own return value alone.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const play_changes = @import("play_changes.zig");
@@ -113,10 +114,7 @@ test "a scene key names a path, and no path is no scene" {
 /// True when this machine has a usable `git`. A test that cannot run git is
 /// skipped, not failed (the rule `undo_redo_tests.zig` set).
 fn hasGit() bool {
-    const result = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 /// A project with its default scene loaded and one lamp in it — committed when
@@ -135,8 +133,12 @@ const Fixture = struct {
         const length = try tmp.dir.realPath(std.testing.io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = with_git });
-        project.deinit();
+        if (with_git) {
+            try test_project.createWithGit(root, "empty", "proj");
+        } else {
+            var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = false });
+            project.deinit();
+        }
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();

@@ -4,6 +4,7 @@
 //! over a scratch repository. The router stands in for the lanes' workers;
 //! `editor/lanes_chat_e2e_tests.zig` runs real ones behind a scripted CLI.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const hooks_mod = @import("hooks.zig");
 const lane = @import("lane.zig");
 const api = @import("../ops/api.zig");
@@ -92,8 +93,12 @@ const Fixture = struct {
         const length = try self.tmp.dir.realPath(io, &buffer);
         self.root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
         errdefer allocator.free(self.root);
-        var project = try ops_mod.Project.createWithOptions(allocator, self.root, "empty", "proj", .{ .git = checkpoint });
-        project.deinit();
+        if (checkpoint) {
+            try test_project.createWithGit(self.root, "empty", "proj");
+        } else {
+            var project = try ops_mod.Project.createWithOptions(allocator, self.root, "empty", "proj", .{ .git = false });
+            project.deinit();
+        }
         var runner: git_mod.Runner = .{ .io = io, .root = self.root };
         const ready = if (checkpoint)
             runner.succeeds(allocator, &.{ "rev-parse", "--verify", "--quiet", "HEAD" }) catch false

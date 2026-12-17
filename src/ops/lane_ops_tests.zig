@@ -2,6 +2,7 @@
 //! scratch git project, with a stand-in worker host (`Fake`) that records what
 //! it was asked: the real one spawns processes (`lanes/workers.zig`).
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const Project = @import("../project/project.zig").Project;
@@ -68,8 +69,7 @@ const Fixture = struct {
         const length = try self.tmp.dir.realPath(testing.io, &buffer);
         self.root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
         errdefer allocator.free(self.root);
-        var project = try Project.createWithOptions(allocator, self.root, "empty", "proj", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(self.root, "empty", "proj");
         var runner: git_mod.Runner = .{ .io = testing.io, .root = self.root };
         if (!(runner.succeeds(allocator, &.{ "rev-parse", "--verify", "--quiet", "HEAD" }) catch false)) {
             std.debug.print("git not available in this environment; skipping\n", .{});
@@ -424,8 +424,7 @@ test "lane_rm with upload on sends the kept fork to the project's remote; a fail
 
     // A local remote (another scratch repository, by path): it arrives.
     const remote = try std.fs.path.join(arena, &.{ fixture.root, "..", "remote" });
-    var remote_project = try Project.createWithOptions(testing.allocator, remote, "empty", "remote", .{ .git = true });
-    remote_project.deinit();
+    try test_project.createWithGit(remote, "empty", "remote");
     _ = try fixture.git(arena, &.{ "remote", "add", "origin", remote });
     (try fixture.ops().laneNew(testing.allocator, .{ .name = "sent" })).deinit();
     const sent = try fixture.ops().laneRm(testing.allocator, .{ .name = "sent" });

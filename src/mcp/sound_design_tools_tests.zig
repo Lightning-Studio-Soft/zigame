@@ -5,6 +5,7 @@
 //! on the made track is an `audio_play` row with `"music": true`, and
 //! `get_buses` reads it on the music bus's meter.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const tools = @import("tools.zig");
 const ops_mod = @import("../ops/ops.zig");
 
@@ -44,8 +45,7 @@ test "make_sound and make_music answer what they made, and a Music on the track 
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const length = try tmp.dir.realPath(std.testing.io, &buffer);
     const root = buffer[0..length];
-    var project = try ops_mod.Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = true });
-    project.deinit();
+    try test_project.createWithGit(root, "empty", "proj");
     const session = try ops_mod.Session.open(allocator, std.testing.io, root);
     defer session.deinit();
     try session.loadDefaultScene();

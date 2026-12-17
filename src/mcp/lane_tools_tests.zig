@@ -2,6 +2,7 @@
 //! `zigame lanes` through the terminal's, on a real session over a scratch git
 //! project (no workers: the host here runs none). `lane_rm` is no tool.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const tools = @import("tools.zig");
 const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
@@ -48,8 +49,7 @@ const Fixture = struct {
         const length = try self.tmp.dir.realPath(std.testing.io, &buffer);
         self.root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
         errdefer allocator.free(self.root);
-        var project = try ops_mod.Project.createWithOptions(allocator, self.root, "empty", "proj", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(self.root, "empty", "proj");
         var runner: git_mod.Runner = .{ .io = std.testing.io, .root = self.root };
         if (!(runner.succeeds(allocator, &.{ "rev-parse", "--verify", "--quiet", "HEAD" }) catch false)) {
             std.debug.print("git not available in this environment; skipping\n", .{});

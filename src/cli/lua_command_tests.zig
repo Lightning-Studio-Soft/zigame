@@ -4,6 +4,7 @@
 //! chunk, a failed chunk is not committed and exits 1, `--json` is the MCP
 //! tool's answer, and a project without git gets its scene saved.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const lua_command = @import("lua_command.zig");
 const ops_mod = @import("../ops/ops.zig");
 const git_process = @import("../util/git_process.zig");
@@ -29,8 +30,12 @@ const Fixture = struct {
         const length = try tmp.dir.realPath(io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "game" });
         errdefer allocator.free(root);
-        var project = try ops_mod.Project.createWithOptions(allocator, root, "empty", "game", .{ .git = git });
-        project.deinit();
+        if (git) {
+            try test_project.createWithGit(root, "empty", "game");
+        } else {
+            var project = try ops_mod.Project.createWithOptions(allocator, root, "empty", "game", .{ .git = false });
+            project.deinit();
+        }
         const session = try Session.open(allocator, io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();

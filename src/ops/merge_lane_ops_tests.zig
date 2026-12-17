@@ -4,6 +4,7 @@
 //! and tree), a conflict changes nothing until a choice, unsaved live edits
 //! are saved first, and an unknown lane or a playing game is refused.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const harness_ops = @import("harness_ops.zig");
@@ -35,8 +36,7 @@ pub const Fixture = struct {
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const length = try self.tmp.dir.realPath(testing.io, &buffer);
         self.root = try std.fs.path.join(self.arena(), &.{ buffer[0..length], "proj" });
-        var project = try Project.createWithOptions(testing.allocator, self.root, "empty", "proj", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(self.root, "empty", "proj");
         var runner: git_mod.Runner = .{ .io = testing.io, .root = self.root };
         if (!(runner.succeeds(self.arena(), &.{ "rev-parse", "--verify", "--quiet", "HEAD" }) catch false)) {
             std.debug.print("git not available in this environment; skipping\n", .{});

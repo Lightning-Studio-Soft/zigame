@@ -5,6 +5,7 @@
 //! refuses while Play is on, and that the refusals survive the trip through
 //! `api.Ops`.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const history_mod = @import("../history/history.zig");
@@ -32,8 +33,7 @@ const Fixture = struct {
         const len = try tmp.dir.realPath(std.testing.io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..len], "proj" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(root, "empty", "proj");
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();
@@ -79,10 +79,7 @@ const Fixture = struct {
 /// True when this machine has a usable `git`. A test that cannot run git is
 /// skipped, not failed.
 fn hasGit() bool {
-    const result = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 /// The shared three-checkpoint project: a crate, then a script (so rolling back

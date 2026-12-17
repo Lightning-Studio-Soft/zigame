@@ -1,6 +1,7 @@
 //! A scene file nobody could read is never written over (`scene_guard.zig`):
 //! through `save_scene`, a checkpoint, an additive scene and a repaired file.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const ops_mod = @import("ops.zig");
 const scene_guard = @import("scene_guard.zig");
 const scene_ops = @import("scene_ops.zig");
@@ -157,9 +158,7 @@ test "scene guard: one of several loaded scenes that breaks is kept, the others 
 }
 
 test "scene guard: a checkpoint commits an unreadable scene as it is" {
-    const git = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch return error.SkipZigTest;
-    allocator.free(git.stdout);
-    allocator.free(git.stderr);
+    if (!test_project.hasGit()) return error.SkipZigTest;
     var fixture = try Fixture.open(good, .{ .git = true });
     defer fixture.close();
     try fixture.write(main_scene, unreadable[0]);

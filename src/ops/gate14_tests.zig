@@ -44,6 +44,7 @@
 //! binary), and signtool is a script that records its argv
 //! (`package/signing_test_support.zig`).
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const builtin = @import("builtin");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
@@ -108,8 +109,7 @@ const Gate = struct {
         errdefer allocator.free(sandbox);
         const root = try std.fs.path.join(allocator, &.{ sandbox, "game" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "platformer", fixture.game_name, .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(root, "platformer", fixture.game_name);
         const session = try Session.open(allocator, blocking_io.io(), root);
         errdefer session.deinit();
         try session.loadDefaultScene();

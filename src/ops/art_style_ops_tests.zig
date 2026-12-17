@@ -5,6 +5,7 @@
 //! files, and that new things follow. These run real `git` in a temporary
 //! project, as `undo_redo_tests.zig` does.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const art_style_ops = @import("art_style_ops.zig");
@@ -32,8 +33,7 @@ const Fixture = struct {
         const len = try tmp.dir.realPath(std.testing.io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..len], "proj" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, template, "proj", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(root, template, "proj");
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();
@@ -102,10 +102,7 @@ fn expectSameFiles(rels: []const []const u8, want: [][]u8, got: [][]u8) !void {
 }
 
 fn hasGit() bool {
-    const result = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 /// The newest commit's subject in the project at `root`. Caller frees.

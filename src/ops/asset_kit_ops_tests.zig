@@ -4,6 +4,7 @@
 //! recorded and shown by `list_assets`, a download through a fake web (never
 //! the network), and the refusals answered in words.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const asset_ops = @import("asset_ops.zig");
@@ -43,8 +44,12 @@ const Fixture = struct {
         const downloads = try std.fs.path.join(allocator, &.{ buffer[0..length], "downloads" });
         errdefer allocator.free(downloads);
         try std.Io.Dir.cwd().createDirPath(blocking_io.io(), downloads);
-        var project = try Project.createWithOptions(allocator, root, "empty", "KitOps", .{ .git = git });
-        project.deinit();
+        if (git) {
+            try test_project.createWithGit(root, "empty", "KitOps");
+        } else {
+            var project = try Project.createWithOptions(allocator, root, "empty", "KitOps", .{ .git = false });
+            project.deinit();
+        }
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();

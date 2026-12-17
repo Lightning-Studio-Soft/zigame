@@ -4,6 +4,7 @@
 //! uses the package, and a scene running a package's behaviour plays the same
 //! way twice (the state digest). Each test skips when git is missing.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const packages = @import("../packages/packages.zig");
@@ -42,8 +43,7 @@ const Fixture = struct {
         const length = try tmp.dir.realPath(io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "game" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, template, "game", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(root, template, "game");
         const session = try Session.open(allocator, io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();

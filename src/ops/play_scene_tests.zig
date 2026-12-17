@@ -18,6 +18,7 @@
 //!      Stop. The PERSON's own edits keep their rule: a drawer or gizmo change
 //!      while playing is the running game's, and the Keep card offers it back.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
@@ -118,10 +119,7 @@ fn savedMaterial(ball: std.json.ObjectMap) []const u8 {
 }
 
 fn hasGit() bool {
-    const result = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 test "a scene save while the game plays writes the scene Stop returns to, not the running frame" {

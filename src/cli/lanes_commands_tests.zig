@@ -2,6 +2,7 @@
 //! `lanes_commands.run` on a Session over a scratch git project. The
 //! person's settings file is a scratch one (`Host.settings_file`).
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const lanes_commands = @import("lanes_commands.zig");
 const ops_mod = @import("../ops/ops.zig");
 const Project = @import("../project/project.zig").Project;
@@ -20,8 +21,7 @@ test "zigame lanes keep says and changes the kept-copies settings; rm past the l
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const base = buffer[0..try tmp.dir.realPath(testing.io, &buffer)];
     const root = try std.fs.path.join(arena, &.{ base, "proj" });
-    var project = try Project.createWithOptions(testing.allocator, root, "empty", "proj", .{ .git = true });
-    project.deinit();
+    try test_project.createWithGit(root, "empty", "proj");
     var runner: git_mod.Runner = .{ .io = testing.io, .root = root };
     if (!(runner.succeeds(arena, &.{ "rev-parse", "--verify", "--quiet", "HEAD" }) catch false)) return error.SkipZigTest;
     const session = try ops_mod.Session.open(testing.allocator, testing.io, root);

@@ -26,6 +26,7 @@
 //!     (`blender-<version>-<platform>/blender…` at the top). Counts calls, so a
 //!     test can say the network was (not) touched — no socket ever opens.
 const std = @import("std");
+const test_project = @import("../../project/test_project.zig");
 const builtin = @import("builtin");
 const update = @import("../../package/update.zig");
 const publish_zip = @import("../../package/publish_zip.zig");
@@ -356,10 +357,7 @@ pub const FakeBlenderOrg = struct {
     }
 };
 
-/// `git --version` runs here (a checkpoint needs it).
+/// `git` is on `PATH` here (a checkpoint needs it).
 pub fn hasGit() bool {
-    const result = std.process.run(std.testing.allocator, io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer std.testing.allocator.free(result.stdout);
-    defer std.testing.allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }

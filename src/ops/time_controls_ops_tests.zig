@@ -9,6 +9,7 @@
 //! `Session.advance(1/60)` calls, the call the editor's frame loop makes once
 //! per rendered frame. Nothing waits on a wall clock.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
@@ -106,10 +107,7 @@ const Fixture = struct {
 
 /// True when this machine has a usable `git` (CI and the dev box do).
 fn hasGit() bool {
-    const result = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 // ─── Slow motion and fast-forward ────────────────────────────────────────────

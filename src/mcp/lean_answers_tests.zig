@@ -11,6 +11,7 @@
 //! tool's own arguments. `get_schema` of ONE component is the one exception
 //! (`schema_ceiling`, the reason beside it).
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const tools = @import("tools.zig");
 const answer_budget = @import("answer_budget.zig");
 const ops_mod = @import("../ops/ops.zig");
@@ -579,8 +580,7 @@ test "adversarial: history with many commits stays within answer_budget.ceiling 
     const length = try tmp.dir.realPath(std.testing.io, &buffer);
     const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "hist" });
     defer allocator.free(root);
-    var project = try ops_mod.Project.createWithOptions(allocator, root, "empty", "hist", .{ .git = true });
-    project.deinit();
+    try test_project.createWithGit(root, "empty", "hist");
     const session = try ops_mod.Session.open(allocator, std.testing.io, root);
     defer session.deinit();
     try session.loadDefaultScene();

@@ -4,6 +4,7 @@
 //! lanes; a router standing in for the lanes' workers. No paid turn, no
 //! network. `codex_lanes_e2e_tests.zig` runs the whole editor's side.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const builtin = @import("builtin");
 const codex_lanes = @import("codex_lanes.zig");
 const api = @import("../ops/api.zig");
@@ -161,8 +162,7 @@ const Fixture = struct {
         try std.Io.Dir.cwd().createDirPath(io, self.cli_dir);
         self.executable = try writeStandIn(self.cli_dir);
         errdefer allocator.free(self.executable);
-        var project = try ops_mod.Project.createWithOptions(allocator, self.root, "empty", "proj", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(self.root, "empty", "proj");
         var runner: git_mod.Runner = .{ .io = io, .root = self.root };
         if (!(runner.succeeds(allocator, &.{ "rev-parse", "--verify", "--quiet", "HEAD" }) catch false)) {
             std.debug.print("git not available in this environment; skipping\n", .{});

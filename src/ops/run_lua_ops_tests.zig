@@ -7,6 +7,7 @@
 //! stays the running game's), `running_only` keeps it all to the running
 //! game, and the person's `/lua` is a play-mode edit for the Keep card.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
@@ -47,8 +48,12 @@ const Fixture = struct {
         const length = try tmp.dir.realPath(io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "game" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "empty", "Lua", .{ .git = git });
-        project.deinit();
+        if (git) {
+            try test_project.createWithGit(root, "empty", "Lua");
+        } else {
+            var project = try Project.createWithOptions(allocator, root, "empty", "Lua", .{ .git = false });
+            project.deinit();
+        }
         const session = try Session.open(allocator, io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();

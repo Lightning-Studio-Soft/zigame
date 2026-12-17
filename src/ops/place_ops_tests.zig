@@ -3,6 +3,7 @@
 //! replaces its own last run and never a hand-placed entity; a screen is
 //! written whole into a `ui/` file; a refused row leaves everything as it was.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const place_ops = @import("place_ops.zig");
@@ -31,8 +32,12 @@ const Fixture = struct {
         const len = try tmp.dir.realPath(std.testing.io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..len], "proj" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = options.git });
-        project.deinit();
+        if (options.git) {
+            try test_project.createWithGit(root, "empty", "proj");
+        } else {
+            var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = false });
+            project.deinit();
+        }
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();

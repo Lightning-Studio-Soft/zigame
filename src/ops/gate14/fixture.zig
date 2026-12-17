@@ -38,6 +38,7 @@
 //!     stages it and `update.applyPendingIn` swaps it in exactly as a real
 //!     start does.
 const std = @import("std");
+const test_project = @import("../../project/test_project.zig");
 const builtin = @import("builtin");
 const copy_file = @import("../../util/copy_file.zig");
 const update = @import("../../package/update.zig");
@@ -111,12 +112,9 @@ pub fn git(allocator: Allocator, root: []const u8, args: []const []const u8) ![]
     return allocator.dupe(u8, std.mem.trim(u8, result.stdout, " \r\n"));
 }
 
-/// Whether `git` runs here (the release checkpoint and tag need it).
+/// Whether `git` is on `PATH` here (the release checkpoint and tag need it).
 pub fn hasGit() bool {
-    const result = std.process.run(std.testing.allocator, io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer std.testing.allocator.free(result.stdout);
-    defer std.testing.allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 /// A square PNG the project uses as its icon (`assets/icon.png`).

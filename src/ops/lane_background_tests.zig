@@ -5,6 +5,7 @@
 //! exists. The direct door (`session.ops()`) still runs start to end with no
 //! frame at all, and closing fails a waiting call while git finishes alone.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const builtin = @import("builtin");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
@@ -45,8 +46,7 @@ const Machine = struct {
         const base = buffer[0..try tmp.dir.realPath(io, &buffer)];
         const root = try std.fs.path.join(allocator, &.{ base, "proj" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(root, "empty", "proj");
         var probe_arena: std.heap.ArenaAllocator = .init(allocator);
         defer probe_arena.deinit();
         var runner: git_mod.Runner = .{ .io = io, .root = root };
