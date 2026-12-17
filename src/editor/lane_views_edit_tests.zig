@@ -10,6 +10,7 @@ const git_mod = @import("../history/git.zig");
 const components = @import("../components/mod.zig");
 const person_door = @import("../lanes/person_door.zig");
 const lane_edit = @import("lane_views_edit.zig");
+const bench = @import("../harness/bench.zig");
 const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
 const gizmo_mod = @import("gizmo.zig");
 const math = @import("../math/vec.zig");
@@ -350,6 +351,7 @@ test "lane_views_edit: the copy's work in a frame stays small with 300 entities 
     try fixture.settle();
     // A frame with nothing new costs reading what the worker said; a frame
     // that takes the lane's whole world is `adopt_us`.
+    const snapshots = fixture.edit.snapshots;
     const started = std.Io.Timestamp.now(io, .awake);
     for (0..100) |_| {
         fixture.now += 0.016;
@@ -364,7 +366,14 @@ test "lane_views_edit: the copy's work in a frame stays small with 300 entities 
         allocator.free(flag);
         std.debug.print("lane edit, 300 entities: idle frame {d} us, taking the world {d} us, a pick {d} us\n", .{ idle_us, fixture.edit.adopt_us_last, pick_us });
     } else |_| {}
-    // Debug-build budgets, loose on purpose: a frame is 16 ms.
+    // A frame with nothing new takes no copy of the lane's world: a count, on
+    // every machine.
+    try testing.expectEqual(snapshots, fixture.edit.snapshots);
+    // Debug-build budgets, loose on purpose: a frame is 16 ms. Judged only on
+    // a clock that can be trusted (`bench.clockVerdict`: not in CI, not beside
+    // another build).
+    const clock = bench.clockVerdict();
+    if (!clock.trusted) return;
     try expect(idle_us < 4_000);
     try expect(fixture.edit.adopt_us_last < 250_000);
 }
