@@ -33,7 +33,40 @@ pub const DeviceError = error{
     FailedToCreateInstance,
     NoGpuAdapter,
     FailedToGetDevice,
+    /// `ZIGAME_ADAPTER` names no kind of adapter this build knows.
+    UnknownAdapterChoice,
 };
+
+/// **Which adapter a headless device takes**: `ZIGAME_ADAPTER` (docs/TESTING.md
+/// → "CI"). The backend is `ZIGAME_BACKEND`'s, as before.
+pub const AdapterChoice = enum {
+    /// Unset: a hardware adapter, else wgpu's fallback (software) one.
+    any,
+    /// `software`: wgpu's fallback adapter alone, Mesa's lavapipe on Vulkan and
+    /// WARP on Direct3D 12, so a machine with a GPU renders as CI's runners do.
+    software,
+
+    /// The choice a value of `ZIGAME_ADAPTER` names; null for a value it does
+    /// not know, which `init` refuses rather than reading it as unset.
+    pub fn parse(value: ?[]const u8) ?AdapterChoice {
+        const name = value orelse return .any;
+        if (std.mem.eql(u8, name, "software")) return .software;
+        return null;
+    }
+
+    /// The `forceFallbackAdapter` answers to request an adapter with, in order.
+    pub fn fallbacks(choice: AdapterChoice) []const bool {
+        return switch (choice) {
+            .any => &.{ false, true },
+            .software => &.{true},
+        };
+    }
+};
+
+fn adapterEnv() ?[]const u8 {
+    const env = std.c.getenv("ZIGAME_ADAPTER") orelse return null;
+    return std.mem.sliceTo(env, 0);
+}
 
 /// A wgpu instance/adapter/device/queue with no surface.
 pub const HeadlessDevice = struct {
@@ -41,10 +74,15 @@ pub const HeadlessDevice = struct {
     adapter: wgpu.WGPUAdapter,
     device: wgpu.WGPUDevice,
     queue: wgpu.WGPUQueue,
+    /// Whether the adapter is a software one (wgpu's CPU type: lavapipe, WARP,
+    /// llvmpipe), as CI's runners have.
+    software: bool = false,
 
-    /// Pick a GPU (honouring `ZIGAME_BACKEND=vulkan|d3d12` like the windowed
-    /// device), falling back to a software adapter when no hardware one answers.
+    /// Pick an adapter (honouring `ZIGAME_BACKEND=vulkan|d3d12` like the windowed
+    /// device, and `ZIGAME_ADAPTER`: `AdapterChoice`): a GPU, falling back to a
+    /// software adapter when no hardware one answers.
     pub fn init() DeviceError!HeadlessDevice {
+        const choice = AdapterChoice.parse(adapterEnv()) orelse return error.UnknownAdapterChoice;
         const instance_desc = wgpu.WGPUInstanceDescriptor{
             .nextInChain = null,
             .requiredFeatureCount = 0,
@@ -54,22 +92,27 @@ pub const HeadlessDevice = struct {
         const instance = wgpu.wgpuCreateInstance(&instance_desc) orelse return error.FailedToCreateInstance;
         errdefer wgpu.wgpuInstanceRelease(instance);
 
-        const adapter = requestAdapter(instance, false) orelse requestAdapter(instance, true) orelse return error.NoGpuAdapter;
+        const adapter = for (choice.fallbacks()) |fallback| {
+            if (requestAdapter(instance, fallback)) |found| break found;
+        } else return error.NoGpuAdapter;
         errdefer wgpu.wgpuAdapterRelease(adapter);
 
+        var software = false;
         var info: wgpu.WGPUAdapterInfo = .{};
         if (wgpu.wgpuAdapterGetInfo(adapter, &info) == wgpu.WGPUStatus_Success) {
             defer wgpu.wgpuAdapterInfoFreeMembers(info);
-            log.info("adapter: {s} ({s}), backend {d}", .{
+            software = info.adapterType == wgpu.WGPUAdapterType_CPU;
+            log.info("adapter: {s} ({s}), backend {d}{s}", .{
                 info.device.data[0..info.device.length],
                 info.description.data[0..info.description.length],
                 info.backendType,
+                if (software) ", software" else "",
             });
         }
 
         const device = requestDevice(instance, adapter) orelse return error.FailedToGetDevice;
         const queue = wgpu.wgpuDeviceGetQueue(device);
-        return .{ .instance = instance, .adapter = adapter, .device = device, .queue = queue };
+        return .{ .instance = instance, .adapter = adapter, .device = device, .queue = queue, .software = software };
     }
 
     pub fn deinit(self: *HeadlessDevice) void {
@@ -246,25 +289,32 @@ pub const CensusGuard = struct {
 /// leak check never sees a wgpu handle.
 ///
 /// Returns `error.SkipZigTest` on a machine with no adapter, the same courtesy
-/// every render test already extends to a runner without a GPU.
+/// every render test already extends to a runner without a GPU, unless the run
+/// named its adapter (`ZIGAME_ADAPTER`, as CI's software-GPU jobs do): then a
+/// missing one fails every test that asks, so a runner whose driver did not
+/// install can't pass by skipping them all.
 var shared_device: ?HeadlessDevice = null;
-var shared_device_failed = false;
+var shared_device_error: ?DeviceError = null;
 
 /// The shared device, or `error.SkipZigTest`. Test-only: a host with a real
 /// frame loop owns its device explicitly.
 pub fn sharedDevice() !*HeadlessDevice {
-    if (shared_device_failed) return error.SkipZigTest;
+    if (shared_device) |*device| return device;
+    const asked = adapterEnv();
+    if (shared_device_error) |err| return if (asked != null) err else error.SkipZigTest;
     pinSdlVideo();
-    if (shared_device == null) {
-        shared_device = HeadlessDevice.init() catch |err| {
-            std.debug.print("no headless GPU ({s}); skipping\n", .{@errorName(err)});
-            shared_device_failed = true;
-            return error.SkipZigTest;
-        };
-        // Every renderer a test builds on it compiles only what no earlier
-        // one did (docs/RENDERING.md -> "Pipelines made once a device").
-        try pipeline_share.enable(shared_device.?.device, shared_device.?.instance);
-    }
+    shared_device = HeadlessDevice.init() catch |err| {
+        shared_device_error = err;
+        if (asked) |name| {
+            std.debug.print("no headless adapter for ZIGAME_ADAPTER={s} ({s}): every GPU test fails\n", .{ name, @errorName(err) });
+            return err;
+        }
+        std.debug.print("no headless GPU ({s}); skipping\n", .{@errorName(err)});
+        return error.SkipZigTest;
+    };
+    // Every renderer a test builds on it compiles only what no earlier
+    // one did (docs/RENDERING.md -> "Pipelines made once a device").
+    try pipeline_share.enable(shared_device.?.device, shared_device.?.instance);
     return &shared_device.?;
 }
 
