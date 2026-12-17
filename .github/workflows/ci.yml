@@ -42,6 +42,9 @@ jobs:
     name: changes
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    # The graph is built for any x86-64 CPU: its cache is restored on runners of other CPUs.
+    env:
+      ZIGAME_GRAPH_CPU: baseline
     outputs:
       full: ${{ steps.pick.outputs.full }}
       src: ${{ steps.pick.outputs.src }}
@@ -104,7 +107,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .zig-cache/graph/bin
-          key: zig-graph-${{ hashFiles('.zigversion', 'tools/code_graph/*.zig') }}
+          key: zig-graph-baseline-${{ hashFiles('.zigversion', 'tools/graph', 'tools/code_graph/*.zig') }}
 
       - name: Set up the pinned Zig
         if: steps.modes.outputs.linux != 'none' || steps.modes.outputs.windows != 'none'
@@ -125,7 +128,7 @@ jobs:
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .zig-cache/graph/bin
-          key: zig-graph-${{ hashFiles('.zigversion', 'tools/code_graph/*.zig') }}
+          key: zig-graph-baseline-${{ hashFiles('.zigversion', 'tools/graph', 'tools/code_graph/*.zig') }}
         continue-on-error: true
 
   # One shard of the core tier's test binary (`zig build test:core` with the shard's filters),

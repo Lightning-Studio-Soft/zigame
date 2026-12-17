@@ -56,6 +56,13 @@ line() { printf '%s\n' "$out" | grep -qxF -- "$1"; }
 
 two_shards='{"everything":true,"shards":[{"tests":3,"files":2,"filters":["a_tests","net.wire_tests.test"]},{"tests":2,"files":1,"filters":["b_tests"]}],"fuzz_targets":["x"],"fuzz_total":1,"unfindable":[]}'
 
+# A graph that dies without a word (a binary built for another CPU stops on an instruction
+# this one lacks): the error names its exit code, so the log is never empty.
+answer 132 '{}'
+: > "$scratch/answer.txt"
+run $'src/image/png.zig\n' linux changed
+check "a graph that dies silently is named with its exit code" "$(! [ "$code" = 0 ] && grep -qF "tools/graph plan exited with 132" "$scratch/stderr"; echo $?)"
+
 answer 0 "$two_shards"
 run "" linux none
 check "none runs nothing and asks the graph nothing" "$(line linux=false && line 'linux_matrix={"include":[]}' && line linux_fuzz= && [ "$code" = 0 ] && [ ! -s "$scratch/args" ]; echo $?)"

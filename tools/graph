@@ -16,9 +16,10 @@
 #   tools/graph doc src/net                      the doc that covers it; doc <word>: where docs say it
 #   tools/graph show a b -- refs c               several in one command
 #
-# The binary is built ReleaseFast with tools/zig, once for each state of
-# tools/code_graph/*.zig and .zigversion, into the main tree's
-# .zig-cache/graph/bin, so every worktree uses the same one.
+# The binary is built ReleaseFast with tools/zig for this CPU (ZIGAME_GRAPH_CPU
+# names another), once for each state of tools/code_graph/*.zig and
+# .zigversion, into the main tree's .zig-cache/graph/bin, so every worktree
+# uses the same one.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -42,7 +43,10 @@ if ! fresh; then
   shared="$out"
   common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
   [[ "$common" == */.git ]] && shared="${common%/.git}/.zig-cache/graph"
-  key="$(cat "$root/.zigversion" "$src"/*.zig | git hash-object --stdin)"
+  # ZIGAME_GRAPH_CPU builds for another CPU than this one: CI keeps one binary for runners of
+  # any CPU (baseline), where a native build stops on an instruction another runner lacks.
+  cpu="${ZIGAME_GRAPH_CPU:-native}"
+  key="$({ cat "$root/.zigversion" "$src"/*.zig; [[ "$cpu" == native ]] || echo "$cpu"; } | git hash-object --stdin)"
   bin="$shared/bin/zigame-graph-${key:0:16}$exe"
   if [[ ! -x "$bin" ]]; then
     mkdir -p "$shared/bin"
@@ -50,7 +54,7 @@ if ! fresh; then
     find "$shared" -maxdepth 2 \( -name 'zigame-graph-*' -o -name 'index-*.bin' -o -name 'lib-*.bin' -o -path '*/hints/*' \) -mtime +30 -delete 2>/dev/null || true
     tmp="$shared/bin/build.$$$exe"
     echo "tools/graph: building zigame-graph (ReleaseFast, about 45 s, once)…" >&2
-    "$root/tools/zig" build-exe -OReleaseFast "$src/main.zig" --name zigame-graph \
+    "$root/tools/zig" build-exe -OReleaseFast -mcpu="$cpu" "$src/main.zig" --name zigame-graph \
       --cache-dir "$root/.zig-cache" -femit-bin="$tmp" >&2
     mv -f "$tmp" "$bin"
   fi
