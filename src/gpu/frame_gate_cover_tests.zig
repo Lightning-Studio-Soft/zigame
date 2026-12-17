@@ -99,7 +99,9 @@ test "Wayland: a window another one covers draws nothing while covered, none of 
     std.debug.print("covered: {d} of {d} turns drew, the longest took {d} ms, {d} ms in all\n", .{ covered.drew, covered_turns, covered.longest_ms, covered_ms });
     try expect(covered.drew == 0);
     try expect(under.unseen);
-    try expect(covered.longest_ms < FrameGate.wait_ms + 100);
+    // About the cap, never forever: ten caps is far past any machine's late
+    // wake-up and far short of a turn that waits for the compositor.
+    try expect(covered.longest_ms < FrameGate.wait_ms * 10);
 
     // The Play window closes: drawn again at once.
     over_open = false;

@@ -1354,3 +1354,36 @@ test "adversarial-b3: resolveForWrite refuses dangling symlinks outside the proj
         try std.testing.expectError(error.PathEscapesProject, project.resolveForWrite(std.testing.allocator, "escape.png"));
     }
 }
+
+test "on a machine with no git identity a new project's first commit is made once, as the engine: four git, nothing refused" {
+    if (!@import("test_project.zig").hasGit()) return error.SkipZigTest;
+    const git_process = @import("../util/git_process.zig");
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &buffer);
+    const first_root = try std.fs.path.join(allocator, &.{ buffer[0..length], "first" });
+    defer allocator.free(first_root);
+    const second_root = try std.fs.path.join(allocator, &.{ buffer[0..length], "second" });
+    defer allocator.free(second_root);
+
+    var first = try Project.createWithOptions(allocator, first_root, "empty", "First", .{ .git = true });
+    first.deinit();
+    const author = try git_process.run(allocator, std.testing.io, first_root, &.{ "git", "log", "-1", "--format=%an <%ae>" });
+    defer allocator.free(author.stdout);
+    defer allocator.free(author.stderr);
+    // A machine whose git has an identity commits as it: nothing to fall back from.
+    if (!std.mem.eql(u8, std.mem.trim(u8, author.stdout, " \r\n"), "zigame <zigame@localhost>")) return error.SkipZigTest;
+
+    // init, the line-ending setting, add, and one commit: no commit that git
+    // refuses first ("Please tell me who you are") and makes again.
+    const before = git_process.spawnCount();
+    var second = try Project.createWithOptions(allocator, second_root, "empty", "Second", .{ .git = true });
+    second.deinit();
+    try std.testing.expectEqual(@as(usize, 4), git_process.spawnCount() - before);
+    const count = try git_process.run(allocator, std.testing.io, second_root, &.{ "git", "rev-list", "--count", "HEAD" });
+    defer allocator.free(count.stdout);
+    defer allocator.free(count.stderr);
+    try std.testing.expectEqualStrings("1", std.mem.trim(u8, count.stdout, " \r\n"));
+}

@@ -1,4 +1,5 @@
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const log_buffer = @import("log_buffer.zig");
@@ -489,8 +490,12 @@ const Fixture = struct {
         const len = try tmp.dir.realPath(std.testing.io, &buf);
         const root = try std.fs.path.join(allocator, &.{ buf[0..len], "proj" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, options.template, "proj", .{ .git = options.git });
-        project.deinit();
+        if (options.git) {
+            try test_project.createWithGit(root, options.template, "proj");
+        } else {
+            var project = try Project.createWithOptions(allocator, root, options.template, "proj", .{ .git = false });
+            project.deinit();
+        }
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();

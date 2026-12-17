@@ -15,6 +15,7 @@
 //! and reads the live state. Written before the fix: each claim below failed
 //! for the reason its name gives.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
@@ -49,8 +50,12 @@ const Fixture = struct {
         const length = try tmp.dir.realPath(std.testing.io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "game" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "top_down_2d", "Reload", .{ .git = options.git });
-        project.deinit();
+        if (options.git) {
+            try test_project.createWithGit(root, "top_down_2d", "Reload");
+        } else {
+            var project = try Project.createWithOptions(allocator, root, "top_down_2d", "Reload", .{ .git = false });
+            project.deinit();
+        }
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();
@@ -452,10 +457,7 @@ test "audio buses edited by hand while playing wait for Stop" {
 }
 
 fn hasGit() bool {
-    const result = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 test "undo of a theme checkpoint restyles the game: git's write is a change like any other" {

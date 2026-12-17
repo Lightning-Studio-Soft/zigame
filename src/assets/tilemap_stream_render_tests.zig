@@ -12,6 +12,7 @@
 //! and scaled views.
 const std = @import("std");
 const headless = @import("../gpu/headless.zig");
+const bench = @import("../harness/bench.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const tilemap_chunks = @import("tilemap_chunks.zig");
 const png = @import("../image/png.zig");
@@ -274,9 +275,14 @@ test "a 4096 x 4096 map streams: memory and frame time follow the view, and what
     // touches at most 3 x 2 of them), not sixteen million quads.
     try std.testing.expect(most_instances <= 3 * 3 * tilemap_chunks.chunk_cells * tilemap_chunks.chunk_cells);
     try std.testing.expect(renderer.sprite_instance_capacity <= 16 * 1024);
-    // Time: a frame costs what the view costs. Generous for a Debug build on
-    // a loaded machine; the numbers above are the measurement.
-    try std.testing.expect(slowest_ms < 250);
+    // Time: a frame costs what the view costs. The slowest of many frames is
+    // the one a busy machine stalls, so it fails a run only on a clock that
+    // can be trusted (`bench.clockVerdict`: not in CI, not beside another
+    // build); the numbers above are the measurement either way.
+    const clock = bench.clockVerdict();
+    if (clock.trusted) {
+        try std.testing.expect(slowest_ms < 250);
+    } else std.debug.print("tilemap streaming: the slowest frame is not judged: {s}\n", .{clock.reason});
 
     // Exact: three views of the big map against a crop of it built whole.
     var whole = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);

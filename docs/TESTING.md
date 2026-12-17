@@ -39,6 +39,12 @@ The editor's own UI is measured, not photographed ("The UI dump and lint"). A te
 reads none of the person's settings: in a test build `util/git_process.zig` points
 `GIT_CONFIG_GLOBAL` at `/dev/null` for every git it starts (not on Windows), so an
 `init.defaultBranch` in someone's `~/.gitconfig` cannot rename a test repository's `master`.
+A `git` process costs about 30 ms on Windows before it does anything, so a test's repository is
+made once per test binary (`util/repo_template.zig`): the first test that asks runs `git init`,
+the settings and the first commits, the template keeps every file in memory, and every later test
+gets the same bytes in its own scratch folder with no `git` started. `project/test_project.zig`'s
+`createWithGit` does that for a project `Project.create` makes with git. A test that holds a path
+to a number of `git` processes counts them with `git_process.spawnCount()`.
 Never set an environment variable on the build's test Run step instead: that freezes the
 WHOLE environment at configure time, and a cached configuration then runs the suite with
 another shell's `LD_LIBRARY_PATH` — the GPU tier skipped ~800 tests that way ("no headless
@@ -1104,6 +1110,16 @@ three exist because of a real false positive:
 > floor excludes it again at 13 µs, and on CI the frame's own 25 % is printed rather than
 > asserted. `bench_tests.zig` pins those exact numbers.
 
+**A unit test follows the same rule.** It checks what happened, not how fast: that the editor's
+frames go on while git works is counted while a hook the test controls holds git, never read off
+a frame's duration; that a call returns while a server stalls is checked while the server still
+holds the connection. A wait is patience, not a limit: a minute or more, because a passing test
+stops at its answer and a busy runner can take seconds where an idle one takes milliseconds. A
+speed that must stay checked is asserted only where `bench.clockVerdict()` trusts the clock (not
+on CI, not under `ZIGAME_BUSY`), and printed everywhere else. Any other bound on a time is ten
+times or more what a busy machine took, so only a bug crosses it: a machine busy with other work
+that no variable names is as likely as one that says so.
+
 **A baseline recorded from different content is not compared at all.** If the entity count
 differs from the baseline's, `--compare` says so and skips the timing comparison rather than
 answering a question it cannot answer; re-record it with `--write-baseline`.
@@ -1330,9 +1346,9 @@ The rule for anyone working on editor UI: **dump and lint before and after, and 
 only for the things a number cannot show** (colour, glow, a font's weight).
 
 ```bash
-zigame ui dump <project> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--format tree|json]
-zigame ui lint <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--state …] [--baseline <file>] [--json]
-zigame ui shots <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--out dir]  # a PNG per pane
+zigame ui dump <project> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--format tree|json]
+zigame ui lint <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--state …] [--live] [--baseline <file>] [--json]
+zigame ui shots <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--out dir]  # a PNG per pane
 ```
 
 **`--ui-scale`** is the person's interface size on top of the display (Settings → General →
@@ -1378,12 +1394,20 @@ display (`ui_dump.sized_runs`: 1.0 × 1.5 and 1.75 × 1.25), keyed `<pane>@<scal
 zigame ui lint . --baseline tests/ui/lint-baseline.json   # exit 0 when only the DS is left
 ```
 
-**A fixture with a live picture.** Every fixture but one draws the chrome over
-"preparing preview…", because nothing in the harness renders the 3-D scene — which is fine
-for measuring a layout and useless for judging a surface that sits OVER something.
-`ui_dump.Scene.live_preview` turns on the render `Shell.renderPreview` does between the
-settle and the visible pass, and `tests/ui/drawer_live@1.75.png` is the one fixture that
-uses it: the glass drawer over the sandbox scene, with the tool bar's row above it and the
+**The game's picture in a fixture or a screenshot.** The harness draws the preview as
+"preparing preview…" unless asked for the scene: fine for measuring a layout, useless for a
+surface that sits OVER the picture or for a screenshot of something that happens in it (a
+popover over it, a camera that moved). Asked, it renders the scene every frame through
+`PreviewPane.renderScene`, the call the running editor makes (`Shell.renderPreview`), on the
+run's fixed clock with one `Session.advance` a frame, so two runs on one machine draw the same
+picture. A test that draws a `ui_dump.Scene` sets `scene.live_preview = true` and settles past
+the preview's 0.12 s resize debounce (`Run.settle_frames` is enough) before reading pixels; a
+`ui_dump.Run` takes `.live_preview = true` in its options; a screenshot from the terminal is
+`zigame ui shots <project> --pane shell --scale 1 --live --out <dir>`. `ui_shots_tests.zig`
+checks both halves (the sandbox's sky and ground in the picture's rect with it, the dark
+placeholder without) and writes them to `.zig-cache/ui-review/preview-live@1.00.png` and
+`preview-placeholder@1.00.png`. `tests/ui/drawer_live@1.75.png` is the one recorded fixture
+that uses it: the glass drawer over the sandbox scene, with the tool bar's row above it and the
 game's own `Sandbox` HUD label in the picture's top-left corner where the bar used to be.
 **`live_preview_2d`** is the same render from the GAME's camera, which is what a 2-D
 project is about — `chrome_tests.zig` renders the top-down template through it and counts
@@ -2409,6 +2433,10 @@ nixpkgs through `nix shell` (`tools/linux/nested_session.sh`).
 `.github/workflows/ci.yml` runs on every pull request, in the merge queue, on every push to
 `main` and every night. A pull request runs only what its change can affect; the merge queue
 runs everything on what `main` will be, so a pull request lands only when all of it passes.
+The push that merge makes is of the very commit the queue tested, so it runs no test: when
+`tools/ci/tested.sh` finds a successful merge-queue run of that commit through the API, every
+job builds what it builds with `-Dbuild-only`, and the caches it saves hold the compiled tests.
+Any other push, or an answer it cannot read, runs everything (`bash tools/ci/tested_test.sh`).
 
 **What a change needs.** The `changes` job reads the paths a pull request changes against its
 base, and `tools/ci/changes.sh` says which checks they need. The first rule a path matches wins:

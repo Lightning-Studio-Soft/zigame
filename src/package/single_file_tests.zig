@@ -279,7 +279,13 @@ test "the plain engine binary carries no payload and nothing after its image" {
     const size = try payload.reader.getSize();
     const image = try single_file.readImage(&payload.reader, size);
     switch (builtin.os.tag) {
-        .windows => try expectEqual(size, std.mem.alignForward(u64, image.end.?, image.alignment)),
+        // LLD ends the file at the image. Zig's own COFF linker, used with
+        // the self-hosted backend, leaves room after the last section, which
+        // the loader ignores and `pack` copies with the launcher.
+        .windows => if (builtin.zig_backend == .stage2_llvm)
+            try expectEqual(size, std.mem.alignForward(u64, image.end.?, image.alignment))
+        else
+            try expect(image.end.? <= size),
         // Zig's self-hosted ELF linker leaves slack after the last section
         // (zeroed on a fresh link, or holding moved section bytes after an
         // in-place incremental relink); `locate` above still answers `.none`,

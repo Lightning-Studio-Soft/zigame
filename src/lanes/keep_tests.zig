@@ -2,10 +2,12 @@
 //! on scratch repositories made by `Project.create`; the "remote" is another
 //! scratch repository reached by its path, never the network.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const keep = @import("keep.zig");
 const lane = @import("lane.zig");
 const Project = @import("../project/project.zig").Project;
 const git_mod = @import("../history/git.zig");
+const git_process = @import("../util/git_process.zig");
 
 const testing = std.testing;
 const expect = testing.expect;
@@ -40,8 +42,7 @@ const Scratch = struct {
     /// A project at `<base>/<name>` with its first commit; skips without git.
     fn make(self: *Scratch, name: []const u8) ![]const u8 {
         const root = try std.fs.path.join(self.a(), &.{ self.base, name });
-        var project = try Project.createWithOptions(testing.allocator, root, "empty", name, .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(root, "empty", name);
         _ = self.git(root, &.{ "rev-parse", "HEAD" }) catch {
             std.debug.print("git not available in this environment; skipping\n", .{});
             return error.SkipZigTest;
@@ -93,7 +94,10 @@ test "a lane's kept fork is marked as the lane's; the limit deletes the oldest k
     try expectEqualStrings("lane a", try scratch.git(root, &.{ "config", "branch.fork/a.description" }));
     try expectEqualStrings("100", try scratch.git(root, &.{ "config", "branch.fork/c.zigame-created" }));
 
+    // Three `git` processes however many forks: the marks, every fork's tip, the worktrees.
+    const before_list = git_process.spawnCount();
     const kept = try keep.listKept(scratch.a(), testing.io, root);
+    try expectEqual(@as(usize, 3), git_process.spawnCount() - before_list);
     try expectEqualStrings("fork/c fork/a fork/b", try branches(kept, scratch.a()));
     try expectEqualStrings("c", kept[0].lane);
     try expectEqual(@as(i64, 100), kept[0].kept_at);

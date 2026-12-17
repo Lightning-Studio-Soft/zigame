@@ -3,7 +3,10 @@
 //! are made in and pushed from. Every git call pins its own identity and line
 //! endings, so a test reads the same on a machine with a global
 //! `core.autocrlf=true` as on CI. `init` skips the test when git is missing.
+//! The two empty repositories are made once per test binary and laid down
+//! again for every later test (`util/repo_template.zig`).
 const std = @import("std");
+const repo_template = @import("../util/repo_template.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -39,13 +42,20 @@ pub const Repo = struct {
         const work = try std.fs.path.join(allocator, &.{ root, "work" });
         errdefer allocator.free(work);
         var repo: Repo = .{ .allocator = allocator, .io = io, .tmp = tmp, .root = root, .bare = bare, .work = work };
-        repo.git(root, &.{ "init", "-q", "--bare", "remote.git" }) catch {
+        // Made with git by the first test of a run, laid down again after.
+        const template = try repo_template.keyed("packages:bare-and-work");
+        try template.layOrMake(io, root, &repo, makeEmpty);
+        return repo;
+    }
+
+    /// The two empty repositories `init` lays down: three `git` processes.
+    fn makeEmpty(repo: *Repo) anyerror!void {
+        repo.git(repo.root, &.{ "init", "-q", "--bare", "remote.git" }) catch {
             std.debug.print("git not available in this environment; skipping\n", .{});
             return error.SkipZigTest;
         };
-        try repo.git(root, &.{ "--git-dir=remote.git", "symbolic-ref", "HEAD", "refs/heads/main" });
-        try repo.git(root, &.{ "init", "-q", "work" });
-        return repo;
+        try repo.git(repo.root, &.{ "--git-dir=remote.git", "symbolic-ref", "HEAD", "refs/heads/main" });
+        try repo.git(repo.root, &.{ "init", "-q", "work" });
     }
 
     /// Delete both repositories and their folder.

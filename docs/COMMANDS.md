@@ -33,6 +33,8 @@ tools/zig build test:core       # the core tier's own binary only (src/core.zig)
 tools/zig build test -Dtest-jobs=8 [-Dtest-shard=3]   # each big test binary (test, test:core, test:all) as 8 processes (default:
                                 # the cores, at most 16; 1 = one process); a failing step names its shard, -Dtest-shard runs that
                                 # one alone; -Dtest-times=<dir> writes every test's time (docs/TESTING.md -> "Shards")
+tools/zig build test:core -Dbuild-only   # any step, built with its tests and programs, none of them run: the cache entries a
+                                # run would fill (CI's push of a commit the merge queue already tested)
 tools/zig build fuzz            # the fuzz tests alone: every parser of a stranger's file, corpus mode, ~10 s (also inside `test`)
 ZIGAME_FUZZ_ITERATIONS=20000 ZIGAME_FUZZ_SEED=7 tools/zig build fuzz   # longer, from elsewhere; ZIGAME_FUZZ_ONLY=<target>,
                                 # ZIGAME_FUZZ_REPRO=<iteration> + ZIGAME_FUZZ_CURRENT=<file> turn a report into a corpus file
@@ -339,7 +341,7 @@ zig-out/bin/zigame music <dir> [mood] [--key Am] [--tempo N] [--bars N] [--intro
 ## Screens, input and the project's settings
 
 ```bash
-zig-out/bin/zigame ui dump|lint|shots <dir> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--baseline <file>] [--format tree|json]
+zig-out/bin/zigame ui dump|lint|shots <dir> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--baseline <file>] [--format tree|json]
                                                # the EDITOR's own layout, measured headless: every widget with its
                                                # source line and rects, the ten layout rules over it, or a PNG per
                                                # pane. Working on editor UI? dump and lint BEFORE and AFTER, not
@@ -347,6 +349,9 @@ zig-out/bin/zigame ui dump|lint|shots <dir> [--pane shell|chat|preview|drawer|we
                                                # is the same thing in the live editor at the real display scale.
                                                # --ui-scale is the person's interface size (a SMALLER logical window
                                                # on the same physical one); --baseline runs 1.0x1.5 and 1.75x1.25 too
+                                               # --live draws the game's picture in the preview (the editor's own
+                                               # render) instead of "preparing preview…": for a screenshot of
+                                               # anything over the picture
 zig-out/bin/zigame screen <dir> ls [--json]    # every screen this game has: its file, whether it comes up on start, whether it pauses and captures
 zig-out/bin/zigame screen <dir> layout [name] [--size WxH] [--json]
                                                # a screen measured for a window: every widget's rectangle and what it

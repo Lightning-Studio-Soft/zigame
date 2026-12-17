@@ -4,6 +4,7 @@
 //! (`gate14_tests.zig`) is the Windows single file end to end; these are the
 //! edges around it. Core tier: a stand-in launcher, a fake butler, no socket.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const builtin = @import("builtin");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
@@ -60,8 +61,12 @@ const Fixture = struct {
         errdefer allocator.free(sandbox);
         const root = try std.fs.path.join(allocator, &.{ sandbox, "game" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, template, "Edges", .{ .git = with_git });
-        project.deinit();
+        if (with_git) {
+            try test_project.createWithGit(root, template, "Edges");
+        } else {
+            var project = try Project.createWithOptions(allocator, root, template, "Edges", .{ .git = false });
+            project.deinit();
+        }
         const session = try Session.open(allocator, blocking_io.io(), root);
         errdefer session.deinit();
         try session.loadDefaultScene();

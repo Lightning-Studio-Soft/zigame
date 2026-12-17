@@ -833,6 +833,11 @@ pub const Invocation = struct {
     /// which is the difference between measuring its overlay toolbar and not
     /// measuring it at all.
     ui_state: UiState = .rest,
+    /// `ui --live`: draw the game's picture in the preview, rendered as the
+    /// running editor renders it, instead of "preparing preview…" — what a
+    /// screenshot of anything over the picture needs
+    /// (`ui_dump.Run.Options.live_preview`).
+    ui_live: bool = false,
     /// `ui lint --baseline <file>`: a `tests/ui/lint-baseline.json`-shaped file
     /// of findings that are already known and are somebody ELSE's to fix (the
     /// design system's, in this repository's case). What it lists is reported
@@ -1183,6 +1188,10 @@ pub fn parseWords(args: []const []const u8) ParseError!Invocation {
         }
         if (std.mem.eql(u8, arg, "--detail")) {
             invocation.detail = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--live")) {
+            invocation.ui_live = true;
             continue;
         }
         if (std.mem.eql(u8, arg, "--preview")) {
@@ -2456,9 +2465,9 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame version [dir] save <name> [--at <id>] | list | delete <name> [--json]", .text = "Name a checkpoint so it can be found again (an annotated git tag v/<slug>), list the names, or remove one. Deleting a version never touches the checkpoint. Bare `zigame version` prints the engine version instead." },
     .{ .syntax = "zigame fork [dir] new <name> [--from <id>] | list | switch <name> (--delete|--keep-aside) (--save-first|--discard) | main <name> | compare <a> <b> [--json]", .text = "Try something on a branch. `new` creates fork/<slug> without switching to it; `list` shows every fork with how far ahead of and behind the main line it is; `switch` checks one out (same required flags as rollback, same plan); `main` promotes the fork you are on to the main line and keeps the old one as a fork; `compare` diffs two revisions by file and, for scenes, by entity and component field." },
     .{ .syntax = "zigame aside [dir] list | restore <id> [--json]", .text = "The sets of files a rollback or a switch kept aside under .zigame/aside/ instead of deleting, and putting one back (which commits it and removes the set)." },
-    .{ .syntax = "zigame ui dump <dir> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--format tree|json]", .text = "Draw one frame of the editor headless over <dir> and print every widget: its source file and line, its border and content rects in logical pixels (and physical ones at scale > 1), what it asked for, its gravity, expand and flags. The layout tool: cheaper than a screenshot and it carries the line to fix (docs/TESTING.md). --state hover parks the pointer over the preview first, which is the only way its overlay toolbar is drawn at all. --ui-scale is the person's interface size on top of the display (the same physical window, so a smaller logical one) and --theme the editor's palette (docs/EDITOR.md -> Accessibility)." },
-    .{ .syntax = "zigame ui lint <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--baseline <file>] [--json]", .text = "The same frame, run through the layout rules: a lone child off the centre of its button, text that does not fit, a value column that does not line up, a label off its row's centre line, a hit target under 24 px, a sibling gap off the 4 px grid, a child outside its parent, siblings overlapping, and edges off the physical pixel at fractional scales. One line per finding, then a count per rule; exit 1 when anything is found. --baseline names a lint-baseline.json whose findings are somebody else's to fix: they are listed apart and do not fail the run, and with no --pane or --scale every pane is measured at every scale, and at the interface sizes the ratchet measures (1.0 x 1.5, 1.75 x 1.25)." },
-    .{ .syntax = "zigame ui shots <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--out <dir>]", .text = "Render each pane headless to .zigame/ui/<pane>@<scale>.png (or into --out), to look at. zigame's own recorded pictures are written by its tests (ZIGAME_UI_FIXTURES=write)." },
+    .{ .syntax = "zigame ui dump <dir> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--format tree|json]", .text = "Draw one frame of the editor headless over <dir> and print every widget: its source file and line, its border and content rects in logical pixels (and physical ones at scale > 1), what it asked for, its gravity, expand and flags. The layout tool: cheaper than a screenshot and it carries the line to fix (docs/TESTING.md). --state hover parks the pointer over the preview first, which is the only way its overlay toolbar is drawn at all. --ui-scale is the person's interface size on top of the display (the same physical window, so a smaller logical one) and --theme the editor's palette (docs/EDITOR.md -> Accessibility)." },
+    .{ .syntax = "zigame ui lint <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--baseline <file>] [--json]", .text = "The same frame, run through the layout rules: a lone child off the centre of its button, text that does not fit, a value column that does not line up, a label off its row's centre line, a hit target under 24 px, a sibling gap off the 4 px grid, a child outside its parent, siblings overlapping, and edges off the physical pixel at fractional scales. One line per finding, then a count per rule; exit 1 when anything is found. --baseline names a lint-baseline.json whose findings are somebody else's to fix: they are listed apart and do not fail the run, and with no --pane or --scale every pane is measured at every scale, and at the interface sizes the ratchet measures (1.0 x 1.5, 1.75 x 1.25)." },
+    .{ .syntax = "zigame ui shots <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--out <dir>]", .text = "Render each pane headless to .zigame/ui/<pane>@<scale>.png (or into --out), to look at. --live draws the game's picture in the preview, as the running editor does, instead of \"preparing preview…\": for a screenshot of anything over it. zigame's own recorded pictures are written by its tests (ZIGAME_UI_FIXTURES=write)." },
     .{ .syntax = "zigame vars <dir> ls [--json]", .tool = "get_variables" },
     .{ .syntax = "zigame vars <dir> set <name> <value> | add <name> <number>", .tool = "set_variable" },
     .{ .syntax = "zigame input <dir> ls [--json]", .tool = "get_input_map" },

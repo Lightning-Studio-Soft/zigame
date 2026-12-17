@@ -209,6 +209,8 @@ pub const CodexLanes = struct {
     allocator: Allocator,
     io: std.Io,
     options: Options,
+    /// Added to the clock: a test moves time on without waiting for it.
+    clock_offset_ms: std.atomic.Value(i64) = .init(0),
     mutex: std.Io.Mutex = .init,
     sessions: std.ArrayList(*Session) = .empty,
     /// What a new session runs (`setBase`); null: the main CLI is not Codex.
@@ -291,7 +293,7 @@ pub const CodexLanes = struct {
     }
 
     fn nowMs(self: *const CodexLanes) i64 {
-        return std.Io.Timestamp.now(self.io, .awake).toMilliseconds();
+        return std.Io.Timestamp.now(self.io, .awake).toMilliseconds() + self.clock_offset_ms.load(.monotonic);
     }
 
     /// **Tokens the sessions spent** since the last call (frame): what a

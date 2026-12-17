@@ -122,7 +122,9 @@ test "Wayland: a window the compositor never draws takes no image after its firs
     for (0..frames) |_| try std.testing.expect(gpu.currentTexture() == null);
     const waited_ms = @divFloor(std.Io.Timestamp.now(io, .awake).nanoseconds - start, std.time.ns_per_ms);
     try std.testing.expect(gpu.unseen);
-    // Each frame waited about the cap, never forever.
+    // Each frame waited about the cap, never forever: ten caps a frame is far
+    // past any machine's late wake-up and far short of waiting for the
+    // compositor.
     try std.testing.expect(waited_ms >= frames * frame_gate.FrameGate.wait_ms / 2);
-    try std.testing.expect(waited_ms < frames * (frame_gate.FrameGate.wait_ms + 200));
+    try std.testing.expect(waited_ms < frames * frame_gate.FrameGate.wait_ms * 10);
 }

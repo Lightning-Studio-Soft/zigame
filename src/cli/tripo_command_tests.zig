@@ -2,6 +2,7 @@
 //! and never printed, and generate asking at a terminal — against the fake
 //! Tripo, in a temporary project and a temporary key file.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const args = @import("args.zig");
 const command = @import("tripo_command.zig");
 const ops_mod = @import("../ops/ops.zig");
@@ -124,8 +125,7 @@ test "tripo generate from the terminal asks yes, refuses without one, and sets a
     defer allocator.free(root);
     const key_file = try std.fs.path.join(allocator, &.{ buffer[0..length], "config", tripo.key.file_name });
     defer allocator.free(key_file);
-    var project = try ops_mod.Project.createWithOptions(allocator, root, "empty", "Tripo CLI", .{ .git = true });
-    project.deinit();
+    try test_project.createWithGit(root, "empty", "Tripo CLI");
     const session = try ops_mod.Session.open(allocator, std.testing.io, root);
     defer session.deinit();
     var server: fake.FakeTripo = .{};

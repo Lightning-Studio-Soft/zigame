@@ -10,6 +10,7 @@
 //! with its feet at the origin, the quads kept in the `.blend` beside it (which
 //! `art_check_mesh` reads), and a GLB split at its UV seams comes out welded.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const tripo = @import("../tripo/mod.zig");
@@ -69,8 +70,12 @@ const Scratch = struct {
             made += 1;
         }
         for (paths[3..6]) |path| try Dir.cwd().createDirPath(io, path);
-        var project = try Project.createWithOptions(allocator, paths[1], "empty", "TripoClean", .{ .git = git });
-        project.deinit();
+        if (git) {
+            try test_project.createWithGit(paths[1], "empty", "TripoClean");
+        } else {
+            var project = try Project.createWithOptions(allocator, paths[1], "empty", "TripoClean", .{ .git = false });
+            project.deinit();
+        }
         const session = try Session.open(allocator, io, paths[1]);
         errdefer session.deinit();
         self.* = .{ .tmp = tmp, .base = paths[0], .root = paths[1], .bin = paths[2], .home = paths[3], .tools = paths[4], .empty = paths[5], .session = session };

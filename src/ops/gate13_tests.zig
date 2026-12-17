@@ -43,6 +43,7 @@
 //! once debug draw landed (2026-09-25): it measures the collider layer's
 //! vertices from above here, and its pixels in the editor half.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
@@ -91,10 +92,7 @@ fn topView() debug_draw.View {
 }
 
 fn hasGit() bool {
-    const result = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 /// A throwaway, git-backed **platformer** with the walkway and its guard,
@@ -112,8 +110,7 @@ const Gate = struct {
         const length = try tmp.dir.realPath(std.testing.io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "game" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "platformer", "Gate13", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(root, "platformer", "Gate13");
         const session = try Session.open(allocator, blocking_io.io(), root);
         errdefer session.deinit();
         try session.loadDefaultScene();

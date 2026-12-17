@@ -90,6 +90,7 @@ pub fn runUi(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
                 .ui_scale_percent = sized.ui_scale_percent,
                 .theme = theme,
                 .state = ui_state,
+                .live_preview = invocation.ui_live,
             }) catch |err| {
                 try out.print("zigame: no headless GPU for the UI dump ({s})\n", .{@errorName(err)});
                 return exit_failure;

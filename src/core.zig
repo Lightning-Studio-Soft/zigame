@@ -486,6 +486,8 @@ test {
     _ = @import("util/blocking_io_tests.zig");
     // A test's git reads none of the person's own settings.
     _ = @import("util/git_process_tests.zig");
+    // A test repository made once per test binary, laid down again with no git.
+    _ = @import("util/repo_template_tests.zig");
     // A copy that cannot be written fails with why; std's copyFile panicked.
     _ = @import("util/copy_file_tests.zig");
     // libc's environ is detached before SDL can shrink the array std counted.

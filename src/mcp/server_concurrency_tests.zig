@@ -21,8 +21,9 @@ const io = testing.io;
 const Server = server_mod.Server;
 
 /// How long a test waits for something that must happen at once before it
-/// calls it stuck — generous, because the whole suite may be running.
-const patience_ms: u32 = 5_000;
+/// calls it stuck: a minute, because the whole suite may be running on a busy
+/// machine. Patience, not a limit on speed: a passing test stops at its answer.
+const patience_ms: u32 = 60_000;
 
 const approve_body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"approve\",\"arguments\":{\"tool_name\":\"Bash\",\"input\":{\"command\":\"ls\"},\"tool_use_id\":\"toolu_1\"}}}";
 const list_body = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"list_entities\",\"arguments\":{}}}";
@@ -95,7 +96,7 @@ test "adversarial-gpu: mcp.Server started with default io serves a ping while an
 
     var pinging: Call = .{ .port = server.port(), .body = ping_body };
     try pinging.start();
-    const answered = pinging.waitDone(1000);
+    const answered = pinging.waitDone(patience_ms);
     stalled.finishSending();
     pinging.join();
 
@@ -162,7 +163,7 @@ test "past max_connections one more is refused at once, and a freed slot serves 
     var stalled = try StalledClient.open(harness.server.port());
     defer stalled.close();
     // The stalled client holds the only slot.
-    sleepMs(100);
+    try waitActive(harness.server, 1);
     var refused: Call = .{ .port = harness.server.port(), .body = ping_body };
     try refused.start();
     const answered = refused.waitDone(patience_ms);
@@ -173,7 +174,7 @@ test "past max_connections one more is refused at once, and a freed slot serves 
     try testing.expect(refused.failure != null or refused.status == .service_unavailable);
 
     // Once the stalled client is cut off, the slot serves the next call.
-    sleepMs(700);
+    try waitActive(harness.server, 0);
     var served: Call = .{ .port = harness.server.port(), .body = ping_body };
     try served.start();
     const served_in_time = served.waitDone(patience_ms);
@@ -410,6 +411,16 @@ const EndWatch = struct {
         self.thread = null;
     }
 };
+
+/// Waits until the server holds `count` connections (`patience_ms` at most):
+/// the state a test needs, not a sleep that guesses how long it takes.
+fn waitActive(server: *Server, count: u32) !void {
+    var waited: u32 = 0;
+    while (server.active.load(.acquire) != count) : (waited += 5) {
+        if (waited >= patience_ms) return error.TestTimedOut;
+        sleepMs(5);
+    }
+}
 
 fn sleepMs(milliseconds: i64) void {
     std.Io.sleep(io, .fromMilliseconds(milliseconds), .awake) catch {};

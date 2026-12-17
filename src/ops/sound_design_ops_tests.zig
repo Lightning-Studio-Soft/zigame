@@ -6,6 +6,7 @@
 //! preview heard through the mixer and written nowhere under `assets/`;
 //! `check` and `list_assets` knowing what a recipe is.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const sound_design_ops = @import("sound_design_ops.zig");
@@ -36,8 +37,7 @@ const Fixture = struct {
         const length = try tmp.dir.realPath(std.testing.io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "empty", "SoundOps", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(root, "empty", "SoundOps");
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();

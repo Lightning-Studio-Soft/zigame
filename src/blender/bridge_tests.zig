@@ -265,14 +265,23 @@ test "adversarial: bridge.request honours budget_ms when a socket accepts and st
     defer arena_state.deinit();
     const arena = arena_state.allocator();
 
+    // The server holds the connection, reading nothing, until the test lets it
+    // go (a minute at most): a request that ignored its budget would come back
+    // only after `closed`. No clock is read.
     const Stalled = struct {
         server: std.Io.net.Server,
         threaded: std.Io.Threaded,
+        let_go: std.atomic.Value(bool) = .init(false),
+        closed: std.atomic.Value(bool) = .init(false),
         fn serve(self: *@This()) void {
             const server_io = self.threaded.io();
             const stream = self.server.accept(server_io) catch return;
             defer stream.close(server_io);
-            std.Io.sleep(server_io, .fromMilliseconds(600), .awake) catch {};
+            var waits: u32 = 0;
+            while (!self.let_go.load(.acquire) and waits < 6000) : (waits += 1) {
+                std.Io.sleep(server_io, .fromMilliseconds(10), .awake) catch {};
+            }
+            self.closed.store(true, .release);
         }
     };
     var stalled: Stalled = .{ .server = undefined, .threaded = .init(std.heap.page_allocator, .{}) };
@@ -283,13 +292,14 @@ test "adversarial: bridge.request honours budget_ms when a socket accepts and st
     const port = stalled.server.socket.address.getPort();
     const thread = try std.Thread.spawn(.{}, Stalled.serve, .{&stalled});
     defer thread.join();
+    defer stalled.let_go.store(true, .release);
 
     var json_buf: [128]u8 = undefined;
     const json = try std.fmt.bufPrint(&json_buf, "{{\"port\": {d}, \"token\": \"tok\"}}", .{port});
     const session = bridge.parseSession(allocator, json).?;
-    const start_ns = std.Io.Timestamp.now(io, .awake).nanoseconds;
     const outcome = bridge.request(arena, io, &session, "ping", "", 60);
-    const elapsed_ms = @divTrunc(std.Io.Timestamp.now(io, .awake).nanoseconds - start_ns, std.time.ns_per_ms);
+    const still_held = !stalled.closed.load(.acquire);
     if (outcome) |_| return error.ExpectedTimeout else |_| {}
-    try expect(elapsed_ms < 400);
+    // It gave up on its own 60 ms while the server still held the connection.
+    try expect(still_held);
 }

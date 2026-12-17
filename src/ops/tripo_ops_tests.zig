@@ -3,6 +3,7 @@
 //! temporary file, a clock the test sets. Nothing reaches the network and
 //! nothing is spent.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const tripo = @import("../tripo/mod.zig");
@@ -65,8 +66,7 @@ pub const Fixture = struct {
         errdefer allocator.free(root);
         const key_file = try std.fs.path.join(allocator, &.{ buffer[0..length], "config", "zigame", tripo.key.file_name });
         errdefer allocator.free(key_file);
-        var project = try Project.createWithOptions(allocator, root, "empty", "TripoOps", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(root, "empty", "TripoOps");
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
         self.* = .{ .tmp = tmp, .root = root, .key_file = key_file, .session = session };

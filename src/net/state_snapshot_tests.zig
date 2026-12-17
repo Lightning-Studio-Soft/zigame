@@ -163,10 +163,13 @@ test "a state captured mid-play restores, and the frames after it re-simulate to
     try ops.step(30);
     try expectEqual(first_digest, session.stateDigest());
     std.debug.print("state snapshot: {d} bytes, capture {d} us, restore {d} us (debug build)\n", .{ snapshot.bytes(), @divTrunc(capture_ns, 1000), @divTrunc(restore_ns, 1000) });
-    // Well under a frame even in a debug build; the release number is what
-    // docs/NETWORKING.md quotes.
-    try expect(capture_ns < 50 * std.time.ns_per_ms);
-    try expect(restore_ns < 50 * std.time.ns_per_ms);
+    // Under a millisecond in a debug build on an idle machine (the print above
+    // is this run's; docs/NETWORKING.md quotes the release number). A busy
+    // machine has taken tens of milliseconds, so the bound is a second: only a
+    // capture or restore that waits on something (a lock, a file) fails a run
+    // (docs/TESTING.md -> "Counts gate; the clock informs").
+    try expect(capture_ns < std.time.ns_per_s);
+    try expect(restore_ns < std.time.ns_per_s);
 }
 
 test "a crowd rolls back with the rest: its rows are in the capture, so a taken-back frame re-simulates to the same digest" {

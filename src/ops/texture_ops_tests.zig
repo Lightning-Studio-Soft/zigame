@@ -6,6 +6,7 @@
 //! beside the first, a made one made again in place, a person's file never
 //! replaced, and refusals answered in words with nothing written.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const texture_ops = @import("texture_ops.zig");
@@ -31,8 +32,7 @@ const Fixture = struct {
         const length = try tmp.dir.realPath(std.testing.io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "empty", "TextureOps", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(root, "empty", "TextureOps");
         const session = try Session.open(allocator, std.testing.io, root);
         errdefer session.deinit();
         try session.loadDefaultScene();

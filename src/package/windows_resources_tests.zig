@@ -13,7 +13,9 @@ test "project metadata stamps a real Windows executable and replaces existing re
     defer allocator.free(path);
     var self_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const self_len = try std.process.executablePath(io, &self_buffer);
-    const before = try std.Io.Dir.cwd().readFileAlloc(io, self_buffer[0..self_len], allocator, .limited(256 << 20));
+    // Read the test executable whole, however large: a Debug build linked by
+    // Zig's own COFF linker is bigger than one linked by LLD.
+    const before = try std.Io.Dir.cwd().readFileAlloc(io, self_buffer[0..self_len], allocator, .unlimited);
     defer allocator.free(before);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = before });
     const pixels: [16 * 16 * 4]u8 = @splat(255);
@@ -33,7 +35,7 @@ test "project metadata stamps a real Windows executable and replaces existing re
     const replaced = try resources.readFirst(allocator, path, 16);
     defer allocator.free(replaced);
     try std.testing.expect(std.mem.indexOf(u8, replaced, std.mem.sliceAsBytes(wanted)) == null);
-    const after = try std.Io.Dir.cwd().readFileAlloc(io, self_buffer[0..self_len], allocator, .limited(256 << 20));
+    const after = try std.Io.Dir.cwd().readFileAlloc(io, self_buffer[0..self_len], allocator, .unlimited);
     defer allocator.free(after);
     try std.testing.expectEqualSlices(u8, before, after);
 }

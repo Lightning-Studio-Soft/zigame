@@ -989,6 +989,14 @@ pub const Run = struct {
         /// Which palette the panes draw with.
         theme: appearance.Theme = .standard,
         state: State = .rest,
+        /// **The game's picture in the preview** (`Scene.live_preview`): the
+        /// scene rendered into the preview's texture every frame, as the
+        /// running editor does, instead of "preparing preview…". Off by
+        /// default, as for every fixture; on for a picture of anything that
+        /// sits over the game's picture (`zigame ui shots --live`). It is set
+        /// before the run settles, which outlasts the preview's resize
+        /// debounce, so the first frame a caller captures has the picture.
+        live_preview: bool = false,
     };
 
     pub fn open(
@@ -1032,6 +1040,7 @@ pub const Run = struct {
         log_buffer.clear();
         var scene = try Scene.init(allocator, &harness, session);
         errdefer scene.deinit();
+        scene.live_preview = options.live_preview;
         if (pane == .drawer) scene.openDrawer();
         if (pane == .tour) scene.tour.start();
         if (pane == .views) scene.preview.lane_views = try lane_views_demo.uiDumpViews(allocator, session.io, session.project.root);

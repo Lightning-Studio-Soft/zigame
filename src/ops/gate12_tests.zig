@@ -50,6 +50,7 @@
 //! mapped to a replace, it failed on its first look for the door after the
 //! fade.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
@@ -79,10 +80,7 @@ const gravity_y: f32 = -12;
 const door_fade: f32 = 0.5;
 
 fn hasGit() bool {
-    const result = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 /// A throwaway, **git-backed platformer** project, opened with level one
@@ -100,8 +98,7 @@ const Gate = struct {
         const length = try tmp.dir.realPath(std.testing.io, &buffer);
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "game" });
         errdefer allocator.free(root);
-        var project = try Project.createWithOptions(allocator, root, "platformer", "Gate", .{ .git = true });
-        project.deinit();
+        try test_project.createWithGit(root, "platformer", "Gate");
         const session = try Session.open(allocator, blocking_io.io(), root);
         errdefer session.deinit();
         try session.loadDefaultScene();

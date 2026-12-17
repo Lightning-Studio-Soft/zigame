@@ -4,6 +4,7 @@
 //! `AGENTS.md` and `.claude/CLAUDE.md` on launch landed in the next turn's
 //! checkpoint. Each test opens a committed project and asks `git status`.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const project_port = @import("project_port.zig");
 const server_mod = @import("server.zig");
 const stub_ops = @import("stub_ops.zig");
@@ -18,10 +19,7 @@ const io = testing.io;
 const Server = server_mod.Server;
 
 fn hasGit() bool {
-    const result = std.process.run(allocator, io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 /// A committed project whose `.mcp.json` names `port`, and ops behind it

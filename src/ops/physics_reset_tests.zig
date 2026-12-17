@@ -14,6 +14,7 @@
 //! test; `play_from_here` is a Stop and a Play like the first one, plus a
 //! camera move no replay makes, so the first test is its guarantee.
 const std = @import("std");
+const test_project = @import("../project/test_project.zig");
 const ops_mod = @import("ops.zig");
 const harness = @import("../harness/harness.zig");
 const manifest_mod = @import("../project/manifest.zig");
@@ -151,10 +152,7 @@ const Verdict = struct {
 
 /// True when this machine has a usable `git` (CI and the dev box do).
 fn hasGit() bool {
-    const result = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch return false;
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    return result.term.success();
+    return test_project.hasGit();
 }
 
 /// Play once, Stop, then record the second Play and replay it.

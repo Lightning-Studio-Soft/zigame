@@ -60,15 +60,16 @@ test "a stand-in that prints the real hooks/list answer gives the override that 
 test "a stand-in that never answers is given up on in time, and the session goes on without the hook" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
-    // Prints lines that are not JSON for half a minute.
-    const argv: []const []const u8 = if (is_windows) &.{ "ping", "-n", "30", "127.0.0.1" } else &.{ "/bin/sh", "-c", "exec sleep 30" };
+    // Prints lines that are not JSON for ten minutes.
+    const argv: []const []const u8 = if (is_windows) &.{ "ping", "-n", "600", "127.0.0.1" } else &.{ "/bin/sh", "-c", "exec sleep 600" };
     const started = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
     const result = codex_trust.lookup(testing.allocator, testing.io, argv, sandbox.path(), 300);
     const elapsed = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds() - started;
     try expect(result == .problem);
     try expect(std.mem.indexOf(u8, result.problem, "in time") != null);
-    // The timeout, the kill and at most the reader's own budget: not 30 s.
-    try expect(elapsed < 8_000);
+    // The timeout, the kill and at most the reader's own budget, which a slow
+    // machine stretches to seconds: not the stand-in's ten minutes.
+    try expect(elapsed < 120_000);
 }
 
 test "a missing executable is a problem for the log, not an error" {
