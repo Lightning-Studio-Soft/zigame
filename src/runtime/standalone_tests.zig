@@ -34,6 +34,12 @@ test "project metadata installs the saved icon on a hidden native game window" {
     // down the video subsystem `headless.sharedDevice` holds for the whole test
     // binary (see `platform/gamepad_tests.zig`).
     defer sdl3.quit(.{ .video = true });
+    // SDL's offscreen driver (CI's software-GPU jobs: docs/TESTING.md -> "CI") has no
+    // window icon to set; this needs a real window.
+    if (std.mem.eql(u8, sdl3.video.getCurrentDriverName() orelse "", "offscreen")) {
+        std.debug.print("SDL's offscreen video driver has no window icons; skipping the game icon test\n", .{});
+        return error.SkipZigTest;
+    }
     const window = try sdl3.video.Window.init("Icon regression", 100, 100, .{ .hidden = true });
     defer window.deinit();
     try standalone.applyWindowIcon(allocator, &game.session.project, window);
