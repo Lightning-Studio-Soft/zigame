@@ -434,7 +434,7 @@ array of numbers; either used to stop the web game —), and `web/zigame-ui.js` 
 it with a 2D context on a canvas laid over the WebGPU one (clicks pass through), rule for
 rule after `hud_dvui.zig`: labels first, widgets over them in layout order; a panel's fill
 and inside border, a bar's fill rectangle, a button's fill, focus ring and centred label,
-text wrapped greedily, centred in its box, outlined in eight stamps over a shadow; an
+text wrapped greedily, centred in its box, outlined with round joins over a shadow; an
 `Image` from the project's files, fitted, its tint until it loads. Faces: the design
 system's Geist (served from the pinned dvui_ds package at `fonts/`) and the project's own
 (`project.json` → `fonts`; a bundled face a theme named is one of these, copied into the project, so

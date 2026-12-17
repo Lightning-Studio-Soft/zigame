@@ -199,8 +199,11 @@ for it:
 One draw call per visible label, plus one render pass; an outline adds one quad, and a
 shadow one draw. The outline's picture is made again only when its line's words, face or
 width change: one pass that draws the letters up to 48 times, and one per growing pass
-left (none for an outline of 3 px or less, three for a 28 px one). Measured on a 1280×720
-`zigame run` window with three labels, RTX 4080 SUPER: **0.105 ms of CPU per frame**
+left (none for an outline of 3 px or less, three for a 28 px one). That costs about
+0.1–0.16 ms of CPU in `ReleaseFast` each time, so **a line whose words change every
+frame (a timer in hundredths) costs 0.1–0.16 ms every frame**: many such lines should go
+without an outline (a shadow is one draw). A still or moving line pays only its quad.
+Measured on a 1280×720 `zigame run` window with three labels, RTX 4080 SUPER: **0.105 ms of CPU per frame**
 in `ReleaseFast`, 0.44 ms in `Debug`. `zigame run` reports it in its closing log line,
 from `Summary.hud_ns` — collect, layout, text measurement, the dvui frame, the encoder
 and the submit, all of it.
