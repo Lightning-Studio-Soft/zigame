@@ -223,6 +223,8 @@ test "dragging a bus slider writes through set_bus_volume" {
     try fixture.settle(6);
     fixture.preview.openSettings();
     try fixture.settle(6);
+    // The mix sits under Appearance, Snapping and signing: wheel it into view.
+    try harness.wheelIntoView(&fixture, settings_sheet.sheet_tag, settings_sheet.first_bus_tag, 64);
 
     const before = try fixture.busVolume("master");
     const found = fixture.tagged(settings_sheet.first_bus_tag) orelse return error.NoSlider;

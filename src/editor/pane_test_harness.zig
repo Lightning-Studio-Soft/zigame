@@ -467,6 +467,29 @@ pub const Harness = struct {
         try self.settle(body, 2);
     }
 
+    /// Wheel over the middle of the widget tagged `container` until the
+    /// widget tagged `tag` is in it with `margin` physical pixels to spare
+    /// above its bottom edge, then let the glide stop: a drag aimed at the
+    /// widget's middle then lands on it, wherever a row added above moved it.
+    /// `error.TagNotVisible` after 40 notches.
+    pub fn wheelIntoView(self: *Harness, body: anytype, container: []const u8, tag: []const u8, margin: f32) !void {
+        for (0..40) |_| {
+            const outer = self.window().tags.get(container) orelse return error.TagNotFound;
+            if (self.window().tags.get(tag)) |found| {
+                if (found.visible and found.rect.y + found.rect.h <= outer.rect.y + outer.rect.h - margin) {
+                    return self.settle(body, 4);
+                }
+            }
+            const middle = outer.rect.center();
+            try self.open();
+            try self.moveTo(middle.x, middle.y);
+            try self.wheel(-100);
+            body.draw();
+            try self.close();
+        }
+        return error.TagNotVisible;
+    }
+
     // âââ The UI dump and lint (docs/TESTING.md) ââââââââââââââââââ
     //
     // Both draw ONE more frame of `body` with dvui's widget capture armed, so a
