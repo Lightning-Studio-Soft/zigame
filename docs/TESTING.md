@@ -2448,6 +2448,9 @@ measure them instead, as the runner does. The last line printed is `linux job: o
   at once ([ziglang/zig#35603](https://codeberg.org/ziglang/zig/issues/35603)). Run it from
   `cmd`, PowerShell or Windows Terminal, or send the output to a file and read that:
   `tools/ci/retry.sh` and `tools/verify.sh` do (`bash tools/ci/retry_test.sh` tests it).
+- **A log shown with `tail -f --pid` can miss its last lines**: the tail of Ubuntu 26.04
+  (uutils, on `ubuntu-latest`) now and then stops before it has printed them. `tools/ci/retry.sh`
+  prints the log with `cat` from an offset only it moves, and once more after the command ends.
 
 ## How to test: what to run
 

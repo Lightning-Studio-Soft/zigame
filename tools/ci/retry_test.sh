@@ -96,6 +96,18 @@ else
     failed=$((failed + 1))
 fi
 
+# Each run's output is shown once and in order: a run again starts from an empty log.
+export COUNT="$scratch/count-once"
+bash tools/ci/retry.sh bash "$flaky" 1 "$zon bad HTTP response code: '502 Bad Gateway'" 1 > "$scratch/out" 2>&1
+if [ "$(grep -x -e "$zon bad HTTP response code: '502 Bad Gateway'" -e "Build Summary: 3/3 steps succeeded" "$scratch/out")" = "$zon bad HTTP response code: '502 Bad Gateway'
+Build Summary: 3/3 steps succeeded" ]; then
+    passed=$((passed + 1))
+else
+    echo "FAIL each run's output is shown once, in order"
+    sed 's/^/  | /' "$scratch/out" | tail -8
+    failed=$((failed + 1))
+fi
+
 # A run again says so, with the reason, as a warning on the job's page.
 export COUNT="$scratch/count-warning"
 bash tools/ci/retry.sh bash "$flaky" 1 "$zon bad HTTP response code: '502 Bad Gateway'" 1 > "$scratch/out" 2>&1
