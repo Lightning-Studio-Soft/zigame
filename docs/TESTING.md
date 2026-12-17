@@ -2371,7 +2371,9 @@ Windows, Defender's real-time scanning is off for the job. Runs on a branch (a p
 the nightly run, a run by hand) save the caches, which every run of that branch restores, and
 every pull request into it (`.github/actions/zig-save`): the packages with Zig's global
 cache, and a build cache `.zig-cache/` per kind of job (the core shards, `rest`, the checks,
-fuzzing), started again from empty by a run that saves it past 4 GB.
+fuzzing), started again from empty by a run that saves it past 4 GB. Linux builds for any x86-64
+CPU (`-Dcpu=baseline`, as Windows' `-Dtarget` does): the runners differ in CPU, and what one
+built for its own is a cache miss on another.
 
 **No CI step discards a stream.** An early version piped the replay runs through
 `2>/dev/null`; a Linux-only panic then showed up as a bare `exit 1` with no message

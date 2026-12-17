@@ -40,7 +40,9 @@ runs:
           echo "flags=-Dtarget=x86_64-windows-gnu" >> "$GITHUB_OUTPUT"
           echo "PKG_CONFIG=zigame-no-pkg-config" >> "$GITHUB_ENV"
         else
-          echo "flags=" >> "$GITHUB_OUTPUT"
+          # Built for any x86-64 CPU, not this runner's: runners differ in CPU, and a build for one
+          # CPU is a cache miss on another (Jolt and translate-c rebuilt in every job, about 100 s).
+          echo "flags=-Dcpu=baseline" >> "$GITHUB_OUTPUT"
         fi
 
     # Two caches, each saved by runs on a branch (ci.yml's SAVE_CACHES) and restored by every run;
