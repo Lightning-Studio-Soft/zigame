@@ -1936,6 +1936,55 @@ Its tests are in `test:tools`:
   shared between worktrees, and of the hook.
 - `real_tree_tests.zig` checks answers that stay true on this repo.
 
+## Shards: one test binary on every core
+
+Zig's own test runner runs a binary's tests one after another in one process, so a test
+binary used one core however many the machine had. `build.zig` runs each of the two big
+binaries (`test`'s core tier, `test:all`'s whole engine) as **several processes at once**,
+all of one compile: a Run step per shard, which `zig build` runs side by side. The runner is
+ours, [`tools/test_runner/runner.zig`](../tools/test_runner/runner.zig) (Zig's own plus
+shards): shard `i` of `n` runs only its share and reports only those tests to the build
+runner, so the Build Summary's counts are the whole suite's.
+
+```bash
+tools/zig build test -Dtest-jobs=8              # 8 processes (default: the cores, at most 16)
+tools/zig build test -Dtest-jobs=1              # one process, as Zig's own runner
+tools/zig build test -Dtest-jobs=8 -Dtest-shard=3   # shard 3 of 8 alone
+tools/zig build test -Dtest-times=zig-out/times # every test's time, a file per shard
+```
+
+**A failing test names its shard:** its step is `run core tests, shard 3/8` (`run all
+tests, …` for `test:all`). The split depends only on the binary, `-Dtest-jobs` and the
+weights file, so shard 3 holds the same tests on every run: the same command again runs
+only the shards that failed (a passing shard's result is cached), and `-Dtest-shard=3` with
+the same `-Dtest-jobs` runs that one alone. The binary runs by hand as well:
+`<test binary> --shard=3/8 --world=<dir>` prints a line per test, as Zig's runner does.
+
+**The split** ([`tools/test_runner/shard.zig`](../tools/test_runner/shard.zig)): the tests
+`tools/test_runner/slow-tests.tsv` names, the slowest measured, are dealt out first, longest
+first, each to the shard with the least of them so far; every other test goes round-robin
+by its place in the binary. A name the binary no longer has is ignored. To remake the list
+after the suite has changed, run with `-Dtest-times=<dir>` and keep the slowest:
+`sort -rn <dir>/*.tsv | awk -F'\t' '!seen[$2]++' | head -n 400` under the file's header.
+
+**A shard's world is its environment.** Shards run at the same time, so two tests in two
+shards must never share a place. Each shard process makes a folder of its own, of a random
+name inside the one the build gives it (`--world`), removes it when its run ends, and names
+it in `TMPDIR`, `TMP`, `TEMP`, `HOME`, `USERPROFILE`, `APPDATA`, `LOCALAPPDATA` and
+`XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_CACHE_HOME`, `XDG_STATE_HOME`, for the tests and for
+every program they start. It
+drops `ZIGAME_TRUSTED_PROJECTS`, `ZIGAME_PERMISSIONS`, `ZIGAME_EDITOR_SETTINGS` and
+`ZIGAME_RECENT_PROJECTS`: a test build writes those files only where such a variable says,
+so one set in the shell would be one file for every test of the shard. `ZIG_GLOBAL_CACHE_DIR`
+keeps Zig's own cache where it was. So a new test:
+
+- takes its folders from `std.testing.tmpDir` (a random name) or from those variables, never
+  a fixed path in the repository, the cache or the system's temp folder;
+- listens on port 0, or picks a port from a random place per process (`freePort` in
+  `src/mcp/project_port_tests.zig`): every shard is given the same `--seed`, so a port made
+  from `std.testing.random_seed` is the same port in all of them;
+- never counts on another test having run before it: that test may be in another process.
+
 ## A test file nobody imports
 
 **Every `*_tests.zig` under `src/` is in the `zig build test:all` binary**, kept there by

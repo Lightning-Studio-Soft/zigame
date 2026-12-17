@@ -58,6 +58,8 @@ done
    Path deps (submodules) are edited in place — commit them in their own repo.
 4. Fix std-lib drift. Compile errors after a bump are almost always renamed std APIs; fix
    them, then **append a line to the Migrations list below** so the next bump is faster.
+   `tools/test_runner/runner.zig` is Zig's `lib/compiler/test_runner.zig` plus shards: diff the
+   old pin's upstream file against the new one's and carry the change over.
 5. Run the full matrix: root `zig build test`, `zig build test:all` where GPU deps exist,
    `cd vendor/dvui-ds && zig build test && zig build screenshots`, `zig fmt --check`.
 6. Update the version string in `CLAUDE.md`/`AGENTS.md`/`docs/ARCHITECTURE.md` if they quote one. Report which

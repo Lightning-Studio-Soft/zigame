@@ -1,0 +1,4 @@
+# The slowest tests of the two big test binaries, measured, so the shards
+# deal them out first (docs/TESTING.md -> "Shards"). Each line: nanoseconds,
+# a tab, the test's name. Remake it from a run with -Dtest-times=<dir>:
+#   sort -rn <dir>/*.tsv | awk -F'\t' '!seen[$2]++' | head -n 400

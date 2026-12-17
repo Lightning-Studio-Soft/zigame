@@ -30,6 +30,10 @@ pub fn build(b: *std.Build) void {
     // Given more than once, a test runs when its name contains any of the words
     // (CI runs a shard of the core tier as one list: docs/TESTING.md -> "CI").
     const test_filters: []const []const u8 = b.option([]const []const u8, "test-filter", "Only build and run tests whose name contains this; give it again for more words (`test`, `test:core`, `test:all`)") orelse &.{};
+    // The core and full test binaries each run as several processes at once,
+    // every one with a share of the tests and a world of its own
+    // (docs/TESTING.md -> "Shards").
+    const sharding = Sharding.fromOptions(b);
     // The Tracy profiler (docs/TESTING.md): compiles its client from a
     // Tracy checkout (`-Dtracy-src`, never vendored, never fetched) into the
     // `zigame` executable and turns `src/util/trace.zig`'s zones on. Off, the
@@ -384,7 +388,8 @@ pub fn build(b: *std.Build) void {
             .link_libc = true,
         });
         mac_deps.addTo(mac_mod);
-        const mac_tests = b.addTest(.{ .name = "core-aarch64-macos", .root_module = mac_mod });
+        // With the runner `zig build test` uses on a Mac, so the check covers it too.
+        const mac_tests = b.addTest(.{ .name = "core-aarch64-macos", .root_module = mac_mod, .test_runner = sharding.testRunner() });
         const mac_step = b.step("mac-check", "Compile and link the core tier's tests for aarch64-macos without running them (no Mac, no Apple SDK)");
         mac_step.dependOn(&mac_tests.step);
     }
@@ -548,15 +553,17 @@ pub fn build(b: *std.Build) void {
     const unit_tests = b.addTest(.{
         .root_module = test_mod,
         .filters = test_filters,
+        .test_runner = sharding.testRunner(),
     });
-    const run_unit_tests = b.addRunArtifact(unit_tests);
     const test_step = b.step("test", "Run unit tests");
-    test_step.dependOn(&run_unit_tests.step);
+    const core_step = b.step("test:core", "Run the core tier's own test binary (src/core.zig) only: what CI splits into shards");
+    sharding.addRuns(unit_tests, "core", &.{ test_step, core_step });
 
     // ─── Release tools ───────────────────
     // Plain Zig over the standard library — no engine module, no C — so they
     // build in seconds, and their tests join the fast `zig build test`.
     releaseTools(b, target, optimize, test_filters, test_step, core_deps.docs_bundle);
+    testRunnerTests(b, target, optimize, test_filters, test_step, sharding);
     perfCheck(b, target, optimize, test_filters, test_step, zigame_artifact, fixtures_artifact);
     // ─── The server build: `zigame-server` (docs/NETWORKING.md -> "The container")
     serverBuild(b, target, optimize, core_deps, enable_gpu, test_filters, test_step);
@@ -587,9 +594,10 @@ pub fn build(b: *std.Build) void {
     // `test` is the core tier's own binary and the rest: CI runs the binary in shards
     // (`test:core` with a list of `-Dtest-filter` words) and the rest once (docs/TESTING.md
     // -> "CI"). Everything `test` depends on is wired by now.
-    b.step("test:core", "Run the core tier's own test binary (src/core.zig) only: what CI splits into shards").dependOn(&run_unit_tests.step);
     const rest_step = b.step("test:rest", "Run everything `test` runs but the core tier's own binary: the release tools, perf-check's and the server's tests");
-    for (test_step.dependencies.items) |dep| if (dep != &run_unit_tests.step) rest_step.dependOn(dep);
+    for (test_step.dependencies.items) |dep| {
+        if (std.mem.indexOfScalar(*std.Build.Step, core_step.dependencies.items, dep) == null) rest_step.dependOn(dep);
+    }
 
     // ─── Fuzzing (docs/TESTING.md -> "Fuzzing") ─────────────────────────────
     // Only the fuzz tests (`src/fuzz/`): every parser of a stranger's file in
@@ -658,13 +666,104 @@ pub fn build(b: *std.Build) void {
         const full_tests = b.addTest(.{
             .root_module = full_test_mod,
             .filters = test_filters,
+            .test_runner = sharding.testRunner(),
         });
-        const run_full_tests = b.addRunArtifact(full_tests);
         const full_test_step = b.step("test:all", "Run all tests (requires GPU deps)");
-        full_test_step.dependOn(&run_full_tests.step);
+        sharding.addRuns(full_tests, "all", &.{full_test_step});
         // The browser game compiles as part of "all": see `web_game_compile`.
         if (web_game_compile) |compile| full_test_step.dependOn(compile);
     }
+}
+
+/// **A test binary run as several processes at once** (docs/TESTING.md ->
+/// "Shards"). Zig's own runner runs a binary's tests one after another in one
+/// process, so the core tier's thousands of tests used one core. Here one
+/// compile gets `jobs` Run steps, which `zig build` runs side by side; our
+/// runner (`tools/test_runner/runner.zig`) runs only shard `i` of them and
+/// reports only that shard's tests, so the summary's totals are the suite's.
+/// Each shard gets a world of its own (`--world`): its own temp folder, home
+/// and app-data folders, so two shards never write to the same place.
+///
+///   -Dtest-jobs=N    shards per binary (default: the cores, at most 16; 1 = one process)
+///   -Dtest-shard=i   only shard i of N: rerun the one that failed
+///   -Dtest-times=dir every test's time, a file per shard, to remake the weights
+const Sharding = struct {
+    b: *std.Build,
+    jobs: u32,
+    only: ?u32,
+    times_dir: ?[]const u8,
+
+    /// More shards than this gains nothing: the slowest few tests bound the
+    /// time, and each shard is a process with its own GPU device.
+    const default_cap = 16;
+
+    fn fromOptions(b: *std.Build) Sharding {
+        const cores: u32 = @intCast(@min(std.Thread.getCpuCount() catch 1, default_cap));
+        const jobs = b.option(u32, "test-jobs", "Run each big test binary (test, test:all) as this many processes at once (default: the cores, at most 16; 1 = one process)") orelse cores;
+        const only = b.option(u32, "test-shard", "Run only this shard (1 to -Dtest-jobs) of each big test binary: what a failing shard's name says");
+        const times_dir = b.option([]const u8, "test-times", "Write every test's time to this folder, a file per shard, to remake tools/test_runner/slow-tests.tsv");
+        if (jobs == 0) std.debug.panic("-Dtest-jobs=0: a test binary needs at least one process", .{});
+        if (only) |number| if (number == 0 or number > jobs)
+            std.debug.panic("-Dtest-shard={d}: the shards are 1 to {d} (-Dtest-jobs)", .{ number, jobs });
+        return .{ .b = b, .jobs = jobs, .only = only, .times_dir = times_dir };
+    }
+
+    fn testRunner(sharding: Sharding) std.Build.Step.Compile.TestRunner {
+        return .{ .path = sharding.b.path("tools/test_runner/runner.zig"), .mode = .server };
+    }
+
+    /// The Run steps of `tests`, one per shard, each a dependency of every
+    /// step in `parents`. `label` names them: "run core tests, shard 3/8".
+    fn addRuns(sharding: Sharding, tests: *std.Build.Step.Compile, label: []const u8, parents: []const *std.Build.Step) void {
+        const b = sharding.b;
+        var number: u32 = 1;
+        while (number <= sharding.jobs) : (number += 1) {
+            if (sharding.only) |only| if (only != number) continue;
+            const run = b.addRunArtifact(tests);
+            if (sharding.jobs > 1) run.addArg(b.fmt("--shard={d}/{d}", .{ number, sharding.jobs }));
+            // A file argument: an edit to the weights re-runs the shards.
+            run.addFileArg2(b.path("tools/test_runner/slow-tests.tsv"), .{ .prefix = "--weights=" });
+            // The build runner's folder for this step; the runner makes its own
+            // of a random name in it, so even two builds running the same shard
+            // of the same binary with one cache never share a world.
+            _ = run.addOutputDirectoryArg2("world", .{ .prefix = "--world=" });
+            if (sharding.times_dir) |dir| {
+                run.addArg(b.fmt("--times={s}{c}{s}-{d}-of-{d}.tsv", .{ dir, std.fs.path.sep, label, number, sharding.jobs }));
+                run.has_side_effects = true;
+            }
+            run.setName(if (sharding.jobs > 1)
+                b.fmt("run {s} tests, shard {d}/{d}", .{ label, number, sharding.jobs })
+            else
+                b.fmt("run {s} tests", .{label}));
+            for (parents) |parent| parent.dependOn(&run.step);
+        }
+    }
+};
+
+/// The test runner's own tests (`tools/test_runner/`): the split, and a small
+/// binary built with the runner, run in shards both ways a test binary runs.
+fn testRunnerTests(
+    b: *std.Build,
+    target: std.Build.ResolvedTarget,
+    optimize: std.builtin.OptimizeMode,
+    test_filters: []const []const u8,
+    test_step: *std.Build.Step,
+    sharding: Sharding,
+) void {
+    const fixture = b.addTest(.{
+        .name = "test_runner_fixture",
+        // libc, as the engine's test binaries have: the world sets its copy too.
+        .root_module = b.createModule(.{ .root_source_file = b.path("tools/test_runner/fixture_tests.zig"), .target = target, .optimize = optimize, .link_libc = true }),
+        .test_runner = sharding.testRunner(),
+    });
+    const paths = b.addOptions();
+    paths.addOptionPath("fixture_exe", fixture.getEmittedBin());
+    const tests_mod = b.createModule(.{ .root_source_file = b.path("tools/test_runner/runner_tests.zig"), .target = target, .optimize = optimize });
+    tests_mod.addOptions("runner_paths", paths);
+    const tests = b.addTest(.{ .name = "test_runner_tests", .root_module = tests_mod, .filters = test_filters });
+    const run = b.addRunArtifact(tests);
+    test_step.dependOn(&run.step);
+    if (b.top_level_steps.get("test:tools")) |tools| tools.step.dependOn(&run.step);
 }
 
 /// What every module rooted in `src/` needs: the math library, the Lua binding

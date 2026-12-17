@@ -1,0 +1,836 @@
+//! zigame's test runner: Zig's own (`lib/compiler/test_runner.zig` of the
+//! pinned build, MIT: THIRD_PARTY_NOTICES.md -> "Zig standard library and
+//! runtime") plus what lets one test binary run as several processes at once
+//! (docs/TESTING.md -> "Shards"):
+//!
+//!   --shard=i/n       run only shard i of n (`shard.zig` says which tests)
+//!   --weights=<file>  the slowest tests' times, dealt out first
+//!   --world=<dir>     this process's own temp folder, home, app-data and XDG
+//!                     in a new folder of a random name under <dir>, removed
+//!                     at the end, so no two processes share one; settings
+//!                     paths from outside are dropped
+//!   --times=<file>    append `<nanoseconds>\t<name>` for each test it runs
+//!
+//! Under `--listen=-` (how `zig build` runs it) a shard reports only its own
+//! tests and the build runner's indexes count within the shard, so the build's
+//! totals are the whole suite's. Everything else is upstream's: after a Zig
+//! bump, compare with the new upstream file.
+const builtin = @import("builtin");
+
+const std = @import("std");
+const Io = std.Io;
+const fatal = std.process.fatal;
+const testing = std.testing;
+const assert = std.debug.assert;
+const panic = std.debug.panic;
+const fuzz_abi = std.Build.abi.fuzz;
+const shard_mod = @import("shard.zig");
+
+pub const std_options: std.Options = .{
+    .logFn = log,
+};
+
+var log_err_count: usize = 0;
+var fba: std.heap.FixedBufferAllocator = .init(&fba_buffer);
+var fba_buffer: [8192]u8 = undefined;
+var stdin_buffer: [4096]u8 = undefined;
+var stdout_buffer: [4096]u8 = undefined;
+var stdin_reader: Io.File.Reader = undefined;
+var stdout_writer: Io.File.Writer = undefined;
+const runner_threaded_io: Io = Io.Threaded.global_single_threaded.io();
+
+/// Which shard this process is, and the tests it runs: indexes into
+/// `builtin.test_functions`, ascending. Set once in `main`, before any test.
+var shard: shard_mod.Shard = .whole;
+var selection: []const u32 = &.{};
+/// The environment every test sees (`std.testing.environ`, and the one each
+/// test's `std.testing.io` hands a child it spawns).
+var test_environ: std.process.Environ = undefined;
+/// Where `--times` appends, and how far it has written.
+var times_file: ?Io.File = null;
+var times_offset: u64 = 0;
+
+/// Keep in sync with logic in `std.Build.addRunArtifact` which decides whether
+/// the test runner will communicate with the build runner via `std.zig.Server`.
+const need_simple = switch (builtin.zig_backend) {
+    .stage2_aarch64,
+    .stage2_loongarch,
+    .stage2_powerpc,
+    .stage2_riscv64,
+    => true,
+    else => false,
+};
+
+pub fn main(init: std.process.Init.Minimal) void {
+    @disableInstrumentation();
+
+    if (builtin.cpu.arch.isSpirV()) {
+        // SPIR-V needs an special test-runner
+        return;
+    }
+
+    if (need_simple) {
+        return mainSimple() catch |err| panic("test failure: {t}", .{err});
+    }
+
+    const args = init.args.toSlice(fba.allocator()) catch |err| panic("unable to parse command line args: {t}", .{err});
+
+    var listen = false;
+    var opt_cache_dir: ?[]const u8 = null;
+    var weights_path: ?[]const u8 = null;
+    var world_path: ?[]const u8 = null;
+    var times_path: ?[]const u8 = null;
+
+    for (args[1..]) |arg| {
+        if (std.mem.eql(u8, arg, "--listen=-")) {
+            listen = true;
+        } else if (std.mem.startsWith(u8, arg, "--seed=")) {
+            testing.random_seed = std.fmt.parseUnsigned(u32, arg["--seed=".len..], 0) catch
+                @panic("unable to parse --seed command line argument");
+        } else if (std.mem.startsWith(u8, arg, "--cache-dir")) {
+            opt_cache_dir = arg["--cache-dir=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--shard=")) {
+            shard = shard_mod.Shard.parse(arg["--shard=".len..]) catch
+                fatal("{s}: a shard is i/n, with i from 1 to n", .{arg});
+        } else if (std.mem.startsWith(u8, arg, "--weights=")) {
+            weights_path = arg["--weights=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--world=")) {
+            world_path = arg["--world=".len..];
+        } else if (std.mem.startsWith(u8, arg, "--times=")) {
+            times_path = arg["--times=".len..];
+        } else {
+            panic("unrecognized command line argument: {s}", .{arg});
+        }
+    }
+
+    if (builtin.fuzz) {
+        const cache_dir = opt_cache_dir orelse @panic("missing --cache-dir=[path] argument");
+        fuzz_abi.fuzzer_init(.fromSlice(cache_dir));
+    }
+
+    selection = selectTests(weights_path);
+    test_environ = if (world_path) |path| world.enter(init.environ, path) else init.environ;
+    if (times_path) |path| openTimes(path);
+
+    if (listen) {
+        return mainServer(init) catch |err| panic("internal test runner failure: {t}", .{err});
+    } else {
+        return mainTerminal(init);
+    }
+}
+
+/// This shard's tests: `shard.zig`'s split of the whole binary.
+fn selectTests(weights_path: ?[]const u8) []const u32 {
+    const gpa = std.heap.page_allocator;
+    const test_fns = builtin.test_functions;
+    const names = gpa.alloc([]const u8, test_fns.len) catch @panic("OOM");
+    defer gpa.free(names);
+    for (test_fns, names) |test_fn, *name| name.* = test_fn.name;
+
+    // Lives as long as the process: the weights' names point into it.
+    var weights: ?shard_mod.Weights = null;
+    if (weights_path) |path| {
+        const bytes = Io.Dir.cwd().readFileAlloc(runner_threaded_io, path, gpa, .limited(16 << 20)) catch |err|
+            fatal("--weights={s}: {t}", .{ path, err });
+        weights = shard_mod.Weights.parse(gpa, bytes) catch |err|
+            fatal("--weights={s}: {t} (each line is <nanoseconds>, a tab, a test's name)", .{ path, err });
+    }
+    defer if (weights) |*list| list.deinit(gpa);
+    return shard_mod.select(gpa, names, shard, if (weights) |*list| list else null) catch @panic("OOM");
+}
+
+fn openTimes(path: []const u8) void {
+    if (std.fs.path.dirname(path)) |parent| Io.Dir.cwd().createDirPath(runner_threaded_io, parent) catch |err|
+        fatal("--times={s}: {t}", .{ path, err });
+    const file = Io.Dir.cwd().createFile(runner_threaded_io, path, .{ .truncate = false }) catch |err|
+        fatal("--times={s}: {t}", .{ path, err });
+    // A shard the build runner restarted after a crash adds to its first
+    // process's lines.
+    times_offset = file.length(runner_threaded_io) catch |err| fatal("--times={s}: {t}", .{ path, err });
+    times_file = file;
+}
+
+fn recordTime(name: []const u8, nanoseconds: u64) void {
+    const file = times_file orelse return;
+    var line_buffer: [1024]u8 = undefined;
+    const line = std.fmt.bufPrint(&line_buffer, "{d}\t{s}\n", .{ nanoseconds, name }) catch return;
+    file.writePositionalAll(runner_threaded_io, line, times_offset) catch return;
+    times_offset += line.len;
+}
+
+fn now() Io.Clock.Timestamp {
+    return .now(runner_threaded_io, .awake);
+}
+
+fn elapsedSince(start: Io.Clock.Timestamp) u64 {
+    return @intCast(@max(0, start.durationTo(now()).raw.nanoseconds));
+}
+
+/// A process's own world (`--world=<dir>`): the folders a test or a program it
+/// starts might write to outside its own temporary directory, made in a new
+/// folder of a random name under `<dir>` and named by the environment, so
+/// processes running at once never share one, even two given the same `<dir>`
+/// (the same shard of the same binary, built by two checkouts that share a
+/// cache). It is removed when the process ends its run. Zig's global cache
+/// stays where it was (a test that runs the Zig compiler would otherwise start
+/// it cold).
+const world = struct {
+    /// The folder this process made; null without `--world`.
+    var root: ?[]const u8 = null;
+
+    /// Each variable and the folder under the world it names.
+    const folders = [_]struct { []const u8, []const u8 }{
+        .{ "TMPDIR", "tmp" },
+        .{ "TMP", "tmp" },
+        .{ "TEMP", "tmp" },
+        .{ "HOME", "home" },
+        .{ "USERPROFILE", "home" },
+        .{ "APPDATA", "appdata" },
+        .{ "LOCALAPPDATA", "localappdata" },
+        .{ "XDG_CONFIG_HOME", "config" },
+        .{ "XDG_DATA_HOME", "data" },
+        .{ "XDG_CACHE_HOME", "cache" },
+        .{ "XDG_STATE_HOME", "state" },
+    };
+
+    /// The editor's settings files, when a variable names one. A test build
+    /// writes none of them unless the variable says where, so one coming in
+    /// from the shell would have every test of the shard share that file.
+    const dropped = [_][]const u8{
+        "ZIGAME_TRUSTED_PROJECTS",
+        "ZIGAME_PERMISSIONS",
+        "ZIGAME_EDITOR_SETTINGS",
+        "ZIGAME_RECENT_PROJECTS",
+    };
+
+    /// Makes the world and sets the environment to it; returns the
+    /// environment the tests get.
+    fn enter(original: std.process.Environ, path: []const u8) std.process.Environ {
+        // Lives as long as the process: libc and std keep pointing into it.
+        const gpa = std.heap.page_allocator;
+        const io = runner_threaded_io;
+        var parent = Io.Dir.cwd().createDirPathOpen(io, path, .{}) catch |err| fatal("--world={s}: {t}", .{ path, err });
+        defer parent.close(io);
+        var random_bytes: [8]u8 = undefined;
+        io.random(&random_bytes);
+        const folder_name = std.fmt.bytesToHex(random_bytes, .lower);
+        var dir = parent.createDirPathOpen(io, &folder_name, .{}) catch |err| fatal("--world={s}: {t}", .{ path, err });
+        defer dir.close(io);
+        var root_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+        const root_len = dir.realPath(io, &root_buffer) catch |err| fatal("--world={s}: {t}", .{ path, err });
+        const own = gpa.dupe(u8, root_buffer[0..root_len]) catch @panic("OOM");
+        world.root = own;
+
+        var map = original.createMap(gpa) catch @panic("OOM");
+        if (std.zig.resolveGlobalCacheDir(gpa, &map)) |cache| {
+            map.put("ZIG_GLOBAL_CACHE_DIR", cache) catch @panic("OOM");
+        } else |_| {}
+        for (folders) |folder| {
+            dir.createDirPath(io, folder[1]) catch |err| fatal("--world={s}: {s}: {t}", .{ path, folder[1], err });
+            const full = std.fs.path.join(gpa, &.{ own, folder[1] }) catch @panic("OOM");
+            map.put(folder[0], full) catch @panic("OOM");
+        }
+        for (dropped) |name| _ = map.swapRemove(name);
+
+        if (builtin.os.tag == .windows) {
+            // Windows reads the live block (the PEB) every time, and a child
+            // inherits it: set the variables in place.
+            setWindows(gpa, "ZIG_GLOBAL_CACHE_DIR", map.get("ZIG_GLOBAL_CACHE_DIR"));
+            for (folders) |folder| setWindows(gpa, folder[0], map.get(folder[0]));
+            for (dropped) |name| setWindows(gpa, name, null);
+            return original;
+        }
+        const block = map.createPosixBlock(gpa, .{}) catch @panic("OOM");
+        const environ: std.process.Environ = .{ .block = block };
+        // libc's copy (C code, `getenv`, `processEnviron` in src/) and std's
+        // process-wide `Io` (what `blocking_io.inheritProcessEnviron` copies).
+        if (builtin.link_libc) std.c.environ = @ptrCast(@constCast(block.slice.ptr));
+        if (std.Options.debug_threaded_io) |global| {
+            global.environ = .{ .process_environ = environ };
+            global.environ_initialized = environ.block.isEmpty();
+        }
+        return environ;
+    }
+
+    extern "kernel32" fn SetEnvironmentVariableW(name: [*:0]const u16, value: ?[*:0]const u16) callconv(.winapi) i32;
+
+    fn setWindows(gpa: std.mem.Allocator, name: []const u8, value: ?[]const u8) void {
+        const name_w = std.unicode.wtf8ToWtf16LeAllocZ(gpa, name) catch @panic("OOM");
+        const value_w: ?[*:0]const u16 = if (value) |text| (std.unicode.wtf8ToWtf16LeAllocZ(gpa, text) catch @panic("OOM")).ptr else null;
+        if (SetEnvironmentVariableW(name_w, value_w) == 0 and value != null) fatal("--world: could not set {s}", .{name});
+    }
+
+    /// Removes this process's world at the end of its run. A file a program
+    /// it started still holds open keeps it (Windows): that one stays in the
+    /// build's cache folder, where no other process looks.
+    fn leave() void {
+        const own = world.root orelse return;
+        Io.Dir.cwd().deleteTree(runner_threaded_io, own) catch {};
+    }
+};
+
+fn mainServer(init: std.process.Init.Minimal) !void {
+    @disableInstrumentation();
+    stdin_reader = .initStreaming(.stdin(), runner_threaded_io, &stdin_buffer);
+    stdout_writer = .initStreaming(.stdout(), runner_threaded_io, &stdout_buffer);
+    var server: std.zig.Server = .{
+        .in = &stdin_reader.interface,
+        .out = &stdout_writer.interface,
+    };
+    try server.serveStringMessage(.zig_version, builtin.zig_version_string);
+
+    while (true) {
+        const hdr = try server.receiveMessage();
+        switch (hdr.tag) {
+            .exit => {
+                world.leave();
+                return std.process.exit(0);
+            },
+            .query_test_metadata => {
+                var sa: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+                defer if (sa.deinit() != 0) @panic("internal test runner memory leak");
+                const gpa = sa.allocator();
+
+                var string_bytes: std.ArrayList(u8) = .empty;
+                defer string_bytes.deinit(gpa);
+                try string_bytes.append(gpa, 0); // Reserve 0 for null.
+
+                // Only this shard's tests: the build runner's indexes count
+                // within `selection`.
+                const test_fns = builtin.test_functions;
+                const names = try gpa.alloc(u32, selection.len);
+                defer gpa.free(names);
+                const expected_panic_msgs = try gpa.alloc(u32, selection.len);
+                defer gpa.free(expected_panic_msgs);
+
+                for (selection, names, expected_panic_msgs) |test_index, *name, *expected_panic_msg| {
+                    const test_fn = test_fns[test_index];
+                    name.* = @intCast(string_bytes.items.len);
+                    try string_bytes.ensureUnusedCapacity(gpa, test_fn.name.len + 1);
+                    string_bytes.appendSliceAssumeCapacity(test_fn.name);
+                    string_bytes.appendAssumeCapacity(0);
+                    expected_panic_msg.* = 0;
+                }
+
+                try server.serveTestMetadata(.{
+                    .names = names,
+                    .expected_panic_msgs = expected_panic_msgs,
+                    .string_bytes = string_bytes.items,
+                });
+            },
+
+            .run_test => {
+                testing.environ = test_environ;
+                testing.allocator_instance = .init(std.heap.page_allocator, .{
+                    .canary = 0xc3a701ba,
+                    .check_write_after_free = true,
+                });
+                testing.io_instance = .init(testing.allocator, .{
+                    .argv0 = .init(init.args),
+                    .environ = test_environ,
+                });
+                log_err_count = 0;
+                const index = try server.receiveBody_u32();
+                if (index >= selection.len) panic("run_test {d}: this shard has {d} tests", .{ index, selection.len });
+                const test_fn = builtin.test_functions[selection[index]];
+                is_fuzz_test = false;
+
+                // let the build server know we're starting the test now
+                try server.serveStringMessage(.test_started, &.{});
+
+                const started = now();
+                const TestResults = std.zig.Server.Message.TestResults;
+                const status: TestResults.Status = if (test_fn.func()) |v| s: {
+                    v;
+                    break :s .pass;
+                } else |err| switch (err) {
+                    error.SkipZigTest => .skip,
+                    else => s: {
+                        if (@errorReturnTrace()) |trace| {
+                            std.debug.dumpErrorReturnTrace(trace);
+                        }
+                        break :s .fail;
+                    },
+                };
+                recordTime(test_fn.name, elapsedSince(started));
+                testing.io_instance.deinit();
+                const leak_count = testing.allocator_instance.deinit();
+                try server.serveTestResults(.{
+                    .index = index,
+                    .flags = .{
+                        .status = status,
+                        .fuzz = is_fuzz_test,
+                        .log_err_count = std.math.lossyCast(
+                            @FieldType(TestResults.Flags, "log_err_count"),
+                            log_err_count,
+                        ),
+                        .leak_count = std.math.lossyCast(
+                            @FieldType(TestResults.Flags, "leak_count"),
+                            leak_count,
+                        ),
+                    },
+                });
+            },
+            .start_fuzzing => {
+                // This ensures that this code won't be analyzed and hence reference fuzzer symbols
+                // since they are not present.
+                if (!builtin.fuzz) unreachable;
+
+                var gpa_instance: std.heap.SafeAllocator = .init(std.heap.page_allocator, .{});
+                defer if (gpa_instance.deinit() != 0) {
+                    @panic("internal test runner memory leak");
+                };
+                const gpa = gpa_instance.allocator();
+                var io_instance: Io.Threaded = .init(gpa, .{
+                    .argv0 = .init(init.args),
+                    .environ = init.environ,
+                });
+                defer io_instance.deinit();
+
+                const mode: fuzz_abi.LimitKind = @fromBackingInt(@intCast(try server.receiveBody_u8()));
+                const amount_or_instance = try server.receiveBody_u64();
+                const main_instance = mode == .iterations or amount_or_instance == 0;
+
+                if (main_instance) {
+                    const coverage = fuzz_abi.fuzzer_coverage();
+                    try server.serveCoverageIdMessage(
+                        coverage.id,
+                        coverage.runs,
+                        coverage.unique,
+                        coverage.seen,
+                    );
+                }
+
+                const n_tests: u32 = try server.receiveBody_u32();
+                const test_indexes = try gpa.alloc(u32, n_tests);
+                defer gpa.free(test_indexes);
+                fuzz_runner = .{
+                    .indexes = test_indexes,
+                    .server = &server,
+                    .gpa = gpa,
+                    .threaded_io = &io_instance,
+                    .input_poller = undefined,
+                };
+
+                {
+                    var large_name_buf: std.ArrayList(u8) = .empty;
+                    defer large_name_buf.deinit(gpa);
+                    for (test_indexes) |*i| {
+                        const name_len = try server.receiveBody_u32();
+                        const name = if (name_len <= server.in.buffer.len)
+                            try server.in.take(name_len)
+                        else large_name: {
+                            try large_name_buf.resize(gpa, name_len);
+                            try server.in.readSliceAll(large_name_buf.items);
+                            break :large_name large_name_buf.items;
+                        };
+
+                        for (0.., builtin.test_functions) |test_i, test_fn| {
+                            if (std.mem.eql(u8, name, test_fn.name)) {
+                                i.* = @intCast(test_i);
+                                break;
+                            }
+                        } else {
+                            panic("fuzz test {s} no longer exists", .{name});
+                        }
+
+                        if (main_instance) {
+                            const relocated_entry_addr = @intFromPtr(builtin.test_functions[i.*].func);
+                            const entry_addr = fuzz_abi.fuzzer_unslide_address(relocated_entry_addr);
+                            try server.serveU64Message(.fuzz_start_addr, entry_addr);
+                        }
+                    }
+                }
+
+                fuzz_abi.fuzzer_main(n_tests, testing.random_seed, mode, amount_or_instance);
+
+                assert(mode != .forever);
+                std.process.exit(0);
+            },
+
+            else => {
+                std.debug.print("unsupported message: {x}\n", .{@backingInt(hdr.tag)});
+                std.process.exit(1);
+            },
+        }
+    }
+}
+
+fn mainTerminal(init: std.process.Init.Minimal) void {
+    @disableInstrumentation();
+    if (builtin.fuzz) @panic("fuzz test requires server");
+
+    const test_fn_list = builtin.test_functions;
+    const sharded = shard.count > 1;
+    var ok_count: usize = 0;
+    var skip_count: usize = 0;
+    var fail_count: usize = 0;
+    var fuzz_count: usize = 0;
+    const root_node = if (builtin.fuzz) std.Progress.Node.none else std.Progress.start(runner_threaded_io, .{
+        .root_name = "Test",
+        .estimated_total_items = selection.len,
+    });
+    const have_tty = Io.File.stderr().isTty(runner_threaded_io) catch unreachable;
+    if (sharded) std.debug.print("shard {d}/{d}: {d} of {d} tests\n", .{ shard.number, shard.count, selection.len, test_fn_list.len });
+
+    var leaks: usize = 0;
+    for (selection, 0..) |test_index, place| {
+        const test_fn = test_fn_list[test_index];
+        testing.allocator_instance = .init(std.heap.page_allocator, .{
+            .canary = 0xc3a701ba,
+            .check_write_after_free = true,
+        });
+        testing.io_instance = .init(testing.allocator, .{
+            .argv0 = .init(init.args),
+            .environ = test_environ,
+        });
+        defer {
+            testing.io_instance.deinit();
+            if (testing.allocator_instance.deinit() != 0) leaks += 1;
+        }
+        testing.log_level = .warn;
+        testing.environ = test_environ;
+
+        const test_node = root_node.start(test_fn.name, 0);
+        if (!have_tty) {
+            std.debug.print("{d}/{d} {s}...", .{ place + 1, selection.len, test_fn.name });
+        }
+        is_fuzz_test = false;
+        const started = now();
+        const outcome = test_fn.func();
+        recordTime(test_fn.name, elapsedSince(started));
+        if (outcome) |_| {
+            ok_count += 1;
+            test_node.end();
+            if (!have_tty) std.debug.print("OK\n", .{});
+        } else |err| switch (err) {
+            error.SkipZigTest => {
+                skip_count += 1;
+                if (have_tty) {
+                    std.debug.print("{d}/{d} {s}...SKIP\n", .{ place + 1, selection.len, test_fn.name });
+                } else {
+                    std.debug.print("SKIP\n", .{});
+                }
+                test_node.end();
+            },
+            else => {
+                fail_count += 1;
+                if (have_tty) {
+                    std.debug.print("{d}/{d} {s}...FAIL ({t})\n", .{
+                        place + 1, selection.len, test_fn.name, err,
+                    });
+                } else {
+                    std.debug.print("FAIL ({t})\n", .{err});
+                }
+                if (@errorReturnTrace()) |trace| {
+                    std.debug.dumpErrorReturnTrace(trace);
+                }
+                test_node.end();
+            },
+        }
+        fuzz_count += @intFromBool(is_fuzz_test);
+    }
+    root_node.end();
+    world.leave();
+    if (sharded) std.debug.print("shard {d}/{d}: ", .{ shard.number, shard.count });
+    if (ok_count == selection.len) {
+        std.debug.print("All {d} tests passed.\n", .{ok_count});
+    } else {
+        std.debug.print("{d} passed; {d} skipped; {d} failed.\n", .{ ok_count, skip_count, fail_count });
+    }
+    if (log_err_count != 0) {
+        std.debug.print("{d} errors were logged.\n", .{log_err_count});
+    }
+    if (leaks != 0) {
+        std.debug.print("{d} tests leaked memory.\n", .{leaks});
+    }
+    if (fuzz_count != 0) {
+        std.debug.print("{d} fuzz tests found.\n", .{fuzz_count});
+    }
+    if (leaks != 0 or log_err_count != 0 or fail_count != 0) {
+        std.process.exit(1);
+    }
+}
+
+pub fn log(
+    comptime message_level: std.log.Level,
+    comptime scope: @EnumLiteral(),
+    comptime format: []const u8,
+    args: anytype,
+) void {
+    @disableInstrumentation();
+    if (@backingInt(message_level) <= @backingInt(std.log.Level.err)) {
+        log_err_count +|= 1;
+    }
+    if (@backingInt(message_level) <= @backingInt(testing.log_level)) {
+        std.debug.print(
+            "[" ++ @tagName(scope) ++ "] (" ++ @tagName(message_level) ++ "): " ++ format ++ "\n",
+            args,
+        );
+    }
+}
+
+/// Simpler main(), exercising fewer language features, so that
+/// work-in-progress backends can handle it.
+pub fn mainSimple() anyerror!void {
+    @disableInstrumentation();
+    // is the backend capable of calling `Io.File.writeAll`?
+    const enable_write = switch (builtin.zig_backend) {
+        .stage2_aarch64, .stage2_riscv64 => true,
+        else => false,
+    };
+    // is the backend capable of calling `Io.Writer.print`?
+    const enable_print = switch (builtin.zig_backend) {
+        .stage2_aarch64, .stage2_riscv64 => true,
+        else => false,
+    };
+
+    testing.allocator_instance = .init(std.heap.page_allocator, .{});
+    testing.io_instance = .init(testing.allocator, .{});
+
+    var passed: u64 = 0;
+    var skipped: u64 = 0;
+    var failed: u64 = 0;
+
+    // we don't want to bring in File and Writer if the backend doesn't support it
+    const stdout = if (enable_write) Io.File.stdout() else {};
+
+    for (builtin.test_functions) |test_fn| {
+        if (enable_write) {
+            stdout.writeStreamingAll(runner_threaded_io, test_fn.name) catch {};
+            stdout.writeStreamingAll(runner_threaded_io, "... ") catch {};
+        }
+        if (test_fn.func()) |_| {
+            if (enable_write) stdout.writeStreamingAll(runner_threaded_io, "PASS\n") catch {};
+        } else |err| {
+            if (err != error.SkipZigTest) {
+                if (enable_write) stdout.writeStreamingAll(runner_threaded_io, "FAIL\n") catch {};
+                failed += 1;
+                if (!enable_write) return err;
+                continue;
+            }
+            if (enable_write) stdout.writeStreamingAll(runner_threaded_io, "SKIP\n") catch {};
+            skipped += 1;
+            continue;
+        }
+        passed += 1;
+    }
+    if (enable_print) {
+        var unbuffered_stdout_writer = stdout.writer(runner_threaded_io, &.{});
+        unbuffered_stdout_writer.interface.print(
+            "{} passed, {} skipped, {} failed\n",
+            .{ passed, skipped, failed },
+        ) catch {};
+    }
+    if (failed != 0) std.process.exit(1);
+}
+
+var is_fuzz_test: bool = undefined;
+var fuzz_runner: if (builtin.fuzz) struct {
+    indexes: []u32,
+    server: *std.zig.Server,
+    gpa: std.mem.Allocator,
+    threaded_io: *Io.Threaded,
+    input_poller: Io.Future(Io.Cancelable!void),
+
+    comptime {
+        assert(builtin.fuzz); // `fuzz_runner` was analyzed in non-fuzzing compilation
+    }
+
+    export fn runner_test_run(i: u32) void {
+        @disableInstrumentation();
+
+        fuzz_runner.server.serveU32Message(.fuzz_test_change, i) catch |e| switch (e) {
+            error.WriteFailed => panic("failed to write to stdout: {t}", .{stdout_writer.err.?}),
+        };
+
+        testing.allocator_instance = .init(std.heap.page_allocator, .{
+            .canary = 0xc3a701ba,
+            .check_write_after_free = true,
+        });
+        defer if (testing.allocator_instance.deinit() != 0) std.process.exit(1);
+        is_fuzz_test = false;
+
+        testing.io_instance = .init(testing.allocator, .{
+            .argv0 = fuzz_runner.threaded_io.argv0,
+            .environ = fuzz_runner.threaded_io.environ.process_environ,
+        });
+        defer testing.io_instance.deinit();
+
+        builtin.test_functions[fuzz_runner.indexes[i]].func() catch |err| switch (err) {
+            error.SkipZigTest => return,
+            else => {
+                if (@errorReturnTrace()) |trace| {
+                    std.debug.dumpErrorReturnTrace(trace);
+                }
+                std.debug.print("failed with error.{t}\n", .{err});
+                std.process.exit(1);
+            },
+        };
+
+        if (!is_fuzz_test) @panic("missed call to std.testing.fuzz");
+        if (log_err_count != 0) @panic("error logs detected");
+    }
+
+    export fn runner_test_name(i: u32) fuzz_abi.Slice {
+        @disableInstrumentation();
+        return .fromSlice(builtin.test_functions[fuzz_runner.indexes[i]].name);
+    }
+
+    export fn runner_broadcast_input(test_i: u32, bytes_slice: fuzz_abi.Slice) void {
+        @disableInstrumentation();
+        const bytes = bytes_slice.toSlice();
+        fuzz_runner.server.serveBroadcastFuzzInputMessage(test_i, bytes) catch |e| switch (e) {
+            error.WriteFailed => panic("failed to write to stdout: {t}", .{stdout_writer.err.?}),
+        };
+    }
+
+    export fn runner_start_input_poller() void {
+        @disableInstrumentation();
+        const io = fuzz_runner.threaded_io.io();
+        const future = io.concurrent(inputPoller, .{}) catch |e| switch (e) {
+            error.ConcurrencyUnavailable => @panic("failed to spawn concurrent fuzz input poller"),
+        };
+        fuzz_runner.input_poller = future;
+    }
+
+    export fn runner_stop_input_poller() void {
+        @disableInstrumentation();
+        const io = fuzz_runner.threaded_io.io();
+        assert(fuzz_runner.input_poller.cancel(io) == error.Canceled);
+    }
+
+    export fn runner_futex_wait(ptr: *const u32, expected: u32) bool {
+        @disableInstrumentation();
+        const io = fuzz_runner.threaded_io.io();
+        return io.futexWait(u32, ptr, expected) == error.Canceled;
+    }
+
+    export fn runner_futex_wake(ptr: *const u32, waiters: u32) void {
+        @disableInstrumentation();
+        const io = fuzz_runner.threaded_io.io();
+        io.futexWake(u32, ptr, waiters);
+    }
+
+    fn inputPoller() Io.Cancelable!void {
+        @disableInstrumentation();
+        switch (inputPollerInner()) {
+            error.Canceled => |e| return e,
+            error.ReadFailed => {
+                if (stdin_reader.err.? == error.Canceled) return error.Canceled;
+                panic("failed to read from stdin: {t}", .{stdin_reader.err.?});
+            },
+            error.EndOfStream => @panic("unexpected end of stdin"),
+        }
+    }
+
+    fn inputPollerInner() (Io.Cancelable || Io.Reader.Error) {
+        @disableInstrumentation();
+        const server = fuzz_runner.server;
+        var large_bytes_list: std.ArrayList(u8) = .empty;
+        defer large_bytes_list.deinit(fuzz_runner.gpa);
+        while (true) {
+            const hdr = try server.receiveMessage();
+            if (hdr.tag != .new_fuzz_input) {
+                panic("unexpected message: {x}\n", .{@backingInt(hdr.tag)});
+            }
+            const test_i = try server.receiveBody_u32();
+            const input_len = hdr.bytes_len - 4;
+            const bytes = if (input_len <= server.in.buffer.len)
+                try server.in.take(input_len)
+            else bytes: {
+                large_bytes_list.resize(fuzz_runner.gpa, @intCast(input_len)) catch @panic("OOM");
+                try server.in.readSliceAll(large_bytes_list.items);
+                break :bytes large_bytes_list.items;
+            };
+            if (fuzz_abi.fuzzer_receive_input(test_i, .fromSlice(bytes))) {
+                return error.Canceled;
+            }
+        }
+    }
+} else void = undefined;
+
+pub fn fuzz(
+    context: anytype,
+    comptime testOne: fn (context: @TypeOf(context), *std.testing.Smith) anyerror!void,
+    options: testing.FuzzInputOptions,
+) anyerror!void {
+    // Prevent this function from confusing the fuzzer by omitting its own code
+    // coverage from being considered.
+    @disableInstrumentation();
+
+    // Some compiler backends are not capable of handling fuzz testing yet but
+    // we still want CI test coverage enabled.
+    if (need_simple) return;
+
+    // Smoke test to ensure the test did not use conditional compilation to
+    // contradict itself by making it not actually be a fuzz test when the test
+    // is built in fuzz mode.
+    is_fuzz_test = true;
+
+    // Ensure no test failure occurred before starting fuzzing.
+    if (log_err_count != 0) @panic("error logs detected");
+
+    // libfuzzer is in a separate compilation unit so that its own code can be
+    // excluded from code coverage instrumentation. It needs a function pointer
+    // it can call for checking exactly one input. Inside this function we do
+    // our standard unit test checks such as memory leaks, and interaction with
+    // error logs.
+    const global = struct {
+        var ctx: @TypeOf(context) = undefined;
+
+        fn test_one() callconv(.c) bool {
+            @disableInstrumentation();
+            testing.allocator_instance = .init(std.heap.page_allocator, .{
+                .canary = 0xcacce5e0,
+                .check_write_after_free = true,
+            });
+            defer if (testing.allocator_instance.deinit() != 0) std.process.exit(1);
+            log_err_count = 0;
+            testOne(ctx, @constCast(&testing.Smith{ .in = null })) catch |err| switch (err) {
+                error.SkipZigTest => return true,
+                else => {
+                    const stderr = std.debug.lockStderr(&.{}).terminal();
+                    p: {
+                        if (@errorReturnTrace()) |trace| {
+                            std.debug.writeErrorReturnTrace(trace, stderr) catch break :p;
+                        }
+                        stderr.writer.print("failed with error.{t}\n", .{err}) catch break :p;
+                    }
+                    std.process.exit(1);
+                },
+            };
+            if (log_err_count != 0) {
+                const stderr = std.debug.lockStderr(&.{}).terminal();
+                stderr.writer.print("error logs detected\n", .{}) catch {};
+                std.process.exit(1);
+            }
+            return false;
+        }
+    };
+
+    if (builtin.fuzz) {
+        // Preserve the calling test's allocator state
+        const prev_allocator_state = testing.allocator_instance;
+        defer testing.allocator_instance = prev_allocator_state;
+
+        global.ctx = context;
+        fuzz_abi.fuzzer_set_test(&global.test_one);
+        for (options.corpus) |elem|
+            fuzz_abi.fuzzer_new_input(.fromSlice(elem));
+        fuzz_abi.fuzzer_start_test();
+        return;
+    }
+
+    // When the unit test executable is not built in fuzz mode, only run the
+    // provided corpus.
+    for (options.corpus) |input| {
+        var smith: testing.Smith = .{ .in = input };
+        try testOne(context, &smith);
+    }
+
+    // In case there is no provided corpus, also use an empty
+    // string as a smoke test.
+    var smith: testing.Smith = .{ .in = "" };
+    try testOne(context, &smith);
+}
