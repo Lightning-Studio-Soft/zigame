@@ -279,7 +279,7 @@ jobs:
       - name: Build the zigame binary
         if: env.BINARY == 'true'
         timeout-minutes: 30
-        run: bash tools/ci/retry.sh zig build
+        run: bash tools/ci/retry.sh zig build ${{ steps.zig.outputs.flags }}
 
       - name: Play tests, the Phase 13 gate and determinism
         if: env.BINARY == 'true'
