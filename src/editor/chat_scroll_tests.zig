@@ -332,7 +332,8 @@ fn toolCall(fixture: *Fixture, name: []const u8, id: []const u8, input: []const 
     try fixture.pane.foldEventForTest(.{ .tool_result = .{ .tool_use_id = id, .content = "ok", .is_error = false } });
 }
 
-/// Two tools taking turns, as a turn's calls mostly do.
+/// Two tools taking turns: calls to one tool in a row fold into one card
+/// (`chat_runs.zig`), and these scenarios are about cards arriving.
 const alternate = [_][]const u8{ "zigame__spawn", "zigame__set_component" };
 
 /// How many passes a case may take to come to rest: nothing in the chat
@@ -777,9 +778,64 @@ test "a turn says what it is doing from send to its end: thinking, running a too
     try expect(!fixture.pane.motion.animating(fixture.pane.isBusy()));
 }
 
+test "five hundred calls to one tool in a row are one card that grows in place, and a different tool starts another" {
+    var harness = try harness_mod.openShared(allocator, 640, 1000);
+    defer harness.deinit();
+    harness.scale = 1.75;
+    const fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.fillTurn(10);
+    try frames(&harness, fixture, 20);
+    var id_buffer: [24]u8 = undefined;
+    var input_buffer: [64]u8 = undefined;
+    var drawn_at_50: usize = 0;
+    var widgets_at_50: usize = 0;
+    var growing: usize = 0;
+    for (0..500) |index| {
+        const id = try std.fmt.bufPrint(&id_buffer, "set-{d}", .{index});
+        const input = try std.fmt.bufPrint(&input_buffer, "{{\"entity\":{d},\"component\":\"Transform\"}}", .{index % 140});
+        try toolCall(fixture, "zigame__set_component", id, input);
+        if (index % 10 == 0) try frames(&harness, fixture, 1);
+        if (index == 49) {
+            try frames(&harness, fixture, 30);
+            drawn_at_50 = fixture.pane.transcript_drawn;
+            widgets_at_50 = try widgetCount(&harness, fixture);
+            growing = fixture.passes;
+        }
+    }
+    try frames(&harness, fixture, 30);
+    // The card grew in place: nothing under the person moved.
+    try expectStill(fixture.since(growing), 0, true, "a run growing");
+    if (!try shows(&harness, fixture, "set_component \u{d7}500")) {
+        std.debug.print("no one card says \"set_component ×500\"\n", .{});
+        return error.RunNotFolded;
+    }
+    try expect(try shows(&harness, fixture, "140 entities"));
+    try look(&harness, fixture, "run-folded");
+    // The frame costs what it did at fifty.
+    try expectEqual(drawn_at_50, fixture.pane.transcript_drawn);
+    try expectEqual(widgets_at_50, try widgetCount(&harness, fixture));
+    // Another tool between starts a new card, and the calls after it another.
+    try toolCall(fixture, "zigame__get_entity", "get-1", "{\"entity\":3}");
+    for (0..3) |index| try toolCall(fixture, "zigame__set_component", try std.fmt.bufPrint(&id_buffer, "after-{d}", .{index}), "{\"entity\":4}");
+    try frames(&harness, fixture, 30);
+    try expect(try shows(&harness, fixture, "set_component \u{d7}500"));
+    try expect(try shows(&harness, fixture, "get_entity"));
+    try expect(try shows(&harness, fixture, "set_component \u{d7}3"));
+    try look(&harness, fixture, "runs");
+}
+
+/// The widgets one pass of the pane lays out.
+fn widgetCount(harness: *harness_mod.Harness, fixture: *Fixture) !usize {
+    var lint = try harness.lintUi(fixture, allocator);
+    defer lint.findings.deinit();
+    defer lint.dump.deinit();
+    return lint.dump.frame.widgets.len;
+}
+
 /// **The pane at a moment a person looks at**: the layout lint finds nothing
-/// in it (every finding printed), so the line and the bar and the
-/// button are held to the editor's rules while they show.
+/// in it (every finding printed), so the line, the bar, the button and a
+/// folded run are held to the editor's rules while they show.
 fn look(harness: *harness_mod.Harness, fixture: *Fixture, name: []const u8) !void {
     var lint = try harness.lintUi(fixture, allocator);
     defer lint.findings.deinit();
@@ -792,8 +848,8 @@ fn look(harness: *harness_mod.Harness, fixture: *Fixture, name: []const u8) !voi
 }
 
 /// **`ZIGAME_CHAT_SHOTS=<folder>`**: write the pane as a PNG at the named
-/// moments (`<name>@<scale>.png`), for a person to look at the line, the bar
-/// and the pill. Off by default: a normal run writes nothing.
+/// moments (`<name>@<scale>.png`), for a person to look at the line, the bar,
+/// the pill and a folded run. Off by default: a normal run writes nothing.
 fn maybeShot(harness: *harness_mod.Harness, name: []const u8) !void {
     const folder = std.c.getenv("ZIGAME_CHAT_SHOTS") orelse return;
     const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);

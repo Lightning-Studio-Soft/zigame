@@ -43,6 +43,9 @@ project's files, plays the game, looks at screenshots and runs the tests through
   its one line. If you scroll up to read, the chat stays where you are and a *New messages* button
   takes you back down. Under reduced motion everything stops at its end at once and the bar stands
   still.
+- **Many calls to one tool in a row are one card**, such as *set_component ×452 · 140 entities*: its
+  status is the worst of the calls, and it shows a working sign while the newest one runs. Click
+  it to see every call.
 
 ### Choosing the agent and model
 

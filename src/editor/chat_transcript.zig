@@ -21,6 +21,7 @@ const Context = @import("context.zig").Context;
 const chat_pane = @import("chat_pane.zig");
 const chat_subagents = @import("chat_subagents.zig");
 const chat_activity = @import("chat_activity.zig");
+const chat_runs = @import("chat_runs.zig");
 const ChatPane = chat_pane.ChatPane;
 const thinking_tag = chat_pane.thinking_tag;
 const messages_tag = chat_pane.messages_tag;
@@ -240,9 +241,14 @@ pub fn drawEntries(self: *ChatPane, viewport: dvui.Rect.Physical) void {
     const scale = if (content.s > 0) content.s else 1;
     const windowed = !self.draw_whole_transcript and
         self.transcript_heights.sync(self.allocator, entries.len, content.r.w / scale);
+    // Calls to one tool in a row are one card (`chat_runs.zig`).
+    self.runs.sync(self.allocator, entries, TranscriptRows{ .pane = self }) catch {};
     if (!windowed) {
-        for (entries, 0..) |*entry, index| self.drawEntry(entry, index);
-        self.transcript_drawn = entries.len;
+        for (entries, 0..) |*entry, index| {
+            if (self.runs.hidden(index)) continue;
+            self.drawEntry(entry, index);
+            self.transcript_drawn += 1;
+        }
         return;
     }
     // What every row measured on the pass before; a row that was not
@@ -292,6 +298,21 @@ pub const TranscriptRows = struct {
             .err => pane.latest_script_card != index,
             .checkpoint => pane.latest_checkpoint != index,
             .approval, .question, .plan, .console, .play_changes, .test_run, .recording, .history_confirm, .perf_warning => false,
+        };
+    }
+
+    /// A call folded into an earlier call's closed card has no row.
+    pub fn hidden(self: TranscriptRows, index: usize) bool {
+        return self.pane.runs.hidden(index);
+    }
+
+    /// A tool call may join a run of calls to its tool, except a subagent's
+    /// card (`chat_subagents.zig`): its group stands alone.
+    pub fn folds(self: TranscriptRows, index: usize) bool {
+        const pane = self.pane;
+        return switch (pane.convo.entries.items[index]) {
+            .tool => |tool| tool.id.len == 0 or pane.subagents.byParent(tool.id) == null,
+            else => false,
         };
     }
 };
@@ -361,6 +382,35 @@ fn drawToolCard(self: *ChatPane, tool: *conversation.Tool, index: usize) void {
     if (tool.path.len > 0) card = card.link(tool.path, &opened);
     card.draw();
     if (opened) self.queue(.{ .open_document = tool.path });
+}
+
+/// **A run of calls to one tool, folded** (`chat_runs.zig`): one card,
+/// "set_component ×452 · 140 entities", its dot working while the newest
+/// call runs. A click opens the run: each call is a row of its own again,
+/// under this card, and the transcript's window draws the ones in sight.
+/// Opening it stops the follow, so the rows it opens stay where they are.
+fn drawRunCard(self: *ChatPane, run: chat_runs.Run) void {
+    const entries = self.convo.entries.items;
+    const first = &entries[run.first].tool;
+    const newest = &entries[run.first + run.count - 1].tool;
+    const tally = self.runs.tally(self.allocator, entries, run);
+    var title_buffer: [128]u8 = undefined;
+    var summary_buffer: [160]u8 = undefined;
+    var details_buffer: [64]u8 = undefined;
+    const details = std.fmt.bufPrint(&details_buffer, "{d} calls, the newest last", .{run.count}) catch "";
+    var open = self.runs.isOpen(run.first);
+    const was_open = open;
+    ds.chat.toolCard(@src(), chat_runs.title(first.name, run.count, &title_buffer), chat_runs.summary(tally, newest.summary, &summary_buffer), tally.status)
+        .details(details)
+        .expanded(&open)
+        .idExtra(run.first)
+        .draw();
+    if (open == was_open) return;
+    self.runs.toggle(self.allocator, run.first) catch return;
+    if (open) {
+        self.stick_to_bottom = false;
+        self.unstuck_until = self.motion.now + unstick_grace_seconds;
+    }
 }
 
 /// **A lane's group** (`chat_subagents.zig`):
@@ -473,6 +523,9 @@ pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void
         .tool => |*tool| {
             if (self.subagents.laneOfCard(tool.id)) |group| {
                 drawLaneGroup(self, tool, index, group);
+            } else if (self.runs.runAt(index)) |run| {
+                drawRunCard(self, run);
+                if (self.runs.isOpen(index)) drawToolCard(self, tool, index);
             } else {
                 drawToolCard(self, tool, index);
             }

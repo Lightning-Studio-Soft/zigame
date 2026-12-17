@@ -105,6 +105,7 @@ const chat_mentions = @import("chat_mentions.zig");
 const chat_documents = @import("chat_documents.zig");
 const chat_subagents = @import("chat_subagents.zig");
 const chat_motion = @import("chat_motion.zig");
+const chat_runs = @import("chat_runs.zig");
 
 /// Every file the chat pane's code lives in: this one and the siblings its methods
 /// moved to. What a test means by "drawn by this pane" when it filters widgets or
@@ -127,6 +128,7 @@ pub const source_files = [_][]const u8{
     "chat_mentions.zig",
     "chat_activity.zig",
     "chat_motion.zig",
+    "chat_runs.zig",
 };
 
 /// Whether `src_file` (a widget's or a lint finding's) is one of `source_files`.
@@ -850,6 +852,8 @@ pub const ChatPane = struct {
     /// **The chat in motion** (`chat_motion.zig`): the follow, the glide,
     /// rows easing in, words revealed, the turn's activity line.
     motion: chat_motion.Motion = .{},
+    /// **Calls to one tool in a row, one card** (`chat_runs.zig`).
+    runs: chat_runs.Runs = .{},
     /// The `@`/`/` completion popup, or null when closed (`mentions.zig`).
     mention: ?MentionPopup = null,
     /// The footer's rect this frame, physical: the popup stands on its top edge.
@@ -1075,6 +1079,7 @@ pub const ChatPane = struct {
         self.history_arena.deinit();
         self.side_arena.deinit();
         self.transcript_heights.deinit(self.allocator);
+        self.runs.deinit(self.allocator);
         for (self.late_answers.items) |late| {
             self.allocator.free(late.shown);
             self.allocator.free(late.text);
@@ -1904,6 +1909,7 @@ test {
     // The transcript holds still: answers, streams, bursts, resizes.
     _ = @import("chat_scroll_tests.zig");
     _ = @import("chat_motion_tests.zig");
+    _ = @import("chat_runs_tests.zig");
 }
 
 test {
