@@ -2409,6 +2409,10 @@ nixpkgs through `nix shell` (`tools/linux/nested_session.sh`).
 `.github/workflows/ci.yml` runs on every pull request, in the merge queue, on every push to
 `main` and every night. A pull request runs only what its change can affect; the merge queue
 runs everything on what `main` will be, so a pull request lands only when all of it passes.
+The push that merge makes is of the very commit the queue tested, so it runs no test: when
+`tools/ci/tested.sh` finds a successful merge-queue run of that commit through the API, every
+job builds what it builds with `-Dbuild-only`, and the caches it saves hold the compiled tests.
+Any other push, or an answer it cannot read, runs everything (`bash tools/ci/tested_test.sh`).
 
 **What a change needs.** The `changes` job reads the paths a pull request changes against its
 base, and `tools/ci/changes.sh` says which checks they need. The first rule a path matches wins:

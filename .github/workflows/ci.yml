@@ -7,7 +7,9 @@ name: ci
 # - the merge queue, a push to main and the nightly run run everything, with the macOS
 #   compile, every fuzz target, the benches and Windows' binary on top, and the nightly run
 #   the coverage-guided fuzzer too: a pull request lands only after that passes on what main
-#   will be.
+#   will be;
+# - a push to main of the very commit a merge-queue run passed builds what it builds, so the
+#   caches it saves are the same, and runs no test (`changes.tested`, tools/ci/tested.sh).
 # `ubuntu-latest` and `windows-latest`, the checks main requires, are one job each that
 # passes when every job of its runner passed or had nothing to do.
 on:
@@ -45,7 +47,14 @@ jobs:
     # The graph is built for any x86-64 CPU: its cache is restored on runners of other CPUs.
     env:
       ZIGAME_GRAPH_CPU: baseline
+    # `actions: read` lets tools/ci/tested.sh list this workflow's merge-queue runs.
+    permissions:
+      contents: read
+      actions: read
     outputs:
+      # A push of a commit the merge queue already tested: each job below builds what it builds,
+      # so the caches it saves are the same, with `-Dbuild-only`, and runs no test.
+      tested: ${{ steps.tested.outputs.tested || 'false' }}
       full: ${{ steps.pick.outputs.full }}
       src: ${{ steps.pick.outputs.src }}
       docs: ${{ steps.pick.outputs.docs }}
@@ -65,7 +74,17 @@ jobs:
         with:
           fetch-depth: 2
 
-      - name: Test the table, the plan and the retry
+      # When the merge queue merges, main becomes the commit its run just tested. Only a push
+      # whose commit has a successful merge_group run of this workflow says `tested=true`; any
+      # other event, run or answer, and a failed call, runs everything (tools/ci/tested_test.sh).
+      - name: Did the merge queue test this commit?
+        id: tested
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/tested.sh >> "$GITHUB_OUTPUT"
+
+      - name: Test the table, the plan, the retry and the tested check
+        if: steps.tested.outputs.tested != 'true'
         run: for test in tools/ci/*_test.sh; do bash "$test" || exit 1; done
 
       - name: Pick the checks
@@ -157,14 +176,15 @@ jobs:
       # Twice on a Windows runner `zig build test` went silent until the step's timeout, and it
       # never hangs on a developer's machine: so a shard that passes 20 minutes has every zig,
       # build-runner and test process still alive printed with its command line, and fails.
-      - name: ${{ matrix.kind == 'core' && format('Core tests, shard {0} ({1} tests)', matrix.name, matrix.tests) || 'The release tools, perf-check and server tests' }}
+      - name: ${{ format('{0}{1}', needs.changes.outputs.tested == 'true' && '(build only) ' || '', matrix.kind == 'core' && format('Core tests, shard {0} ({1} tests)', matrix.name, matrix.tests) || 'The release tools, perf-check and server tests') }}
         timeout-minutes: 22
         env:
           FILTERS: ${{ matrix.filters }}
           STEP: ${{ matrix.kind == 'core' && 'test:core' || 'test:rest' }}
+          BUILD_ONLY: ${{ needs.changes.outputs.tested == 'true' }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1200 zig build "$STEP" --summary new $FILTERS ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1200 zig build "$STEP" --summary new $FILTERS -Dbuild-only="$BUILD_ONLY" ${{ steps.zig.outputs.flags }}
 
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && (matrix.kind == 'rest' || startsWith(matrix.name, '1/')) }}
         uses: ./.github/actions/zig-save
@@ -210,15 +230,16 @@ jobs:
         with:
           cache: ${{ matrix.kind }}
 
-      - name: ${{ matrix.kind == 'core' && format('Core tests, shard {0} ({1} tests)', matrix.name, matrix.tests) || 'The release tools, perf-check and server tests' }}
+      - name: ${{ format('{0}{1}', needs.changes.outputs.tested == 'true' && '(build only) ' || '', matrix.kind == 'core' && format('Core tests, shard {0} ({1} tests)', matrix.name, matrix.tests) || 'The release tools, perf-check and server tests') }}
         timeout-minutes: 27
         shell: bash
         env:
           FILTERS: ${{ matrix.filters }}
           STEP: ${{ matrix.kind == 'core' && 'test:core' || 'test:rest' }}
+          BUILD_ONLY: ${{ needs.changes.outputs.tested == 'true' }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1500 zig build "$STEP" --summary new $FILTERS ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1500 zig build "$STEP" --summary new $FILTERS -Dbuild-only="$BUILD_ONLY" ${{ steps.zig.outputs.flags }}
 
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && (matrix.kind == 'rest' || startsWith(matrix.name, '1/')) }}
         uses: ./.github/actions/zig-save
@@ -239,6 +260,9 @@ jobs:
     env:
       BINARY: ${{ needs.changes.outputs.full == 'true' || needs.changes.outputs.src == 'true' || needs.changes.outputs.extras == 'true' }}
       EXTRAS: ${{ needs.changes.outputs.extras }}
+      # A commit the merge queue tested: each build below is -Dbuild-only, and no test or bench runs.
+      TESTED: ${{ needs.changes.outputs.tested }}
+      BUILD_ONLY: ${{ needs.changes.outputs.tested == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -248,13 +272,14 @@ jobs:
           cache: checks
 
       - name: Format check
+        if: env.TESTED != 'true'
         run: zig fmt --check build.zig src/ game/ tools/
 
       # The release tools' tests on their own, when no `rest` shard runs them.
       - name: Tools tests
         if: needs.changes.outputs.tools == 'true' && needs.changes.outputs.linux != 'true'
         timeout-minutes: 15
-        run: bash tools/ci/retry.sh zig build test:tools --summary all
+        run: bash tools/ci/retry.sh zig build test:tools --summary all -Dbuild-only="$BUILD_ONLY"
 
       # The core stays free of everything a browser lacks. Compiles src/core_web.zig for
       # wasm32-freestanding and asserts the artefact imports NOTHING — no libc, no WASI, no JS
@@ -265,7 +290,7 @@ jobs:
       - name: Browser-clean core (wasm32-freestanding)
         if: needs.changes.outputs.web == 'true'
         timeout-minutes: 15
-        run: bash tools/ci/retry.sh zig build web-check --summary all
+        run: bash tools/ci/retry.sh zig build web-check --summary all -Dbuild-only="$BUILD_ONLY"
 
       # The core tier's tests compiled and linked for aarch64-macos (docs/RENDERING.md -> "The
       # surface, per platform"): no Mac and no Apple SDK needed, so a change that breaks the
@@ -280,12 +305,13 @@ jobs:
       # CHANGELOG.md's shape (the "commits not in it yet" count is information: this clone is
       # shallow). `docs-site` renders every docs/*.md, README, AGENTS.md, CHANGELOG.md and the
       # component reference, reads the output back and fails on any broken link or anchor.
-      # Nothing here uploads it.
+      # Nothing here uploads it. After a tested merge the changelog tool is built, not run; the
+      # docs site's pages are what that step builds, so they are rendered and checked.
       - name: Changelog and docs site
         if: needs.changes.outputs.docs == 'true'
         timeout-minutes: 15
         run: |
-          bash tools/ci/retry.sh zig build changelog -- check &&
+          bash tools/ci/retry.sh zig build changelog -Dbuild-only="$BUILD_ONLY" -- check &&
             bash tools/ci/retry.sh zig build docs-site
 
       # The harness (docs/TESTING.md). Building the binary is what makes the steps below
@@ -299,14 +325,20 @@ jobs:
         run: bash tools/ci/retry.sh zig build ${{ steps.zig.outputs.flags }}
 
       - name: Play tests, the Phase 13 gate and determinism
-        if: env.BINARY == 'true'
+        if: env.BINARY == 'true' && env.TESTED != 'true'
         timeout-minutes: 25
         run: bash tools/ci/harness.sh zig-out/bin/zigame
 
       - name: Benches (counts gated, timings printed)
-        if: env.EXTRAS == 'true'
+        if: env.EXTRAS == 'true' && env.TESTED != 'true'
         timeout-minutes: 20
         run: bash tools/ci/bench.sh zig-out/bin/zigame
+
+      # What the benches build, the fixtures writer of the scale scene, for the cache.
+      - name: Build the benches' fixtures writer, not run
+        if: env.EXTRAS == 'true' && env.TESTED == 'true'
+        timeout-minutes: 15
+        run: bash tools/ci/retry.sh zig build fixtures -Dbuild-only
 
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' }}
         uses: ./.github/actions/zig-save
@@ -344,6 +376,7 @@ jobs:
           cache: fuzz
 
       - name: Fuzz the parsers
+        if: needs.changes.outputs.tested != 'true'
         timeout-minutes: ${{ github.event_name == 'schedule' && 120 || 35 }}
         env:
           TARGETS: ${{ needs.changes.outputs.extras == 'true' && 'all' || needs.changes.outputs.fuzz }}
@@ -351,6 +384,12 @@ jobs:
           GUIDED: ${{ github.event_name == 'schedule' }}
           GUIDED_MINUTES: 110
         run: bash tools/ci/fuzz.sh
+
+      # What fuzz.sh builds, for the cache.
+      - name: Build the fuzz targets, not run
+        if: needs.changes.outputs.tested == 'true'
+        timeout-minutes: 35
+        run: bash tools/ci/retry.sh zig build fuzz -Dbuild-only --summary new
 
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' }}
         uses: ./.github/actions/zig-save
@@ -396,14 +435,23 @@ jobs:
         run: bash tools/ci/retry.sh zig build ${{ steps.zig.outputs.flags }}
 
       - name: Play tests, the Phase 13 gate and determinism
+        if: needs.changes.outputs.tested != 'true'
         timeout-minutes: 25
         shell: bash
         run: bash tools/ci/harness.sh zig-out/bin/zigame.exe
 
       - name: Benches (counts gated, timings printed)
+        if: needs.changes.outputs.tested != 'true'
         timeout-minutes: 20
         shell: bash
         run: bash tools/ci/bench.sh zig-out/bin/zigame.exe ${{ steps.zig.outputs.flags }}
+
+      # What the benches build, the fixtures writer of the scale scene, for the cache.
+      - name: Build the benches' fixtures writer, not run
+        if: needs.changes.outputs.tested == 'true'
+        timeout-minutes: 15
+        shell: bash
+        run: bash tools/ci/retry.sh zig build fixtures -Dbuild-only ${{ steps.zig.outputs.flags }}
 
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' }}
         uses: ./.github/actions/zig-save
