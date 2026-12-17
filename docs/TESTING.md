@@ -1996,6 +1996,11 @@ closed them: one still running a minute after the shard's last test failed the s
 "test runner failed to respond". The runner puts itself and everything it starts in a job
 that Windows kills when the runner exits. A test still waits for what it starts.
 
+**A shard that does not end says why** (Windows). Once `zig build` says `exit`, the runner
+names the programs its tests left running, then writes every five seconds which step of
+ending it is in (leaving its world, exiting) and what its job still holds, so the output of
+a shard `zig build` gave up on shows where it stopped.
+
 ## A test file nobody imports
 
 **Every `*_tests.zig` under `src/` is in the `zig build test:all` binary**, kept there by

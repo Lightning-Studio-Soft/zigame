@@ -207,15 +207,106 @@ const leftovers = struct {
     extern "kernel32" fn SetInformationJobObject(job: std.os.windows.HANDLE, class: i32, info: *const anyopaque, length: u32) callconv(.winapi) i32;
     extern "kernel32" fn AssignProcessToJobObject(job: std.os.windows.HANDLE, process: std.os.windows.HANDLE) callconv(.winapi) i32;
 
+    /// The job this process is in, once `dieWithThisProcess` made it.
+    var job: ?std.os.windows.HANDLE = null;
+
     /// Best effort: without a job (one the runner is in forbids it) the
     /// tests run as before.
     fn dieWithThisProcess() void {
         // Not inheritable, and never closed: the process's exit closes it.
-        const job = CreateJobObjectW(null, null) orelse return;
+        const made = CreateJobObjectW(null, null) orelse return;
         var limits: ExtendedLimits = .{};
         limits.basic.limit_flags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
-        if (SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, @sizeOf(ExtendedLimits)) == 0) return;
-        _ = AssignProcessToJobObject(job, std.os.windows.GetCurrentProcess());
+        if (SetInformationJobObject(made, JobObjectExtendedLimitInformation, &limits, @sizeOf(ExtendedLimits)) == 0) return;
+        if (AssignProcessToJobObject(made, std.os.windows.GetCurrentProcess()) == 0) return;
+        job = made;
+    }
+
+    const JobObjectBasicProcessIdList: i32 = 3;
+    const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+    const ProcessIds = extern struct {
+        assigned: u32 = 0,
+        listed: u32 = 0,
+        ids: [64]usize = @splat(0),
+    };
+    extern "kernel32" fn QueryInformationJobObject(job: ?std.os.windows.HANDLE, class: i32, info: *anyopaque, length: u32, returned: ?*u32) callconv(.winapi) i32;
+    extern "kernel32" fn OpenProcess(access: u32, inherit: i32, id: u32) callconv(.winapi) ?std.os.windows.HANDLE;
+    extern "kernel32" fn QueryFullProcessImageNameW(process: std.os.windows.HANDLE, flags: u32, name: [*]u16, size: *u32) callconv(.winapi) i32;
+
+    /// Writes the programs in this process's job other than itself, as
+    /// ` name (id)`, and answers how many there are.
+    fn list(out: *std.Io.Writer) usize {
+        const held = job orelse return 0;
+        var ids: ProcessIds = .{};
+        if (QueryInformationJobObject(held, JobObjectBasicProcessIdList, &ids, @sizeOf(ProcessIds), null) == 0) return 0;
+        const own = std.os.windows.GetCurrentProcessId();
+        var count: usize = 0;
+        for (ids.ids[0..@min(ids.listed, ids.ids.len)]) |id| {
+            if (id == own) continue;
+            count += 1;
+            var name_w: [260]u16 = undefined;
+            var name_len: u32 = name_w.len;
+            var name_buffer: [780]u8 = undefined;
+            var name: []const u8 = "?";
+            if (OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, @intCast(id))) |process| {
+                defer std.os.windows.CloseHandle(process);
+                if (QueryFullProcessImageNameW(process, 0, &name_w, &name_len) != 0) {
+                    const len = std.unicode.wtf16LeToWtf8(&name_buffer, name_w[0..name_len]);
+                    name = std.fs.path.basenameWindows(name_buffer[0..len]);
+                }
+            }
+            out.print(" {s} ({d})", .{ name, id }) catch {};
+        }
+        if (ids.assigned > ids.listed) out.print(" and {d} more", .{ids.assigned - ids.listed}) catch {};
+        return count + (ids.assigned -| ids.listed);
+    }
+};
+
+/// **A shard that does not end says why** (Windows). After zig build says
+/// `exit`, the runner names what its tests left running, and a watch says
+/// every five seconds which step of ending it is in, so a shard zig build gives
+/// up on ("test runner failed to respond") shows where it stopped.
+const ending = struct {
+    const Step = enum(u8) { leaving_world, exiting };
+    var step: std.atomic.Value(Step) = .init(.leaving_world);
+
+    extern "kernel32" fn Sleep(milliseconds: u32) callconv(.winapi) void;
+    extern "kernel32" fn WriteFile(file: std.os.windows.HANDLE, bytes: [*]const u8, len: u32, written: ?*u32, overlapped: ?*anyopaque) callconv(.winapi) i32;
+
+    fn begin() void {
+        if (builtin.os.tag != .windows) return;
+        var buffer: [2048]u8 = undefined;
+        var out: std.Io.Writer = .fixed(&buffer);
+        out.print("shard {d}/{d}: left running at the end:", .{ shard.number, shard.count }) catch {};
+        if (leftovers.list(&out) == 0) return startWatch();
+        out.writeAll("\n") catch {};
+        say(out.buffered());
+        startWatch();
+    }
+
+    fn startWatch() void {
+        const thread = std.Thread.spawn(.{}, watch, .{}) catch return;
+        thread.detach();
+    }
+
+    fn watch() void {
+        var seconds: u32 = 0;
+        while (true) {
+            Sleep(5000);
+            seconds += 5;
+            var buffer: [2048]u8 = undefined;
+            var out: std.Io.Writer = .fixed(&buffer);
+            out.print("shard {d}/{d}: still {t} {d} s after zig build said exit; in its job:", .{ shard.number, shard.count, step.load(.acquire), seconds }) catch {};
+            _ = leftovers.list(&out);
+            out.writeAll("\n") catch {};
+            say(out.buffered());
+        }
+    }
+
+    /// Straight to the standard error handle: no lock another thread may hold.
+    fn say(bytes: []const u8) void {
+        const handle = std.os.windows.peb().ProcessParameters.hStdError;
+        _ = WriteFile(handle, bytes.ptr, @intCast(bytes.len), null, null);
     }
 };
 
@@ -347,7 +438,9 @@ fn mainServer(init: std.process.Init.Minimal) !void {
         const hdr = try server.receiveMessage();
         switch (hdr.tag) {
             .exit => {
+                ending.begin();
                 world.leave();
+                ending.step.store(.exiting, .release);
                 return std.process.exit(0);
             },
             .query_test_metadata => {
