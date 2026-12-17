@@ -824,15 +824,18 @@ fn shade_maps(in: VertexOut, maps: Maps) -> Shaded {
 
     // Alpha test (`cutout`): discard below `alpha_cutoff`, keeping the draw in
     // the opaque and shadow passes. Translucent meshes also honor `base_texel.a`.
-    if (LIT_HOLES && in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff) {
-        discard;
-    }
+    let cut_out = in.alpha_cutoff > 0.0 && alpha < in.alpha_cutoff;
     // The occluder fade (docs/RENDERING.md -> "Fading what is in the way"):
     // something standing between the game camera and its target drops the
     // share of its pixels its fade says, through a fixed screen door. 0 —
     // every other instance — is one compare against a constant, like the
     // alpha test above.
-    if (LIT_HOLES && faded_out(in.fade, in.clip_position.xy)) {
+    //
+    // ONE `discard` for both, never one each: Direct3D 12's FXC fails on two
+    // in a row here ("internal error: argument pulled into unrelated
+    // predicate"), so the pipeline is never built (docs/RENDERING.md ->
+    // "Traps"). Both tests are pure, so the pixels thrown away are the same.
+    if (LIT_HOLES && (cut_out || faded_out(in.fade, in.clip_position.xy))) {
         discard;
     }
     let emissive = in.emissive.xyz * maps.emissive;
