@@ -166,6 +166,8 @@ test "get_entity and set_component name the batch tools in their descriptions" {
         }
         if (std.mem.eql(u8, tool.name, "edit_entities")) {
             try expect(tool.mutates);
+            // A row cannot name what a row above spawned: the agent is told to spawn first.
+            try expect(has(tool.description, "spawn first, then edit"));
             named += 1;
         }
         if (std.mem.eql(u8, tool.name, "get_entities")) {

@@ -702,6 +702,7 @@ pub const mirror_vtable: api.Ops.VTable = blk: {
     table.rename = rename;
     table.destroy = destroy;
     table.spawn = spawn;
+    table.editEntities = editEntities;
     table.reparent = reparent;
     table.duplicate = duplicate;
     table.select = select;
@@ -793,6 +794,21 @@ fn spawn(ctx: *anyopaque, request: api.SpawnRequest) api.Error!Entity {
     if (request.parent) |parent| args.field("parent", parent);
     if (args.send(edit, "spawn")) |seq| edit.made.append(edit.allocator, .{ .seq = seq, .local = entity }) catch {};
     return entity;
+}
+
+/// A list of edits: on the copy at once, then to the lane as the same list in
+/// one `edit_entities` call (one line, all or nothing there too). A refused
+/// list changed nothing on the copy and is not sent. A spawn row's id is the
+/// lane's once the copy is fresh again (the worker says its world moved).
+fn editEntities(ctx: *anyopaque, allocator: Allocator, request: api.EditEntitiesRequest) api.Error!api.EditedEntities {
+    const result = try direct.editEntities(ctx, allocator, request);
+    if (result.refused.len > 0) return result;
+    const edit = editOf(ctx);
+    var args: Args = undefined;
+    args.init(edit.allocator);
+    args.raw("edits", request.edits_json);
+    _ = args.send(edit, "edit_entities");
+    return result;
 }
 
 fn reparent(ctx: *anyopaque, request: api.ReparentRequest) api.Error!void {

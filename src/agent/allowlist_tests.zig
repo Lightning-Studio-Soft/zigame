@@ -127,6 +127,8 @@ const project_edits = [_][]const u8{
           "blender_export",
     "regenerate_region",      "edit_planet",            "aim",                  "place",
     "make_texture",
+    // Many of the entity edits above in one call, all or nothing.
+              "edit_entities",
 };
 
 test "a project edit runs without a card, for Claude Code and for Codex" {

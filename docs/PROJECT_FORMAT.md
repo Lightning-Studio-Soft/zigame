@@ -1119,8 +1119,10 @@ applies a list of edits, in order, all or nothing:
 
 - A row is one single tool's arguments, and `do` names the tool: `set_component` (the default),
   `remove_component`, `rename`, `destroy` or `spawn`. Any other key is refused, so a typo is not
-  dropped. At most 4096 rows a call. A row cannot name an entity a row above spawned (their ids
-  are in the answer).
+  dropped. At most 4096 rows a call.
+- **Spawn first, then edit.** A row cannot name an entity a row above in the same list spawned:
+  its id is not known until the list is made. Spawn in one call (a `spawn` row may carry its
+  components and parent), then edit with the ids its answer gives.
 - **Checked whole first.** Every row is checked against the world as the rows above would leave
   it: a field set onto a copy, a component a row above added or removed, an entity a row above
   destroyed (with its children), a parent's 16 children. A refused row is named by its index and
@@ -1133,6 +1135,9 @@ applies a list of edits, in order, all or nothing:
   reminder; `/edit_entities` asks first, as `/destroy` does (a list may destroy), then makes one
   `edit:` checkpoint, and the CLI saves the scene once (one hot reload). The answer is one line:
   "set 452 fields on 140 entities, in 140 rows".
+- Like the single edits, the agent's list raises no approval card (`agent/api.zig`'s
+  `auto_approved_mutators`). In a lane's view, the list runs on the editor's copy at once and goes
+  to the lane as one `edit_entities` call (`editor/lane_views_edit.zig`).
 - After three single `get_entity` calls in a row, or three single edits, the answer adds one
   `next:` line naming the batch tool (again every tenth call of the run); any other tool ends the
   run (`CheckpointReminder.noteRun`, `mcp/entity_batch_tools_tests.zig`).

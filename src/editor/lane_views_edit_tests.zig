@@ -29,6 +29,9 @@ pub const PretendLane = struct {
     lines: std.ArrayList(u8) = .empty,
     /// Lines the door took (for a test that counts what went through).
     taken: u32 = 0,
+    /// Of those, the calls of `edit_entities`, and of a single entity edit.
+    list_calls: u32 = 0,
+    single_calls: u32 = 0,
 
     pub fn workers(self: *PretendLane) api.LaneWorkers {
         return .{ .ctx = self, .vtable = &vtable };
@@ -58,6 +61,10 @@ pub const PretendLane = struct {
         if (!std.mem.startsWith(u8, text, person_door.prefix)) return false;
         self.door.push(text[person_door.prefix.len..]);
         self.taken += 1;
+        if (std.mem.indexOf(u8, text, "\"tool\":\"edit_entities\"") != null) self.list_calls += 1;
+        for ([_][]const u8{ "\"tool\":\"set_component\"", "\"tool\":\"rename\"" }) |single| {
+            if (std.mem.indexOf(u8, text, single) != null) self.single_calls += 1;
+        }
         return true;
     }
     /// The worker's loop, run now: every line waiting, then its world's word.
@@ -186,6 +193,41 @@ test "lane_views_edit: opening a lane's view leaves the fonts the main window dr
     try testing.expectEqual(resets, fonts.resetCount());
     try testing.expectEqual(held.ptr, fonts.get("Pixel").?.ptr);
     try testing.expectEqualStrings("the lane's face", fonts.get("Round").?);
+}
+
+test "lane_views_edit: a list of edits on the copy is the lane's as one edit_entities call, and a refused list is not sent" {
+    var fixture: Fixture = undefined;
+    try fixture.init(false);
+    defer fixture.deinit();
+    const crate = try fixture.lane.session.ops().spawn(.{ .name = "Crate", .components_json = "{\"Transform\":{\"position\":[1,0.5,0]}}" });
+    try fixture.settle();
+    const mirror = fixture.edit.session().?;
+
+    var rows_buffer: [256]u8 = undefined;
+    const rows = try std.fmt.bufPrint(&rows_buffer, "[{{\"entity\":{d},\"component\":\"Transform\",\"fields\":{{\"position\":[3,0.5,0]}}}},{{\"do\":\"rename\",\"entity\":{d},\"name\":\"Box\"}}]", .{ crate, crate });
+    const edited = try mirror.ops().editEntities(allocator, .{ .edits_json = rows });
+    defer edited.deinit();
+    try testing.expectEqualStrings("", edited.refused);
+    // The copy shows both this frame, before the lane has run anything.
+    try testing.expectEqual(@as(f32, 3), Fixture.positionIn(mirror, crate)[0]);
+    try testing.expectEqualStrings("Box", mirror.world.getName(crate).?);
+    try testing.expectEqualStrings("Crate", fixture.lane.session.world.getName(crate).?);
+    try fixture.settle();
+    // The lane made both, from one call of the list, never two singles.
+    try testing.expectEqual(@as(f32, 3), Fixture.positionIn(fixture.lane.session, crate)[0]);
+    try testing.expectEqualStrings("Box", fixture.lane.session.world.getName(crate).?);
+    try testing.expectEqual(@as(u32, 1), fixture.lane.list_calls);
+    try testing.expectEqual(@as(u32, 0), fixture.lane.single_calls);
+
+    // A refused list changed nothing on the copy, and nothing goes to the lane.
+    const bad = try std.fmt.bufPrint(&rows_buffer, "[{{\"do\":\"rename\",\"entity\":{d},\"name\":\"Lid\"}},{{\"entity\":{d},\"component\":\"Transfrom\",\"fields\":{{}}}}]", .{ crate, crate });
+    const refused = try mirror.ops().editEntities(allocator, .{ .edits_json = bad });
+    defer refused.deinit();
+    try expect(std.mem.startsWith(u8, refused.refused, "edits[1]"));
+    try testing.expectEqualStrings("Box", mirror.world.getName(crate).?);
+    try fixture.settle();
+    try testing.expectEqual(@as(u32, 1), fixture.lane.list_calls);
+    try testing.expectEqualStrings("Box", fixture.lane.session.world.getName(crate).?);
 }
 
 test "lane_views_edit: what the lane's agent changes reaches the copy once the worker says its world moved" {
