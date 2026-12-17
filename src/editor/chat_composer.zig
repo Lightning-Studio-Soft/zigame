@@ -18,6 +18,7 @@ const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const chat_model_picker = @import("chat_model_picker.zig");
+const chat_activity = @import("chat_activity.zig");
 const ChatPane = chat_pane.ChatPane;
 const composer_tag = chat_pane.composer_tag;
 const context_error_lines = chat_pane.context_error_lines;
@@ -121,6 +122,9 @@ pub fn drawFooter(self: *ChatPane) void {
         .color_border = .{ .color = theme.border_subtle },
     });
     defer footer.deinit();
+    // While a turn runs, a thin bar moves along the footer's top edge
+    // (`chat_activity.zig`); it takes no room.
+    chat_activity.drawActivityBar(self, footer.data().borderRectScale().r);
 
     if (self.mode == .live) {
         const agent = self.mode.live;

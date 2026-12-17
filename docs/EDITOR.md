@@ -35,6 +35,14 @@ project's files, plays the game, looks at screenshots and runs the tests through
 - **Close the project and open it again**, and the chat is where you left it: the messages, the tool
   calls, the pictures and the checkpoints, with the agent going on with the same conversation. `/clear`
   empties the chat.
+- **While the agent works**, a thin bar moves over the message box and one line at the end of the chat
+  says what it is doing and for how long: *Thinking…*, *Writing…*, *Running run_tests…* or *Waiting
+  for your answer*. Both go away when the turn ends.
+- **The chat moves, it never jumps.** New messages fade in, a reply appears a few words at a time
+  (a whole reply within half a second), the chat glides to its end, and an answered card shrinks to
+  its one line. If you scroll up to read, the chat stays where you are and a *New messages* button
+  takes you back down. Under reduced motion everything stops at its end at once and the bar stands
+  still.
 
 ### Choosing the agent and model
 
