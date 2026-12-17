@@ -25,7 +25,8 @@
 //! 3. **`InspectDrawer`**: the drawn state machine — its state here, its
 //!    drawing in `drawer_tree.zig` (the scene tree), `drawer_panel.zig` (the
 //!    property panel), `drawer_field_rows.zig` (one field's row and its commit),
-//!    `drawer_reactions.zig` (the Reactions rows), `drawer_import.zig` (the
+//!    `drawer_reactions.zig` (the Reactions rows), `drawer_variations.zig` (a
+//!    Spawner's Variations rows), `drawer_import.zig` (the
 //!    Import settings card) and `drawer_widgets.zig` (the small widgets),
 //!    each method re-declared on the struct. Every edit goes out through
 //!    `ops.setComponent` as a partial JSON update built by the engine's own
@@ -117,6 +118,7 @@ const drawer_tree = @import("drawer_tree.zig");
 const drawer_panel = @import("drawer_panel.zig");
 const drawer_import = @import("drawer_import.zig");
 const drawer_reactions = @import("drawer_reactions.zig");
+const drawer_variations = @import("drawer_variations.zig");
 const drawer_field_rows = @import("drawer_field_rows.zig");
 const drawer_widgets = @import("drawer_widgets.zig");
 
@@ -1324,6 +1326,8 @@ pub const InspectDrawer = struct {
     pub const drawReactions = drawer_reactions.drawReactions;
     pub const drawReactionRow = drawer_reactions.drawReactionRow;
     pub const drawReactionTarget = drawer_reactions.drawReactionTarget;
+    // In `drawer_variations.zig`: a Spawner's Variations rows.
+    pub const drawVariations = drawer_variations.drawVariations;
     pub const rowDropdown = drawer_reactions.rowDropdown;
     pub const rowTextField = drawer_reactions.rowTextField;
     pub const rowContext = drawer_reactions.rowContext;
@@ -1439,7 +1443,7 @@ const trimmed = drawer_widgets.trimmed;
 /// files its parts live in. A ui-dump widget or a lint finding is the drawer's
 /// when its `src_file` names one of them (`isOwnSource`), which is how the
 /// drawer's tests ask "is this mine?".
-pub const source_files = [_][]const u8{ "inspect_drawer.zig", "drawer_picking.zig", "drawer_fields.zig", "drawer_multi.zig", "drawer_rules.zig", "drawer_sections.zig", "drawer_layout.zig", "drawer_tree.zig", "drawer_panel.zig", "drawer_import.zig", "drawer_reactions.zig", "drawer_field_rows.zig", "drawer_widgets.zig" };
+pub const source_files = [_][]const u8{ "inspect_drawer.zig", "drawer_picking.zig", "drawer_fields.zig", "drawer_multi.zig", "drawer_rules.zig", "drawer_sections.zig", "drawer_layout.zig", "drawer_tree.zig", "drawer_panel.zig", "drawer_import.zig", "drawer_reactions.zig", "drawer_variations.zig", "drawer_field_rows.zig", "drawer_widgets.zig" };
 
 /// Whether a ui-dump `src_file` (a base name, or a path) is one of the
 /// drawer's own files (`source_files`).

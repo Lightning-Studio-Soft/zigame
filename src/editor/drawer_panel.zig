@@ -23,6 +23,7 @@ const component_meta = @import("../ecs/component_meta.zig");
 const serialization = @import("../scene/serialization.zig");
 const context_mod = @import("context.zig");
 const reactions_editor = @import("reactions_editor.zig");
+const drawer_variations = @import("drawer_variations.zig");
 const environment_card = @import("environment_card.zig");
 const Context = context_mod.Context;
 const World = world_mod.World;
@@ -768,8 +769,12 @@ pub fn drawComponent(self: *InspectDrawer, session: *Session, entity: Entity, me
     // thing on the card and because "when this happens, do that" reads
     // after "what this is".
     for (meta.rows) |*table| {
-        if (!std.mem.eql(u8, table.name, reactions_editor.reactions.table_name)) continue;
-        self.drawReactions(session, entity, meta, table, index, column);
+        if (std.mem.eql(u8, table.name, reactions_editor.reactions.table_name)) {
+            self.drawReactions(session, entity, meta, table, index, column);
+        } else if (meta.type_id == components.typeId(components.Spawner) and std.mem.eql(u8, table.name, drawer_variations.table_name)) {
+            // What each copy gets its own value of (docs/EDITOR.md -> "Spawners").
+            self.drawVariations(session, entity, meta, table, index, column);
+        }
     }
 }
 

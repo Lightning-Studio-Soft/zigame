@@ -66,6 +66,16 @@ the least-used buttons go into **⋯** before the name gets shorter.
 
 Drop a picture, model, sound, font or `.hdr` sky on the preview to import it ([assets](ASSETS.md)).
 
+### Spawners
+
+A `Spawner` with a `burst` stands for all its copies ([Spawners](PROJECT_FORMAT.md#spawners-one-entity-many-copies)).
+While the game is stopped, the preview draws each copy where Play will put it, in its own size and colour (for a
+template with a built-in mesh such as `sphere` or `cube`; a model template shows its copies from Play on); the scene
+tree shows the spawner as one row, **Balls ×500**, and the copies none. Clicking a copy, stopped or playing, selects
+the spawner. Its card in the drawer picks the **Layout** (box, grid, ring, line) and lists the **Variations**: `+`
+adds a row that changes nothing yet (the template's own scale); then name its field and type its **Min** and **Max**.
+`/unpack_spawner` turns the copies into ordinary entities you can edit one by one.
+
 ## Play and test
 
 | Key | Does |

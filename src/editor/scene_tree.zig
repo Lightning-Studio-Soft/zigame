@@ -89,6 +89,11 @@ pub const Row = struct {
     /// `Tag.value`, or "" when the entity has no tag — the chip the drawer
     /// draws in the tag's colour. Points into the world, like `name`.
     tag: []const u8 = "",
+    /// **A Spawner's copies, as one row**: how many it stands for ("Balls
+    /// ×500"), its burst while stopped and its live copies while the game
+    /// plays (`spawner.shownCopies`). The copies themselves have no row;
+    /// clicking one in the preview selects this one. 0 for anything else.
+    copies: u32 = 0,
     /// The collision layer (`entity_filter.layerOf`), or null when nothing on
     /// the entity collides. Points into the world or at "default".
     layer: ?[]const u8 = null,
@@ -282,6 +287,11 @@ pub const SceneTree = struct {
             }
         }
 
+        // A Spawner's copies are its one row (`Row.copies`), not hundreds.
+        for (world.entitiesWith(components.spawner_mod.SpawnCopy)) |copy| {
+            if (copy < self.flags.items.len) self.flags.items[copy].shown = false;
+        }
+
         self.stack.clearRetainingCapacity();
         const groups = if (grouping) |value| (if (value.names.len > 1) value else null) else null;
         const by_scene = groups orelse {
@@ -392,6 +402,7 @@ pub const SceneTree = struct {
             .icon = self.stores.icon(entity),
             .tag = self.stores.tag(entity),
             .layer = self.stores.layer(entity),
+            .copies = components.spawner_mod.shownCopies(world, entity),
         });
     }
 
@@ -986,4 +997,6 @@ test {
     // 175 % (drop zones, the insertion line, Shift/Ctrl-click). It needs the
     // pane harness, so it is its own file — and named here, or it never runs.
     _ = @import("tree_order_tests.zig");
+    // A Spawner's one row, and a click on its copies (docs/EDITOR.md → "Spawners").
+    _ = @import("spawner_rows_tests.zig");
 }

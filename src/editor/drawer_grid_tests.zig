@@ -314,3 +314,74 @@ fn colorLayout(session: *Session, entity: Entity, drawer_width: f32) !inspect_dr
     const descriptor = color orelse return error.NoColorRow;
     return inspect_drawer.rowLayout(inspect_drawer.labelWanted(descriptor), column, inspect_drawer.laneCount(descriptor), row_width);
 }
+
+// ─── A Spawner's Variations rows ────────────────────────────────────────────
+
+const drawer_variations = @import("drawer_variations.zig");
+const components = @import("../components/mod.zig");
+
+/// A template ball and a spawner of 20 with two variation rows.
+fn spawnerWithRows(project: *Project) !Entity {
+    const ops = project.session.ops();
+    const ball = try ops.spawn(.{
+        .name = "Ball",
+        .components_json = "{\"Transform\":{\"position\":[0,-40,0],\"scale\":[0.4,0.4,0.4]},\"MeshRenderer\":{\"mesh\":\"sphere\"}}",
+    });
+    var json_buffer: [512]u8 = undefined;
+    const json = try std.fmt.bufPrint(&json_buffer, "{{\"Transform\":{{}},\"Spawner\":{{\"prefab\":{d},\"burst\":20,\"layout\":\"grid\"," ++
+        "\"variations\":[{{\"field\":\"velocity\",\"min\":[-1,0,-1,0],\"max\":[1,3,1,0]}}," ++
+        "{{\"field\":\"Material.base_color\",\"min\":[0.2,0.2,0.2,1],\"max\":[1,1,1,1]}}]}}}}", .{ball});
+    return ops.spawn(.{ .name = "Balls", .components_json = json });
+}
+
+test "a spawner's card with variation rows is lint-clean at the drawer's floor and at its full width" {
+    var project = try Project.init();
+    defer project.deinit();
+    const balls = try spawnerWithRows(&project);
+    var dirty: usize = 0;
+    for (scales) |scale| {
+        var harness = try openHarness(scale);
+        defer harness.deinit();
+        for ([_]f32{ inspect_drawer.min_width, inspect_drawer.width }) |drawer_width| {
+            dirty += try findingsFor(&harness, &project, &.{balls}, drawer_width, "Spawner with variations");
+            // Both rows are drawn, each with its field and its lanes.
+            try expect(try showsText(&harness, &project, balls, drawer_width, "Material.base_color"));
+            try expect(try showsText(&harness, &project, balls, drawer_width, "velocity"));
+        }
+    }
+    try expectEqual(@as(usize, 0), dirty);
+}
+
+test "a spawner's card: + adds a variation that changes nothing yet, and its x takes the first row off" {
+    var project = try Project.init();
+    defer project.deinit();
+    const balls = try spawnerWithRows(&project);
+    var harness = try openHarness(1.0);
+    defer harness.deinit();
+    var drawer: inspect_drawer.InspectDrawer = .{};
+    defer drawer.deinit(allocator);
+    drawer.state.selection.addMany(&.{balls});
+    drawer.state.open = true;
+    drawer.reveal = 1;
+    drawer.chosen_width = inspect_drawer.width;
+    var body = Body{ .session = project.session, .drawer = &drawer, .ctx = &project.ctx };
+    try harness.settle(&body, 6);
+
+    const add = harness.window().tags.get(drawer_variations.add_tag) orelse return error.TagNotFound;
+    try harness.clickAt(&body, add.rect.center().x, add.rect.center().y);
+    const spawner = project.session.world.getComponent(balls, components.Spawner).?;
+    try expectEqual(@as(u8, 3), spawner.variation_count);
+    const added = spawner.variations[2];
+    try std.testing.expectEqualStrings("Transform.scale", added.getField());
+    // The template's own scale, between itself and itself.
+    try expectEqual(@as(f32, 0.4), added.min[0]);
+    try expectEqual(@as(f32, 0.4), added.max[1]);
+
+    try harness.settle(&body, 3);
+    const remove = harness.window().tags.get(drawer_variations.remove_tag) orelse return error.TagNotFound;
+    try harness.clickAt(&body, remove.rect.center().x, remove.rect.center().y);
+    const after = project.session.world.getComponent(balls, components.Spawner).?;
+    try expectEqual(@as(u8, 2), after.variation_count);
+    try std.testing.expectEqualStrings("Material.base_color", after.variations[0].getField());
+    try std.testing.expectEqualStrings("Transform.scale", after.variations[1].getField());
+}
