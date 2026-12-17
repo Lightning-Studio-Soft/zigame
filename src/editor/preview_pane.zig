@@ -1246,6 +1246,14 @@ pub const PreviewPane = struct {
             if (theme_dvui.backdropCapture()) scene_plan = scene_plan.rect(viewport);
             const scene = scene_plan.begin();
 
+            // ⚠ **The capture starts opaque.** The frame's own fill is drawn
+            // before the bracket opens, so it is not in the capture: with no
+            // picture yet ("preparing preview…"), or where the picture leaves
+            // a pixel transparent, the capture holds only what is drawn over
+            // nothing, and the blur spreads those words and the hairline into
+            // an even light grey under the scrim and every glass panel. The
+            // frame's own colour, so on the screen nothing changes.
+            rect.fill(.{}, .{ .color = .{ .color = theme.surface_0 } });
             if (self.texture) |texture| {
                 _ = dvui.image(@src(), .{ .source = .{ .texture = texture } }, .{
                     .expand = .both,

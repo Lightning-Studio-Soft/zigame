@@ -66,6 +66,22 @@ fn edgeSharpness(pixels: []const u8, width: u32, row: u32, from: u32, to: u32) s
     return .{ .sharpness = @as(f32, @floatFromInt(steepest)) / @as(f32, @floatFromInt(range)), .range = range };
 }
 
+/// One frame drawn and read back, the window's pixels; the caller frees them.
+fn drawnPixels(harness: *harness_mod.Harness, fixture: *Fixture) ![]u8 {
+    try harness.open();
+    fixture.draw();
+    try harness.close();
+    return headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+}
+
+/// How light the pixel at `point` is: its three channels summed, 0-765.
+fn levelAt(pixels: []const u8, width: u32, point: dvui.Point.Physical) u32 {
+    const column: u32 = @intFromFloat(point.x);
+    const row: u32 = @intFromFloat(point.y);
+    const at = (row * width + column) * 4;
+    return @as(u32, pixels[at]) + pixels[at + 1] + pixels[at + 2];
+}
+
 test "behind a frosted scrim the edges are softened; behind the solid one (reduced transparency) they are not" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         const width: u32 = @intFromFloat(Bars.stage.w * scale);
@@ -117,6 +133,9 @@ test "the Settings sheet sits on a scrim over the picture it covers, which fades
         try fixture.settle(6);
         // No sheet, no scrim.
         try expect(harness.window().tags.get(preview_sheets.scrim_tag) == null);
+        // The picture with nothing over it, to hold the scrim against below.
+        const bare = try drawnPixels(&harness, &fixture);
+        defer allocator.free(bare);
 
         fixture.preview.openSettings();
         try fixture.settle(24);
@@ -132,14 +151,20 @@ test "the Settings sheet sits on a scrim over the picture it covers, which fades
         try expect(!sheet.rect.contains(beside));
         const under_scrim = harness.window().subwindows.windowFor(beside);
 
-        // For a person to look at (`.zig-cache/ui-review/`).
         {
-            try harness.open();
-            fixture.draw();
-            try harness.close();
-            const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+            const pixels = try drawnPixels(&harness, &fixture);
             defer allocator.free(pixels);
+            // For a person to look at (`.zig-cache/ui-review/`).
             try ui_dump.writeShot(allocator, .{ .pixels = pixels, .width = harness.width, .height = harness.height }, if (frosted) ".zig-cache/ui-review/settings-scrim-frosted.png" else ".zig-cache/ui-review/settings-scrim-solid.png");
+            // A dim over the picture, so never lighter than the picture
+            // itself. Here the preview has no rendered picture yet: a capture
+            // holding only what is drawn over transparent pixels (the
+            // placeholder's words, the frame's hairline) blurs out into an
+            // even light grey, a veil where the view should be.
+            const before = levelAt(bare, harness.width, beside);
+            const after = levelAt(pixels, harness.width, beside);
+            std.debug.print("scrim beside the sheet ({s}): {d} over a picture of {d}\n", .{ if (frosted) "frosted" else "solid", after, before });
+            try expect(after <= before + 24);
         }
 
         // Closed, it fades: still there a frame later, gone once the fade
