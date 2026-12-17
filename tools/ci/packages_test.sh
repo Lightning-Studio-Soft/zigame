@@ -1,3 +1,9 @@
+        # Like the build runner Windows starts for a long report: a pipe breaks it partway.
+        if [ -n "${FAKE_PIPE_BREAKS:-}" ] && [ -p /dev/stdout ]; then
+            echo "file: 0: partway"
+            echo "error: the following build command exited with code 3" >&2
+            exit 3
+        fi
 #!/usr/bin/env bash
 # Tests for tools/ci/packages.sh: when CI's cache misses, the pinned packages come from one release
 # asset, and only packages whose hash Zig's own computation confirms go into zig-pkg/.
@@ -33,6 +39,12 @@ case "$1" in
     env) printf '.{\n    .global_cache_dir = "%s",\n}\n' "$FAKE_GC" ;;
     fetch)
         [ "$2" = --debug-hash ] && [ -d "$3" ] || { echo "fake zig: fetch --debug-hash <dir>" >&2; exit 2; }
+        # Like the build runner Windows starts for a long report: a pipe breaks it partway.
+        if [ -n "${FAKE_PIPE_BREAKS:-}" ] && [ -p /dev/stdout ]; then
+            echo "file: 0: partway"
+            echo "error: the following build command exited with code 3" >&2
+            exit 3
+        fi
         lines="$(cd "$3" && find . \( -type f -o -type l \) ! -name '*.skip' | sed 's|^\./||' | LC_ALL=C sort |
             while IFS= read -r f; do printf 'file: %s: %s\n' "$(sha256sum < "$f" | cut -c1-64)" "$f"; done)"
         hash="fake-$(printf '%s\n' "$lines" | sha256sum | cut -c1-24)"
@@ -187,6 +199,15 @@ if FAKE_WARN="a newer zig exists" restore 0 && diff -r "$store" "$repo/zig-pkg" 
     pass
 else
     fail "a warning on stderr is not taken for the hash"
+fi
+
+# A zig whose report breaks in a pipe, as the build runner on Windows does with a long one.
+reset
+cp "$scratch/asset.tar.gz" "$release/$name"
+if FAKE_PIPE_BREAKS=1 restore 0 && diff -r "$store" "$repo/zig-pkg" > /dev/null; then
+    pass
+else
+    fail "zig's report is read from a file, not through a pipe"
 fi
 
 # Nothing missing: no asset is read.

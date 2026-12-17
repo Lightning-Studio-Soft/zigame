@@ -106,12 +106,12 @@ cmd_list() {
     local pkgs="${1:-$root/zig-pkg}" found eager lazy
     found="$(walk "$pkgs")"
     eager="$(awk '$1 == "missing" && $3 == "eager" { print $2 }' <<< "$found" | LC_ALL=C sort -u)"
-    lazy="$(awk '$1 == "missing" && $3 == "lazy" { print $2 }' <<< "$found" | LC_ALL=C sort -u | grep -vxF -f <(echo "$eager"))"
     if [ -n "$eager" ]; then
         echo "$pkgs lacks these, which are not lazy:" >&2
         sed 's/^/  /' <<< "$eager" >&2
         return 1
     fi
+    lazy="$(awk '$1 == "missing" && $3 == "lazy" { print $2 }' <<< "$found" | LC_ALL=C sort -u)"
     if [ -n "$lazy" ]; then
         echo "lazy, and not in $pkgs (no build there asked for them), so not listed:" >&2
         sed 's/^/  /' <<< "$lazy" >&2
@@ -137,20 +137,23 @@ cmd_pack() {
 
 # verify_one <folder> <hash>: whether the folder is the package named <hash>; prints why not.
 verify_one() {
-    local dir="$1" want="$2" report got hashed held errors
+    local dir="$1" want="$2" report got hashed held out errors
     if [ -L "$dir" ] || [ ! -d "$dir" ]; then
         echo "is not a folder"
         return 1
     fi
-    # The report is stdout; a warning on stderr must not be taken for the hash.
+    # The report is stdout, so a warning on stderr is not taken for the hash. It goes to a file:
+    # on Windows the build runner `zig fetch` starts fails partway (exit 3) through a long report
+    # written to a pipe.
+    out="$(mktemp)"
     errors="$(mktemp)"
-    if ! report="$("$zig" fetch --debug-hash "$dir" 2> "$errors")"; then
+    if ! "$zig" fetch --debug-hash "$dir" > "$out" 2> "$errors"; then
         echo "could not be hashed: $(tail -2 "$errors" | tr '\n' ' ')"
-        rm -f "$errors"
+        rm -f "$out" "$errors"
         return 1
     fi
-    rm -f "$errors"
-    report="$(tr -d '\r' <<< "$report")"
+    report="$(tr -d '\r' < "$out")"
+    rm -f "$out" "$errors"
     got="$(tail -1 <<< "$report")"
     if [ "$got" != "$want" ]; then
         echo "hashes to $got"
@@ -159,9 +162,25 @@ verify_one() {
     hashed="$(sed -nE 's/^(file|link): [0-9a-f]+: //p' <<< "$report" | LC_ALL=C sort)"
     held="$(cd "$dir" && find . \( -type f -o -type l \) | sed 's|^\./||' | LC_ALL=C sort)"
     if [ "$hashed" != "$held" ]; then
-        echo "holds files its hash leaves out: $(comm -13 <(echo "$hashed") <(echo "$held") | head -3 | tr '\n' ' ')"
+        local extra
+        extra="$(not_in "$hashed" "$held")"
+        if [ -n "$extra" ]; then
+            echo "holds files its hash leaves out: $extra"
+        else
+            echo "holds fewer files than its hash names: $(not_in "$held" "$hashed")"
+        fi
         return 1
     fi
+}
+
+# not_in <list> <lines>: the first three of <lines> that are not in <list>, on one line. No process
+# substitution and no reader that stops early: Git Bash on Windows can hang on either.
+not_in() {
+    local list
+    list="$(mktemp)"
+    printf '%s\n' "$1" > "$list"
+    printf '%s\n' "$2" | grep -vxF -f "$list" | sed -n '1,3p' | tr '\n' ' '
+    rm -f "$list"
 }
 
 # Zig's global cache, where `zig fetch` leaves each package it hashed as p/<hash>.tar.gz.
