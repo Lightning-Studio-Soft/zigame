@@ -1,0 +1,403 @@
+# The slowest tests of the two big test binaries, measured, so the shards
+# deal them out first (docs/TESTING.md -> "Shards"). Each line: nanoseconds,
+# a tab, the test's name. Remake it from a run with -Dtest-times=<dir>:
+#   sort -rn <dir>/*.tsv | awk -F'\t' '!seen[$2]++' | head -n 400
+147441970800	project.art_styles_tests.test.a style applied after another restores the first exactly, for every pair
+125179601300	blender.made_art_tests.test.the props from their descriptions: a rock, a floating island, a tree and a pine, a bush, crystals and a lantern, each checked green, exported and rendered
+66870967500	net.gate26_tests.test.gate 26: Knockabout's four players at 150 ms / 20 ms jitter / 2 % loss: no correction over 10 cm, every replay bit-identical
+62148049500	net.gate28_tests.test.gate 28: sixteen players at 150 ms, 5 % loss: in sync, corrections under 10 cm, a client's bytes pinned and cut by relevance
+60539921700	blender.made_art_tests.test.the fox kid (a biped) from its description: every check green, a face, ears and a tail
+57195886100	blender.made_art_tests.test.the fox from its description: a real Blender sculpts, rigs and animates it to the bar, every check green, exported with its clips and rendered
+53846848300	ops.examples_tests.test.every example opens as a copy that checks clean and passes its own play tests
+43396262600	mcp.lean_answers_tests.test.adversarial: history with many commits stays within answer_budget.ceiling by default
+42582595700	blender.made_art_tests.test.the fox kid with anime eyes and a chosen iris colour: twelve closed pieces, within budget, every check green
+32560662200	fighting.gate24_tests.test.gate 24: two rollback peers at 150 ms play Afterimage with equal digests
+32529638300	blender.art_checks_tests.test.art_checks: art_check_rig bends every deforming bone of a 301-joint creature, clean; a planted weight leak is found and drawn
+30100759100	ops.gate13_tests.test.gate 13 step 11: three runs of the whole story agree on the fall frame, the failure and the final digest
+28472583000	ops.physics_reset_tests.test.restart from the last checkpoint mid-game: the restarted run replays in a second Session on every frame, in both engines
+27609658300	crowd.gate25c_tests.test.gate 25c: two lockstep peers PLAY Swarmfall at 150 ms / 5 % loss — waves, turrets from both players, one digest
+26884966500	lanes.keep_tests.test.a lane's kept fork is marked as the lane's; the limit deletes the oldest kept first and never the person's own fork
+26463964800	crowd.gate25c_tests.test.gate 25c: net_simulate on Swarmfall — two lockstep peers at 150 ms / 5 % loss, a random walk over the actions, in sync
+25621873700	lanes.keep_tests.test.upload: a kept fork reaches a local remote and is remembered; a failed push keeps the branch and says why; no remote says so
+24879759700	blender.made_art_tests.test.the lods stage on a real Blender: levels sized by on-screen error, borders kept, the detailed mesh untouched, one glb a Lod reads
+23021713600	mcp.agent_recipes_tool_tests.test.the behaviours recipe, run as printed: the goal scores 10 and the trace says so
+21067515500	blender.art_checks_tests.test.art_checks: art_check_mesh reads a GLB's triangle fans back as the quads they were, welded across its split vertices
+20757716800	ops.tripo_clean_tests.test.tripo clean through a real Blender: a quad FBX in centimetres, standing aside, becomes a GLB in metres with its feet at the origin and its quads kept
+20609690900	net.bandwidth_tests.test.lockstep bandwidth: Swarmfall with two and four peers at 150 ms / 5 % loss — bytes a second per peer, what they were for, under the pitch's 5 KB/s
+20517667900	project.art_styles_tests.test.each style applied to a template scene writes the fields it owns and nothing else
+20106711000	procgen.gate27_tests.test.gate 27: a client's dig reaches the other client within 200 ms at 100 ms latency, and every world agrees
+20000536200	blender.made_art_tests.test.the lods stage on a real Blender: a thin fin the collapse would cut first is held, and the rest still reduced
+19995344800	crowd.gate25a_tests.test.gate 25a: the same digest after 600 ticks with 1, 4 and 8 threads
+19777005000	project.art_styles_tests.test.none after any style gives the template's scene back
+18355031800	net.many_actions_net_tests.test.200 actions over rollback: an action past the first 64 pressed on one peer presses on the other
+17935462700	ops.lane_ops_tests.test.a lane is untrusted when the main copy is, or when the main copy's code changed since its checkpoint
+17864784800	net.server_tests.test.server_sim: a server with no player of its own takes four at 150 ms and 5 % loss; one leaves, a late one takes the freed slot, and every snapshot read is the one sent
+17647809600	blender.made_art_tests.test.the lods stage on a real Blender: where cards meet three to an edge, a border the collapse makes is no border that moved
+17646498700	scripting.review_lua_tests.test.review_lua_L01 a state shared down many branches stops at the size a save holds
+17329851900	procgen.chunk_world_tests.test.three threads build the same chunks as one
+17319164700	blender.art_checks_tests.test.art_checks: art_check_mesh counts facing flips, open edges, edges on three faces and loose scraps, and finds them
+17133852200	ops.swarmling_art_tests.test.the swarmling from its description: built, rigged and animated by a real Blender, every check green, six planted feet, exported and baked for the crowd
+16719392300	ops.tripo_clean_tests.test.tripo clean draws the cleaned model the engine's way before import: the views and the sheet the answer names are there
+15481432100	ops.gate14_tests.test.gate 14 step 4: the single-file build carries the project's icon and its version
+15058290500	ops.gate12_tests.test.gate 12 step 7: every change is its own edit: checkpoint, nothing is left uncommitted, and a second session reads it all back through check
+14978781800	net.rollback_bandwidth_tests.test.rollback bandwidth: the net test project with four peers at 150 ms / 5 % loss — the host re-sends every other slot
+14756660900	ops.gate23_tests.test.gate 23, live: from a parameter set, the pipeline builds a stylized character, rigs it, keys two clips and exports a skinned model with both — every check green
+14551436900	ops.gate12_tests.test.gate 12 step 9: three runs of the whole gate commit byte-identical files
+13964143800	ops.merge_lane_ops_tests.test.merge_lane merges a lane's checkpoint as one commit, reloads the open scene, and Undo puts the main copy back exactly
+13592758100	mcp.merge_lane_tool_tests.test.merge_lane tool: a conflict is named with both values and how to choose, a plan writes nothing, a choice merges
+13509748800	ops.gate14_tests.test.gate 14 step 12: from this Windows machine the same publish also emits the Linux tarball and the Mac .app, from the pinned runtimes it downloads once
+13393792000	ops.gate13_tests.test.gate 13 step 4: the Phase 8 play test fails on the bug with the frame, the height and the Enemy in its event tail
+12921560900	ops.undo_redo_tests.test.a redo is itself undoable, so Ctrl+Z and Ctrl+Y go back and forth
+12841676900	ops.lane_ops_tests.test.lane_rm with upload on sends the kept fork to the project's remote; a failed push keeps it and says why
+12543292900	physics.tile_colliders_tests.test.a 4096 x 4096 solid map collides: a body lands on its solid cells, falls down its pit, the same every run, in both engines
+12497069300	ops.gate14_tests.test.gate 14 step 7: Upload runs butler push <single file> tester/gate-14:windows --userversion 1.0.0 --json
+12492628900	ops.merge_background_tests.test.merge_lane through the mailbox: closing while a merge writes waits for its commit and fails the call; a merge waiting its turn fails at once
+12183282500	net.rollback_bandwidth_tests.test.rollback bandwidth: Afterimage with two peers at 150 ms / 5 % loss — bytes a second per peer and what they were for
+12133593500	history.merge_tests.test.merge: a text file both changed goes through git's three-way merge; the same lines are a conflict, never markers
+12057000200	packages.fetch_tests.test.a fetch checks out the default branch, a branch, a tag or a short commit id, and names the commit
+11892840800	lanes.keep_tests.test.a kept fork the person built on, or is on, is theirs: never counted, never deleted
+11859066200	ops.sound_design_ops_tests.test.list_assets shows a made file as made and never lists its recipe; remove_asset takes the recipe too
+11361846100	assets.mesh_simplify_tests.test.mesh_simplify: a roof made of separate tiles stays shut, and a fence of thin bars stays up
+11025932000	project.project_tests.test.every template has a manifest and a default scene that round-trips byte-for-byte
+11012405500	ops.art_style_ops_tests.test.another style replaces the first exactly, and none gives the project back byte for byte
+10686927300	blender.made_art_tests.test.the lods stage on a real Blender: fins the collapse meets one after another are each held as it meets them
+10683410400	history.merge_tests.test.merge: a file one side removed while the other changed it is a conflict
+10557572500	net.ws_live_tests.test.WebSocket live: a joiner on ws:// starts with the host and ticks in sync, under lockstep and under rollback
+10501136500	net.many_actions_net_tests.test.200 actions over state sync: the client's actions past the first 64 reach the host, and a replay of its frames agrees
+10381225800	ops.gate14_tests.test.gate 14 step 14: a signed Windows build is signed AFTER the payload is appended, and the report says so (sign-house stream, D27)
+10373951500	ops.package_ops_tests.test.a changed package file is a check error; update puts it back and re-pins a newer commit
+10171129100	ops.texture_ops_tests.test.a puff is the same for the same seed and different for another
+10163592900	ops.publish_ops_tests.test.a signing tool that refuses stops the release: no tag, no release folder, the tool's own words; the same version builds once it signs
+10103046900	ops.tripo_ops_tests.test.tripo check finds what would stop a send: no key, a spent budget, an unknown preset, a job already there
+10094256500	blender.made_art_tests.test.the made-to-a-bar stages run headless through the fake Blender, their parameters reaching the job
+10060974000	ops.merge_background_tests.test.merge_lane through the mailbox: the view and the status strip can say which lane merges, a second merge waits its turn, and a call to the main copy while it writes runs after it
+9951181000	agent.gemini_tests.test.a question that reaches nobody is a refusal, never a silent yes
+9815124000	sound_design.music_tests.test.every mood is in its key with the drums out, and at its level with them in
+9639268100	ops.merge_lane_ops_tests.test.merge_lane with a conflict changes nothing and names it; a plan with a choice writes nothing; the choice then merges
+9491602500	ops.hdri_import_tests.test.on a scene that has an Environment, the drop changes its sky and nothing else
+9148538700	ops.merge_files_tests.test.merge_lane: a lane's models, font and settings are in the session when it answers, each loaded once
+8865221500	ops.history_ops_tests.test.a fork is made, planned, switched to and reported as current
+8807095200	history.history_tests.test.back from a fork: planSwitch and switchTo take the main line by its own name
+8795964200	ops.history_ops_tests.test.a fresh session finds the repository with one more git process
+8762181700	ops.merge_background_tests.test.merge_lane for the person (the merge sheet) runs off the frame too: its plan, then the merge, each answered to the sheet
+8668690700	ops.publish_ops_tests.test.the .app is signed before hdiutil packs it into the .dmg, and the setup exe after ISCC makes it
+8606332300	ops.tripo_background_tests.test.tripo in line (no host steps the jobs) says each step on the progress writer
+8567119600	ops.lane_background_tests.test.lane_new through the mailbox: two at once are made one after the other, each under its own name
+8563017900	mcp.merge_lane_tool_tests.test.zigame lanes merge: a conflict exits 1 naming --take, an item's choice merges, and --json says the same
+8533410600	ops.art_style_ops_tests.test.check stays clean under every style
+8513605600	ops.tripo_clean_tests.test.tripo clean through a real Blender welds a GLB split at its UV seams, and turns and sizes it when asked
+8374356000	lanes.hooks_tests.test.a copy Claude Code failed the call for is taken away on PostToolUseFailure; one its subagent worked in stays; a failed waiting call is skipped
+8364010500	history.merge_tests.test.merge: several lanes merged one after another all land, the second renumbered past the first
+8307019000	ops.package_ops_tests.test.add refuses, with the reason, what it may not do
+8291803100	ops.history_ops_tests.test.a rollback that would delete a script is refused until the choice arrives
+8269369900	ops.scene_ops_tests.test.the editor host walks through the same door and Stop puts level one back
+8243188100	ops.package_ops_tests.test.a package pins a branch, a tag or a commit, and url#rev is the same as rev
+8163995400	ops.tripo_ops_tests.test.tripo refused key, failed, banned and expired tasks and an unreachable server each end with a sentence
+8117358600	cli.lanes_commands_tests.test.zigame lanes keep says and changes the kept-copies settings; rm past the limit names what it deleted
+8108271700	procgen.gate27_tests.test.gate 27: Seedworld drops from orbit to the ground with no frame over 33 ms
+7981099100	ops.tripo_clean_tests.test.tripo character job from the sheet to an imported GLB: the FBX Tripo sends is cleaned in Blender, then imported
+7889019800	history.merge_tests.test.merge: a field both sides changed is a conflict that changes nothing, then each choice takes its side
+7856693500	history.merge_tests.test.merge: a binary file is taken whole, and one both changed is a conflict a choice takes whole
+7733540300	ops.lane_ops_tests.test.lane_keep reads and changes the person's kept-copies settings, refuses a limit out of range, and names the remote and the kept copies
+7707705200	ops.history_ops_tests.test.every history op is in the next list, whatever the session remembers
+7650425600	net.many_actions_net_tests.test.200 actions over lockstep: an action past the first 64 pressed on one peer presses on the other
+7600725600	ops.place_ops_tests.test.place puts forty prefab instances into the open scene as one checkpoint, and placing the group again replaces only its own
+7484709100	ops.gate14_tests.test.gate 14 step 15: the tester's download carries its own digest, and a damaged one refuses before unpacking (sign-house stream, D27)
+7480612300	ops.publish_ops_tests.test.the installer target writes the Inno Setup script beside the Windows bundle, and the Linux target the tarball it uploads
+7458355800	ops.merge_background_tests.test.a merge is loaded on one frame, and the chat's list of checkpoints is told on the next: not both on one
+7233597000	ops.gate14_tests.test.gate 14 step 3: the first publish bumps to 1.0.0, builds the single file, the share zip and the signed manifest, makes ONE edit: checkpoint and the v1.0.0 tag
+7132345300	ops.texture_ops_tests.test.a made texture is made again in place, a person's file is never replaced, and refusals write nothing
+7112185500	ops.lane_background_tests.test.lane_new through the mailbox: closing while git works fails the waiting call at once and leaves git to finish the copy
+7109720000	ops.tripo_ops_tests.test.tripo character from a four-view sheet sends the cut views in Tripo's order and keeps the cuts in the job's folder
+6977595100	ops.gate20_native_tests.test.gate 20: a project's Zig component is built, known to every door, saved, played, broken, reshaped and stopped — the world kept throughout
+6948562100	fuzz.properties_tests.test.property: every random world saves, loads and saves again to the same bytes and state
+6843147500	net.ws_live_tests.test.one host takes a UDP joiner and a WebSocket joiner into the same match, and all three tick in sync
+6772449600	ops.merge_background_tests.test.merge_lane through the mailbox: each editor frame stays under one frame's time while git writes the merge, and the call is answered once it is committed
+6764663100	ops.publish_ops_tests.test.the launcher's build mode is spelled the way -Doptimize spells it, and a Debug one is a warning
+6744451900	ops.gate13_tests.test.gate 13 step 7: after the fix the guard passes, so do the template's own play tests, and check is clean
+6708404700	net.gate21_tests.test.gate 21: two peers at 150 ms / 20 ms jitter / 5 % loss keep equal digests in rollback
+6694658300	package.signing_tests.test.a Developer ID signs the .app, then it is notarised and stapled
+6662472600	net.sim_harness_tests.test.two sessions through latency and loss stay in sync in rollback, with rollbacks to show for it
+6637111700	history.merge_tests.test.merge: the main copy's unsaved changes to a lane's path are named, and saved first as a checkpoint of their own
+6612522200	ops.publish_ops_tests.test.with no module beside zigame, the Web target uses the browser module the engine pins: the plan says it downloads, the publish fetches and checks it once
+6550569900	ops.gate12_tests.test.gate 12 step 3b: the door loads level two ADDITIVELY behind the fade, and unloading takes only it away
+6548865200	ops.merge_files_tests.test.merge_lane: a plan leaves every file of the project, its lanes and its git as it was (so it runs without a card)
+6515210700	ops.tripo_ops_tests.test.tripo generate past the project's budget refuses with a sentence and sends nothing
+6108482400	ops.lane_background_tests.test.lane_new through the mailbox: each editor frame stays under one frame's time while git makes the copy, and the call is answered once it exists
+6047687900	history.merge_tests.test.merge: only the files or entities asked for are taken, and the commit says so
+6046904300	package.signing_check_tests.test.a certificate this computer does not trust is signed and reported untrusted, in signtool's own words
+5995359300	ops.history_ops_tests.test.a repository moved away is refused again, and found again when it is back
+5992586300	ops.ops_tests.test.thread-safe ops run through the mailbox when the owner pumps
+5966598700	ops.screen_input_tests.test.an action held through a menu reads as up until it is let go
+5959785700	mcp.agent_recipes_tool_tests.test.the first-look recipe, run as printed: the fox walks into a mushroom and takes it, the count goes to 1, the sound and the music are made, the camera follows the fox and check is clean
+5942105200	ops.history_ops_tests.test.a direct edit writes the edit: prefix and stays undoable
+5939039700	ops.gate14_tests.test.gate 14 step 9: a publish that would break the updater or the history is refused and writes nothing
+5935827000	lanes.lane_tests.test.lanes take the eight colours in the order they are made, keep theirs from the record, and a freed one goes to the next
+5916620300	ops.gate14_tests.test.gate 14 step 6: uploading is the person's: never an MCP tool, and each refusal says what is missing
+5906360000	ops.run_lua_ops_tests.test.the mailbox is the agent's door for run_lua too: a chunk from another thread while the game plays reaches the scene
+5898523900	ops.editor_settings_ops_tests.test.snap settings from another thread go through the session mailbox
+5897769200	ops.harness_ops_tests.test.a game whose scripts read components every frame allocates next to nothing
+5888865900	ops.gate10_tests.test.gate 10 step 6: every component and every field carries a description
+5878013000	ops.art_style_ops_tests.test.prefab files take the style, so their instances carry no override and a level loads them dressed
+5848328000	procgen.golden_tests.test.Seedworld's planet lands on the golden digest on every target
+5846076200	ops.package_ops_tests.test.a scene using a package behaviour runs it, and two runs agree on the state digest
+5828934900	package.pe_subsystem_tests.test.a Windows bundle's launcher, single file and update artefact are GUI programs that still play
+5827339000	ops.merge_lane_ops_tests.test.merge_lane saves the main copy's unsaved edits to the lane's paths first, as a checkpoint of their own
+5810771100	cloth.review_cloth_tests.test.review_cloth_c9_out_of_memory_mid_tick_leaves_nothing_dangling
+5759112000	mcp.lane_route_tests.test.a call naming a lane is forwarded without its lane, and the worker's answer is the answer
+5712941000	ops.ops_tests.test.checkpoint commits the working tree and reports nothing-to-commit as an empty sha
+5697835300	ops.gate14_tests.test.gate 14 step 10: the agent's doors: plan_publish, the settings tools and publish (build only), and no upload
+5688163000	net.ws_live_tests.test.a joiner on another sync model is refused over UDP and over ws://, each side says which, and the host plays on with one that matches
+5611312400	ops.merge_background_tests.test.merge_lane through the mailbox: an edit the person makes while git writes the merge is kept on top of it, unsaved
+5607265000	procgen.gate27a_tests.test.gate 27a: the same seed makes the same chunks in two runs and on two thread counts
+5581151400	ops.scene_ops_tests.test.a prefab instance in a level loaded additively expands, collapses back to its overrides on save, and re-saves byte-identical
+5580011700	ops.lane_ops_tests.test.lane_new makes the copy and starts its worker, trusted as the main copy is; asked again by agent id it keeps the lane
+5574440300	ops.controller_ops_tests.test.a play test plugs controllers in
+5513641900	ops.gate14_tests.test.gate 14 step 5: a tester on a clean machine downloads the single file, it unpacks into a fresh data directory, and it plays
+5486873400	ops.many_actions_tests.test.a project of 200 actions loads whole, and the game's script sees each one press on its own
+5449623200	ops.package_ops_tests.test.remove refuses while a scene names the package, then deletes it and its entry
+5438016700	net.server_tests.test.server_udp: the serve op on 127.0.0.1 takes two joiners over real sockets, gives each a body, and says its numbers
+5354148000	project.project_tests.test.a missing or malformed audio clip is a check diagnostic
+5350521900	ops.scene_ops_tests.test.delete refuses a loaded scene, the start scene and one another file names
+5300337200	native.native_build_tests.test.the pinned Zig builds a project's src/, the registry sees Wobble, its system moves the world, and a broken, reshaped or panicking src/ never costs the world
+5281473200	ops.scene_ops_tests.test.gate 12, scenes clause: an agent builds a persistent scene and two levels, a door loads level two additively behind a fade, and check reads every file back
+5276899500	history.merge_tests.test.merge: a plan writes nothing, even with text merges and conflicts to work out
+5235722400	ops.package_ops_tests.test.add fetches a package from a git URL at a pinned commit, records it in project.json, and is one checkpoint
+5230346200	blender.art_checks_tests.test.art_checks: blender_render's named views each show the side of the model they name, its own left included
+5227252600	lanes.hooks_tests.test.a lane made before its label came keeps the subagent's last words as its checkpoint
+5202353200	ops.art_style_ops_tests.test.get_art_style lists every style with its values and hints, and the one the project wears
+5170667100	ops.gate13_tests.test.gate 13 step 10: take the fix back and the guard goes red again; turn scaled on instead and it is green
+5160952700	cli.tripo_command_tests.test.tripo generate from the terminal asks yes, refuses without one, and sets and reads the budget
+5158536500	ops.texture_ops_tests.test.a star is bright along its points and clear between them; a ring is hollow; a gradient fades down
+5101771800	ops.tripo_background_tests.test.tripo cancel stops the polls, and a cancel before the task is created spends nothing
+5091982100	ops.tripo_ops_tests.test.tripo budget is set by the person alone, and a key file is never inside the project
+5082339000	ops.history_ops_tests.test.a switch or a detach made with plain git is seen by the next call
+5077793200	ops.hdri_import_tests.test.list_assets calls it an hdri and counts the sky as its user
+5058069600	assets.compressed.draco_tests.test.a draco mesh with any one byte changed ends in a mesh or an error
+5047861900	net.server_late_join_tests.test.late_join_input: a client joining a host that has run past its 256-tick input ring moves its own player
+5023415800	ops.tripo_ops_tests.test.tripo generate, poll, download and import a prop: job.json records the task, the options, the credits and the times
+4997556700	package.native_package_tests.test.a project whose src/ does not build is not packaged, and the report names the line
+4990271200	ops.tripo_ops_tests.test.tripo ops from the MCP thread run on the owner thread through the mailbox, and their answers come back
+4934937400	ops.bench_scale_tests.test.ten thousand static entities allocate nothing a frame; the count is the scripts' alone
+4925855900	ops.publish_ops_tests.test.a release whose notes are longer than a command line still gets its tag
+4912782300	package.deb_tests.test.the data installs the game under /opt/<package> with its menu entry and icon
+4893086800	ops.gate13_tests.test.gate 13 step 6: the fix is one Collider field through set_component, committed as the agent's turn
+4892898300	ops.undo_redo_tests.test.three checkpoints undo three times, each landing on the state before it
+4865816100	ops.publish_workflow_ops_tests.test.write_publish_workflow writes the workflow into the project as one edit: checkpoint
+4825813900	lanes.hooks_tests.test.a lane subagent's copy is named from its task: its Agent call's description, seen before WorktreeCreate, in order; one task twice gets -2
+4818032800	web.game_host_tests.test.pulling the mix never moves the simulation: the same digest on every frame, pulled or not
+4785542800	ops.publish_ops_tests.test.a dist/ git already tracks is untracked by the release checkpoint, and its files stay on disk
+4782436000	ops.undo_redo_tests.test.a rollback ends the run: undo stops at it, and starts again above it
+4778752200	mcp.lane_tools_tests.test.zigame lanes: new, ls, rm (keeping the branch), and a refusal exits 1
+4761575400	net.live_tests.test.UDP live: a host and a client on this machine join over a real socket and tick in sync
+4714603500	ops.history_ops_tests.test.a working-tree write is refused while the game is playing
+4684398900	ops.publish_ops_tests.test.a 3D-physics game's Web target builds beside the Windows one; without a module it is skipped with the reason
+4680563200	ops.hdri_import_tests.test.a dropped .hdr becomes the sky: copied to assets/skies, the Environment made, one edit checkpoint
+4671436900	ops.gate14_tests.test.gate 14 step 8: a second publish delivers 1.0.1 through the updater to the tester's installed 1.0.0
+4668319100	assets.compressed.ktx2_tests.test.a KTX2 texture with any one byte changed ends in pixels or an error
+4634266000	assets.mesh_simplify_tests.test.mesh_simplify: a ball halves level by level, strays as far as it says, and its seam stays shut
+4606555800	lanes.lane_tests.test.removing a lane keeps its work as fork/<name>, discard deletes it, unsaved work is refused unless forced
+4603610300	ops.tripo_background_tests.test.tripo generate in the background answers at once, and stepping it records the task and follows Tripo at its pace
+4579373900	web.net_tests.test.a page whose link names no model joins a native host's WebSocket port, plays the host's model in sync, and says the host is gone when it leaves
+4579031100	net.server_tests.test.server_ws: serve with a WebSocket port takes a bot over UDP and a bot over ws://, and each one's body walks on the server
+4553288500	net.ws_live_tests.test.WebSocket live: state sync over ws:// — the joiner's keys move its own body on the host, and its corrections stay small
+4509784700	history.history_tests.test.return to latest restores the pre-rollback tree byte for byte
+4459832500	physics.reset_tests.test.after a bigger scene, a reset world still matches a fresh one when bodies go and come mid-run
+4453088900	package.package_tests.test.project metadata customizes the bundled Windows launcher by default
+4442862100	mcp.checkpoint_reminder_tests.test.a checkpoint starts the count again
+4438450900	package.signing_check_tests.test.on macOS the Test signs a scratch app, verifies it with codesign and asks whether the notary profile answers, never notarising
+4434327400	lanes.hooks_tests.test.WorktreeCreate makes the subagent's lane from its agent id, with its worker, and answers the folder
+4336291600	net.gate28_tests.test.relevance: a far entity is never sent to a client, and one that comes near arrives whole and leaves again
+4330996100	packages.fetch_tests.test.a revision or a repository that is not there fails with git's own words
+4325175600	net.ws_live_tests.test.one state-sync host takes a UDP joiner and a WebSocket joiner; each one's keys move its own body on the host
+4315652400	package.signing_check_tests.test.the Test signs a scratch program with the person's setup, then signtool verifies it
+4284609500	net.gate28_tests.test.lag compensation: past the rewind cap the same shots miss
+4266215600	ops.lane_ops_tests.test.a .gitignore with the person's unsaved edits is left to them: the line waits for a clean one, and the exclude line keeps the lanes out meanwhile
+4247314100	ops.history_ops_tests.test.a checkpoint made by another session, and a commit made with plain git, each move the revision
+4245523100	ops.chrome_trace_ops_tests.test.taking a timeline does not move the allocation count
+4150976800	ops.agent_model_ops_tests.test.set_agent_model saves the active provider's model and effort, and default clears them
+4101564300	project.project_tests.test.a template's scene only points at scripts and clips the template ships
+4100346400	ops.environment_ops_tests.test.get_environment on a scene without one: null, and the sun it would turn
+4083191400	ops.publish_ops_tests.test.the report's JSON — what the publish tool and zigame publish --json answer — says what signing did to each artefact
+4071211400	ops.play_scene_tests.test.a checkpoint made while the game plays commits where the ball starts
+4067346400	mcp.font_tools_tests.test.list_fonts gives each bundled face's look, and set_theme says which faces it brought in
+4065697300	ops.gate13_tests.test.gate 13 step 5: the collider debug draw shows the walkway's collider covering only its middle third
+4034618400	ops.lane_ops_tests.test.lane_rm keeps at most the person's limit of lane copies: the oldest go, the person's own fork stays, and the answer says which
+4017130900	harness.scale_scene_tests.test.a texture is 1024 square of noise that does not compress, the same every time
+4005501300	ops.gate13_tests.test.gate 13 step 2: the session is recorded to replays/ with the input and a digest every second
+3959755600	cli.trust_open_tests.test.zigame trust rm forgets a real folder, and a deleted one by the path as typed, freeing what it resolved
+3924122700	ops.gate12_tests.test.gate 12 step 5b: an Environment gives level one a sky and image-based reflections, one per scene, in the file and in check
+3833591200	ops.history_ops_tests.test.a warm session lists the history with two git processes
+3830340500	ops.moving_platform_tests.test.riding is deterministic: the same ride and jump twice is the same digest on every frame
+3815065600	procgen.gate27a_tests.test.gate 27a: orbit to surface streams LOD with no generation stall over 33 ms on a frame
+3791370800	ops.play_changes_tests.test.Keep replays a removal as a removal, and skips a change whose entity is gone
+3786369100	tripo.check_tests.test.tripo check passes a good prop picture and warns about a small one or a background
+3743894500	ops.art_style_ops_tests.test.set_art_style dresses every level and project.json as ONE edit: checkpoint, and undo takes it all back
+3736546700	ops.tripo_ops_tests.test.tripo generate refuses without the person's key, and with a summary that is not the plan's
+3729921300	project.project_tests.test.check says what is wrong with a keyboard split into hands: a shared key, a hand with no join key, a join action nothing binds, and one player
+3657506300	ops.history_ops_tests.test.a commit made with plain git is in the next list of a warm session
+3634724900	ops.sound_design_ops_tests.test.a second jump goes beside the first, and from makes the first again in place
+3593517300	ops.history_ops_tests.test.the session's own history op moves the revision once, not again when the watcher sees its commit
+3585463200	ops.tripo_background_tests.test.tripo background: not finished after 15 minutes stops asking, and tripo_poll asks once more
+3578730100	ops.history_ops_tests.test.keep-aside moves the file out and restore-aside brings it back
+3577902800	ops.gate11_tests.test.gate 11 step 3: the pause action shows the pause screen and freezes the world
+3564842600	ops.crowd_ops_tests.test.the crowd's save carries a playing siege into a second Session: the same digest, the same future
+3554983100	sound_design.music_tests.test.the file loops without a click and the intro runs into bar one
+3554819800	ops.sound_design_ops_tests.test.make_music writes the track, its recipe, its loop point and its credit
+3553303700	mcp.lane_tools_tests.test.lane_new, lane_ls and lane_stop answer in a line each; a lane there is not is named with the lanes there are
+3547838900	procgen.gate27_tests.test.gate 27: the same seed makes the same planet natively and in the browser
+3547230000	ops.gate13_tests.test.gate 13 step 3: the replay reproduces the fall in a second session, three times, and leaves the live world alone
+3544490200	ops.package_ops_tests.test.a package's prefab is listed, placed by its path, saved as an instance entry and expanded again on load, and never applied to
+3531565000	ops.debug_draw_ops_tests.test.debug draw crosses threads through the session mailbox
+3507633800	ops.gate14_tests.test.gate 14 step 2: plan_publish names the version, the changelog since the last release, the target, the icon and what itch.io still needs
+3492193000	package.deb_tests.test.a bundle whose launcher is not a Linux program is refused
+3478098800	knowhow.knowhow_tests.test.how_to: what the engine does not have is said first, with the nearest it has
+3470567000	package.editor_downloads_tests.test.on Windows the editor's zigame.exe carries its icon, name, version and publisher
+3468666400	ops.history_ops_tests.test.compare answers with the entity that changed, not the bytes
+3453544900	ops.publish_ops_tests.test.the plan preselects the version already typed when it is new, and a patch after a release
+3448883900	ops.gate12_tests.test.gate 12 step 2b: a prefab edit reaches both levels, the override survives, a broken reference is a check error
+3437196700	history.history_tests.test.a fork switch with a dirty file is refused, then accepted with discard
+3433659400	ops.merge_files_tests.test.merge_lane: a .blend whose model came with it is not exported again; one whose model did not is, once
+3433508700	net.gate28_tests.test.lag compensation: a 150 ms client's shot at a crossing target hits as it saw it
+3428806700	ops.tripo_ops_tests.test.tripo check plans a prop job: what is sent, the options, the credits and the budget left, in the card's words
+3428542400	ops.project_tool_ops_tests.test.a call that changes the stopped world is one checkpoint; while playing it is a play-mode edit
+3421282800	history.merge_tests.test.merge: with the main line unmoved, the main copy's tree becomes the lane's, as one linear commit
+3419139100	project.art_styles_tests.test.re-applying the style a world already wears changes nothing
+3378832100	ops.lane_ops_tests.test.a rollback to before the .gitignore line still leaves the lanes out of the main copy's checkpoints
+3366532400	lanes.lane_tests.test.a subagent's lane is found again by its agent id, whatever its name; two with one task get -2
+3351594200	ops.audio_host_tests.test.audio is one-way: a mixer consumed in real time steps the same world as one nobody pulls
+3342300800	ops.gate13_tests.test.gate 13 step 8: the old recording diverges and says the project changed; the fixed game's own recording reproduces
+3329840500	package.native_package_tests.test.the browser build of a project nobody trusted builds none of its Zig, and says why
+3310013300	ops.harness_ops_tests.test.duplicate copies every component byte for byte, even when the stores must grow
+3298600200	ops.publish_ops_tests.test.a signing setup that is there and broken refuses the publish before anything is written, and the plan says why
+3279641100	ops.publish_ops_tests.test.the Web target of a project with native code: the plan names an untrusted project, then a missing engine archive, and is clear with one beside the module
+3274128400	util.copy_file_tests.test.nothing in src/ calls the pinned std's Dir.copyFile, which panics when a copy cannot be written
+3272417500	history.merge_tests.test.merge: disjoint scene edits are both kept, and an id both sides added is renumbered on the lane's side
+3268872700	ops.undo_redo_tests.test.a new checkpoint after undoing ends the redo run, and undo follows the new line
+3257788300	ops.history_ops_tests.test.the checkpoint list comes through ops classified by what made each one
+3249453100	crowd.gate25a_tests.test.gate 25a: 250,000 units tick at 30 Hz within 8 ms on 8 threads
+3243645600	mcp.agent_recipes_tool_tests.test.the real-game recipe, run as printed from a downloaded kit: a sunset HDRI sky with fog, a restrained grade, the player wearing the kit's model, a hit that flashes and sounds, music, and check clean
+3230386100	mcp.merge_lane_tool_tests.test.merge_lane tool: an unknown lane is an error naming the lanes, a side that is neither is refused, and the main copy answers it
+3204205400	project.fight_check_tests.test.a fighter nothing can move is a warning: names the map lacks, or no pad for its player
+3184325000	procgen.gate27a_tests.test.gate 27a: seed + the edit log replayed gives the same digest
+3179876500	ops.publish_ops_tests.test.the Web target of a project with native code and no archive beside the module takes the one the engine pins: the plan says it downloads, then that it is ready
+3178621400	ops.lane_ops_tests.test.a host without workers makes and lists lanes and runs none
+3171323200	ops.audiophys_tests.test.no character blocks a sound — not the listener's own, not another — in either engine
+3152669100	mcp.agent_recipes_tool_tests.test.facing.lua on a fighter's model, as the project gives it: the one who faces left plays the mirrored copy of its clip
+3143141200	lanes.lane_tests.test.a lane is never part of the game: the web archive and the watcher pass over .claude/worktrees
+3138356700	mcp.project_port_tests.test.a port freePort hands out can be listened on at once, every time, with every core busy
+3127677700	project.skin_check_tests.test.skin check: a skin of exactly the cap, or a #part that draws none of the skin's primitives, raises nothing
+3126197000	ops.gate10_tests.test.gate 10 step 7: three runs of the counting step agree on every byte
+3114896400	tripo.check_tests.test.tripo check refuses views at different scales and warns when the feet do not line up
+3111131800	ops.run_lua_ops_tests.test.the next checkpoint carries the chunk's change and its body names the chunk; the one after names nothing
+3098552400	ops.sound_design_ops_tests.test.a preview plays through the mixer and writes nothing under assets/
+3092400300	ops.scene_guard_tests.test.scene guard: a scene that did not load is never saved over
+3087996900	ops.hdri_import_tests.test.without a place, a .hdr is only copied, and the warning says how to wear it
+3087168700	fuzz.properties_tests.test.property: a world holding bytes that are not UTF-8 still saves as a scene the engine loads
+3065033600	knowhow.knowhow_tests.test.how_to: answers stay under the ceiling
+3033119700	history.history_tests.test.return to latest refuses when HEAD is not a rollback
+3031383900	ops.bench_scale_tests.test.the scale target: 10,000 static and 500 scripted entities, and a count that holds still
+3031241500	procgen.scatter_tests.test.the same seed grows the same instances on one thread and on four, and another seed others
+3016390200	mcp.lean_answers_tests.test.list_assets answers a project holding a kit as counts and a page, and narrows by path and kind
+3007025100	mcp.lean_answers_tests.test.import_assets answers a 180-file kit as counts, grouped skips and a few paths, and every file on request
+2997739400	net.live_tests.test.a joiner that names no sync model plays the host's: rollback, on the host's digest interval, in sync
+2993726000	ops.undo_redo_tests.test.redo refuses when the last commit is not an undo
+2986606300	history.history_tests.test.a hand-edited aside manifest cannot write outside the project
+2972437600	mcp.agent_recipes_tool_tests.test.the fighting recipe, its files and calls exactly as the project gives them: check is clean, the moves play as their file says, the play test passes and a fight plays to a K.O.
+2968138700	lanes.hooks_tests.test.PreToolUse marks a lane subagent's own Edit, Write or Bash inside its copy as its lane's, and decides nothing; outside it, another subagent's and the main agent's are no lane's
+2967781100	history.history_tests.test.an untracked file is reported but never touched
+2928845300	ops.ops_tests.test.window settings from another thread persist through the real session mailbox
+2918865700	assets.compressed.webp_tests.test.a WebP texture with any one byte changed ends in pixels or an error
+2907396300	ops.gate14_tests.test.gate 14 step 13: Publish from GitHub writes the workflow a release's own tag starts (cross-platform stream, D26)
+2903469000	package.native_package_tests.test.the browser build links a project's native code with the engine archive beside the module, and names it when it is not there
+2891258000	assets.texture_cook_tests.test.texture_cook: a picture becomes a quarter of its size, kept and read back; noise and what is no normal map stay
+2889048500	ops.publish_workflow_ops_tests.test.write_publish_workflow with sign answers the repository secrets the person must set, and writes none
+2827408400	net.gate21_tests.test.gate 21: two peers at 150 ms / 20 ms jitter / 5 % loss keep equal digests in lockstep
+2821957000	lanes.keep_tests.test.the remote a kept fork goes to: the main line's own, else origin, else the first
+2817405500	ops.tripo_background_tests.test.tripo background: a task that fails ends the job with Tripo's reason, and its download records it
+2817169500	ops.sound_design_ops_tests.test.make_sound writes the WAV, its recipe and its credit as one checkpoint
+2810124300	ops.merge_lane_ops_tests.test.merge_lane names the lanes there are, and waits while the game plays
+2809467300	history.history_tests.test.a summary-only compare answers the same changes in half the git processes
+2801746100	ops.screen_reactions_tests.test.a Button's play_sound row on a screen reaches the mixer and the trace
+2795195100	history.history_tests.test.compare reports an added entity and a changed Transform position
+2791370800	ops.hot_reload_tests.test.a font added to project.json by hand is registered, and the theme may name it
+2774218500	ops.place_ops_tests.test.a refused row names itself and changes nothing: no entity, no file, no checkpoint
+2773293900	ops.publish_ops_tests.test.a project without git still publishes, with no checkpoint, no tag and a warning
+2772446700	ops.history_ops_tests.test.save-first turns the unsaved world into a checkpoint of its own
+2768686600	ops.script_sound_tests.test.zigame.audio.play and play_at write an audio_play row about the script's entity on the frame they ran
+2766092500	ops.vat_ops_tests.test.bake_vat refuses a model outside assets/, a missing file, a clip the file lacks and a rate out of range
+2765255900	net.state_snapshot_tests.test.a state captured mid-play restores, and the frames after it re-simulate to the same digest
+2761420300	ops.ops_tests.test.project git isolation preserves linked worktrees
+2760038700	knowhow.knowhow_tests.test.how_to: a thing asked for by its name is the first answer
+2758349200	ops.history_ops_tests.test.the live world follows the files after a rollback
+2757382400	history.history_tests.test.rollback with save-first keeps the uncommitted work as its own checkpoint
+2740392900	package.native_package_tests.test.a bundle for another platform carries that platform's library
+2732136900	package.pe_subsystem_tests.test.the subsystem is set before anything is signed
+2723852000	ops.gate20_native_tests.test.a rebuild while playing that drops a field, then a whole component, still lets Stop put the scene back
+2718230700	ops.lane_ops_tests.test.a copy git cannot make commits nothing on the main copy: the .gitignore line waits for a lane that is made
+2713143100	ops.trust_ops_tests.test.trusting the project builds its native code then, and opens the scene that needed it
+2706677700	package.signing_tests.test.a .pfx password comes from the variable the setup names and never reaches a report
+2702612800	net.live_tests.test.lockstep live: every side runs on the host's delay, so a press in the first ticks is no desync
+2689124800	ops.art_style_ops_tests.test.check warns about an art_style this engine does not draw, and the project still opens
+2688560400	ops.undo_redo_tests.test.redo refuses when the working tree is dirty, and changes nothing
+2686009100	ops.harness_ops_tests.test.an injection does nothing until a frame is stepped, then it moves the game
+2657773100	ops.live_pause_tests.test.a pause screen answers at the person's speed under slow motion
+2652264500	ops.publish_ops_tests.test.the Web target builds the browser folder and its zip into the release, and the zip goes to itch.io's html5 channel
+2645421700	ops.sound_design_ops_tests.test.refusals are answered in a sentence, and nothing is written
+2636004200	mcp.tripo_tools_tests.test.tripo tools: check shows the person the picture it would send, and only a PNG inside the project
+2625406500	sound_design.music_tests.test.the loop is its own steady state: folded, it is three loops end to end
+2597739900	ops.gate10_tests.test.gate 10 step 25: three runs of the avoid scenario agree on every byte
+2595982700	ops.stream5_upgrades_tests.test.stream5_upgrades: world queries, hierarchy methods, require cache/cycles, persistent entities, time/quit, Spawner subtrees
+2588112100	ops.net_ops_tests.test.net_simulate in state_sync answers the clients' corrections, their bandwidth, the delay and the two replay checks
+2569691600	mcp.agent_recipes_tool_tests.test.the publish recipe, run as printed up to the publish itself, which is the person's to approve
+2557764100	ops.gate20_native_tests.test.an agent's replay never builds an edited src/: its second session runs the library the person loaded
+2557489100	cli.trust_open_tests.test.at a terminal, anything but yes keeps it untrusted and remembers nothing
+2550424600	package.signing_tests.test.zigame build signs the single file after its payload is appended, and publishes the signed bytes
+2515911400	mcp.agent_recipes_tool_tests.test.the native recipe, run as printed: build_native loads Drift from src/root.zig and a second's steps move the mote 2 m
+2515332800	mcp.lane_route_tests.test.a lane's call leaves the main copy's edit trail alone: no window on it, its note kept for the main copy's next answer
+2501307100	ops.moving_platform_tests.test.a dynamic body sliding across the floor carries its rider
+2499294600	lanes.hooks_tests.test.SubagentStop checkpoints the lane's copy under its task, and an unknown subagent's end does nothing
+2497414500	net.sim_harness_tests.test.the options are checked: one peer, nine peers, an impossible wire
+2486655300	project.agent_guide_tests.test.the guide stays inside its budget: it is read on every turn
+2486092700	package.signing_ops_tests.test.test_signing signs a scratch program in the project's .zigame with the session's setup, and leaves nothing behind
+2485646200	mcp.sound_design_tools_tests.test.make_sound and make_music answer what they made, and a Music on the track is heard on its bus
+2471013600	ops.join_ops_tests.test.a play test seats the hands with t.join_press(0, key), and t.join_screen in a game for one says why it cannot
+2468815200	ops.gate12_tests.test.gate 12 step 2: the player is a prefab instanced in both levels with one override
+2467020100	ops.hot_reload_latency_tests.test.a scene saved on disk is in the live world within 100 ms, by the watcher alone
+2464483300	knowhow.knowhow_tests.test.how_to: a question agents took to the guides has its answer in the first three hits
+2463300600	ops.tripo_background_tests.test.tripo background: a session closed while a job is sent still records the task Tripo created
+2458216500	ops.gate12_tests.test.gate 12 step 8: a broken hand edit to each file is named by check
+2456607900	package.native_package_tests.test.a bundle carries the library built for its platform, and the packaged game plays it without a compiler
+2448614700	ops.audiophys_tests.test.a real wall between the listener and a sound blocks it — occlusion 1, the mix at 0.39 — in both engines
+2443253700	ops.eval_ops_tests.test.a console write while playing is a play-mode edit: Stop restores it and Keep puts it back
+2434637000	project.project_tests.test.every template creates a project that validates clean
+2417938400	ops.lane_ops_tests.test.lane_stop and lane_rm name the lanes there are; lane_rm keeps unsaved work unless forced, and keeps the branch as a fork
+2401496800	history.history_tests.test.make main line promotes the fork and keeps the old main line as a fork
+2401292200	ops.gate23_tests.test.gate 23, run, render, export: a script answers what it returned, views come back as PNGs, an export lands in assets/ as a model the engine reads
+2397521000	ops.art_style_ops_tests.test.spawn, instantiate and a placed import in a styled project wear the style; what spawn names wins
+2396810300	lanes.lane_tests.test.a taken name gets -2, and the register lists only lanes, each with its record
+2366154100	ops.publish_ops_tests.test.the publish settings may change while the game plays; a publish may not
+2360236200	package.package_tests.test.a single-file build appends the bundle and unpacks it exactly once
+2351628100	ops.ops_tests.test.an AudioSource in the scene plays through the tick and Stop silences it
+2349264600	ops.gameflow_ops_tests.test.a level start loads it under the start scene, takes the menus down and puts the HUD up
+2348498600	ops.ops_tests.test.undo reverts the last agent checkpoint, reloads the scene, and refuses anything else
+2332764000	assets.import_settings_tests.test.scene guard: a sidecar that does not load is not written over
+2329628500	ops.prefab_ops_tests.test.instantiate standing puts the instance's feet on the point, under a parent too, and names it Player_2
+2329420100	agent.codex_trust_tests.test.a stand-in that never answers is given up on in time, and the session goes on without the hook
+2316356800	web.ui_frame_tests.test.after Play, the HUD's bound label reaches the page resolved, not as braces
+2311766900	ops.gate11_tests.test.gate 11 step 8: the pointer over a button focuses it, and a click presses it
+2302362000	ops.publish_workflow_ops_tests.test.write_publish_workflow refuses while playing, with nothing pinned, for a platform without a runtime, and over a person's own workflow
+2294852300	scene.prefab_tests.test.a nest of prefabs that would expand past max_entities is refused before it is made
+2285646300	mcp.agent_recipes_tool_tests.test.the prefabs recipe, run as printed: two crates from one prefab, one gold by override
+2278323600	ops.moving_platform_tests.test.a jump from a rising lift rises as high above the lift as a jump from the ground does
+2274815100	ops.play_changes_tests.test.a play-mode change is listed, and Keep re-applies it after Stop as ONE edit: checkpoint
+2272254900	ops.gate11_tests.test.gate 11 step 16: three runs of the whole story agree on every byte
+2272154700	ops.gate10_tests.test.gate 10 step 19: dying puts the player back at the last Checkpoint
+2262750600	ops.lane_ops_tests.test.lane_new refuses a name with no letter or digit and starts nothing
+2260802400	ops.permission_ops_tests.test.remove and reset forget for this project only, and the next prompt asks again
+2245639400	ops.ops_tests.test.checkpoint saves the open scene first, and its own write is not reloaded
+2245274200	ops.editor_settings_ops_tests.test.a camera view saved through the op is in project.json, listed, and survives a reopen
+2242598700	ops.history_ops_tests.test.a version round-trips through ops and a duplicate name is refused
+2237236100	mcp.allow_game_network_tool_tests.test.agent_net_allow_once: the person's yes opens exactly the join the game asked for, once, over loopback
+2232879300	ops.history_ops_tests.test.return to latest puts the newest checkpoint back
+2228439200	package.platform_tools_tests.test.the .app is signed before hdiutil packs it, with the person's own setup (D26 x D27)

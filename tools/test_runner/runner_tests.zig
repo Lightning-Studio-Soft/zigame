@@ -1,0 +1,336 @@
+//! The test runner (`runner.zig`) runs one binary as shards: every test in
+//! exactly one shard, in both ways a test binary is run (the `--listen=-`
+//! protocol `zig build` speaks, and a plain run), each shard in a world of its
+//! own. The binary is `fixture_tests.zig`, built by `build.zig` with this
+//! runner; its path comes in as `runner_paths.fixture_exe`.
+const std = @import("std");
+const builtin = @import("builtin");
+const runner_paths = @import("runner_paths");
+
+const testing = std.testing;
+const expect = testing.expect;
+const expectEqual = testing.expectEqual;
+const Status = std.zig.Server.Message.TestResults.Status;
+
+const allocator = testing.allocator;
+const io = testing.io;
+
+test {
+    _ = @import("shard_tests.zig");
+}
+
+/// What the fixture holds: twelve tests, one failing, and one skipped (two
+/// off Windows, where the one that leaves a program running skips).
+const fixture_test_count = 12;
+const fixture_skips: usize = if (builtin.os.tag == .windows) 1 else 2;
+
+/// How long the runner's output may stay open after it exits. The program the
+/// fixture leaves running lives about a minute.
+const output_ends_within_ms = 15_000;
+
+/// A folder for the worlds, and the environment the fixture starts with: the
+/// runner's world must replace its temp folder and home and drop a settings
+/// path that came in from outside.
+const Rig = struct {
+    tmp: testing.TmpDir,
+    root: []u8,
+    environ: std.process.Environ.Map,
+
+    fn init() !Rig {
+        var tmp = testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const length = try tmp.dir.realPath(io, &buffer);
+        const root = try allocator.dupe(u8, buffer[0..length]);
+        errdefer allocator.free(root);
+        var environ = try testing.environ.createMap(allocator);
+        errdefer environ.deinit();
+        try environ.put("ZIGAME_PERMISSIONS", "a settings file that is not the test's");
+        return .{ .tmp = tmp, .root = root, .environ = environ };
+    }
+
+    fn deinit(rig: *Rig) void {
+        rig.environ.deinit();
+        allocator.free(rig.root);
+        rig.tmp.cleanup();
+    }
+
+    /// `--world=<root>/<name>`, and tells the fixture's world test that its
+    /// folders must lie in there. Caller frees.
+    fn worldArg(rig: *Rig, name: []const u8) ![]u8 {
+        const folder = try std.fs.path.join(allocator, &.{ rig.root, name });
+        defer allocator.free(folder);
+        try rig.environ.put("FIXTURE_WORLDS", folder);
+        return std.fmt.allocPrint(allocator, "--world={s}", .{folder});
+    }
+
+    /// Whether world `name` was made and is empty again: the process removed
+    /// its own folder in it when it ended its run.
+    fn leftEmpty(rig: *const Rig, name: []const u8) !bool {
+        var dir = try rig.tmp.dir.openDir(io, name, .{ .iterate = true });
+        defer dir.close(io);
+        var entries = dir.iterate();
+        return try entries.next(io) == null;
+    }
+};
+
+/// One shard's run over the protocol: the names it reported and each one's
+/// result, in its own order.
+const Served = struct {
+    names: std.ArrayList([]u8) = .empty,
+    statuses: std.ArrayList(Status) = .empty,
+
+    fn deinit(served: *Served) void {
+        for (served.names.items) |name| allocator.free(name);
+        served.names.deinit(allocator);
+        served.statuses.deinit(allocator);
+    }
+};
+
+/// Runs the fixture as `zig build` does: asks for its tests, runs each by
+/// the index it reported, and checks the result names that index.
+fn serve(rig: *Rig, shard: ?[]const u8, world: []const u8) !Served {
+    var argv: std.ArrayList([]const u8) = .empty;
+    defer argv.deinit(allocator);
+    try argv.append(allocator, runner_paths.fixture_exe);
+    if (shard) |text| try argv.append(allocator, text);
+    if (shard != null) try rig.environ.put("FIXTURE_SHARDED", "1") else _ = rig.environ.swapRemove("FIXTURE_SHARDED");
+    const world_arg = try rig.worldArg(world);
+    defer allocator.free(world_arg);
+    try argv.appendSlice(allocator, &.{ world_arg, "--seed=0x2a", "--listen=-" });
+
+    var child = try std.process.spawn(io, .{
+        .argv = argv.items,
+        .environ_map = &rig.environ,
+        .stdin = .pipe,
+        .stdout = .pipe,
+        .stderr = .ignore,
+    });
+    defer child.kill(io);
+    var in_buffer: [16 * 1024]u8 = undefined;
+    var reader = child.stdout.?.readerStreaming(io, &in_buffer);
+    var out_buffer: [64]u8 = undefined;
+    var writer = child.stdin.?.writerStreaming(io, &out_buffer);
+    const client: std.zig.Client = .{ .in = &reader.interface, .out = &writer.interface };
+
+    var header = try client.receiveMessage();
+    try expectEqual(std.zig.Server.Message.Tag.zig_version, header.tag);
+    try client.in.discardAll(header.bytes_len);
+
+    try client.serveBodylessMessage(.query_test_metadata);
+    header = try client.receiveMessage();
+    try expectEqual(std.zig.Server.Message.Tag.test_metadata, header.tag);
+    const body = try client.in.take(header.bytes_len);
+    var body_reader: std.Io.Reader = .fixed(body);
+    const counts = try body_reader.takeStruct(std.zig.Server.Message.TestMetadata, .little);
+    const name_offsets = try allocator.alloc(u32, counts.tests_len);
+    defer allocator.free(name_offsets);
+    for (name_offsets) |*offset| offset.* = try body_reader.takeInt(u32, .little);
+    for (0..counts.tests_len) |_| try expectEqual(@as(u32, 0), try body_reader.takeInt(u32, .little));
+    const string_bytes = try body_reader.take(counts.string_bytes_len);
+
+    var served: Served = .{};
+    errdefer served.deinit();
+    for (name_offsets) |offset| {
+        const name = try allocator.dupe(u8, std.mem.sliceTo(string_bytes[offset..], 0));
+        served.names.append(allocator, name) catch |err| {
+            allocator.free(name);
+            return err;
+        };
+    }
+
+    for (0..counts.tests_len) |local| {
+        try client.serveRunTest(@intCast(local));
+        header = try client.receiveMessage();
+        try expectEqual(std.zig.Server.Message.Tag.test_started, header.tag);
+        try client.in.discardAll(header.bytes_len);
+        header = try client.receiveMessage();
+        try expectEqual(std.zig.Server.Message.Tag.test_results, header.tag);
+        const results = try client.in.takeStruct(std.zig.Server.Message.TestResults, .little);
+        // The index the build runner sent, not the test's place in the binary.
+        try expectEqual(@as(u32, @intCast(local)), results.index);
+        try served.statuses.append(allocator, results.flags.status);
+    }
+    try client.serveBodylessMessage(.exit);
+    // The output ends when the runner exits, whatever its tests left running.
+    const asked = std.Io.Timestamp.now(io, .awake).toMilliseconds();
+    _ = try reader.interface.discardRemaining();
+    try expectPromptEnd(asked);
+    const term = try child.wait(io);
+    try expect(term.success());
+    return served;
+}
+
+/// Fails when the runner's output stayed open long past its exit: a program
+/// a test left running held it (the fixture leaves one for about a minute).
+fn expectPromptEnd(since_ms: i64) !void {
+    const waited = std.Io.Timestamp.now(io, .awake).toMilliseconds() - since_ms;
+    if (waited > output_ends_within_ms) {
+        std.debug.print("the runner's output stayed open {d} ms\n", .{waited});
+        return error.OutputHeldOpen;
+    }
+}
+
+fn countOf(statuses: []const Status, wanted: Status) usize {
+    var count: usize = 0;
+    for (statuses) |status| count += @intFromBool(status == wanted);
+    return count;
+}
+
+test "over zig build's protocol, three shards report and run every test of the binary exactly once" {
+    var rig = try Rig.init();
+    defer rig.deinit();
+    var whole = try serve(&rig, null, "whole");
+    defer whole.deinit();
+    try expectEqual(@as(usize, fixture_test_count), whole.names.items.len);
+
+    var seen: [fixture_test_count]u32 = @splat(0);
+    var total: usize = 0;
+    var passed: usize = 0;
+    var skipped: usize = 0;
+    var failed: usize = 0;
+    var world_passes: usize = 0;
+    for ([_][]const u8{ "--shard=1/3", "--shard=2/3", "--shard=3/3" }, [_][]const u8{ "one", "two", "three" }) |shard, world| {
+        var served = try serve(&rig, shard, world);
+        defer served.deinit();
+        // Each shard reports only its own tests, so zig build's totals add up.
+        try expect(served.names.items.len < fixture_test_count);
+        total += served.names.items.len;
+        for (served.names.items) |name| {
+            for (whole.names.items, 0..) |whole_name, index| {
+                if (std.mem.eql(u8, name, whole_name)) seen[index] += 1;
+            }
+        }
+        passed += countOf(served.statuses.items, .pass);
+        skipped += countOf(served.statuses.items, .skip);
+        failed += countOf(served.statuses.items, .fail);
+        for (served.names.items, served.statuses.items) |name, status| {
+            if (std.mem.indexOf(u8, name, "fixture world") != null and status == .pass) world_passes += 1;
+        }
+        try expect(try rig.leftEmpty(world));
+    }
+    try expectEqual(@as(usize, fixture_test_count), total);
+    for (seen) |times| try expectEqual(@as(u32, 1), times);
+    try expectEqual(countOf(whole.statuses.items, .pass), passed);
+    try expectEqual(fixture_test_count - 1 - fixture_skips, passed);
+    try expectEqual(fixture_skips, skipped);
+    try expectEqual(@as(usize, 1), failed);
+    // The world test ran in one shard and found every folder in that shard's world.
+    try expectEqual(@as(usize, 1), world_passes);
+}
+
+/// `k/n fixture_tests.test.fixture one...OK`: the line a plain run prints for
+/// each test (and not a line of a failing test's trace).
+fn isTestLine(line: []const u8) bool {
+    const space = std.mem.indexOfScalar(u8, line, ' ') orelse return false;
+    const place = line[0..space];
+    const slash = std.mem.indexOfScalar(u8, place, '/') orelse return false;
+    _ = std.fmt.parseUnsigned(u32, place[0..slash], 10) catch return false;
+    _ = std.fmt.parseUnsigned(u32, place[slash + 1 ..], 10) catch return false;
+    return std.mem.indexOf(u8, line, "test.fixture ") != null and std.mem.indexOf(u8, line, "...") != null;
+}
+
+test "a plain run of one shard runs only its tests, says which shard it is, and names a failing test" {
+    var rig = try Rig.init();
+    defer rig.deinit();
+    var lines_seen: usize = 0;
+    var failing_named = false;
+    var world_ok = false;
+    for ([_][]const u8{ "--shard=1/2", "--shard=2/2" }, [_][]const u8{ "1/2", "2/2" }, [_][]const u8{ "a", "b" }) |shard, label, world| {
+        const world_arg = try rig.worldArg(world);
+        defer allocator.free(world_arg);
+        try rig.environ.put("FIXTURE_SHARDED", "1");
+        const started = std.Io.Timestamp.now(io, .awake).toMilliseconds();
+        const result = try std.process.run(allocator, io, .{
+            .argv = &.{ runner_paths.fixture_exe, shard, world_arg },
+            .environ_map = &rig.environ,
+        });
+        try expectPromptEnd(started);
+        defer allocator.free(result.stdout);
+        defer allocator.free(result.stderr);
+        const header = try std.fmt.allocPrint(allocator, "shard {s}: ", .{label});
+        defer allocator.free(header);
+        try expect(std.mem.indexOf(u8, result.stderr, header) != null);
+        // One `k/n name...` line per test the shard ran.
+        var lines = std.mem.splitScalar(u8, result.stderr, '\n');
+        while (lines.next()) |line| {
+            if (!isTestLine(line)) continue;
+            lines_seen += 1;
+            if (std.mem.indexOf(u8, line, "fixture fails...FAIL") != null) failing_named = true;
+            if (std.mem.indexOf(u8, line, "fixture world") != null and std.mem.endsWith(u8, line, "...OK")) world_ok = true;
+        }
+        try expect(try rig.leftEmpty(world));
+    }
+    try expectEqual(@as(usize, fixture_test_count), lines_seen);
+    try expect(failing_named);
+    try expect(world_ok);
+}
+
+test "a shard that is not i/n is refused before any test runs" {
+    const result = try std.process.run(allocator, io, .{ .argv = &.{ runner_paths.fixture_exe, "--shard=4/3" } });
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    try expect(!result.term.success());
+    try expect(std.mem.indexOf(u8, result.stderr, "--shard=4/3") != null);
+    try expect(std.mem.indexOf(u8, result.stderr, "fixture one") == null);
+}
+
+/// How soon a shard must let go of a pipe it was started holding by accident.
+const stray_let_go_within_ms = 10_000;
+
+test "a shard lets go of another shard's pipe it was started holding" {
+    // zig build starts a binary's shards side by side, and Windows gives a new
+    // process every inheritable handle of its parent: a shard started while
+    // another's pipe ends were inheritable holds them, and zig build reads the
+    // other shard's output until this one ends. POSIX children get only the
+    // descriptors their options name.
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const windows = std.os.windows;
+    var rig = try Rig.init();
+    defer rig.deinit();
+
+    // Another shard's output, as zig build has it the moment this one starts:
+    // its own end not inheritable, the shard's end inheritable.
+    var read_end: windows.HANDLE = undefined;
+    var write_end: windows.HANDLE = undefined;
+    const inheritable: StrayPipe.Attributes = .{ .length = @sizeOf(StrayPipe.Attributes), .descriptor = null, .inherit = 1 };
+    if (StrayPipe.CreatePipe(&read_end, &write_end, &inheritable, 0) == 0) return error.NoPipe;
+    defer windows.CloseHandle(read_end);
+    var write_open = true;
+    defer if (write_open) windows.CloseHandle(write_end);
+    if (StrayPipe.SetHandleInformation(read_end, StrayPipe.HANDLE_FLAG_INHERIT, 0) == 0) return error.NoPipe;
+
+    const world_arg = try rig.worldArg("held");
+    defer allocator.free(world_arg);
+    try rig.environ.put("FIXTURE_HOLD_MS", "30000");
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ runner_paths.fixture_exe, world_arg },
+        .environ_map = &rig.environ,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+    defer child.kill(io);
+    windows.CloseHandle(write_end);
+    write_open = false;
+
+    // The pipe ends when its last writer lets go: the shard, at its start.
+    const started = std.Io.Timestamp.now(io, .awake).toMilliseconds();
+    while (StrayPipe.PeekNamedPipe(read_end, null, 0, null, null, null) != 0) {
+        const held = std.Io.Timestamp.now(io, .awake).toMilliseconds() - started;
+        if (held > stray_let_go_within_ms) {
+            std.debug.print("another shard's pipe stayed open {d} ms in this one\n", .{held});
+            return error.StrayPipeHeld;
+        }
+        try std.Io.sleep(io, .fromMilliseconds(20), .awake);
+    }
+}
+
+/// The Win32 calls the test above makes a pipe with.
+const StrayPipe = struct {
+    const HANDLE_FLAG_INHERIT: u32 = 0x1;
+    const Attributes = extern struct { length: u32, descriptor: ?*anyopaque, inherit: i32 };
+    extern "kernel32" fn CreatePipe(read: *std.os.windows.HANDLE, write: *std.os.windows.HANDLE, attributes: ?*const Attributes, size: u32) callconv(.winapi) i32;
+    extern "kernel32" fn SetHandleInformation(handle: std.os.windows.HANDLE, mask: u32, flags: u32) callconv(.winapi) i32;
+    extern "kernel32" fn PeekNamedPipe(pipe: std.os.windows.HANDLE, buffer: ?*anyopaque, size: u32, read: ?*u32, available: ?*u32, left: ?*u32) callconv(.winapi) i32;
+};
