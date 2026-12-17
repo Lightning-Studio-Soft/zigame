@@ -310,7 +310,7 @@ test "Turbo: Codex is started out of its no-ask mode too, so its prompts reach t
     // Not every engine tool pre-approved, as in its no-ask mode: the ones that
     // ask reach the bridge (through the PermissionRequest hook where the CLI
     // has it), which answers from the policy.
-    try expect(!says(argv, "run_lua = {approval_mode"));
+    try expect(!says(argv, "run_lua" ++ agent.codex.tool_approval));
 }
 
 test "Turbo: a run needs a trusted project, and a policy that does not name the project does not turn on" {

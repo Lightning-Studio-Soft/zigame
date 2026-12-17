@@ -406,7 +406,7 @@ test "D49: Codex runs each turn with full access and approvals never in bypass; 
     try expect(argsSay(skips, "approval_policy=\"never\""));
     try expect(!argsSay(skips, "--approve-for-me"));
     // Every engine tool is approved, the ones that ask included.
-    try expect(argsSay(skips, "run_lua = {approval_mode = \"approve\"}"));
+    try expect(argsSay(skips, "run_lua" ++ agent.codex.tool_approval));
 
     // The turn's process must be gone before the next `send` (Codex runs one
     // per turn): the result line can arrive before it is reaped.
