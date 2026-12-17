@@ -162,6 +162,15 @@ jobs:
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
           bash tools/ci/retry.sh --hang-after 1200 zig build "$STEP" --summary new $FILTERS ${{ steps.zig.outputs.flags }}
 
+      - name: Each test's time (trial only)
+        if: ${{ matrix.kind == 'core' }}
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          bin="$( (ls -t .zig-cache/o/*/test .zig-cache/o/*/test.exe 2>/dev/null || true) | head -1)"
+          echo "running $bin again, alone"
+          "$bin" --cache-dir=./.zig-cache 2>&1 | grep -a --line-buffered -E '^[0-9]+/[0-9]+ |^OK$|SKIP|FAIL' || true
+
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && (matrix.kind == 'rest' || startsWith(matrix.name, '1/')) }}
         uses: ./.github/actions/zig-save
         with:
@@ -202,6 +211,15 @@ jobs:
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
           bash tools/ci/retry.sh --hang-after 1500 zig build "$STEP" --summary new $FILTERS ${{ steps.zig.outputs.flags }}
+
+      - name: Each test's time (trial only)
+        if: ${{ matrix.kind == 'core' }}
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          bin="$( (ls -t .zig-cache/o/*/test .zig-cache/o/*/test.exe 2>/dev/null || true) | head -1)"
+          echo "running $bin again, alone"
+          "$bin" --cache-dir=./.zig-cache 2>&1 | grep -a --line-buffered -E '^[0-9]+/[0-9]+ |^OK$|SKIP|FAIL' || true
 
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && (matrix.kind == 'rest' || startsWith(matrix.name, '1/')) }}
         uses: ./.github/actions/zig-save
