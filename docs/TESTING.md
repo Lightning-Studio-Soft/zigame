@@ -1999,6 +1999,13 @@ by its place in the binary. A name the binary no longer has is ignored. To remak
 after the suite has changed, run with `-Dtest-times=<dir>` and keep the slowest:
 `sort -rn <dir>/*.tsv | awk -F'\t' '!seen[$2]++' | head -n 400` under the file's header.
 
+**What a test costs besides its time:** next to each `<shard>.tsv`, `-Dtest-times` writes
+`<shard>.tsv.cpu`, a line a test: `<wall ns>`, `<CPU ns>` (the test process's and every
+program's it started), `<programs started>` (Windows only; 0 elsewhere), `<cleanup ns>` (the
+allocator's leak check and the test's `io` after it returned) and the name; its last line,
+`(process)`, is the whole shard. A wall time far over the CPU time is a test that waited: on
+a sleep, the GPU, a disk or a program.
+
 **A shard's world is its environment.** Shards run at the same time, so two tests in two
 shards must never share a place. Each shard process makes a folder of its own, of a random
 name inside the one the build gives it (`--world`), removes it when its run ends, and names

@@ -9,7 +9,9 @@
 //!                     in a new folder of a random name under <dir>, removed
 //!                     at the end, so no two processes share one; settings
 //!                     paths from outside are dropped
-//!   --times=<file>    append `<nanoseconds>\t<name>` for each test it runs
+//!   --times=<file>    append `<nanoseconds>\t<name>` for each test it runs,
+//!                     and to `<file>.cpu` what each cost besides its wall
+//!                     time (`recordUsage`), then a line for the whole process
 //!
 //! Under `--listen=-` (how `zig build` runs it) a shard reports only its own
 //! tests and the build runner's indexes count within the shard, so the build's
@@ -49,6 +51,12 @@ var test_environ: std.process.Environ = undefined;
 /// Where `--times` appends, and how far it has written.
 var times_file: ?Io.File = null;
 var times_offset: u64 = 0;
+/// Where `--times` puts each test's cost (`recordUsage`), and how far it has written.
+var usage_file: ?Io.File = null;
+var usage_offset: u64 = 0;
+/// When this process began its tests, and what it had spent by then.
+var process_started: Io.Clock.Timestamp = undefined;
+var process_usage: usage.Sample = .{};
 
 /// Keep in sync with logic in `std.Build.addRunArtifact` which decides whether
 /// the test runner will communicate with the build runner via `std.zig.Server`.
@@ -114,6 +122,8 @@ pub fn main(init: std.process.Init.Minimal) void {
     if (builtin.os.tag == .windows) leftovers.dieWithThisProcess();
     test_environ = if (world_path) |path| world.enter(init.environ, path) else init.environ;
     if (times_path) |path| openTimes(path);
+    process_started = now();
+    if (usage_file != null) process_usage = usage.sample();
 
     if (listen) {
         return mainServer(init) catch |err| panic("internal test runner failure: {t}", .{err});
@@ -151,6 +161,13 @@ fn openTimes(path: []const u8) void {
     // process's lines.
     times_offset = file.length(runner_threaded_io) catch |err| fatal("--times={s}: {t}", .{ path, err });
     times_file = file;
+
+    var name_buffer: [Io.Dir.max_path_bytes]u8 = undefined;
+    const usage_path = std.fmt.bufPrint(&name_buffer, "{s}.cpu", .{path}) catch fatal("--times={s}: too long", .{path});
+    const costs = Io.Dir.cwd().createFile(runner_threaded_io, usage_path, .{ .truncate = false }) catch |err|
+        fatal("--times={s}: {t}", .{ usage_path, err });
+    usage_offset = costs.length(runner_threaded_io) catch |err| fatal("--times={s}: {t}", .{ usage_path, err });
+    usage_file = costs;
 }
 
 fn recordTime(name: []const u8, nanoseconds: u64) void {
@@ -160,6 +177,96 @@ fn recordTime(name: []const u8, nanoseconds: u64) void {
     file.writePositionalAll(runner_threaded_io, line, times_offset) catch return;
     times_offset += line.len;
 }
+
+/// One line of `<times>.cpu`:
+/// `<wall ns>\t<cpu ns>\t<programs started>\t<cleanup ns>\t<name>`. The CPU
+/// time is this process's and every program's it started (`usage`); cleanup
+/// is what ending the test took after it returned (closing its `io`, the
+/// allocator's leak check). A wall time far over the CPU time is a test that
+/// waited: on a sleep, a GPU, a disk or another process.
+fn recordUsage(name: []const u8, wall_ns: u64, before: usage.Sample, after: usage.Sample, cleanup_ns: u64) void {
+    const file = usage_file orelse return;
+    var line_buffer: [1100]u8 = undefined;
+    const line = std.fmt.bufPrint(&line_buffer, "{d}\t{d}\t{d}\t{d}\t{s}\n", .{
+        wall_ns,
+        after.cpu_ns -| before.cpu_ns,
+        after.programs -| before.programs,
+        cleanup_ns,
+        name,
+    }) catch return;
+    file.writePositionalAll(runner_threaded_io, line, usage_offset) catch return;
+    usage_offset += line.len;
+}
+
+/// The last line of `<times>.cpu`: the whole process from its first test to
+/// its exit, named `(process)`.
+fn recordProcessUsage() void {
+    if (usage_file == null) return;
+    recordUsage("(process)", elapsedSince(process_started), process_usage, usage.sample(), 0);
+}
+
+/// **What the process has spent so far**: CPU time, user and kernel, of this
+/// process and of every program it started, and how many it started. On
+/// Windows it is the job's (`leftovers`), which counts a program that has
+/// ended as well; elsewhere `getrusage` of this process and of its children
+/// that have been waited for, with no count of programs.
+const usage = struct {
+    const Sample = struct { cpu_ns: u64 = 0, programs: u64 = 0 };
+
+    const JobObjectBasicAccountingInformation: i32 = 1;
+    const Accounting = extern struct {
+        total_user_time: i64 = 0,
+        total_kernel_time: i64 = 0,
+        this_period_total_user_time: i64 = 0,
+        this_period_total_kernel_time: i64 = 0,
+        total_page_fault_count: u32 = 0,
+        total_processes: u32 = 0,
+        active_processes: u32 = 0,
+        total_terminated_processes: u32 = 0,
+    };
+    comptime {
+        std.debug.assert(@sizeOf(Accounting) == 48);
+    }
+    extern "kernel32" fn GetProcessTimes(
+        process: std.os.windows.HANDLE,
+        creation: *i64,
+        exit: *i64,
+        kernel: *i64,
+        user: *i64,
+    ) callconv(.winapi) i32;
+
+    fn sample() Sample {
+        switch (builtin.os.tag) {
+            .windows => {
+                if (leftovers.job) |job| {
+                    var info: Accounting = .{};
+                    if (leftovers.QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &info, @sizeOf(Accounting), null) != 0)
+                        return .{
+                            .cpu_ns = @intCast((info.total_user_time + info.total_kernel_time) * 100),
+                            // Less this process itself.
+                            .programs = info.total_processes -| 1,
+                        };
+                }
+                var creation: i64 = 0;
+                var exit: i64 = 0;
+                var kernel: i64 = 0;
+                var user: i64 = 0;
+                if (GetProcessTimes(std.os.windows.GetCurrentProcess(), &creation, &exit, &kernel, &user) == 0) return .{};
+                return .{ .cpu_ns = @intCast((kernel + user) * 100) };
+            },
+            .linux, .macos => {
+                const own = std.posix.getrusage(std.posix.rusage.SELF);
+                const children = std.posix.getrusage(std.posix.rusage.CHILDREN);
+                return .{ .cpu_ns = timeNs(own.utime) + timeNs(own.stime) + timeNs(children.utime) + timeNs(children.stime) };
+            },
+            else => return .{},
+        }
+    }
+
+    fn timeNs(time: std.posix.timeval) u64 {
+        return @as(u64, @intCast(time.sec)) * std.time.ns_per_s + @as(u64, @intCast(time.usec)) * std.time.ns_per_us;
+    }
+};
 
 fn now() Io.Clock.Timestamp {
     return .now(runner_threaded_io, .awake);
@@ -513,6 +620,7 @@ fn mainServer(init: std.process.Init.Minimal) !void {
         const hdr = try server.receiveMessage();
         switch (hdr.tag) {
             .exit => {
+                recordProcessUsage();
                 ending.begin();
                 world.leave();
                 ending.step.store(.exiting, .release);
@@ -570,6 +678,7 @@ fn mainServer(init: std.process.Init.Minimal) !void {
                 // let the build server know we're starting the test now
                 try server.serveStringMessage(.test_started, &.{});
 
+                const before: usage.Sample = if (usage_file != null) usage.sample() else .{};
                 const started = now();
                 const TestResults = std.zig.Server.Message.TestResults;
                 const status: TestResults.Status = if (test_fn.func()) |v| s: {
@@ -584,9 +693,12 @@ fn mainServer(init: std.process.Init.Minimal) !void {
                         break :s .fail;
                     },
                 };
-                recordTime(test_fn.name, elapsedSince(started));
+                const wall_ns = elapsedSince(started);
+                recordTime(test_fn.name, wall_ns);
+                const ended = now();
                 testing.io_instance.deinit();
                 const leak_count = testing.allocator_instance.deinit();
+                if (usage_file != null) recordUsage(test_fn.name, wall_ns, before, usage.sample(), elapsedSince(ended));
                 try server.serveTestResults(.{
                     .index = index,
                     .flags = .{
@@ -728,9 +840,13 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
             std.debug.print("{d}/{d} {s}...", .{ place + 1, selection.len, test_fn.name });
         }
         is_fuzz_test = false;
+        const before: usage.Sample = if (usage_file != null) usage.sample() else .{};
         const started = now();
         const outcome = test_fn.func();
-        recordTime(test_fn.name, elapsedSince(started));
+        const wall_ns = elapsedSince(started);
+        recordTime(test_fn.name, wall_ns);
+        // The cleanup runs in the `defer` above, after this line: 0 here.
+        if (usage_file != null) recordUsage(test_fn.name, wall_ns, before, usage.sample(), 0);
         if (outcome) |_| {
             ok_count += 1;
             test_node.end();
@@ -762,6 +878,7 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
         }
         fuzz_count += @intFromBool(is_fuzz_test);
     }
+    recordProcessUsage();
     root_node.end();
     world.leave();
     if (sharded) std.debug.print("shard {d}/{d}: ", .{ shard.number, shard.count });

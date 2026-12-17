@@ -266,6 +266,67 @@ test "a plain run of one shard runs only its tests, says which shard it is, and 
     try expect(world_ok);
 }
 
+test "--times writes each test's wall time, and next to it what each cost: CPU time, programs started and the cleanup, then the whole process" {
+    var rig = try Rig.init();
+    defer rig.deinit();
+    const world_arg = try rig.worldArg("times");
+    defer allocator.free(world_arg);
+    const times_path = try std.fs.path.join(allocator, &.{ rig.root, "times", "all-1-of-1.tsv" });
+    defer allocator.free(times_path);
+    const times_arg = try std.fmt.allocPrint(allocator, "--times={s}", .{times_path});
+    defer allocator.free(times_arg);
+    const started = std.Io.Timestamp.now(io, .awake).toMilliseconds();
+    const result = try std.process.run(allocator, io, .{
+        .argv = &.{ runner_paths.fixture_exe, world_arg, times_arg },
+        .environ_map = &rig.environ,
+    });
+    try expectPromptEnd(started);
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+
+    // The weights' shape, unchanged: `<nanoseconds>\t<name>`, a line a test.
+    const times = try rig.tmp.dir.readFileAlloc(io, "times/all-1-of-1.tsv", allocator, .limited(1 << 20));
+    defer allocator.free(times);
+    var timed: usize = 0;
+    var time_lines = std.mem.tokenizeScalar(u8, times, '\n');
+    while (time_lines.next()) |line| : (timed += 1) {
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        _ = try std.fmt.parseUnsigned(u64, fields.first(), 10);
+        try expect(std.mem.indexOf(u8, fields.rest(), "test.fixture ") != null);
+    }
+    try expectEqual(@as(usize, fixture_test_count), timed);
+
+    // `<wall>\t<cpu>\t<programs>\t<cleanup>\t<name>`, then `(process)`.
+    const costs = try rig.tmp.dir.readFileAlloc(io, "times/all-1-of-1.tsv.cpu", allocator, .limited(1 << 20));
+    defer allocator.free(costs);
+    var costed: usize = 0;
+    var process_line = false;
+    var programs_started: u64 = 0;
+    var cost_lines = std.mem.tokenizeScalar(u8, costs, '\n');
+    while (cost_lines.next()) |line| {
+        try expect(!process_line); // `(process)` is the last line
+        var fields = std.mem.splitScalar(u8, line, '\t');
+        const wall = try std.fmt.parseUnsigned(u64, fields.next().?, 10);
+        const cpu = try std.fmt.parseUnsigned(u64, fields.next().?, 10);
+        const programs = try std.fmt.parseUnsigned(u64, fields.next().?, 10);
+        _ = try std.fmt.parseUnsigned(u64, fields.next().?, 10);
+        const name = fields.rest();
+        if (std.mem.eql(u8, name, "(process)")) {
+            process_line = true;
+            try expect(wall > 0);
+            try expect(cpu > 0);
+            continue;
+        }
+        try expect(std.mem.indexOf(u8, name, "test.fixture ") != null);
+        if (std.mem.indexOf(u8, name, "fixture leaves a program running") != null) programs_started = programs;
+        costed += 1;
+    }
+    try expectEqual(@as(usize, fixture_test_count), costed);
+    try expect(process_line);
+    // Windows counts the programs a test started (the fixture's ping).
+    if (builtin.os.tag == .windows) try expectEqual(@as(u64, 1), programs_started);
+}
+
 test "a shard that is not i/n is refused before any test runs" {
     const result = try std.process.run(allocator, io, .{ .argv = &.{ runner_paths.fixture_exe, "--shard=4/3" } });
     defer allocator.free(result.stdout);
