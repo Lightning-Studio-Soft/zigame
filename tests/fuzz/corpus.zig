@@ -283,7 +283,7 @@ pub const folders = [_]Folder{
     } },
     .{ .target = "engine_release", .seeds = &.{
         seed("engine_release", "kept-state.json"),
-        seed("engine_release", "refused-foreign-page.json"),
+        seed("engine_release", "foreign-page.json"),
         seed("engine_release", "runtimes-1.0.0.json"),
     } },
 };
