@@ -169,3 +169,16 @@ test "a file is weighed by all its named tests together, and the heaviest files 
     try expectPartition(&files, 2, &weights);
     try expectPartition(&files, 5, &weights);
 }
+
+test "a weights line may name a whole file, which then weighs that and not its tests' lines" {
+    // other_tests (a file line, 900) outweighs gate_tests (a test line, 800):
+    // other goes to shard 1, gate to shard 2. small_tests' file line (100)
+    // stands for the file, though one of its tests is named at 1000.
+    var weights = try Weights.parse(testing.allocator, "900\teditor.other_tests\n800\teditor.gate_tests.test.step one\n100\tops.small_tests\n1000\tops.small_tests.test.one\n");
+    defer weights.deinit(testing.allocator);
+    const first = try shard.select(testing.allocator, &files, .{ .number = 1, .count = 2 }, &weights);
+    defer testing.allocator.free(first);
+    // other (900) to 1, gate (800) to 2, small (100) to 2; core round-robin to 1.
+    try expectEqualSlices(u32, &.{ 3, 7 }, first);
+    try expectPartition(&files, 3, &weights);
+}

@@ -1994,12 +1994,13 @@ the same `-Dtest-jobs` runs that one alone. The binary runs by hand as well:
 
 **The split** ([`tools/test_runner/shard.zig`](../tools/test_runner/shard.zig)) deals out
 whole files, never single tests, so what a file's tests share in a process (a gate's steps
-read one run of the gate) is made once and not once a shard. A file weighs the times
-`tools/test_runner/slow-tests.tsv` gives its tests, the slowest measured; those files are
-dealt out first, heaviest first, each to the shard with the least so far; every other file
-goes round-robin by its place in the binary. A name the binary no longer has is ignored. To remake the list
-after the suite has changed, run with `-Dtest-times=<dir>` and keep the slowest:
-`sort -rn <dir>/*.tsv | awk -F'\t' '!seen[$2]++' | head -n 400` under the file's header.
+read one run of the gate) is made once and not once a shard. A file weighs its line in
+`tools/test_runner/slow-tests.tsv` (a line names a file, or one test; a file with no line of
+its own weighs its tests' lines); those files are dealt out first, heaviest first, each to the
+shard with the least so far; every other file goes round-robin by its place in the binary. A
+name the binary no longer has is ignored. To remake the list after the suite has changed, run
+with `-Dtest-times=<dir>` and keep every file of a tenth of a second or more, under the file's
+header: `cat <dir>/*.tsv | awk -F'\t' '{f=$2; i=index(f,".test."); if (!i) i=index(f,".decltest."); if (i) f=substr(f,1,i-1); s[f]+=$1} END {for (f in s) if (s[f]>=1e8) print s[f]"\t"f}' | sort -rn`.
 
 **What a test costs besides its time:** next to each `<shard>.tsv`, `-Dtest-times` writes
 `<shard>.tsv.cpu`, a line a test: `<wall ns>`, `<CPU ns>` (the test process's and every

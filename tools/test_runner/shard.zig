@@ -9,10 +9,11 @@
 //! The split deals out whole files, never single tests: the tests of one file
 //! often share what the first of them makes in a process (a gate's steps read
 //! one run of it), and dealt one by one every shard made it again. A file the
-//! weights file names tests of (the slowest ones, measured) weighs their sum;
-//! those files are dealt out first, heaviest first, each to the shard with the
-//! least weight so far; every other file goes round-robin by its place in the
-//! binary. With no weights it is plain round-robin, by file.
+//! weights file names (or names tests of: the slowest ones, measured) weighs
+//! its line (or their sum); those files are dealt out first, heaviest first,
+//! each to the shard with the least weight so far; every other file goes
+//! round-robin by its place in the binary. With no weights it is plain
+//! round-robin, by file.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -34,9 +35,10 @@ pub const Shard = struct {
     }
 };
 
-/// How long the slowest tests take: lines of `<nanoseconds>\t<test name>`,
-/// as a run with `-Dtest-times` writes them. Blank lines and lines starting
-/// with `#` are skipped; a name given twice keeps its larger time.
+/// How long the slowest tests take: lines of `<nanoseconds>\t<name>`, where a
+/// name is a test's, as a run with `-Dtest-times` writes them, or a whole
+/// file's (`fileOf`), which stands for all its tests. Blank lines and lines
+/// starting with `#` are skipped; a name given twice keeps its larger time.
 pub const Weights = struct {
     map: std.StringHashMapUnmanaged(u64) = .empty,
 
@@ -81,19 +83,29 @@ pub fn select(gpa: Allocator, names: []const []const u8, shard: Shard, weights: 
     }
     const file_count = numbers.count();
 
-    // A file weighs what the tests of it the weights file names add up to.
+    // A file weighs its own line in the weights file, else what the lines of
+    // its tests add up to.
     const file_ns = try gpa.alloc(u64, file_count);
     defer gpa.free(file_ns);
     @memset(file_ns, 0);
     const weighed_file = try gpa.alloc(bool, file_count);
     defer gpa.free(weighed_file);
     @memset(weighed_file, false);
-    if (weights) |list| for (names, file_of) |name, file| {
-        if (list.map.get(name)) |ns| {
-            file_ns[file] += ns;
-            weighed_file[file] = true;
+    if (weights) |list| {
+        for (names, file_of) |name, file| {
+            if (list.map.get(name)) |ns| {
+                file_ns[file] += ns;
+                weighed_file[file] = true;
+            }
         }
-    };
+        var files = numbers.iterator();
+        while (files.next()) |entry| {
+            if (list.map.get(entry.key_ptr.*)) |ns| {
+                file_ns[entry.value_ptr.*] = ns;
+                weighed_file[entry.value_ptr.*] = true;
+            }
+        }
+    }
 
     const owner = try gpa.alloc(u32, file_count);
     defer gpa.free(owner);
