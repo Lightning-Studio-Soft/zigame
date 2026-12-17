@@ -20,6 +20,12 @@ const expectEqual = testing.expectEqual;
 const expectEqualStrings = testing.expectEqualStrings;
 const is_windows = builtin.os.tag == .windows;
 
+/// How many 5 ms looks a wait takes before it gives up: a minute. Patience, not
+/// a limit on speed: a passing test stops at its answer, and a busy runner may
+/// take seconds where an idle one takes milliseconds (Windows alone takes about
+/// two to refuse a connection to a port nobody listens on).
+const patience_polls = 12_000;
+
 const plain = @embedFile("fixtures/gemini_plain.jsonl");
 const shell = @embedFile("fixtures/gemini_shell.jsonl");
 const spawn_call = @embedFile("fixtures/gemini_spawn.jsonl");
@@ -144,7 +150,7 @@ const Session = struct {
     /// Polls until the host wrote a line holding `words` (a bridge answer
     /// comes from another thread).
     fn waitFor(self: *Session, words: []const u8) ![]const u8 {
-        for (0..2000) |_| {
+        for (0..patience_polls) |_| {
             try self.poll();
             const text = self.wire.written()[self.read_to..];
             if (std.mem.indexOf(u8, text, words) != null) return self.wrote();
@@ -765,7 +771,7 @@ test "a child process: a whole turn over its pipes, then stdin closes and it exi
     try host.host().send(.{ .text = "Go" });
     var ok = false;
     var stderr_seen = false;
-    for (0..2000) |_| {
+    for (0..patience_polls) |_| {
         const events = try host.host().poll(testing.allocator);
         defer host.host().freeEvents(testing.allocator, events);
         for (events) |event| switch (event) {
@@ -800,7 +806,7 @@ test "a child that will not leave is ended, and one that is not there is an erro
     defer host.destroy();
     try testing.expectError(error.NotInstalled, host.host().spawn(.{ .provider = .gemini, .executable = "/no/such/gemini", .cwd = folder, .mcp_url = "" }));
     try host.host().spawn(.{ .provider = .gemini, .executable = exe, .cwd = folder, .mcp_url = "" });
-    for (0..2000) |_| {
+    for (0..patience_polls) |_| {
         const events = try host.host().poll(testing.allocator);
         defer host.host().freeEvents(testing.allocator, events);
         for (events) |event| if (event == .exited) return expectEqualStrings(gemini.sign_in_text, event.exited.reason);

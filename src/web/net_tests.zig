@@ -168,8 +168,10 @@ test "a page whose link names another sync model than the host plays is refused,
     var page: Page = .{ .browser = browser, .socket = socket, .host = .{ .ws = at } };
     _ = tab.advance(0);
     browser.setSocket(.open);
+    // Until the refusal arrives, ten seconds at most: the sockets live on
+    // threads of their own, which a busy machine may run late.
     var frames: u32 = 0;
-    while (browser.status(tab) != .refused and frames < 120) : (frames += 1) {
+    while (browser.status(tab) != .refused and frames < 2500) : (frames += 1) {
         _ = host.advance(1.0 / 60.0);
         try page.pump();
         _ = tab.advance(1.0 / 60.0);

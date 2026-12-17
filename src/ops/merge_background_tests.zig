@@ -1,8 +1,9 @@
 //! `merge_lane` off the frame (`merge_background.zig`) on a scratch git
-//! project with a real lane, whose `post-checkout` hook sleeps so the merge's
-//! write takes a second: the editor's frames (`Session.pump`) each stay under
-//! one frame's time while the agent's call waits, and the call is answered
-//! only once the merge is committed and the open scene shows it.
+//! project with a real lane, whose `post-checkout` hook holds the merge's
+//! write: the editor's frames (`Session.pump`) keep coming while the agent's
+//! call waits, and the call is answered only once the merge is committed and
+//! the open scene shows it. The first test's hook holds git until the test lets
+//! it go, so no check reads a clock; the others' hook sleeps a second.
 const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("api.zig");
@@ -19,17 +20,8 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
-/// One frame at 60 Hz, in nanoseconds.
-const frame_ns: u64 = 16_700_000;
-/// How long the hook holds each `git checkout`.
+/// How long the lane's own hook holds each `git checkout`.
 const hook_seconds = 1;
-/// The fewest frames a second of wall time that says the frames kept
-/// coming. Not a count: the loop sleeps 2 ms a frame, and Windows rounds a
-/// sleep up to its timer's tick (15.6 ms unless a program raises the
-/// resolution), so a count measures the timer (97 frames in 1500 ms on the
-/// PC, 2026-12-11), not the editor. A frame held by git for the hook's
-/// second makes about one frame a second.
-const min_frames_per_second = 20;
 
 /// A lane `sky` whose checkpoint adds a cloud to the open scene and a file
 /// of its own (taken whole: `git checkout`, which runs the slow hook), then
@@ -67,42 +59,90 @@ fn nanosSince(start: std.Io.Timestamp) u64 {
     return @intCast(@max(start.durationTo(std.Io.Clock.awake.now(io)).toNanoseconds(), 0));
 }
 
-test "merge_lane through the mailbox: each editor frame stays under one frame's time while git writes the merge, and the call is answered once it is committed" {
+/// The frames the editor makes while the hook holds git, each one followed by
+/// a look at the agent's call, which must still be waiting.
+const frames_while_held = 30;
+/// A `post-checkout` hook that marks that it holds git, then waits for the
+/// test's file, two minutes at most, a bound only a frame that waited for git
+/// reaches. Its two paths have `/` for separators, which every `sh` reads.
+const hold_hook =
+    \\#!/bin/sh
+    \\: > "{s}"
+    \\tries=0
+    \\while [ ! -e "{s}" ] && [ "$tries" -lt 12000 ]; do sleep 0.01; tries=$((tries + 1)); done
+    \\
+;
+
+/// git held by `hold_hook` until the test lets it go.
+const Hold = struct {
+    held: []const u8,
+    release: []const u8,
+
+    /// Put `hold_hook` in place of the lane's one-second hook.
+    fn init(fixture: *Fixture) !Hold {
+        const arena = fixture.arena();
+        const held = try std.fs.path.join(arena, &.{ fixture.root, ".git", "test-held" });
+        const release = try std.fs.path.join(arena, &.{ fixture.root, ".git", "test-release" });
+        const script = try std.fmt.allocPrint(arena, hold_hook, .{ held, release });
+        if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, script, '\\', '/');
+        const hook = try std.fs.path.join(arena, &.{ fixture.root, ".git", "hooks", "post-checkout" });
+        try Dir.cwd().writeFile(io, .{ .sub_path = hook, .data = script });
+        return .{ .held = held, .release = release };
+    }
+
+    /// Whether the hook is holding git (or has held it).
+    fn holding(self: Hold) bool {
+        Dir.cwd().access(io, self.held, .{}) catch return false;
+        return true;
+    }
+
+    /// Let the hook go: every `git checkout` from here on runs through.
+    fn letGo(self: Hold) !void {
+        try Dir.cwd().writeFile(io, .{ .sub_path = self.release, .data = "" });
+    }
+};
+
+test "merge_lane through the mailbox: the editor's frames go on while git writes the merge, and the call is answered once it is committed" {
     var fixture: Fixture = undefined;
     try fixture.init();
     defer fixture.deinit();
     const session = fixture.session;
     try skyLane(&fixture);
+    const hold = try Hold.init(&fixture);
+    // A test that failed early must not leave git held for the hook's minutes.
+    defer hold.letGo() catch {};
 
     var agent: Agent = .{ .ops = session.threadSafeOps(), .request = .{ .name = "sky" } };
-    const started = std.Io.Clock.awake.now(io);
     const thread = try std.Thread.spawn(.{}, Agent.main, .{&agent});
+    // While the hook holds git, frame after frame comes back, and the call waits.
+    const started = std.Io.Clock.awake.now(io);
     var frames: u32 = 0;
     var longest: u64 = 0;
     // What the lane's view and the status strip read while it merges.
     var seen_merging = false;
-    while (!agent.finished.load(.acquire)) {
+    while (frames < frames_while_held and !agent.finished.load(.acquire)) {
         const frame_start = std.Io.Clock.awake.now(io);
         _ = session.pump();
         longest = @max(longest, nanosSince(frame_start));
         if (session.merges.merging()) |name| seen_merging = std.mem.eql(u8, name, "sky");
-        frames += 1;
-        if (nanosSince(started) > 60 * std.time.ns_per_s) break;
+        if (hold.holding()) frames += 1;
+        // A git that runs no hook: the count below says so.
+        if (nanosSince(started) > 120 * std.time.ns_per_s) break;
         std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
     }
+    const answered_while_held = agent.finished.load(.acquire);
+    try hold.letGo();
+    try pumpUntil(session, 120, &agent, agentDone);
     thread.join();
-    const took = nanosSince(started);
     var answer = try agent.result;
     defer answer.deinit();
 
-    std.debug.print("merge_lane off the frame: {d} frames in {d} ms, the longest {d} us\n", .{ frames, took / std.time.ns_per_ms, longest / std.time.ns_per_us });
+    std.debug.print("merge_lane off the frame: {d} frames while git was held, the longest {d} us\n", .{ frames, longest / std.time.ns_per_us });
     try expectEqualStrings("", answer.refused);
     try expect(answer.commit.len > 0);
     try expectEqualStrings("merge: sky: a cloud", answer.subject);
-    // The hook held git for its second, and the frames kept coming.
-    try expect(took >= hook_seconds * std.time.ns_per_s);
-    try expect(@as(u64, frames) * std.time.ns_per_s >= min_frames_per_second * took);
-    try expect(longest < frame_ns);
+    try expectEqual(@as(u32, frames_while_held), frames);
+    try expect(!answered_while_held);
     try expect(seen_merging);
     try expect(session.merges.merging() == null);
     // Answered once committed, with the open scene loaded again from it.

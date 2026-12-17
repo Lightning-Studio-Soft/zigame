@@ -421,9 +421,15 @@ test "a Turbo run holds the sessions started in it to what it has left, and its 
     try f.untilEnded();
 }
 
+/// How long the ended sessions' turn waits for others ending close by, in
+/// the test below.
+const settle_ms = 20_000;
+
 test "sessions that ended make one turn of the main agent's: not while a turn runs, not for the person's own Stop, not for news already told" {
     var f: Fixture = undefined;
-    try f.init(.{ .end_settle_ms = 1000 });
+    // Twenty seconds to settle, and the test's clock moved past them: a slow
+    // machine between a session's end and the next look never reaches them.
+    try f.init(.{ .end_settle_ms = settle_ms });
     defer f.deinit();
 
     try expect(!(try f.lanes.start(f.arena(), .{ .description = "Fox", .prompt = "Fox.", .name = "fox" })).is_error);
@@ -437,7 +443,7 @@ test "sessions that ended make one turn of the main agent's: not while a turn ru
     try f.cliFile("sky.out.jsonl", try turnLines(f.arena(), "The sky is painted.", 500));
     try f.untilEnded();
     try expect(try f.lanes.takeEndedTurn(f.arena(), false) == null);
-    io.sleep(.fromMilliseconds(1100), .awake) catch {};
+    _ = f.lanes.clock_offset_ms.fetchAdd(settle_ms + 1000, .monotonic);
     // A turn is running: it waits for that turn's end.
     try expect(try f.lanes.takeEndedTurn(f.arena(), true) == null);
     const turn = (try f.lanes.takeEndedTurn(f.arena(), false)).?;
@@ -455,7 +461,7 @@ test "sessions that ended make one turn of the main agent's: not while a turn ru
     try f.untilStarted("kept");
     try expect(f.session.lanes.workers.?.stop("kept"));
     try f.untilEnded();
-    io.sleep(.fromMilliseconds(1100), .awake) catch {};
+    _ = f.lanes.clock_offset_ms.fetchAdd(settle_ms + 1000, .monotonic);
     try expect(try f.lanes.takeEndedTurn(f.arena(), false) == null);
     try expect(std.mem.indexOf(u8, (try f.lanes.takeNote(f.arena())).?, "lane kept: stopped by the person") != null);
 
@@ -466,7 +472,7 @@ test "sessions that ended make one turn of the main agent's: not while a turn ru
     try f.cliFile("heard.out.jsonl", try turnLines(f.arena(), "Heard.", 10));
     try f.untilEnded();
     try expect(std.mem.indexOf(u8, (try f.lanes.wait(f.arena(), "heard", 0)).text, "lane heard: done") != null);
-    io.sleep(.fromMilliseconds(1100), .awake) catch {};
+    _ = f.lanes.clock_offset_ms.fetchAdd(settle_ms + 1000, .monotonic);
     try expect(try f.lanes.takeEndedTurn(f.arena(), false) == null);
 }
 

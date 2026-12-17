@@ -1110,6 +1110,14 @@ three exist because of a real false positive:
 > floor excludes it again at 13 µs, and on CI the frame's own 25 % is printed rather than
 > asserted. `bench_tests.zig` pins those exact numbers.
 
+**A unit test follows the same rule.** It checks what happened, not how fast: that the editor's
+frames go on while git works is counted while a hook the test controls holds git, never read off
+a frame's duration; that a call returns while a server stalls is checked while the server still
+holds the connection. A wait is patience, not a limit: a minute or more, because a passing test
+stops at its answer and a busy runner can take seconds where an idle one takes milliseconds. A
+speed that must stay checked is asserted only where `bench.clockVerdict()` trusts the clock (not
+on CI, not under `ZIGAME_BUSY`), and printed everywhere else.
+
 **A baseline recorded from different content is not compared at all.** If the entity count
 differs from the baseline's, `--compare` says so and skips the timing comparison rather than
 answering a question it cannot answer; re-record it with `--write-baseline`.
