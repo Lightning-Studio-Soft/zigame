@@ -18,7 +18,9 @@ pub const Door = struct {
     reply: []const u8,
     raw: bool = false,
     status: []const u8 = "200 OK",
-    /// Closes every connection as soon as it is accepted, before a byte is read.
+    /// Reads every question and closes the connection without a word. It
+    /// reads first: closed with the question unread, the connection would be
+    /// reset, which the pinned std on Windows prints as an unexpected status.
     hang_up: bool = false,
     /// Held until set: a person who has not answered yet.
     gate: ?*std.Io.Event = null,
@@ -74,7 +76,6 @@ pub const Door = struct {
             const stream = self.listener.accept(io) catch return;
             defer stream.close(io);
             if (self.closing.load(.acquire)) return;
-            if (self.hang_up) continue;
             self.answer(stream) catch {};
         }
     }
@@ -101,6 +102,7 @@ pub const Door = struct {
             self.body_len = @min(body.len, self.body_buffer.len);
             @memcpy(self.body_buffer[0..self.body_len], body[0..self.body_len]);
         }
+        if (self.hang_up) return;
         if (self.gate) |gate| try gate.wait(io);
         const text = if (self.raw)
             try testing.allocator.dupe(u8, self.reply)
@@ -144,6 +146,24 @@ test "once settled, nothing of a question is left for its thread to free" {
         try expect(mailbox.settle(20_000));
         mailbox.release();
         try testing.expectEqual(std.heap.Check.ok, checked.deinit());
+    }
+}
+
+test "a door that hangs up reads the question first: the asker meets the end of the connection, never a reset" {
+    // A connection closed with the question unread is reset, and on Windows
+    // the pinned std reads that reset as a status it does not know
+    // (`Io.Threaded.netReadWindows`: STATUS_LOCAL_DISCONNECT), printing a
+    // stack trace for every question asked of this door.
+    var door: Door = undefined;
+    try door.openHangingUp();
+    defer door.close();
+    for (0..20) |_| {
+        var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+        defer arena_state.deinit();
+        var client: std.http.Client = .{ .allocator = arena_state.allocator(), .io = testing.io };
+        defer client.deinit();
+        const outcome = client.fetch(.{ .location = .{ .url = door.url() }, .method = .POST, .payload = "{}", .keep_alive = false });
+        try testing.expectError(error.HttpConnectionClosing, outcome);
     }
 }
 
