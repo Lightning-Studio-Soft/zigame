@@ -137,15 +137,19 @@ cmd_pack() {
 
 # verify_one <folder> <hash>: whether the folder is the package named <hash>; prints why not.
 verify_one() {
-    local dir="$1" want="$2" report got hashed held
+    local dir="$1" want="$2" report got hashed held errors
     if [ -L "$dir" ] || [ ! -d "$dir" ]; then
         echo "is not a folder"
         return 1
     fi
-    if ! report="$("$zig" fetch --debug-hash "$dir" 2>&1)"; then
-        echo "could not be hashed: $(tail -2 <<< "$report" | tr '\n' ' ')"
+    # The report is stdout; a warning on stderr must not be taken for the hash.
+    errors="$(mktemp)"
+    if ! report="$("$zig" fetch --debug-hash "$dir" 2> "$errors")"; then
+        echo "could not be hashed: $(tail -2 "$errors" | tr '\n' ' ')"
+        rm -f "$errors"
         return 1
     fi
+    rm -f "$errors"
     report="$(tr -d '\r' <<< "$report")"
     got="$(tail -1 <<< "$report")"
     if [ "$got" != "$want" ]; then
@@ -226,7 +230,7 @@ cmd_restore() {
         return 0
     fi
     name="$(asset_name)"
-    echo "$(wc -l <<< "$missing" | tr -d ' ') package(s) missing; taking them from $name"
+    echo "$(wc -l <<< "$missing" | tr -d ' ') package(s) missing, and any they name; taking them from $name"
     # In zig-pkg/ itself, so a package moves in by a rename.
     tmp="$(mktemp -d "$pkgs/.restore-XXXXXX")" || return 1
     trap 'rm -rf "$tmp"' EXIT

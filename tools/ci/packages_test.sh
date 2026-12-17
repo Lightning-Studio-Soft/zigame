@@ -37,6 +37,7 @@ case "$1" in
             while IFS= read -r f; do printf 'file: %s: %s\n' "$(sha256sum < "$f" | cut -c1-64)" "$f"; done)"
         hash="fake-$(printf '%s\n' "$lines" | sha256sum | cut -c1-24)"
         printf '%s\n%s\n' "$lines" "$hash"
+        [ -n "${FAKE_WARN:-}" ] && echo "warning: $FAKE_WARN" >&2
         : > "$FAKE_GC/p/$hash.tar.gz"
         ;;
     *) exit 2 ;;
@@ -177,6 +178,15 @@ if restore 0 && [ -f "$repo/zig-pkg/$a/mark.skip" ] && diff -r "$store/$b" "$rep
     pass
 else
     fail "only the missing packages move"
+fi
+
+# A warning Zig prints on stderr after the hash is not taken for the hash.
+reset
+cp "$scratch/asset.tar.gz" "$release/$name"
+if FAKE_WARN="a newer zig exists" restore 0 && diff -r "$store" "$repo/zig-pkg" > /dev/null; then
+    pass
+else
+    fail "a warning on stderr is not taken for the hash"
 fi
 
 # Nothing missing: no asset is read.
