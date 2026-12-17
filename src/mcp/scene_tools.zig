@@ -325,6 +325,105 @@ pub fn destroy(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeSentence(ctx, out, "Entity {d} destroyed (with its children).", .{entity});
 }
 
+/// The `get_entities` tool, a lean answer (`answer_budget`): `{"total",
+/// "matched", "offset", "entities": [{id, name, parent, components}],
+/// "missing", "more", "next"}`. The rows stop at the budget and `next` names
+/// what reads the rest: `offset`, `components` (fewer components a row),
+/// `detail` for every row at once. At least one row is always answered.
+pub fn getEntities(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const ids: []const api.Entity = if (args.get("entities")) |value| switch (value) {
+        .null => &.{},
+        else => try entityList(ctx, args, "entities"),
+    } else &.{};
+    const request: api.GetEntitiesRequest = .{
+        .entities = ids,
+        .filter = (try args.optionalString("filter")) orelse "",
+        .component = (try args.optionalString("component")) orelse "",
+        .components = (try args.optionalStringArray("components")) orelse &.{},
+        .all_fields = (try args.optionalBool("all_fields")) orelse false,
+    };
+    const offset = try args.optionalU32("offset", 0);
+    const detail = (try args.optionalBool("detail")) orelse false;
+    const read = ctx.ops.getEntities(ctx.arena, request) catch |err| return writeOpsError(out, err);
+    defer read.deinit();
+
+    var document: std.Io.Writer.Allocating = .init(ctx.arena);
+    var json: Stringify = .{ .writer = &document.writer };
+    try json.beginObject();
+    try json.objectField("total");
+    try json.write(read.total);
+    try json.objectField("matched");
+    try json.write(read.rows.len);
+    if (offset > 0) {
+        try json.objectField("offset");
+        try json.write(offset);
+    }
+    if (!request.all_fields) {
+        try json.objectField("fields");
+        try json.write("those off their default (all_fields: true answers every one)");
+    }
+    try json.objectField("entities");
+    try json.beginArray();
+    const first = @min(@as(usize, offset), read.rows.len);
+    var shown: usize = 0;
+    var line: std.Io.Writer.Allocating = .init(ctx.arena);
+    for (read.rows[first..]) |row| {
+        // Each row is written whole first: one that would pass the budget
+        // waits for the next page (the first row is always answered).
+        line.clearRetainingCapacity();
+        var one: Stringify = .{ .writer = &line.writer };
+        try one.beginObject();
+        try one.objectField("id");
+        try one.write(row.id);
+        try one.objectField("name");
+        try one.write(row.name);
+        if (row.parent) |parent| {
+            try one.objectField("parent");
+            try one.write(parent);
+        }
+        try one.objectField("components");
+        try one.print("{s}", .{row.components_json});
+        try one.endObject();
+        if (!detail and shown > 0 and document.written().len + line.written().len > answer_budget.rows_chars) break;
+        try json.beginWriteRaw();
+        try json.writer.writeAll(line.written());
+        json.endWriteRaw();
+        shown += 1;
+    }
+    try json.endArray();
+    if (read.missing.len > 0) {
+        try json.objectField("missing");
+        try json.write(read.missing);
+    }
+    const rest = read.rows.len - first - shown;
+    if (rest > 0) {
+        try json.objectField("more");
+        try json.write(rest);
+        try json.objectField("next");
+        try json.print("\"{d} of {d} shown: offset {d} answers the next; components (e.g. [\\\"Transform\\\"]) makes each row smaller; detail: true answers every row\"", .{ shown, read.rows.len, first + shown });
+    }
+    try json.endObject();
+    try writeTextResult(out, document.written());
+}
+
+/// The `edit_entities` tool: the rows checked whole, then applied in order,
+/// answered with one line; a refused row is an error that names it, and
+/// nothing changed. `edits` is the array of rows (or that array as a string,
+/// as some clients send one).
+pub fn editEntities(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const edits = args.get("edits") orelse return args.fail("missing required argument \"edits\"", .{});
+    const edits_json = switch (edits) {
+        .string => |text| text,
+        .array => try Stringify.valueAlloc(ctx.arena, edits, .{}),
+        else => return args.fail("argument \"edits\" must be an array of rows", .{}),
+    };
+    const edited = ctx.ops.editEntities(ctx.arena, .{ .edits_json = edits_json }) catch |err| return writeOpsError(out, err);
+    defer edited.deinit();
+    if (edited.refused.len > 0) return writeErrorText(out, edited.refused);
+    const summary = try edited.summary(ctx.arena);
+    try writeSentence(ctx, out, "{s}.", .{summary});
+}
+
 /// The `load_scene` tool.
 pub fn loadScene(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const path = try args.requiredString("path");

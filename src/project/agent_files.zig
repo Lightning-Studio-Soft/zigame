@@ -650,11 +650,11 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\
         \\## The loop — how to work here
         \\
-        \\1. Read before you write: `list_entities` / `get_entity` for the current state,
+        \\1. Read before you write: `list_entities` / `get_entities` for the current state,
         \\   `how_to` for what does the job, `get_schema` for field names. Never guess a name.
         \\2. Make the change with the tools: `spawn` / `set_component` / `remove_component` for one
-        \\   or two, **`place` for many** — a level's props, a screen's widgets, prefab instances —
-        \\   in one call and one checkpoint, and `aim` to point a camera or a light. Never write
+        \\   or two, **`edit_entities` for many edits**, **`place` to add many** (props, widgets,
+        \\   prefabs) in one call and one checkpoint; `aim` points a camera or a light. Never write
         \\   `scenes/*.json` or `ui/*.json` with a script; hand-edit a file only where no tool reaches.
         \\3. **After every visual change, call `screenshot` and look at the image** with your
         \\   image-capable file reader. Verify what is actually there, not what should be there.

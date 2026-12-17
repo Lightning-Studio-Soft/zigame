@@ -129,6 +129,12 @@ pub const AnswerNote = struct {
 /// it when a turn starts, a successful `checkpoint` call when it lands.
 pub const CheckpointReminder = struct {
     since: std.atomic.Value(u32) = .init(0),
+    /// **A run of single entity calls**: which kind the last call was (0 none,
+    /// 1 `get_entity`, 2 a single edit) and how many of it in a row. An agent
+    /// that loops over `get_entity` or `set_component` hears of the batch tool
+    /// in the answer itself (`noteRun`).
+    run_kind: std.atomic.Value(u8) = .init(0),
+    run: std.atomic.Value(u32) = .init(0),
 
     /// Edits between two reminders.
     pub const every: u32 = 25;
@@ -151,11 +157,54 @@ pub const CheckpointReminder = struct {
         "set_physics_settings", "set_snap_settings", "set_metadata_settings", "set_net_settings",   "set_perf_settings",
         "set_camera_bookmark",  "set_tag_color",     "make_ragdoll",          "break_now",          "edit_planet",
         "blender_run",          "blender_export",    "save_scene",            "blender_stage",      "aim",
+        "edit_entities",
     };
+
+    /// The call of a run whose answer names the batch tool, and every
+    /// `run_every`th after it.
+    pub const run_first: u32 = 3;
+    pub const run_every: u32 = 10;
+    /// The words every such line starts with.
+    pub const run_marker = "next:";
+    /// The single edits `edit_entities` takes as rows.
+    const single_edits = [_][]const u8{ "set_component", "remove_component", "rename", "destroy", "spawn" };
 
     /// Start counting again (a new turn).
     pub fn reset(self: *CheckpointReminder) void {
         self.since.store(0, .monotonic);
+        self.run_kind.store(0, .monotonic);
+        self.run.store(0, .monotonic);
+    }
+
+    /// Note one finished call for the run of single entity calls: the line
+    /// naming the batch tool when this answer is the `run_first`th of a run
+    /// (or every `run_every`th after), written into `buffer`, else null. Any
+    /// other tool ends the run.
+    pub fn noteRun(self: *CheckpointReminder, tool_name: []const u8, buffer: []u8) ?[]const u8 {
+        const kind: u8 = kind: {
+            if (std.mem.eql(u8, tool_name, "get_entity")) break :kind 1;
+            for (single_edits) |name| {
+                if (std.mem.eql(u8, name, tool_name)) break :kind 2;
+            }
+            break :kind 0;
+        };
+        const previous = self.run_kind.swap(kind, .monotonic);
+        if (kind == 0) {
+            self.run.store(0, .monotonic);
+            return null;
+        }
+        const count: u32 = if (previous == kind) self.run.fetchAdd(1, .monotonic) + 1 else first: {
+            self.run.store(1, .monotonic);
+            break :first 1;
+        };
+        if (count < run_first or (count - run_first) % run_every != 0) return null;
+        return runText(buffer, kind == 1, count);
+    }
+
+    /// The line for a run of `count` reads (`get_entity`) or single edits.
+    pub fn runText(buffer: []u8, reads: bool, count: u32) []const u8 {
+        if (reads) return std.fmt.bufPrint(buffer, "{s} {d} get_entity calls in a row. get_entities reads them all in ONE call: entities: [ids], or filter / component as list_entities takes them; components: [\"Transform\"] keeps each row small.", .{ run_marker, count }) catch run_marker;
+        return std.fmt.bufPrint(buffer, "{s} {d} single entity edits in a row. edit_entities makes them all in ONE call, all or nothing: edits: [{{\"entity\": 3, \"component\": \"Transform\", \"fields\": {{...}}}}, ...], each row one call's arguments with do naming it (set_component, the default; remove_component, rename, destroy, spawn).", .{ run_marker, count }) catch run_marker;
     }
 
     /// Note one finished agent call: its tool, its arguments and the reply it
@@ -375,11 +424,13 @@ pub const max_file_bytes = 32 * 1024 * 1024;
 const ToolName = enum {
     list_entities,
     get_entity,
+    get_entities,
     spawn,
     set_component,
     remove_component,
     rename,
     destroy,
+    edit_entities,
     load_scene,
     save_scene,
     list_scenes,
@@ -712,6 +763,9 @@ fn callCounted(
             var buffer: [512]u8 = undefined;
             answer = try withText(ctx.arena, answer, CheckpointReminder.text(&buffer, count));
         }
+        // A loop of single entity calls hears of the batch tool.
+        var run_buffer: [512]u8 = undefined;
+        if (reminder.noteRun(name, &run_buffer)) |line| answer = try withText(ctx.arena, answer, line);
     }
     if (ctx.edit_trail) |trail| answer = try withTrailNote(ctx.arena, trail, name, answer);
     // Never on a permission answer, which the CLI reads as one JSON text.
@@ -810,11 +864,13 @@ fn callTool(
     switch (tool) {
         .list_entities => try scene_tools.listEntities(ctx, args, out),
         .get_entity => try scene_tools.getEntity(ctx, args, out),
+        .get_entities => try scene_tools.getEntities(ctx, args, out),
         .spawn => try scene_tools.spawn(ctx, args, out),
         .set_component => try scene_tools.setComponent(ctx, args, out),
         .remove_component => try scene_tools.removeComponent(ctx, args, out),
         .rename => try scene_tools.rename(ctx, args, out),
         .destroy => try scene_tools.destroy(ctx, args, out),
+        .edit_entities => try scene_tools.editEntities(ctx, args, out),
         .load_scene => try scene_tools.loadScene(ctx, args, out),
         .save_scene => try scene_tools.saveScene(ctx, args, out),
         .list_scenes => try scene_tools.listScenes(ctx, out),
@@ -1212,6 +1268,7 @@ test {
     // The read-only turn's gate at the engine's door (Explain).
     _ = @import("tool_gate_tests.zig");
     _ = @import("checkpoint_reminder_tests.zig");
+    _ = @import("entity_batch_tools_tests.zig");
     // `get_signing` on a real session; no tool sets it.
     _ = @import("signing_tool_tests.zig");
     // Project tools and packages through the door: tools/list over HTTP,

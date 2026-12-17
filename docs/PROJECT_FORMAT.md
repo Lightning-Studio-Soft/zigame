@@ -1090,6 +1090,53 @@ it, at most 16 a parent, 8 deep). Any other key is refused, so a typo is not dro
 - The answer is one line: rows, entities, what was removed, the root ids (first and last past
   24) and the checkpoint. Tests: `ops/place_ops_tests.zig`, `mcp/authoring_tools_tests.zig`.
 
+## Many entities in one call
+
+An agent that reads or tunes many entities one call at a time pays for each call: a round trip
+through the mailbox (up to one frame), a card in the chat, an answer it re-reads on every later
+call, and one more edit toward the checkpoint reminder. Two tools take the whole set at once
+(`ops/entity_batch_ops.zig`).
+
+**`get_entities`** (MCP, `/get_entities`, `zigame scene <dir> read`) reads many entities: id,
+name, parent and their components' fields. `entities` takes ids (answered in that order; an id
+that is not alive is listed under `missing`); without them, `filter` (part of the name, any
+case) and `component` (holding it) pick them as `list_entities` would. `components` answers only
+those components of each entity. A field at its component's default is left out unless
+`all_fields` (the CLI prints every field). The answer is lean: the rows that fit the budget,
+then `more` and a `next` naming `offset`, `components` and `detail` (src/mcp/answer_budget.zig).
+
+**`edit_entities`** (MCP, `/edit_entities`, `zigame scene <dir> edit <rows-json | rows.json | ->`)
+applies a list of edits, in order, all or nothing:
+
+```json
+{ "edits": [
+  { "entity": 12, "component": "Transform", "fields": { "position": [0.5, 1, 0] } },
+  { "do": "remove_component", "entity": 12, "component": "RigidBody" },
+  { "do": "rename", "entity": 13, "name": "Eight ball" },
+  { "do": "destroy", "entity": 14 },
+  { "do": "spawn", "name": "Chalk", "components": { "Transform": {} }, "parent": 3 } ] }
+```
+
+- A row is one single tool's arguments, and `do` names the tool: `set_component` (the default),
+  `remove_component`, `rename`, `destroy` or `spawn`. Any other key is refused, so a typo is not
+  dropped. At most 4096 rows a call. A row cannot name an entity a row above spawned (their ids
+  are in the answer).
+- **Checked whole first.** Every row is checked against the world as the rows above would leave
+  it: a field set onto a copy, a component a row above added or removed, an entity a row above
+  destroyed (with its children), a parent's 16 children. A refused row is named by its index and
+  why (`edits[2]: Transform has no field "positon"; nothing changed`) and nothing changes.
+- **The same as the singles.** The rows then apply in order through the single ops' own code, so
+  a batch leaves the same scene and state digest as the same calls one by one
+  (`ops/entity_batch_ops_tests.zig`). While the game plays, the agent's set, remove and rename
+  rows reach the scene Stop restores, as its single edits do, in one rewrite of it.
+- **One step.** The tool makes no checkpoint of its own and counts as one edit toward the
+  reminder; `/edit_entities` asks first, as `/destroy` does (a list may destroy), then makes one
+  `edit:` checkpoint, and the CLI saves the scene once (one hot reload). The answer is one line:
+  "set 452 fields on 140 entities, in 140 rows".
+- After three single `get_entity` calls in a row, or three single edits, the answer adds one
+  `next:` line naming the batch tool (again every tenth call of the run); any other tool ends the
+  run (`CheckpointReminder.noteRun`, `mcp/entity_batch_tools_tests.zig`).
+
 ## Several scenes at once
 
 A game bigger than one screen is a **persistent scene** — the player, the camera, the

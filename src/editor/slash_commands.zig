@@ -149,6 +149,7 @@ pub const Option = enum {
     merge_take,
     merge_files,
     merge_entities,
+    components,
 
     /// The flag as a person types it.
     pub fn flag(self: Option) []const u8 {
@@ -249,6 +250,7 @@ pub const Option = enum {
             .merge_take => "--take",
             .merge_files => "--files",
             .merge_entities => "--entities",
+            .components => "--components",
         };
     }
 
@@ -352,6 +354,7 @@ pub const Option = enum {
             .merge_take => invocation.merge_take != null,
             .merge_files => invocation.merge_files != null,
             .merge_entities => invocation.merge_entities != null,
+            .components => invocation.components != null,
         };
     }
 };
@@ -492,10 +495,12 @@ pub const commands = [_]Command{
     .{ .name = "aim", .tool = "aim", .usage = "/aim <entity> <x> <y> <z> [--flat]", .help = "Turn an entity to look at a world point (aim).", .positionals = &.{ "entity", "at" }, .required = 2, .rest = true, .options = &.{opt(.flat, "flat")} },
     .{ .name = "look_at", .tool = "aim", .usage = "/look_at <entity> <target> [--flat]", .help = "Turn an entity to face another entity (aim).", .positionals = &.{ "entity", "target" }, .required = 2, .options = &.{opt(.flat, "flat")} },
     .{ .name = "place", .tool = "place", .usage = "/place <rows-json> [--scene scenes/x.json|ui/x.json] [--group G] [--clear]", .help = "Place many entities and prefab instances in one call, one checkpoint (place).", .positionals = &.{"entities"}, .required = 1, .options = &.{ opt(.scene, "scene"), opt(.group, "group"), opt(.clear, "clear") }, .checkpoint = .never },
+    .{ .name = "edit_entities", .tool = "edit_entities", .usage = "/edit_entities <rows-json>", .help = "Change many entities in one call, all or nothing, one checkpoint (edit_entities).", .positionals = &.{"edits"}, .required = 1, .confirm = true },
     .{ .name = "select", .tool = "select", .usage = "/select <@tag|%layer|:Component|#id|name>", .positionals = &.{"filter"}, .rest = true, .checkpoint = .never },
     .{ .name = "get_selection", .tool = "get_selection", .usage = "/get_selection" },
     .{ .name = "list_entities", .tool = "list_entities", .usage = "/list_entities" },
     .{ .name = "get_entity", .tool = "get_entity", .usage = "/get_entity <entity>", .positionals = &.{"entity"}, .required = 1 },
+    .{ .name = "get_entities", .tool = "get_entities", .usage = "/get_entities [entity,entity…] [--filter F] [--component C] [--components A,B]", .help = "Read many entities with their components' fields in one call (get_entities).", .positionals = &.{"entities"}, .rest = true, .options = &.{ opt(.filter, "filter"), opt(.component, "component"), opt(.components, "components") } },
     .{ .name = "how_to", .tool = "how_to", .usage = "/how_to <what you want to do>", .help = "Ask the engine how to do something: the component, the script function, the tool or the recipe, with a real example (how_to).", .positionals = &.{"about"}, .required = 1, .raw = true },
     .{ .name = "get_schema", .tool = "get_schema", .usage = "/get_schema [Component|Component.field ...]", .positionals = &.{"components"}, .rest = true },
     .{ .name = "eval", .tool = "eval", .usage = "/eval <Lua expression>", .positionals = &.{"expression"}, .required = 1, .raw = true },
@@ -1229,6 +1234,7 @@ fn putOption(arena: Allocator, arguments: *ObjectMap, mapped: OptionMap, invocat
         .merge_take => .{ .string = invocation.merge_take.? },
         .merge_files => try commaList(arena, invocation.merge_files.?),
         .merge_entities => try commaList(arena, invocation.merge_entities.?),
+        .components => try commaList(arena, invocation.components.?),
         .to => .{ .string = invocation.to.? },
         .object => .{ .string = invocation.object.? },
         .index => .{ .integer = invocation.index.? },
@@ -1952,6 +1958,7 @@ fn cap(arena: Allocator, text: []const u8) ![]const u8 {
 test {
     _ = @import("slash_commands_tests.zig");
     _ = @import("slash_dispatch_tests.zig");
+    _ = @import("slash_entity_batch_tests.zig");
     // What the person always allows, from the chat.
     _ = @import("permissions_slash_tests.zig");
     _ = @import("slash_popup_tests.zig");

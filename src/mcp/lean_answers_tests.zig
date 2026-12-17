@@ -175,6 +175,36 @@ test "list_entities answers a 300-entity level as a page and a count, and every 
     }
 }
 
+test "get_entities answers a 300-entity level's fields as a page, and every row through offset, components or detail" {
+    var fixture = try Fixture.init("knockabout");
+    defer fixture.deinit();
+    const total = try buildLevel(&fixture);
+
+    const lean = try fixture.call("get_entities", "{}");
+    try holdsBudget("get_entities", lean.text, answer_budget.ceiling);
+    const page = try fixture.json(lean.text);
+    try expectEqual(@as(i64, @intCast(total)), integer(page, "matched"));
+    const shown = rows(page, "entities");
+    try expect(shown.len >= 3 and shown.len < total);
+    try expect(contains(lean.text, "\"next\""));
+    try expect(contains(lean.text, "offset"));
+    // Each row holds the fields, not only the component names.
+    try expect(shown[0].object.get("components").?.object.count() > 0);
+
+    // The next page starts where this one stopped.
+    const next_json = try std.fmt.allocPrint(fixture.arena(), "{{\"offset\":{d}}}", .{shown.len});
+    const next = try fixture.json((try fixture.call("get_entities", next_json)).text);
+    const all_rows = try fixture.session.ops().listEntities(fixture.arena());
+    try expectEqual(@as(i64, @intCast(all_rows[shown.len].id)), rows(next, "entities")[0].object.get("id").?.integer);
+
+    // One component a row: more rows fit; detail answers them all.
+    const narrow = try fixture.call("get_entities", "{\"filter\":\"coin\",\"components\":[\"Collider\"]}");
+    try holdsBudget("get_entities", narrow.text, answer_budget.ceiling);
+    try expect(rows(try fixture.json(narrow.text), "entities").len > shown.len);
+    const everything = try fixture.json((try fixture.call("get_entities", "{\"detail\":true}")).text);
+    try expectEqual(total, rows(everything, "entities").len);
+}
+
 /// A Kenney-sized kit on disk: 150 sounds, a model, 30 FBX files the engine
 /// does not read, and the kit's licence.
 fn writeKit(fixture: *Fixture) ![]const u8 {
