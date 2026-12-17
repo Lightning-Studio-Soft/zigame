@@ -8,6 +8,7 @@ const ops_mod = @import("ops.zig");
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
 const Entity = api.Entity;
+const Transform = @import("../components/mod.zig").Transform;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
@@ -88,50 +89,89 @@ fn poolRows(buffer: []u8, made: Pool) ![]const u8 {
     , .{ made.balls[0], made.balls[1], made.balls[2], made.balls[2], made.balls[2], made.balls[3], made.cue, made.table });
 }
 
-test "edit_entities leaves the same scene and digest as the same rows called one by one, in order" {
-    var singles = try Fixture.init();
-    defer singles.deinit();
-    var batch = try Fixture.init();
-    defer batch.deinit();
-    const one_by_one = try singles.pool();
-    const at_once = try batch.pool();
-    try expectEqual(one_by_one, at_once);
+test "edit_entities leaves the same scene and digest as the same rows called one by one, in order, stopped or playing" {
+    for ([_]bool{ false, true }) |playing| {
+        var singles = try Fixture.init();
+        defer singles.deinit();
+        var batch = try Fixture.init();
+        defer batch.deinit();
+        const one_by_one = try singles.pool();
+        const at_once = try batch.pool();
+        try expectEqual(one_by_one, at_once);
+        if (playing) for ([_]*Fixture{ &singles, &batch }) |fixture| {
+            try fixture.ops().setPlayState(.playing);
+            try fixture.ops().step(5);
+        };
 
-    // One by one, through the single ops.
-    const ops_door = singles.ops();
-    try ops_door.setComponent(.{ .entity = one_by_one.balls[0], .component = "Transform", .fields_json = "{\"position\":[0.5,1,0]}" });
-    try ops_door.setComponent(.{ .entity = one_by_one.balls[1], .component = "Transform", .fields_json = "{\"position\":[0.7,1,0.1],\"scale\":[0.5,0.5,0.5]}" });
-    try ops_door.setComponent(.{ .entity = one_by_one.balls[2], .component = "MeshRenderer", .fields_json = "{\"mesh\":\"sphere\"}" });
-    try ops_door.setComponent(.{ .entity = one_by_one.balls[2], .component = "RigidBody", .fields_json = "{\"mass\":0.17}" });
-    try ops_door.removeComponent(one_by_one.balls[2], "RigidBody");
-    try ops_door.rename(one_by_one.balls[3], "Eight ball");
-    try ops_door.destroy(one_by_one.cue);
-    const chalk = try ops_door.spawn(.{ .name = "Chalk", .components_json = "{\"Transform\":{\"position\":[1,1,1]}}", .parent = one_by_one.table });
-    const pocket = try ops_door.spawn(.{ .name = "Pocket" });
+        // One by one, through the single ops.
+        const ops_door = singles.ops();
+        try ops_door.setComponent(.{ .entity = one_by_one.balls[0], .component = "Transform", .fields_json = "{\"position\":[0.5,1,0]}" });
+        try ops_door.setComponent(.{ .entity = one_by_one.balls[1], .component = "Transform", .fields_json = "{\"position\":[0.7,1,0.1],\"scale\":[0.5,0.5,0.5]}" });
+        try ops_door.setComponent(.{ .entity = one_by_one.balls[2], .component = "MeshRenderer", .fields_json = "{\"mesh\":\"sphere\"}" });
+        try ops_door.setComponent(.{ .entity = one_by_one.balls[2], .component = "RigidBody", .fields_json = "{\"mass\":0.17}" });
+        try ops_door.removeComponent(one_by_one.balls[2], "RigidBody");
+        try ops_door.rename(one_by_one.balls[3], "Eight ball");
+        try ops_door.destroy(one_by_one.cue);
+        const chalk = try ops_door.spawn(.{ .name = "Chalk", .components_json = "{\"Transform\":{\"position\":[1,1,1]}}", .parent = one_by_one.table });
+        const pocket = try ops_door.spawn(.{ .name = "Pocket" });
 
-    // At once.
-    var buffer: [2048]u8 = undefined;
-    const edited = try batch.ops().editEntities(allocator, .{ .edits_json = try poolRows(&buffer, at_once) });
+        // At once.
+        var buffer: [2048]u8 = undefined;
+        const edited = try batch.ops().editEntities(allocator, .{ .edits_json = try poolRows(&buffer, at_once) });
+        defer edited.deinit();
+        try expectEqualStrings("", edited.refused);
+        try expectEqual(@as(usize, 9), edited.rows);
+        try expectEqual(@as(usize, 2), edited.spawned.len);
+        try expectEqual(chalk, edited.spawned[0]);
+        try expectEqual(pocket, edited.spawned[1]);
+        if (playing) {
+            try singles.ops().step(5);
+            try batch.ops().step(5);
+        }
+
+        const want = try singles.scene();
+        defer allocator.free(want);
+        const got = try batch.scene();
+        defer allocator.free(got);
+        try expectEqualStrings(want, got);
+        try expectEqual(singles.session.stateDigest(), batch.session.stateDigest());
+
+        // The one line the doors answer counts what the rows did.
+        const summary = try edited.summary(allocator);
+        defer allocator.free(summary);
+        const expected = try std.fmt.allocPrint(allocator, "set 5 fields, added 2 components, removed 1 component, renamed 1, destroyed 1 (with their children) on 5 entities; spawned 2 ({d}, {d}), in 9 rows", .{ chalk, pocket });
+        defer allocator.free(expected);
+        try expectEqualStrings(expected, summary);
+    }
+}
+
+test "while the game plays, a crate spawned on the reborn id a destroy row freed falls from where it is put, not from where the old body was" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const made = try fixture.pool();
+    try fixture.ops().setComponent(.{ .entity = made.cue, .component = "RigidBody", .fields_json = "{}" });
+    try fixture.ops().setComponent(.{ .entity = made.cue, .component = "Collider", .fields_json = "{\"shape\":\"sphere\",\"radius\":0.5}" });
+    try fixture.ops().setPlayState(.playing);
+    // Half a second of falling: the step op ticks even behind the title
+    // screen, which pauses the world.
+    try fixture.ops().step(30);
+    try expect(fixture.session.world.getComponent(made.cue, Transform).?.position[1] < 0.5);
+
+    var buffer: [512]u8 = undefined;
+    const rows = try std.fmt.bufPrint(&buffer,
+        \\[{{"do":"destroy","entity":{d}}},
+        \\ {{"do":"spawn","name":"Crate","components":{{"Transform":{{"position":[4,9,0]}},"RigidBody":{{}},"Collider":{{"shape":"sphere","radius":0.5}}}}}}]
+    , .{made.cue});
+    const edited = try fixture.session.agentOps().editEntities(allocator, .{ .edits_json = rows });
     defer edited.deinit();
     try expectEqualStrings("", edited.refused);
-    try expectEqual(@as(usize, 9), edited.rows);
-    try expectEqual(@as(usize, 2), edited.spawned.len);
-    try expectEqual(chalk, edited.spawned[0]);
-    try expectEqual(pocket, edited.spawned[1]);
+    // The free list handed the cue's id straight back.
+    try expectEqual(made.cue, edited.spawned[0]);
 
-    const want = try singles.scene();
-    defer allocator.free(want);
-    const got = try batch.scene();
-    defer allocator.free(got);
-    try expectEqualStrings(want, got);
-    try expectEqual(singles.session.stateDigest(), batch.session.stateDigest());
-
-    // The one line the doors answer counts what the rows did.
-    const summary = try edited.summary(allocator);
-    defer allocator.free(summary);
-    const expected = try std.fmt.allocPrint(allocator, "set 5 fields, added 2 components, removed 1 component, renamed 1, destroyed 1 (with their children) on 5 entities; spawned 2 ({d}, {d}), in 9 rows", .{ chalk, pocket });
-    defer allocator.free(expected);
-    try expectEqualStrings(expected, summary);
+    try fixture.ops().step(1);
+    const position = fixture.session.world.getComponent(made.cue, Transform).?.position;
+    try std.testing.expectApproxEqAbs(@as(f32, 4), position[0], 1e-3);
+    try expect(position[1] > 8.9);
 }
 
 test "a refused row changes nothing and is named by its index and why" {
@@ -270,4 +310,89 @@ fn pegs(buffer: []u8, parent: Entity, count: usize) ![]const u8 {
     }
     try writer.writeByte(']');
     return writer.buffered();
+}
+
+test "the answer lists every spawned id, a run of them as first-last either way" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    var spawned: [40]Entity = undefined;
+    // What a free list hands out after 5, 6 and 7 were destroyed, then a fresh
+    // world's ids counting up, then two loose ones.
+    spawned[0..3].* = .{ 7, 6, 5 };
+    for (spawned[3..37], 41..) |*id, value| id.* = @intCast(value);
+    spawned[37..40].* = .{ 3, 90, 91 };
+    const edited: api.EditedEntities = .{ .arena = &arena_state, .rows = 40, .spawned = &spawned };
+    const summary = try edited.summary(allocator);
+    defer allocator.free(summary);
+    arena_state.deinit();
+    try expectEqualStrings("spawned 40 (7-5, 41-74, 3, 90, 91), in 40 rows", summary);
+}
+
+test "while the game plays, a row the saved scene cannot take is left out of it with a note, and the rest reach it" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const made = try fixture.pool();
+    try fixture.session.project.writeFile("scripts/tuned.lua", "zigame.fields { speed = { 5, min = 0, max = 20 } }\n");
+    try fixture.ops().setPlayState(.playing);
+    // The person gives the cue a script while it plays: the running game's
+    // alone, so the scene Stop restores has a cue with no Script.
+    try fixture.ops().setComponent(.{ .entity = made.cue, .component = "Script", .fields_json = "{\"path\":\"scripts/tuned.lua\"}" });
+    var buffer: [512]u8 = undefined;
+    const rows = try std.fmt.bufPrint(&buffer,
+        \\[{{"entity":{d},"component":"Script","fields":{{"speed":12}}}},
+        \\ {{"do":"rename","entity":{d},"name":"Long cue"}},
+        \\ {{"do":"spawn","name":"Chalk","components":{{"Transform":{{}}}}}},
+        \\ {{"do":"destroy","entity":{d}}}]
+    , .{ made.cue, made.cue, made.balls[0] });
+    const edited = try fixture.session.agentOps().editEntities(allocator, .{ .edits_json = rows });
+    defer edited.deinit();
+    try expectEqualStrings("", edited.refused);
+    try expect(std.mem.indexOf(u8, edited.note, "edits[0] did not reach the scene Stop restores") != null);
+    try expect(std.mem.indexOf(u8, edited.note, "spawn and destroy rows changed the running game only") != null);
+
+    // The rename still reached it; the spawn and the destroy did not.
+    try fixture.ops().setPlayState(.stopped);
+    const read = try fixture.ops().getEntities(allocator, .{ .entities = &.{ made.cue, made.balls[0] } });
+    defer read.deinit();
+    try expectEqualStrings("Long cue", read.rows[0].name);
+    try expectEqual(@as(usize, 2), read.rows.len);
+
+    // Stopped, there is nothing to say.
+    const again = try std.fmt.bufPrint(&buffer, "[{{\"do\":\"spawn\",\"name\":\"Chalk\"}},{{\"do\":\"rename\",\"entity\":{d},\"name\":\"Cue\"}}]", .{made.cue});
+    const quiet = try fixture.session.agentOps().editEntities(allocator, .{ .edits_json = again });
+    defer quiet.deinit();
+    try expectEqualStrings("", quiet.refused);
+    try expectEqualStrings("", quiet.note);
+}
+
+test "get_entities answers an id or a component asked twice once, caps both lists, and reads only the page asked" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const made = try fixture.pool();
+
+    // Twice the same id, twice the same component: one row, one key.
+    const twice = try fixture.ops().getEntities(allocator, .{ .entities = &.{ made.cue, made.cue, 999, 999 }, .components = &.{ "Transform", "Transform" } });
+    defer twice.deinit();
+    try expectEqual(@as(usize, 1), twice.rows.len);
+    try expectEqual(@as(usize, 1), twice.matched);
+    try expectEqual(@as(usize, 1), twice.missing.len);
+    try expectEqualStrings("{\"Transform\":{\"position\":[0, 1, 3]}}", twice.rows[0].components_json);
+
+    // More ids or component names than a call takes is refused.
+    const many_ids = try allocator.alloc(Entity, api.max_read_entities + 1);
+    defer allocator.free(many_ids);
+    for (many_ids, 0..) |*id, index| id.* = @intCast(index);
+    try std.testing.expectError(error.InvalidField, fixture.ops().getEntities(allocator, .{ .entities = many_ids }));
+    const many_names: [api.max_read_components + 1][]const u8 = @splat("Transform");
+    try std.testing.expectError(error.InvalidField, fixture.ops().getEntities(allocator, .{ .components = &many_names }));
+
+    // A page: from `offset`, as many rows as fit `budget` (at least one), and
+    // `matched` counts them all. Rows past the page are never written.
+    const all = try fixture.ops().getEntities(allocator, .{});
+    defer all.deinit();
+    const page = try fixture.ops().getEntities(allocator, .{ .offset = 2, .budget = 1 });
+    defer page.deinit();
+    try expectEqual(all.rows.len, page.matched);
+    try expectEqual(@as(usize, 1), page.rows.len);
+    try expectEqual(all.rows[2].id, page.rows[0].id);
+    try expectEqual(@as(usize, 2), page.offset);
 }

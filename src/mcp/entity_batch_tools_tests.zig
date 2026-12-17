@@ -148,6 +148,21 @@ test "the third single get_entity or edit in a row names the batch tool, again e
     try expect(hints(try fixture.callf("rename", "{{\"entity\":{d},\"name\":\"Twelve\"}}", .{first + 2})));
 }
 
+test "a failed single call neither counts toward the run nor ends it" {
+    const fixture = try Fixture.init(2);
+    defer fixture.deinit();
+    const first = fixture.first;
+    // Two refused gets: no run yet.
+    try expect(!hints(try fixture.call("get_entity", "{\"entity\":9999}")));
+    try expect(!hints(try fixture.call("get_entity", "{\"entity\":9998}")));
+    try expect(!hints(try fixture.callf("get_entity", "{{\"entity\":{d}}}", .{first})));
+    // A refused edit inside a run of edits: the third that worked names the tool.
+    try expect(!hints(try fixture.callf("rename", "{{\"entity\":{d},\"name\":\"One\"}}", .{first})));
+    try expect(!hints(try fixture.callf("set_component", "{{\"entity\":{d},\"component\":\"Transfrom\",\"fields\":{{}}}}", .{first})));
+    try expect(!hints(try fixture.callf("rename", "{{\"entity\":{d},\"name\":\"Two\"}}", .{first + 1})));
+    try expect(hints(try fixture.callf("rename", "{{\"entity\":{d},\"name\":\"Three\"}}", .{first})));
+}
+
 /// Whether an answer carries the line naming the batch tool.
 fn hints(text: []const u8) bool {
     return std.mem.indexOf(u8, text, Reminder.run_marker) != null;
@@ -356,4 +371,45 @@ test "zigame scene edit takes its rows as JSON, a file or standard input, and sc
     const missing = try std.fs.path.join(arena, &.{ buffer[0..length], "nope.json" });
     try expect((try rows_input.readRows(std.testing.io, arena, missing, &said.writer)) == null);
     try expect(has(said.written(), "could not read the rows from"));
+}
+
+test "edits or fields nested deeper than 64 levels are refused before they are written back, in any form" {
+    const fixture = try Fixture.init(1);
+    defer fixture.deinit();
+    const arena = fixture.arena_state.allocator();
+    const deep = 300;
+    const opens: [deep]u8 = @splat('[');
+    const closes: [deep]u8 = @splat(']');
+    // The list as a string: the op refuses it before parsing it.
+    const as_text = try fixture.call("edit_entities", "{\"edits\":\"[" ++ opens ++ closes ++ "]\"}");
+    try expect(has(as_text, "edits nest arrays and objects deeper than 64 levels; nothing changed"));
+    // A `/` row's word and a test's arguments reach the handler unchecked
+    // (the MCP server refuses such a body before parsing it).
+    const cases = [_][]const u8{
+        "{\"edits\":[" ++ opens ++ closes ++ "]}",
+        "{\"entity\":0,\"component\":\"Transform\",\"fields\":{\"position\":" ++ opens ++ closes ++ "}}",
+    };
+    const tool_names = [_][]const u8{ "edit_entities", "set_component" };
+    for (cases, tool_names) |text, name| {
+        const arguments = try std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{});
+        var document: std.Io.Writer.Allocating = .init(arena);
+        var out: std.json.Stringify = .{ .writer = &document.writer };
+        var problem: []const u8 = "";
+        const ctx: tools.Context = .{ .arena = arena, .io = std.testing.io, .ops = fixture.session.agentOps(), .project_dir = fixture.root };
+        try std.testing.expectError(error.InvalidParams, tools.call(ctx, name, arguments.object, &out, &problem));
+        try expect(has(problem, "deeper than 64 levels"));
+    }
+}
+
+test "get_entities reads only the page it answers, and an id asked twice once" {
+    const fixture = try Fixture.init(300);
+    defer fixture.deinit();
+    const first = fixture.first;
+    const page = try fixture.call("get_entities", "{\"filter\":\"Ball\",\"all_fields\":true,\"offset\":10}");
+    try expect(has(page, "\"matched\":300"));
+    try expect(has(page, "\"offset\":10"));
+    try expect(has(page, "offset "));
+    const twice = try fixture.callf("get_entities", "{{\"entities\":[{d},{d}],\"components\":[\"Transform\",\"Transform\"]}}", .{ first, first });
+    try expect(has(twice, "\"matched\":1"));
+    try expectEqual(@as(usize, 1), std.mem.count(u8, twice, "\"Transform\""));
 }

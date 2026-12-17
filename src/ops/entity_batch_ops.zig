@@ -20,6 +20,7 @@ const component_meta = @import("../ecs/component_meta.zig");
 const field_access = @import("../ecs/field_access.zig");
 const serialization = @import("../scene/serialization.zig");
 const entity_ops = @import("entity_ops.zig");
+const json_depth = @import("../util/json_depth.zig");
 
 const World = world_mod.World;
 const ComponentMeta = component_meta.ComponentMeta;
@@ -45,41 +46,61 @@ pub fn opGetEntities(ctx: *anyopaque, allocator: Allocator, request: api.GetEnti
     errdefer api.freeArena(arena_state);
     const arena = arena_state.allocator();
 
-    // The components to answer: every one the entity holds, or these.
+    if (request.entities.len > api.max_read_entities or request.components.len > api.max_read_components) {
+        log.err("get_entities: {d} ids and {d} component names; at most {d} and {d} a call", .{ request.entities.len, request.components.len, api.max_read_entities, api.max_read_components });
+        return error.InvalidField;
+    }
+
+    // The components to answer: every one the entity holds, or these, each
+    // once (a name asked twice would write its key twice).
     var only: std.ArrayList(*const ComponentMeta) = .empty;
     for (request.components) |name| {
         const meta = self.registry.getMetaByName(name) orelse {
             log.err("get_entities: unknown component: {s}", .{name});
             return error.InvalidComponent;
         };
-        try only.append(arena, meta);
+        if (std.mem.indexOfScalar(*const ComponentMeta, only.items, meta) == null) try only.append(arena, meta);
     }
     const holding: ?*const ComponentMeta = if (request.component.len == 0) null else self.registry.getMetaByName(request.component) orelse {
         log.err("get_entities: unknown component: {s}", .{request.component});
         return error.InvalidComponent;
     };
 
-    var rows: std.ArrayList(api.EntityFields) = .empty;
+    // Which entities match, each once, in the order they are answered.
+    var matched: std.ArrayList(Entity) = .empty;
     var missing: std.ArrayList(Entity) = .empty;
     if (request.entities.len > 0) {
+        var seen: std.AutoHashMapUnmanaged(Entity, void) = .empty;
         for (request.entities) |entity| {
+            if ((try seen.getOrPut(arena, entity)).found_existing) continue;
             if (!self.world.isAlive(entity)) {
                 try missing.append(arena, entity);
                 continue;
             }
-            if (!wanted(self, entity, request.filter, holding)) continue;
-            try rows.append(arena, try readOne(self, arena, entity, only.items, request.all_fields));
+            if (wanted(self, entity, request.filter, holding)) try matched.append(arena, entity);
         }
     } else {
         var entities = self.world.entityIterator();
         while (entities.next()) |entity| {
-            if (!wanted(self, entity, request.filter, holding)) continue;
-            try rows.append(arena, try readOne(self, arena, entity, only.items, request.all_fields));
+            if (wanted(self, entity, request.filter, holding)) try matched.append(arena, entity);
         }
+    }
+
+    // Only the page is written: from `offset`, until the rows pass `budget`.
+    const first = @min(request.offset, matched.items.len);
+    var rows: std.ArrayList(api.EntityFields) = .empty;
+    var written: usize = 0;
+    for (matched.items[first..]) |entity| {
+        if (request.budget > 0 and rows.items.len > 0 and written >= request.budget) break;
+        const row = try readOne(self, arena, entity, only.items, request.all_fields);
+        written += row.name.len + row.components_json.len;
+        try rows.append(arena, row);
     }
     return .{
         .arena = arena_state,
         .total = self.world.entityCount(),
+        .matched = matched.items.len,
+        .offset = first,
         .rows = rows.items,
         .missing = missing.items,
     };
@@ -262,6 +283,12 @@ fn edit(self: *Session, allocator: Allocator, request: api.EditEntitiesRequest, 
     const arena = arena_state.allocator();
     var result: api.EditedEntities = .{ .arena = arena_state };
 
+    // A row is a few levels deep; a text deeper than the engine's own JSON ever
+    // goes is refused before it is parsed (`util/json_depth.zig`).
+    if (json_depth.exceeds(request.edits_json, json_depth.max_depth)) {
+        result.refused = try std.fmt.allocPrint(arena, "edits nest arrays and objects deeper than {d} levels; nothing changed", .{json_depth.max_depth});
+        return result;
+    }
     const document = std.json.parseFromSliceLeaky(Value, arena, request.edits_json, .{}) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
@@ -297,18 +324,22 @@ fn edit(self: *Session, allocator: Allocator, request: api.EditEntitiesRequest, 
         };
     }
 
-    // Then every row, in order, through the single ops' own helpers.
-    var spawned: std.ArrayList(Entity) = .empty;
+    // Then every row, in order, through the single ops' own helpers. What
+    // this op keeps of them is sized first, so only the world's own growth
+    // is left to fail.
+    var spawn_rows: usize = 0;
+    for (rows) |row| spawn_rows += @intFromBool(row.kind == .spawn);
+    var spawned = try std.ArrayList(Entity).initCapacity(arena, spawn_rows);
     for (rows) |row| {
         switch (row.kind) {
             .set_component => try entity_ops.setComponentValue(self, &self.world, row.entity, row.meta.?, row.value),
             .remove_component => try entity_ops.removeComponentIn(self, &self.world, row.entity, row.text),
             .rename => try entity_ops.renameIn(self, row.entity, row.text),
             .destroy => try entity_ops.destroyIn(self, row.entity),
-            .spawn => try spawned.append(arena, try entity_ops.spawnParsed(self, row.text, row.value.object, row.parent)),
+            .spawn => spawned.appendAssumeCapacity(try entity_ops.spawnParsed(self, row.text, row.value.object, row.parent)),
         }
     }
-    if (door == .agent) try editSnapshot(self, rows);
+    if (door == .agent) result.note = editSnapshot(self, arena, rows);
 
     result.rows = rows.len;
     result.fields_set = tally.fields_set;
@@ -466,30 +497,76 @@ fn entityOf(object: std.json.ObjectMap, key: []const u8, said: *Said) CheckError
 /// snapshot Play took, read once and written once for the whole list. The
 /// single ops make the same edit to it one call at a time (`entity_ops`
 /// `editSnapshot`); a spawn or a destroy stays the running game's, as theirs do.
-fn editSnapshot(self: *Session, rows: []const Row) api.Error!void {
-    if (self.play_state == .stopped) return;
-    const json = self.snapshot orelse return;
+///
+/// It never fails the call: the running game already has every row, and an
+/// error would have the agent send them again (a spawn twice). A row the saved
+/// copy cannot take (a `Script` field its saved copy does not declare) is left
+/// out of it with a log line, and the rest still reach it. Answers the sentence
+/// the doors add after the summary, or "" when every row reached the scene.
+fn editSnapshot(self: *Session, arena: Allocator, rows: []const Row) []const u8 {
+    if (self.play_state == .stopped) return "";
+    var note: std.Io.Writer.Allocating = .init(arena);
+    const writer = &note.writer;
+    for (rows) |row| if (row.kind == .spawn or row.kind == .destroy) {
+        writer.writeAll("The spawn and destroy rows changed the running game only: Stop puts back the scene without them.") catch return out_of_memory_note;
+        break;
+    };
+    const json = self.snapshot orelse return note.written();
+    var left_out: std.ArrayList(usize) = .empty;
+    var why: []const u8 = "";
+    snapshotRows(self, json, rows, arena, &left_out, &why) catch |err| {
+        log.warn("edit_entities: the scene Stop restores did not get the rows ({s})", .{@errorName(err)});
+        const separator: []const u8 = if (note.written().len > 0) " " else "";
+        writer.print("{s}No row reached the scene Stop restores ({s}).", .{ separator, @errorName(err) }) catch return out_of_memory_note;
+        return note.written();
+    };
+    if (left_out.items.len > 0) {
+        if (note.written().len > 0) writer.writeByte(' ') catch return out_of_memory_note;
+        for (left_out.items, 0..) |index, at| {
+            writer.print("{s}edits[{d}]", .{ if (at > 0) ", " else "", index }) catch return out_of_memory_note;
+        }
+        writer.print(" did not reach the scene Stop restores ({s}).", .{why}) catch return out_of_memory_note;
+    }
+    return note.written();
+}
+
+/// What `editSnapshot` answers when even its sentence would not fit.
+const out_of_memory_note = "Some rows may not have reached the scene Stop restores (out of memory).";
+
+/// The rows made again in the snapshot `json`, written back once. A row the
+/// saved copy refuses is left out (its index in `left_out`, the first refusal's
+/// name in `why`); reading or writing the snapshot failing is the error.
+fn snapshotRows(self: *Session, json: []u8, rows: []const Row, arena: Allocator, left_out: *std.ArrayList(usize), why: *[]const u8) api.Error!void {
     var scene_world = World.init(self.allocator);
     defer scene_world.deinit();
     var diag = serialization.Diag{};
     serialization.worldFromJsonDiag(self.allocator, &scene_world, &self.registry, json, &diag) catch |err| return Session.mapLoadError(err, &diag);
     var changed = false;
-    for (rows) |row| {
+    for (rows, 0..) |row, index| {
         switch (row.kind) {
             .spawn, .destroy => continue,
             else => {},
         }
         if (!scene_world.isAlive(row.entity)) continue;
-        switch (row.kind) {
-            .set_component => try entity_ops.setComponentValue(self, &scene_world, row.entity, row.meta.?, row.value),
-            .remove_component => entity_ops.removeComponentIn(self, &scene_world, row.entity, row.text) catch |err| switch (err) {
+        const made: api.Error!void = switch (row.kind) {
+            .set_component => entity_ops.setComponentValue(self, &scene_world, row.entity, row.meta.?, row.value),
+            .remove_component => if (entity_ops.removeComponentIn(self, &scene_world, row.entity, row.text)) {} else |err| switch (err) {
                 // Already without it at Play: the scene has what was asked.
                 error.NotFound => {},
-                else => return err,
+                else => err,
             },
-            .rename => scene_world.setName(row.entity, row.text) catch return error.OutOfMemory,
+            .rename => if (scene_world.setName(row.entity, row.text)) {} else |_| error.OutOfMemory,
             .spawn, .destroy => unreachable,
-        }
+        };
+        made catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                log.warn("edit_entities: edits[{d}] left out of the scene Stop restores ({s})", .{ index, @errorName(err) });
+                if (left_out.items.len == 0) why.* = @errorName(err);
+                try left_out.append(arena, index);
+                continue;
+            },
+        };
         changed = true;
     }
     if (!changed) return;

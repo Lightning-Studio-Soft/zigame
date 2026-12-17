@@ -5,6 +5,7 @@
 const std = @import("std");
 const api = @import("../ops/api.zig");
 const tools = @import("tools.zig");
+const json_depth = @import("../util/json_depth.zig");
 
 const Stringify = std.json.Stringify;
 const Context = tools.Context;
@@ -169,7 +170,7 @@ pub const Args = struct {
     pub fn optionalObjectJson(self: Args, key: []const u8) CallError!?[]const u8 {
         const value = self.get(key) orelse return null;
         return switch (value) {
-            .object => try Stringify.valueAlloc(self.arena, value, .{}),
+            .object => try self.valueJson(key, value),
             .null => null,
             else => self.fail("argument \"{s}\" must be an object", .{key}),
         };
@@ -186,10 +187,38 @@ pub const Args = struct {
         const value = self.get(key) orelse return null;
         return switch (value) {
             .null => null,
-            else => try Stringify.valueAlloc(self.arena, value, .{}),
+            else => try self.valueJson(key, value),
         };
     }
+
+    /// An argument's value as minified JSON text, refused when it nests deeper
+    /// than `json_depth.max_depth`: writing it back is recursive (the pinned
+    /// `Stringify` panics past 256 levels in a safe build, and a deep enough one
+    /// overflows the stack in any). The MCP server refuses such a body before it
+    /// parses it; a `/` row's word or a test's arguments come here unchecked.
+    pub fn valueJson(self: Args, key: []const u8, value: std.json.Value) CallError![]const u8 {
+        if (nestsDeeper(value, json_depth.max_depth)) return self.fail("argument \"{s}\" nests arrays and objects deeper than {d} levels", .{ key, json_depth.max_depth });
+        return Stringify.valueAlloc(self.arena, value, .{});
+    }
 };
+
+/// Whether `value` holds more than `limit` arrays and objects inside each
+/// other. It stops `limit` levels down, so it never recurses deeper than that.
+pub fn nestsDeeper(value: std.json.Value, limit: usize) bool {
+    switch (value) {
+        .array => |list| {
+            if (limit == 0) return true;
+            for (list.items) |item| if (nestsDeeper(item, limit - 1)) return true;
+            return false;
+        },
+        .object => |map| {
+            if (limit == 0) return true;
+            for (map.values()) |item| if (nestsDeeper(item, limit - 1)) return true;
+            return false;
+        },
+        else => return false,
+    }
+}
 
 // ─── Result rendering ────────────────────────────────────────────────────────
 

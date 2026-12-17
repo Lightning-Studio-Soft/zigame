@@ -230,6 +230,30 @@ test "lane_views_edit: a list of edits on the copy is the lane's as one edit_ent
     try testing.expectEqualStrings("Box", fixture.lane.session.world.getName(crate).?);
 }
 
+test "lane_views_edit: a list's spawned entities, selected on the copy, follow the ids the lane gave them" {
+    var fixture: Fixture = undefined;
+    try fixture.init(false);
+    defer fixture.deinit();
+    _ = try fixture.lane.session.ops().spawn(.{ .name = "Crate", .components_json = "{\"Transform\":{}}" });
+    try fixture.settle();
+    const mirror = fixture.edit.session().?;
+    // The lane's agent makes one the copy has not seen yet: the lane numbers
+    // the list's spawns one further on than the copy does.
+    const ghost = try fixture.lane.session.ops().spawn(.{ .name = "Ghost", .components_json = "{\"Transform\":{}}" });
+    const edited = try mirror.ops().editEntities(allocator, .{ .edits_json = "[{\"do\":\"spawn\",\"name\":\"Lamp\"},{\"do\":\"spawn\",\"name\":\"Post\"}]" });
+    defer edited.deinit();
+    try testing.expectEqualStrings("", edited.refused);
+    try testing.expectEqual(ghost, edited.spawned[0]);
+    fixture.edit.selection.set(edited.spawned[0]);
+    fixture.edit.selection.add(edited.spawned[1]);
+    try fixture.settle();
+    // The copy is the lane's again, and the selection is still the Lamp and the Post.
+    try testing.expectEqualStrings("Ghost", mirror.world.getName(ghost).?);
+    try testing.expectEqual(@as(usize, 2), fixture.edit.selection.count());
+    for (fixture.edit.selection.slice(), [_][]const u8{ "Lamp", "Post" }) |entity, name| {
+        try testing.expectEqualStrings(name, mirror.world.getName(entity).?);
+    }
+}
 test "lane_views_edit: what the lane's agent changes reaches the copy once the worker says its world moved" {
     var fixture: Fixture = undefined;
     try fixture.init(false);

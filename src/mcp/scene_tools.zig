@@ -335,15 +335,21 @@ pub fn getEntities(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .null => &.{},
         else => try entityList(ctx, args, "entities"),
     } else &.{};
+    if (ids.len > api.max_read_entities) return args.fail("argument \"entities\" names {d} ids; at most {d} a call", .{ ids.len, api.max_read_entities });
+    const names = (try args.optionalStringArray("components")) orelse &.{};
+    if (names.len > api.max_read_components) return args.fail("argument \"components\" names {d}; at most {d} a call", .{ names.len, api.max_read_components });
+    const offset = try args.optionalU32("offset", 0);
+    const detail = (try args.optionalBool("detail")) orelse false;
     const request: api.GetEntitiesRequest = .{
         .entities = ids,
         .filter = (try args.optionalString("filter")) orelse "",
         .component = (try args.optionalString("component")) orelse "",
-        .components = (try args.optionalStringArray("components")) orelse &.{},
+        .components = names,
         .all_fields = (try args.optionalBool("all_fields")) orelse false,
+        // Only the page this answer shows is read and written.
+        .offset = offset,
+        .budget = if (detail) 0 else answer_budget.rows_chars,
     };
-    const offset = try args.optionalU32("offset", 0);
-    const detail = (try args.optionalBool("detail")) orelse false;
     const read = ctx.ops.getEntities(ctx.arena, request) catch |err| return writeOpsError(out, err);
     defer read.deinit();
 
@@ -353,7 +359,7 @@ pub fn getEntities(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try json.objectField("total");
     try json.write(read.total);
     try json.objectField("matched");
-    try json.write(read.rows.len);
+    try json.write(read.matched);
     if (offset > 0) {
         try json.objectField("offset");
         try json.write(offset);
@@ -364,10 +370,10 @@ pub fn getEntities(ctx: Context, args: Args, out: *Stringify) CallError!void {
     }
     try json.objectField("entities");
     try json.beginArray();
-    const first = @min(@as(usize, offset), read.rows.len);
+    const first = read.offset;
     var shown: usize = 0;
     var line: std.Io.Writer.Allocating = .init(ctx.arena);
-    for (read.rows[first..]) |row| {
+    for (read.rows) |row| {
         // Each row is written whole first: one that would pass the budget
         // waits for the next page (the first row is always answered).
         line.clearRetainingCapacity();
@@ -395,12 +401,12 @@ pub fn getEntities(ctx: Context, args: Args, out: *Stringify) CallError!void {
         try json.objectField("missing");
         try json.write(read.missing);
     }
-    const rest = read.rows.len - first - shown;
+    const rest = read.matched - first - shown;
     if (rest > 0) {
         try json.objectField("more");
         try json.write(rest);
         try json.objectField("next");
-        try json.print("\"{d} of {d} shown: offset {d} answers the next; components (e.g. [\\\"Transform\\\"]) makes each row smaller; detail: true answers every row\"", .{ shown, read.rows.len, first + shown });
+        try json.print("\"{d} of {d} shown: offset {d} answers the next; components (e.g. [\\\"Transform\\\"]) makes each row smaller; detail: true answers every row\"", .{ shown, read.matched, first + shown });
     }
     try json.endObject();
     try writeTextResult(out, document.written());
@@ -414,14 +420,15 @@ pub fn editEntities(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const edits = args.get("edits") orelse return args.fail("missing required argument \"edits\"", .{});
     const edits_json = switch (edits) {
         .string => |text| text,
-        .array => try Stringify.valueAlloc(ctx.arena, edits, .{}),
+        .array => try args.valueJson("edits", edits),
         else => return args.fail("argument \"edits\" must be an array of rows", .{}),
     };
     const edited = ctx.ops.editEntities(ctx.arena, .{ .edits_json = edits_json }) catch |err| return writeOpsError(out, err);
     defer edited.deinit();
     if (edited.refused.len > 0) return writeErrorText(out, edited.refused);
     const summary = try edited.summary(ctx.arena);
-    try writeSentence(ctx, out, "{s}.", .{summary});
+    // While the game plays: the rows that did not reach the scene Stop restores.
+    try writeSentence(ctx, out, "{s}.{s}{s}", .{ summary, if (edited.note.len > 0) " " else "", edited.note });
 }
 
 /// The `load_scene` tool.

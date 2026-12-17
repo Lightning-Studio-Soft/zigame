@@ -1103,7 +1103,9 @@ that is not alive is listed under `missing`); without them, `filter` (part of th
 case) and `component` (holding it) pick them as `list_entities` would. `components` answers only
 those components of each entity. A field at its component's default is left out unless
 `all_fields` (the CLI prints every field). The answer is lean: the rows that fit the budget,
-then `more` and a `next` naming `offset`, `components` and `detail` (src/mcp/answer_budget.zig).
+then `more` and a `next` naming `offset`, `components` and `detail` (src/mcp/answer_budget.zig);
+only that page is read and written, never the whole match. At most 4096 ids and 64 component
+names a call; an id or a name asked twice is answered once.
 
 **`edit_entities`** (MCP, `/edit_entities`, `zigame scene <dir> edit <rows-json | rows.json | ->`)
 applies a list of edits, in order, all or nothing:
@@ -1119,7 +1121,8 @@ applies a list of edits, in order, all or nothing:
 
 - A row is one single tool's arguments, and `do` names the tool: `set_component` (the default),
   `remove_component`, `rename`, `destroy` or `spawn`. Any other key is refused, so a typo is not
-  dropped. At most 4096 rows a call.
+  dropped. At most 4096 rows a call, and the list may not nest arrays and objects deeper than 64
+  levels (nor may a `set_component` call's `fields`): a deeper one is refused before it is read.
 - **Spawn first, then edit.** A row cannot name an entity a row above in the same list spawned:
   its id is not known until the list is made. Spawn in one call (a `spawn` row may carry its
   components and parent), then edit with the ids its answer gives.
@@ -1130,17 +1133,25 @@ applies a list of edits, in order, all or nothing:
 - **The same as the singles.** The rows then apply in order through the single ops' own code, so
   a batch leaves the same scene and state digest as the same calls one by one
   (`ops/entity_batch_ops_tests.zig`). While the game plays, the agent's set, remove and rename
-  rows reach the scene Stop restores, as its single edits do, in one rewrite of it.
+  rows reach the scene Stop restores, as its single edits do, in one rewrite of it; its spawn
+  and destroy rows change the running game only, and the answer says so. A row the saved copy
+  cannot take (a `Script` field it does not declare) is left out of it with a log line and named
+  in the answer, the rest still reach it, and the call still succeeds: the running game has every
+  row, and an error would have the agent send them again.
 - **One step.** The tool makes no checkpoint of its own and counts as one edit toward the
   reminder; `/edit_entities` asks first, as `/destroy` does (a list may destroy), then makes one
   `edit:` checkpoint, and the CLI saves the scene once (one hot reload). The answer is one line:
-  "set 452 fields on 140 entities, in 140 rows".
+  "set 452 fields on 140 entities, in 140 rows". It names every id the `spawn` rows made, in
+  row order, three or more in a row written first-last either way ("spawned 40 (7-5, 41-74, 3,
+  90, 91)": ids a free list hands back count down).
 - Like the single edits, the agent's list raises no approval card (`agent/api.zig`'s
   `auto_approved_mutators`). In a lane's view, the list runs on the editor's copy at once and goes
-  to the lane as one `edit_entities` call (`editor/lane_views_edit.zig`).
+  to the lane as one `edit_entities` call (`editor/lane_views_edit.zig`); an entity its spawn rows
+  made, selected on the copy, follows the id the lane gave it, as a single `spawn` does.
 - After three single `get_entity` calls in a row, or three single edits, the answer adds one
   `next:` line naming the batch tool (again every tenth call of the run); any other tool ends the
-  run (`CheckpointReminder.noteRun`, `mcp/entity_batch_tools_tests.zig`).
+  run, and a call that failed neither counts nor ends it (`CheckpointReminder.noteRun`,
+  `mcp/entity_batch_tools_tests.zig`).
 
 ## Several scenes at once
 

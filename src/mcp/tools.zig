@@ -179,8 +179,10 @@ pub const CheckpointReminder = struct {
     /// Note one finished call for the run of single entity calls: the line
     /// naming the batch tool when this answer is the `run_first`th of a run
     /// (or every `run_every`th after), written into `buffer`, else null. Any
-    /// other tool ends the run.
-    pub fn noteRun(self: *CheckpointReminder, tool_name: []const u8, buffer: []u8) ?[]const u8 {
+    /// other tool ends the run. A failed call (`reply` is an error) is not
+    /// one of the run's calls and does not end it either.
+    pub fn noteRun(self: *CheckpointReminder, tool_name: []const u8, reply: []const u8, buffer: []u8) ?[]const u8 {
+        if (std.mem.indexOf(u8, reply, "\"isError\":true") != null) return null;
         const kind: u8 = kind: {
             if (std.mem.eql(u8, tool_name, "get_entity")) break :kind 1;
             for (single_edits) |name| {
@@ -765,7 +767,7 @@ fn callCounted(
         }
         // A loop of single entity calls hears of the batch tool.
         var run_buffer: [512]u8 = undefined;
-        if (reminder.noteRun(name, &run_buffer)) |line| answer = try withText(ctx.arena, answer, line);
+        if (reminder.noteRun(name, reply.written(), &run_buffer)) |line| answer = try withText(ctx.arena, answer, line);
     }
     if (ctx.edit_trail) |trail| answer = try withTrailNote(ctx.arena, trail, name, answer);
     // Never on a permission answer, which the CLI reads as one JSON text.
