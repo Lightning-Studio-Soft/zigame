@@ -9,6 +9,13 @@
 //! by hand. The agent's next call answers with what the person changed; its
 //! `edit_trail` call lists the person's two changes and neither of its own.
 //! No paid turn is spent; the stand-in's tools are real HTTP `tools/call`s.
+//!
+//! Whose a file is depends on what the EDITOR has seen of the agent's acts
+//! (their windows are timed when it reads the CLI's lines), and the stand-in
+//! CLI is a separate process whose lines a busy machine delays. So the test
+//! waits on the editor, never on the stand-in's thread, and makes the late
+//! line happen on purpose: the Write's answer is let through only after a
+//! pause.
 const std = @import("std");
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
@@ -50,11 +57,13 @@ const person_script =
 ;
 
 /// The agent's turn: its own edits, a wait while the person works, then two
-/// calls whose answers the test reads back.
+/// calls whose answers the test reads back. Its Write parks twice, so the test
+/// decides what the editor has seen of it: the call before the file lands, and
+/// the answer only when the test lets it through.
 const turn: stand_in.Turn = .{
     .actions = &.{
         .{ .tool = .{ .name = "spawn", .arguments = "{\"name\":\"Crate\",\"components\":{\"Transform\":{\"position\":[1.5,0.5,0]}}}" } },
-        .{ .write = .{ .path = "scripts/agent.lua", .content = agent_script } },
+        .{ .write = .{ .path = "scripts/agent.lua", .content = agent_script, .park_before_file = true, .park_before_answer = true } },
         .hold,
         .{ .tool = .{ .name = "list_scenes", .keep_reply = true } },
         .{ .tool = .{ .name = "edit_trail", .keep_reply = true } },
@@ -225,6 +234,21 @@ fn modelHeld(editor: *Editor) bool {
     return editor.model.isHeld();
 }
 
+/// The agent's Write as the chat shows it: the turn's second call.
+const write_call_id = "toolu_002";
+
+/// The editor has seen the agent's Write begin: its act is open on the trail.
+fn writeRunning(editor: *Editor) bool {
+    const call = editor.scene.chat.convo.toolById(write_call_id) orelse return false;
+    return call.status == .running;
+}
+
+/// The editor has seen the agent's Write answer: its act is closed.
+fn writeAnswered(editor: *Editor) bool {
+    const call = editor.scene.chat.convo.toolById(write_call_id) orelse return false;
+    return call.status != .running;
+}
+
 /// Both of the person's changes are on the trail: the field and the file.
 fn personDone(editor: *Editor) bool {
     return editor.session.edit_trail.len >= 2;
@@ -256,7 +280,20 @@ test "edit trail: the person moves the agent's crate and saves a file while the 
     editor.scene.chat.sendTurn("add a crate and a script");
     try expect(editor.scene.chat.busy);
     try editor.model.start(&turn);
+    // Claude Code prints a call before it acts: the agent's file lands once
+    // the editor has seen its Write begin, so the file is the agent's.
+    try editor.waitFor("the agent's Write to be called", modelHeld);
+    try editor.waitFor("the editor to see the Write begin", writeRunning);
+    editor.model.release();
+    try editor.waitFor("the agent's file to land", modelHeld);
+    // The Write's answer reaches the editor late, as a busy machine's line
+    // does: a pause after the agent acted, and only then is it printed.
+    try editor.idle(person_pause_ms);
+    editor.model.release();
     try editor.waitFor("the agent to wait mid-turn", modelHeld);
+    // The agent's acts end when the editor sees them end, so the person's
+    // pause counts from there, never from what the agent's process did.
+    try editor.waitFor("the editor to see the Write answer", writeAnswered);
     // The agent's own spawn and Write are behind it; the trail holds none.
     try std.testing.expectEqual(@as(usize, 0), editor.session.edit_trail.len);
 
