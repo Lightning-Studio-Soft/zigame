@@ -1992,10 +1992,12 @@ only the shards that failed (a passing shard's result is cached), and `-Dtest-sh
 the same `-Dtest-jobs` runs that one alone. The binary runs by hand as well:
 `<test binary> --shard=3/8 --world=<dir>` prints a line per test, as Zig's runner does.
 
-**The split** ([`tools/test_runner/shard.zig`](../tools/test_runner/shard.zig)): the tests
-`tools/test_runner/slow-tests.tsv` names, the slowest measured, are dealt out first, longest
-first, each to the shard with the least of them so far; every other test goes round-robin
-by its place in the binary. A name the binary no longer has is ignored. To remake the list
+**The split** ([`tools/test_runner/shard.zig`](../tools/test_runner/shard.zig)) deals out
+whole files, never single tests, so what a file's tests share in a process (a gate's steps
+read one run of the gate) is made once and not once a shard. A file weighs the times
+`tools/test_runner/slow-tests.tsv` gives its tests, the slowest measured; those files are
+dealt out first, heaviest first, each to the shard with the least so far; every other file
+goes round-robin by its place in the binary. A name the binary no longer has is ignored. To remake the list
 after the suite has changed, run with `-Dtest-times=<dir>` and keep the slowest:
 `sort -rn <dir>/*.tsv | awk -F'\t' '!seen[$2]++' | head -n 400` under the file's header.
 

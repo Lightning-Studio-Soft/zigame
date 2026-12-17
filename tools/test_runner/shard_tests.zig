@@ -91,17 +91,22 @@ test "the checked-in weights parse, and split the tests they name evenly" {
     try testing.expect(weights.map.count() > 0);
 
     // Its own names, alone, dealt to four shards: no shard carries more than
-    // the longest test over an even share.
+    // the heaviest file over an even share.
     var names: std.ArrayList([]const u8) = .empty;
     defer names.deinit(testing.allocator);
+    var file_ns: std.StringHashMapUnmanaged(u64) = .empty;
+    defer file_ns.deinit(testing.allocator);
     var total: u64 = 0;
-    var longest: u64 = 0;
     var entries = weights.map.iterator();
     while (entries.next()) |entry| {
         try names.append(testing.allocator, entry.key_ptr.*);
         total += entry.value_ptr.*;
-        longest = @max(longest, entry.value_ptr.*);
+        const file = try file_ns.getOrPutValue(testing.allocator, shard.fileOf(entry.key_ptr.*), 0);
+        file.value_ptr.* += entry.value_ptr.*;
     }
+    var longest: u64 = 0;
+    var files_seen = file_ns.valueIterator();
+    while (files_seen.next()) |ns| longest = @max(longest, ns.*);
     const count = 4;
     for (1..count + 1) |number| {
         const picked = try shard.select(testing.allocator, names.items, .{ .number = @intCast(number), .count = count }, &weights);
@@ -110,4 +115,57 @@ test "the checked-in weights parse, and split the tests they name evenly" {
         for (picked) |index| load += weights.map.get(names.items[index]).?;
         try testing.expect(load <= total / count + longest);
     }
+}
+
+const files = [_][]const u8{
+    "editor.gate_tests.test.step one",
+    "editor.gate_tests.test.step two",
+    "editor.gate_tests.test.step three",
+    "editor.other_tests.test.alone",
+    "ops.small_tests.test.one",
+    "ops.small_tests.test.two",
+    "ops.small_tests.decltest.three",
+    "core.test_0",
+};
+
+/// The shard that runs `index` of `names`, of `count`.
+fn shardOf(names: []const []const u8, index: u32, count: u32, weights: ?*const Weights) !u32 {
+    var number: u32 = 1;
+    while (number <= count) : (number += 1) {
+        const picked = try shard.select(testing.allocator, names, .{ .number = number, .count = count }, weights);
+        defer testing.allocator.free(picked);
+        if (std.mem.indexOfScalar(u32, picked, index) != null) return number;
+    }
+    return error.TestNotDealt;
+}
+
+test "a file's tests share one shard, so a run they share is made once and not once a shard" {
+    // gate7_tests' eighteen step tests read one run of the gate, made by the
+    // first of them in a process: dealt one by one, every shard made it again.
+    for ([_]u32{ 2, 3, 4, 16 }) |count| {
+        try expectPartition(&files, count, null);
+        const gate = try shardOf(&files, 0, count, null);
+        try expectEqual(gate, try shardOf(&files, 1, count, null));
+        try expectEqual(gate, try shardOf(&files, 2, count, null));
+        const small = try shardOf(&files, 4, count, null);
+        try expectEqual(small, try shardOf(&files, 5, count, null));
+        try expectEqual(small, try shardOf(&files, 6, count, null));
+    }
+    // With no weights, the files go round-robin in the binary's order: gate,
+    // other, small and core to shards 1, 2, 3 and 1 of three.
+    const first = try shard.select(testing.allocator, &files, .{ .number = 1, .count = 3 }, null);
+    defer testing.allocator.free(first);
+    try expectEqualSlices(u32, &.{ 0, 1, 2, 7 }, first);
+}
+
+test "a file is weighed by all its named tests together, and the heaviest files are dealt first" {
+    // small_tests' 700 + 400 outweighs gate_tests' 1000: small goes first, to
+    // shard 1, gate to shard 2; other and core, unweighed, round-robin.
+    var weights = try Weights.parse(testing.allocator, "1000\teditor.gate_tests.test.step two\n700\tops.small_tests.test.one\n400\tops.small_tests.decltest.three\n");
+    defer weights.deinit(testing.allocator);
+    const first = try shard.select(testing.allocator, &files, .{ .number = 1, .count = 2 }, &weights);
+    defer testing.allocator.free(first);
+    try expectEqualSlices(u32, &.{ 3, 4, 5, 6 }, first);
+    try expectPartition(&files, 2, &weights);
+    try expectPartition(&files, 5, &weights);
 }
