@@ -1116,7 +1116,9 @@ a frame's duration; that a call returns while a server stalls is checked while t
 holds the connection. A wait is patience, not a limit: a minute or more, because a passing test
 stops at its answer and a busy runner can take seconds where an idle one takes milliseconds. A
 speed that must stay checked is asserted only where `bench.clockVerdict()` trusts the clock (not
-on CI, not under `ZIGAME_BUSY`), and printed everywhere else.
+on CI, not under `ZIGAME_BUSY`), and printed everywhere else. Any other bound on a time is ten
+times or more what a busy machine took, so only a bug crosses it: a machine busy with other work
+that no variable names is as likely as one that says so.
 
 **A baseline recorded from different content is not compared at all.** If the entity count
 differs from the baseline's, `--compare` says so and skips the timing comparison rather than
