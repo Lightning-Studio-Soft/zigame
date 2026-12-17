@@ -108,6 +108,56 @@ pub const Plan = struct {
         for ([_]f64{ 0, 0.5, 1, 1.5 }) |turns| farthest = @max(farthest, self.reach(turns * std.math.pi));
         return @intFromFloat(@ceil(farthest - 1e-6));
     }
+
+    /// The first passes done at once, as copies of the letters themselves
+    /// (`Stamped`), as many as `max_stamps` allows.
+    pub fn stamped(self: *const Plan) Stamped {
+        var result: Stamped = .{};
+        result.offsets[0] = .{ .x = 0, .y = 0 };
+        result.len = 1;
+        for (self.items()) |*pass| {
+            var next: Stamped = .{ .passes_done = result.passes_done + 1 };
+            for (result.items()) |base| {
+                for (pass.items()) |step| {
+                    const sum: Offset = .{ .x = base.x + step.x, .y = base.y + step.y };
+                    if (next.contains(sum)) continue;
+                    if (next.len == max_stamps) return result;
+                    next.offsets[next.len] = sum;
+                    next.len += 1;
+                }
+            }
+            result = next;
+        }
+        return result;
+    }
+};
+
+/// The most copies of the letters drawn straight into the picture an outline
+/// is grown from. Each is one draw of the words, and a few dozen cost less
+/// than one more pass (a picture of its own).
+pub const max_stamps: usize = 48;
+
+/// **The first passes of a plan, done as one**: the letters drawn at each of
+/// `offsets` — every sum of one offset from each of those passes — make the
+/// same picture those passes would have made of them. A thin outline (3 px
+/// and under) is all stamps, with no pass left; a thick one leaves two or
+/// three. `passes_done` says how many passes the stamps stand for.
+pub const Stamped = struct {
+    offsets: [max_stamps]Offset = undefined,
+    len: usize = 0,
+    passes_done: usize = 0,
+
+    /// Where the letters are drawn.
+    pub fn items(self: *const Stamped) []const Offset {
+        return self.offsets[0..self.len];
+    }
+
+    fn contains(self: *const Stamped, offset: Offset) bool {
+        for (self.items()) |existing| {
+            if (existing.x == offset.x and existing.y == offset.y) return true;
+        }
+        return false;
+    }
 };
 
 /// The passes that grow letters into an outline `radius` pixels thick (at

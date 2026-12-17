@@ -384,6 +384,7 @@ pub const HudOverlay = struct {
         try self.win.begin(self.platform.nanoTime());
         self.syncProjectFonts();
         self.beginFrame(width, height);
+        outline_pictures_left = outline_picture_budget;
         drawItems(width, height, items);
         drawNodes(self, width, height, self.nodes.items);
         _ = try self.win.end(.{ .manage_backend = false });
@@ -487,10 +488,9 @@ pub const TextStyle = struct {
 const outline_directions = [_][2]f32{ .{ -1, -1 }, .{ 0, -1 }, .{ 1, -1 }, .{ -1, 0 }, .{ 1, 0 }, .{ -1, 1 }, .{ 0, 1 }, .{ 1, 1 } };
 
 /// How many `id_extra`s one painted line uses: the shadow, eight outline
-/// stamps (only where no outline picture can be made), the letters an outline
-/// picture is made from, and the fill. Callers space consecutive lines this
-/// far apart.
-pub const line_ids: usize = 11;
+/// stamps (only where no outline picture can be made) and the fill. Callers
+/// space consecutive lines this far apart.
+pub const line_ids: usize = 10;
 
 /// **The one text painter** (docs/HUD.md → "Style", docs/UI.md): the shadow
 /// first, then the outline (`paintOutline`), then the text itself on top.
@@ -540,6 +540,16 @@ fn outlineMargin(radius: u32) f32 {
     return @floatFromInt(radius + 2);
 }
 
+/// The pictures outlines may draw into in one frame. dvui's wgpu backend has
+/// a projection for 255 a frame (past them, later pictures share one and come
+/// out wrong), and a glow needs some too. A line past this budget is stamped
+/// for the frame and grown on a later one.
+const outline_picture_budget: u32 = 128;
+
+/// What is left of `outline_picture_budget` this frame; `HudOverlay.frame`
+/// fills it again.
+var outline_pictures_left: u32 = outline_picture_budget;
+
 /// **The outline**: the line's letters grown by a disc `thickness` pixels
 /// wide (`text_outline.plan`), in `color`, under the letters. Round wherever
 /// the letters are round, as far out at a corner as along a side, and with no
@@ -548,7 +558,8 @@ fn outlineMargin(radius: u32) f32 {
 /// the words, the face or the thickness change, so a still line pays one quad
 /// a frame for it. It is placed on the whole pixel dvui snaps the letters to,
 /// so it stays on them wherever the line moves. Where no picture can be made
-/// the outline is eight stamped copies, as it was before.
+/// (no texture targets, or too many lines changed this frame) the outline is
+/// eight stamped copies for that frame.
 fn paintOutline(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, color: [4]f32, thickness: f32) void {
     const parent = dvui.parentGet();
     const scale = parent.data().contentRectScale();
@@ -568,24 +579,34 @@ fn paintOutline(id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, c
     const held = dvui.dataGetPtrDefault(null, held_id, "zigame_outline", OutlinePicture, .{});
     dvui.dataSetDeinitFunction(null, held_id, "zigame_outline", &releaseOutline);
     if (held.texture == null or held.key != wanted) {
-        const made = growOutline(id + outline_directions.len, text, font, rect, area, radius) orelse {
+        const plan = text_outline.plan(radius);
+        const stamps = plan.stamped();
+        const steps = plan.items()[stamps.passes_done..];
+        // The letters' picture, one per pass, and the two ways back into a
+        // glow's picture when the line is drawn inside one.
+        const pictures: u32 = @intCast(1 + steps.len + 2);
+        const made = if (pictures <= outline_pictures_left) grown: {
+            outline_pictures_left -= pictures;
+            break :grown growOutline(text, font, line, area, scale.s, &stamps, steps);
+        } else null;
+        const texture = made orelse {
             for (outline_directions, 0..) |direction, stamp| {
                 paintText(id + stamp, text, font, rect, color, direction[0] * thickness, direction[1] * thickness);
             }
             return;
         };
         if (held.texture) |old| dvui.textureDestroyLater(old);
-        held.texture = made;
+        held.texture = texture;
         held.key = wanted;
     }
     const texture = held.texture orelse return;
     dvui.renderTexture(texture, .{ .r = area, .s = scale.s }, .{ .colormod = colorOf(color) }) catch {};
 }
 
-/// The line's letters drawn white into a picture covering `area`, grown by
-/// `text_outline.plan(radius)`. Null when the backend cannot draw into a
-/// texture.
-fn growOutline(letters_id: usize, text: []const u8, font: dvui.Font, rect: dvui.Rect, area: dvui.Rect.Physical, radius: u32) ?dvui.Texture {
+/// The line's letters drawn white into a picture covering `area`, once at
+/// each of `stamps` (`text_outline.Stamped`), then grown by the passes left
+/// (`steps`). Null when the backend cannot draw into a texture.
+fn growOutline(text: []const u8, font: dvui.Font, line: dvui.Rect.Physical, area: dvui.Rect.Physical, scale: f32, stamps: *const text_outline.Stamped, steps: []const text_outline.Pass) ?dvui.Texture {
     var picture = dvui.Picture.start(area) orelse return null;
     {
         // All of the picture, even where it is off the frame: it is kept, and
@@ -593,19 +614,39 @@ fn growOutline(letters_id: usize, text: []const u8, font: dvui.Font, rect: dvui.
         const clip = dvui.clipGet();
         dvui.clipSet(area);
         defer dvui.clipSet(clip);
-        paintText(letters_id, text, font, rect, .{ 1, 1, 1, 1 }, 0, 0);
+        const size = font.textSize(text);
+        const shown: dvui.Size.Physical = .{ .w = @min(line.w, size.w * scale), .h = @min(line.h, size.h * scale) };
+        for (stamps.items()) |offset| stampLetters(text, font, line, shown, scale, offset);
     }
     picture.stop();
     const letters = dvui.textureFromTarget(picture.texture) catch return null;
-    const plan = text_outline.plan(radius);
-    return dilated(letters, &plan);
+    return dilated(letters, steps);
 }
 
-/// `source` (consumed) through every pass of `plan`: each pass draws the
-/// picture so far once per offset, whole pixels off, into a fresh texture of
-/// its size. Whole pixels keep every copy exact; drawing over is the union,
-/// since the picture is white. The target the caller had is restored.
-fn dilated(source: dvui.Texture, plan: *const text_outline.Plan) ?dvui.Texture {
+/// The line's letters in white, `offset` whole pixels off, where a dvui label
+/// in `line` puts them (`paintText`): each row of the words from the box's
+/// left edge, the first at its top, clipped to the words' size (`shown`). No
+/// widget: an outline draws them dozens of times.
+fn stampLetters(text: []const u8, font: dvui.Font, line: dvui.Rect.Physical, shown: dvui.Size.Physical, scale: f32, offset: text_outline.Offset) void {
+    const left = line.x + @as(f32, @floatFromInt(offset.x));
+    const top = line.y + @as(f32, @floatFromInt(offset.y));
+    const box: dvui.Rect.Physical = .{ .x = left, .y = top, .w = shown.w, .h = shown.h };
+    const clip = dvui.clip(box);
+    defer dvui.clipSet(clip);
+    var row_top = top;
+    var rows = std.mem.splitScalar(u8, text, '\n');
+    while (rows.next()) |row| {
+        dvui.renderText(.{ .font = font, .text = row, .p = .{ .x = left, .y = row_top }, .rs = .{ .r = box, .s = scale }, .color = dvui.Color.white }) catch {};
+        if (rows.peek() == null) break;
+        row_top += scale * (font.textSize(row).h + font.textHeight() * (font.line_height_factor - 1));
+    }
+}
+
+/// `source` (consumed) through every one of `steps`: each draws the picture
+/// so far once per offset, whole pixels off, into a fresh texture of its size.
+/// Whole pixels keep every copy exact; drawing over is the union, since the
+/// picture is white. The target the caller had is restored.
+fn dilated(source: dvui.Texture, steps: []const text_outline.Pass) ?dvui.Texture {
     const rendering = dvui.renderingSet(true);
     defer _ = dvui.renderingSet(rendering);
     const clip = dvui.clipGet();
@@ -616,7 +657,7 @@ fn dilated(source: dvui.Texture, plan: *const text_outline.Plan) ?dvui.Texture {
     };
 
     var current = source;
-    for (plan.items()) |*pass| {
+    for (steps) |*pass| {
         current = copiedAt(current, pass.items(), &restore) orelse return null;
     }
     return current;

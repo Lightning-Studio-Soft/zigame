@@ -8,8 +8,9 @@ const text_outline = @import("text_outline.zig");
 const allocator = std.testing.allocator;
 
 /// One pixel grown by `plan`'s passes on a square grid wide enough for it: a
-/// pixel is set when any copy covers it. Caller frees.
-fn grownDot(plan: *const text_outline.Plan) !struct { cells: []bool, side: usize, centre: i32 } {
+/// pixel is set when any copy covers it. With `stamped`, the first passes are
+/// the plan's stamps instead, as the painter draws them. Caller frees.
+fn grownDot(plan: *const text_outline.Plan, stamped: bool) !struct { cells: []bool, side: usize, centre: i32 } {
     const margin: i32 = @intCast(plan.margin());
     const side: usize = @intCast(2 * margin + 1);
     const cells = try allocator.alloc(bool, side * side);
@@ -18,12 +19,25 @@ fn grownDot(plan: *const text_outline.Plan) !struct { cells: []bool, side: usize
     cells[@as(usize, @intCast(margin)) * side + @as(usize, @intCast(margin))] = true;
     const next = try allocator.alloc(bool, side * side);
     defer allocator.free(next);
-    for (plan.items()) |*pass| {
+    const stamps = plan.stamped();
+    var steps: [text_outline.max_passes + 1][]const text_outline.Offset = undefined;
+    var step_count: usize = 0;
+    var first_pass: usize = 0;
+    if (stamped) {
+        steps[0] = stamps.items();
+        step_count = 1;
+        first_pass = stamps.passes_done;
+    }
+    for (plan.items()[first_pass..]) |*pass| {
+        steps[step_count] = pass.items();
+        step_count += 1;
+    }
+    for (steps[0..step_count]) |offsets| {
         @memset(next, false);
         for (0..side) |row| {
             for (0..side) |column| {
                 if (!cells[row * side + column]) continue;
-                for (pass.items()) |offset| {
+                for (offsets) |offset| {
                     const x = @as(i32, @intCast(column)) + offset.x;
                     const y = @as(i32, @intCast(row)) + offset.y;
                     // A copy past the grid would mean `margin` is too small.
@@ -49,7 +63,7 @@ const radii = blk: {
 test "an outline grown from one pixel is the disc of its radius, with no hole in it and nothing past it" {
     for (radii) |radius| {
         const plan = text_outline.plan(radius);
-        const grown = try grownDot(&plan);
+        const grown = try grownDot(&plan, false);
         defer allocator.free(grown.cells);
         const wanted: f32 = @floatFromInt(radius);
         var holes: usize = 0;
@@ -104,4 +118,28 @@ test "no outline is no pass, one pixel is the four neighbours, and past the thic
     try std.testing.expectEqual(@as(usize, 1), thin.len);
     try std.testing.expectEqual(@as(usize, 5), thin.passes[0].len);
     try std.testing.expectEqual(text_outline.plan(text_outline.max_radius).margin(), text_outline.plan(100_000).margin());
+}
+
+test "the stamps make the same pixels as the passes they stand for, at every radius" {
+    for (radii) |radius| {
+        const plan = text_outline.plan(radius);
+        const by_passes = try grownDot(&plan, false);
+        defer allocator.free(by_passes.cells);
+        const by_stamps = try grownDot(&plan, true);
+        defer allocator.free(by_stamps.cells);
+        try std.testing.expectEqualSlices(bool, by_passes.cells, by_stamps.cells);
+        const stamps = plan.stamped();
+        try std.testing.expect(stamps.len <= text_outline.max_stamps);
+        try std.testing.expect(stamps.passes_done >= 1);
+    }
+}
+
+test "an outline 3 px thick and under is all stamps, and a thick one leaves at most three passes" {
+    for ([_]u32{ 1, 2, 3 }) |radius| {
+        const plan = text_outline.plan(radius);
+        try std.testing.expectEqual(plan.len, plan.stamped().passes_done);
+    }
+    // 16 at 1080p on a 175 % display.
+    const thick = text_outline.plan(28);
+    try std.testing.expect(thick.len - thick.stamped().passes_done <= 3);
 }

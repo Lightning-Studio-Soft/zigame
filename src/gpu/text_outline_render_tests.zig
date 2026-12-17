@@ -291,6 +291,69 @@ test "a thick outline round a screen Text is round and is not cut off by the wor
     }
 }
 
+/// A crowd of short lines, each a little longer than the last, so the
+/// pictures their outlines are grown in all differ in size.
+const crowd_columns: usize = 5;
+const crowd_rows: usize = 14;
+
+/// A world holding `crowd_columns` x `crowd_rows` bold white `Label`s of one
+/// to eight letters with the thickest red outline, far enough apart that no
+/// two outlines meet.
+fn crowdWorld() !World {
+    var world = World.init(allocator);
+    errdefer world.deinit();
+    for (0..crowd_columns * crowd_rows) |index| {
+        const entity = try world.createEntity();
+        const column = index % crowd_columns;
+        const row = index / crowd_columns;
+        var label = components.Label{
+            .size = 20,
+            .anchor = .top_left,
+            .offset = .{ @floatFromInt(20 + column * 190), @floatFromInt(20 + row * 76), 0, 0 },
+            .color = .{ 1, 1, 1, 1 },
+            .weight = .bold,
+            .outline = thickest,
+            .outline_color = .{ 1, 0, 0, 1 },
+        };
+        label.setText("WASDWASD"[0 .. 1 + index % 8]);
+        try world.setComponent(entity, components.Label, label);
+    }
+    return world;
+}
+
+test "seventy thick outlines made in the same frame all come out round within a few frames" {
+    // Every line's outline is new on the first frame. More pictures than the
+    // backend can place in one frame must not come out the wrong size and be
+    // kept that way: a line past what a frame can take waits for the next.
+    const device = try headless.sharedDevice();
+    const overlay = try overlayOn(device);
+    defer overlay.destroy();
+    project_fonts.reset();
+
+    var world = try crowdWorld();
+    defer world.deinit();
+    const height: u32 = 1080;
+    {
+        // The HUD draws over what the frame holds, so the frames that make
+        // the outlines go to a frame of their own, and the one judged starts
+        // clear, like each frame of a game.
+        var making = try world_renderer.ColorTarget.create(device.device, frame_width, height);
+        defer making.deinit();
+        for (0..3) |_| overlay.drawWorld(&world, making.view, frame_width, height);
+    }
+    var target = try world_renderer.ColorTarget.create(device.device, frame_width, height);
+    defer target.deinit();
+    overlay.drawWorld(&world, target.view, frame_width, height);
+    const rgba = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
+    defer allocator.free(rgba);
+    keep("crowd-1080", rgba, frame_width, height);
+
+    const radius = layout_mod.strokePixels(thickest, layout_mod.scaleFor(height));
+    const verdict = try judge(rgba, frame_width, height, radius);
+    std.debug.print("thick outline: {d} Labels at {d} px tall, radius {d}: near {d} missing {d}, far {d} inked {d}, fill {d}\n", .{ crowd_columns * crowd_rows, height, radius, verdict.near, verdict.near_missing, verdict.far, verdict.far_inked, verdict.fill });
+    try std.testing.expect(verdict.holds());
+}
+
 test "the thick outline test measures distance to the letters exactly" {
     // A 9 x 7 frame with two white pixels: every squared distance must match
     // the nearest of the two, counted by hand.

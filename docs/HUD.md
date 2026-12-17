@@ -84,13 +84,17 @@ shadow is what fixes it, and neither needs a background panel:
 - **The outline is round, however thick.** It is the letters grown by a disc of the
   outline's width: round where a letter is round, as far out at a corner as along a side,
   and with no gap where a stroke is thinner than the outline. The line's letters are drawn
-  white into a picture of their own and grown there in a few passes of whole-pixel copies
-  (`gpu/text_outline.zig` says where each copy goes; 16 at 1080p on a 175 % display is
-  28 px, five passes and under a hundred copies in all). The picture is kept and drawn as
-  one quad in the outline's colour under the letters until the words, the face or the
-  width change. A `Text` is clipped to its box grown by what its style paints past the
-  letters, so a long line still stops at its box and its outline is never cut there.
-  Where no picture can be drawn the outline is the text stamped in eight directions.
+  white into a picture of their own, up to 48 times a few whole pixels apart, and the
+  picture is grown by the passes left, each a few dozen whole-pixel copies of it
+  (`gpu/text_outline.zig` says where each copy goes: an outline of 3 px or less is the
+  letters' copies alone; 16 at 1080p on a 175 % display is 28 px, 21 copies of the
+  letters and three passes). The picture is kept and drawn as one quad in the outline's
+  colour under the letters until the words, the face or the width change. A `Text` is
+  clipped to its box grown by what its style paints past the letters, so a long line
+  still stops at its box and its outline is never cut there. Where no picture can be
+  drawn the outline is the text stamped in eight directions; so is a line past the
+  pictures one frame may make (dvui's wgpu backend places 255 a frame; outlines take
+  at most 128), and it is grown on a later frame.
 - **Pixels at 1080p, scaled like `size`** — and never rounded away: a stroke that is on is
   at least one pixel in a 640×360 preview (`ui/layout.strokePixels`, the rule `Text`
   follows too).
@@ -194,8 +198,8 @@ for it:
 
 One draw call per visible label, plus one render pass; an outline adds one quad, and a
 shadow one draw. The outline's picture is made again only when its line's words, face or
-width change: one more pass for the letters and one per growing pass (five for a 28 px
-outline). Measured on a 1280×720
+width change: one pass that draws the letters up to 48 times, and one per growing pass
+left (none for an outline of 3 px or less, three for a 28 px one). Measured on a 1280×720
 `zigame run` window with three labels, RTX 4080 SUPER: **0.105 ms of CPU per frame**
 in `ReleaseFast`, 0.44 ms in `Debug`. `zigame run` reports it in its closing log line,
 from `Summary.hud_ns` — collect, layout, text measurement, the dvui frame, the encoder
