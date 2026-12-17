@@ -39,6 +39,12 @@ The editor's own UI is measured, not photographed ("The UI dump and lint"). A te
 reads none of the person's settings: in a test build `util/git_process.zig` points
 `GIT_CONFIG_GLOBAL` at `/dev/null` for every git it starts (not on Windows), so an
 `init.defaultBranch` in someone's `~/.gitconfig` cannot rename a test repository's `master`.
+A `git` process costs about 30 ms on Windows before it does anything, so a test's repository is
+made once per test binary (`util/repo_template.zig`): the first test that asks runs `git init`,
+the settings and the first commits, the template keeps every file in memory, and every later test
+gets the same bytes in its own scratch folder with no `git` started. `project/test_project.zig`'s
+`createWithGit` does that for a project `Project.create` makes with git. A test that holds a path
+to a number of `git` processes counts them with `git_process.spawnCount()`.
 Never set an environment variable on the build's test Run step instead: that freezes the
 WHOLE environment at configure time, and a cached configuration then runs the suite with
 another shell's `LD_LIBRARY_PATH` — the GPU tier skipped ~800 tests that way ("no headless
