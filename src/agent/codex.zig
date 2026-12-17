@@ -2,22 +2,39 @@
 //! the observed shapes). Verified
 //! against `codex-cli 0.146.0-alpha.9.2` on Windows 11, 2026-09-03.
 //!
-//! **Codex is one process per turn.** Unlike Claude Code there is no
-//! `--input-format stream-json` session that stays alive: `codex exec` reads one
-//! prompt, streams JSONL to stdout and exits. So this host keeps no child
-//! between turns:
+//! **Codex is one process per turn.** This host keeps no child between turns:
 //!
 //! - `spawn` starts nothing. It records the configuration, writes the
 //!   per-project MCP config copy, and queues a synthetic `init` so the editor
 //!   can show a ready session before the first message costs anything.
-//! - `send` spawns `codex exec --json … -` (or `… resume <thread-id> -` once a
-//!   thread id is known), writes the prompt to stdin and closes it. Two reader
-//!   threads stream the child's output as in `claude.zig`; when both pipes reach
-//!   EOF the turn is reaped and its `result` emitted. A `turn.completed` that
-//!   comes before the exit (Codex 0.178 runs about a second longer) is held
-//!   until then, so the turn ends once and the next `send` can start one.
+//! - `send` spawns **`codex app-server`** (`Transport.app_server`, the
+//!   default) and speaks its JSON-RPC on stdio: `initialize`, `thread/start`
+//!   (or `thread/resume` once a thread id is known), then `turn/start` with
+//!   the prompt when the thread's answer comes; when the main thread's
+//!   `turn/completed` arrives, stdin is closed and the server exits (or is
+//!   killed `stop_grace_ms` later). The app-server sends the reply and the
+//!   reasoning summary in pieces as the model writes them (`text_delta`);
+//!   `codex exec --json` sends each only whole, so a long reply looked hung
+//!   until it all appeared (checked with 0.166 and 0.178, 2026-12-16).
+//!   A folder not trusted (`SpawnConfig.project_settings = false`) runs
+//!   **`codex exec --json … -`** (or `… resume <thread-id> -`), the one that
+//!   can leave the person's config and rules out: the prompt goes to stdin,
+//!   which is closed. Either way two reader threads stream the child's output
+//!   as in `claude.zig`; when both pipes reach EOF the turn is reaped and its
+//!   `result` emitted. A turn's end that comes before the exit (Codex 0.178
+//!   runs about a second longer) is held until then, so the turn ends once and
+//!   the next `send` can start one.
+//! - **Every item that does work is a step** (a command, a file change, an
+//!   MCP call, a web search, a code-mode script and each tool it calls, a
+//!   kind this parser has not met), and **each sub-agent is a card** as a
+//!   Claude Code subagent is (`appendCollab`: its task, its steps, its words,
+//!   its end; a wait or a follow-up goes on the agent it names). A sub-agent
+//!   lives in the turn's process: one still working when the turn ends is
+//!   told as stopped.
 //! - `interrupt` kills the turn's process — `codex exec` has no in-band
-//!   interrupt — and reports it as an interrupted `result`. The session lives on.
+//!   interrupt, and a kill also ends the app-server's sub-agents and needs no
+//!   answer from it — and reports it as an interrupted `result`. The session
+//!   lives on.
 //! - `stop` kills any running turn and emits `exited`.
 //!
 //! **Approvals go through Codex's PermissionRequest hook** (`codex_hook`,
@@ -209,8 +226,9 @@ pub const stop_grace_ms: i64 = 5000;
 pub const interrupted_text = "interrupted";
 
 pub const capabilities: api.Capabilities = .{
-    // `codex exec resume <thread-id>` — verified: the thread id is preserved and
-    // the previous turn's context carries into the next one.
+    // `thread/resume` (exec: `codex exec resume <thread-id>`) — verified: the
+    // thread id is preserved and the previous turn's context carries into the
+    // next one.
     .supports_resume = true,
     // No in-band interrupt; `interrupt` kills the turn's process.
     .supports_interrupt = false,
@@ -221,8 +239,8 @@ pub const capabilities: api.Capabilities = .{
     .tool_name_prefix = tool_name_prefix,
     // The JSONL stream never mentions MCP server health.
     .reports_mcp_status = false,
-    // Observed runs emitted only whole `item.completed` agent messages, but the
-    // schema has `item.updated`, which the parser turns into deltas when it comes.
+    // The app-server sends the reply in pieces (`item/agentMessage/delta`).
+    // `codex exec` (a folder not trusted) sends it only whole.
     .streams_text = true,
     // `turn.completed` reports token counts only — never a cost.
     .reports_cost = false,
@@ -263,6 +281,31 @@ pub const Options = struct {
     /// `lane_token_variable`, and the command line names only the variable
     /// (`lane_bearer_override`), so it is never in an argv or a log.
     lane_token: ?[]const u8 = null,
+    /// How a turn talks to Codex (`Transport`). A folder the person has not
+    /// trusted runs `exec` whatever this says (`turnTransport`).
+    transport: Transport = .app_server,
+};
+
+/// **How a turn talks to Codex.** Both run one process per turn, under the
+/// same hook, MCP server and overrides, and resume the same thread.
+pub const Transport = enum {
+    /// `codex app-server`: JSON-RPC on stdio (`appServerOpening`). The reply
+    /// and the reasoning summary stream in as the model writes them, and a
+    /// sub-agent's own steps and words reach its card. 0.166 and 0.178 measured.
+    app_server,
+    /// `codex exec --json`: whole messages only (0.178 prints a reply once it
+    /// is finished), and of a sub-agent only what the main agent's calls say.
+    /// The only one that can leave the person's config and rules out
+    /// (`--ignore-user-config`), so an untrusted folder's turns run it.
+    exec,
+
+    /// The spelling `--transport` takes.
+    pub fn flagValue(self: Transport) []const u8 {
+        return switch (self) {
+            .app_server => "app-server",
+            .exec => "exec",
+        };
+    }
 };
 
 /// The child's environment variable holding a lane session's token
@@ -356,6 +399,15 @@ pub const CodexHost = struct {
     held_result: ?api.Event = null,
     /// Wall clock at the start of the running turn (the CLI reports no duration).
     turn_started_ms: i64 = 0,
+    /// The running turn's transport (`turnTransport`).
+    turn_transport: Transport = .exec,
+    /// **An app-server turn's prompt**, sent as `turn/start` once its thread
+    /// is open (`serviceAppServer`); owned with `allocator`.
+    pending_prompt: ?[]u8 = null,
+    /// When an app-server turn's stdin was closed after its end, plus
+    /// `stop_grace_ms`: a process still running then is killed, so the held
+    /// `result` goes out. 0 when not set.
+    linger_deadline_ms: i64 = 0,
 
     /// The Codex thread id (`thread.started`), which `exec resume` takes.
     session_id: ?[]u8 = null,
@@ -432,6 +484,7 @@ pub const CodexHost = struct {
         self.incoming.deinit(self.allocator);
         self.text_progress.deinit(self.allocator);
         self.dropHeldResult();
+        self.dropPendingPrompt();
         if (self.session_id) |session_id| self.allocator.free(session_id);
         if (self.config) |config| config.deinit(self.allocator);
         self.allocator.destroy(self);
@@ -699,6 +752,108 @@ pub const CodexHost = struct {
         return argv.toOwnedSlice(arena);
     }
 
+    /// **The transport one turn runs** (`Options.transport`): an untrusted
+    /// folder's runs `exec`, the only one that leaves the person's config and
+    /// rules out (`--ignore-user-config`; the app-server has no such flag).
+    pub fn turnTransport(preferred: Transport, config: api.SpawnConfig) Transport {
+        if (!config.project_settings) return .exec;
+        return preferred;
+    }
+
+    /// The argv of an app-server turn, allocated from `arena`:
+    ///
+    /// ```
+    /// codex app-server
+    ///   [-c hooks.PermissionRequest=[…] -c hooks.state={…}]   # with the hook
+    ///   -c mcp_servers.zigame.url="http://127.0.0.1:<port>/mcp"
+    ///   -c mcp_servers.zigame.tool_timeout_sec=900
+    ///   -c mcp_servers.zigame.tools={spawn = {approval_mode = "approve"}, …}
+    ///   [-c model_auto_compact_token_limit=<n>] [-c model_reasoning_effort="<level>"]
+    /// ```
+    ///
+    /// The rest of what `buildTurnArgv` passes as flags (the folder, the
+    /// model, the sandbox, the approval policy, the thread to resume) goes in
+    /// `thread/start` / `thread/resume` (`appServerOpening`).
+    pub fn buildAppServerArgv(
+        arena: Allocator,
+        config: api.SpawnConfig,
+        extra_args: []const []const u8,
+        hook_trust_arg: ?[]const u8,
+        compact_limit: ?u32,
+    ) Allocator.Error![]const []const u8 {
+        var argv: std.ArrayList([]const u8) = .empty;
+        try argv.appendSlice(arena, &.{ config.executable, "app-server" });
+        if (hook_trust_arg) |trust_arg| try argv.appendSlice(arena, &.{ "-c", codex_hook.config_arg, "-c", trust_arg });
+        try argv.appendSlice(arena, &.{
+            "-c",
+            try mcpConfigOverride(arena, config.mcp_url),
+            "-c",
+            mcp_tool_timeout_override,
+            "-c",
+            if (config.permission_mode == .bypass) mcp_tools_override_all else mcp_tools_override,
+        });
+        if (compact_limit) |tokens| try argv.appendSlice(arena, &.{ "-c", try std.fmt.allocPrint(arena, auto_compact_key ++ "={d}", .{tokens}) });
+        if (config.effort) |level| try argv.appendSlice(arena, &.{ "-c", try std.fmt.allocPrint(arena, "model_reasoning_effort=\"{s}\"", .{level}) });
+        try argv.appendSlice(arena, extra_args);
+        return argv.toOwnedSlice(arena);
+    }
+
+    /// `thread/start`'s and `thread/resume`'s parameters (camel case, as the
+    /// app-server's schema spells them); null fields are left out.
+    const ThreadParams = struct {
+        threadId: ?[]const u8 = null,
+        cwd: []const u8,
+        model: ?[]const u8 = null,
+        sandbox: []const u8,
+        approvalPolicy: []const u8,
+        approvalsReviewer: ?[]const u8 = null,
+    };
+
+    /// **What an app-server turn writes first**, one JSON-RPC message per
+    /// line: `initialize` (id 1), `initialized`, then `thread/start` or, for a
+    /// known thread, `thread/resume` (id 2) with the folder, model, sandbox
+    /// and approval policy. With the hook the policy is `on-request` and
+    /// approvals go to the hook, then to Codex's own reviewer (`auto_review`,
+    /// what exec's `--approve-for-me` is), never to the editor as a JSON-RPC
+    /// request; without it, `approvalPolicy` (as exec's `-c approval_policy`).
+    /// `turn/start` follows when the thread's answer comes (`appServerTurnStart`).
+    pub fn appServerOpening(
+        arena: Allocator,
+        config: api.SpawnConfig,
+        sandbox: Sandbox,
+        resume_thread_id: ?[]const u8,
+        hook: bool,
+    ) Allocator.Error![]u8 {
+        const params: ThreadParams = .{
+            .threadId = resume_thread_id,
+            .cwd = config.cwd,
+            .model = config.model,
+            .sandbox = runSandbox(config, sandbox).flagValue(),
+            .approvalPolicy = if (hook) "on-request" else approvalPolicy(config.permission_mode),
+            .approvalsReviewer = if (hook) "auto_review" else null,
+        };
+        return std.fmt.allocPrint(arena,
+            \\{{"jsonrpc":"2.0","id":{d},"method":"initialize","params":{{"clientInfo":{{"name":"zigame","title":"zigame editor","version":"1"}}}}}}
+            \\{{"jsonrpc":"2.0","method":"initialized"}}
+            \\{{"jsonrpc":"2.0","id":{d},"method":"{s}","params":{f}}}
+            \\
+        , .{
+            rpc_initialize_id,
+            rpc_thread_id,
+            if (resume_thread_id == null) "thread/start" else "thread/resume",
+            std.json.fmt(params, .{ .emit_null_optional_fields = false }),
+        });
+    }
+
+    /// `turn/start` (id 3): the prompt, as one text input, on `thread_id`.
+    pub fn appServerTurnStart(allocator: Allocator, thread_id: []const u8, prompt: []const u8) Allocator.Error![]u8 {
+        const Input = struct { type: []const u8 = "text", text: []const u8 };
+        return std.fmt.allocPrint(allocator, "{{\"jsonrpc\":\"2.0\",\"id\":{d},\"method\":\"turn/start\",\"params\":{f}}}\n", .{
+            rpc_turn_id,
+            std.json.fmt(.{ .threadId = thread_id, .input = [_]Input{.{ .text = prompt }} }, .{}),
+        });
+    }
+
     /// The turn's extra arguments: `extra_args`, and for a lane's session
     /// (`lane_token`) the override that sends its token from the environment.
     pub fn turnExtraArgs(arena: Allocator, extra_args: []const []const u8, lane_token: ?[]const u8) Allocator.Error![]const []const u8 {
@@ -922,7 +1077,9 @@ pub const CodexHost = struct {
         return from(ctx).send(turn);
     }
 
-    /// Runs one turn: spawn `codex exec`, write the prompt, close stdin.
+    /// Runs one turn: spawn `codex app-server` and write the opening (the
+    /// prompt follows as `turn/start`), or spawn `codex exec`, write the
+    /// prompt and close stdin (`turnTransport`).
     pub fn send(self: *CodexHost, turn: api.Turn) api.Error!void {
         // No plan step to show the person (`capabilities.plan_turns`).
         if (turn.plan) return error.PlanUnsupported;
@@ -950,12 +1107,18 @@ pub const CodexHost = struct {
         var arena_state = std.heap.ArenaAllocator.init(self.allocator);
         defer arena_state.deinit();
         const extra_args = try turnExtraArgs(arena_state.allocator(), self.options.extra_args, self.options.lane_token);
-        const argv = try buildTurnArgv(arena_state.allocator(), spawn_config, turnSandbox(self.options.sandbox, turn), self.session_id, extra_args, hook_trust_arg, config.auto_compact_tokens);
+        const transport = turnTransport(self.options.transport, spawn_config);
+        const sandbox = turnSandbox(self.options.sandbox, turn);
+        const argv = switch (transport) {
+            .exec => try buildTurnArgv(arena_state.allocator(), spawn_config, sandbox, self.session_id, extra_args, hook_trust_arg, config.auto_compact_tokens),
+            .app_server => try buildAppServerArgv(arena_state.allocator(), spawn_config, extra_args, hook_trust_arg, config.auto_compact_tokens),
+        };
 
         // The instructions go in only when there is no thread to resume; a
         // resumed thread already has them in its history.
         const prompt = try self.buildPrompt(self.allocator, turn, self.session_id == null);
         defer self.allocator.free(prompt);
+        const opening = if (transport == .app_server) try appServerOpening(arena_state.allocator(), spawn_config, sandbox, self.session_id, hook_trust_arg != null) else "";
 
         // A cmd.exe shim (npm's `claude.cmd`, `codex.cmd`) finds its bare `node` in the
         // working directory first unless told not to (util/program_path.zig).
@@ -987,8 +1150,11 @@ pub const CodexHost = struct {
         self.turn_interrupted = false;
         self.mutex.unlock(self.io);
         self.dropHeldResult();
+        self.dropPendingPrompt();
         self.turn_started_ms = std.Io.Timestamp.now(self.io, .awake).toMilliseconds();
-        self.text_progress.clear();
+        self.text_progress.clear(self.allocator);
+        self.turn_transport = transport;
+        self.linger_deadline_ms = 0;
 
         self.stdout_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stdout.?, StreamKind.stdout }) catch {
             child.kill(self.io);
@@ -1005,15 +1171,81 @@ pub const CodexHost = struct {
         };
         self.child = child;
 
-        // The prompt is the child's whole stdin; closing it is what starts the turn.
-        if (self.child.?.stdin) |stdin| {
-            stdin.writeStreamingAll(self.io, prompt) catch |err| {
-                log.warn("write to codex stdin failed: {s}", .{@errorName(err)});
+        switch (transport) {
+            // The prompt is the child's whole stdin; closing it is what starts the turn.
+            .exec => {
+                if (self.child.?.stdin) |stdin| {
+                    stdin.writeStreamingAll(self.io, prompt) catch |err| {
+                        log.warn("write to codex stdin failed: {s}", .{@errorName(err)});
+                        self.closeStdin();
+                        return error.WriteFailed;
+                    };
+                }
                 self.closeStdin();
-                return error.WriteFailed;
-            };
+            },
+            // The thread opens first; the prompt goes as `turn/start` when
+            // its answer comes (`serviceAppServer`). stdin stays open until
+            // the turn ends: closed, the app-server exits.
+            .app_server => {
+                if (self.child.?.stdin) |stdin| {
+                    stdin.writeStreamingAll(self.io, opening) catch |err| {
+                        log.warn("write to codex app-server stdin failed: {s}", .{@errorName(err)});
+                        self.closeStdin();
+                        return error.WriteFailed;
+                    };
+                }
+                self.pending_prompt = try self.allocator.dupe(u8, prompt);
+            },
         }
-        self.closeStdin();
+    }
+
+    fn dropPendingPrompt(self: *CodexHost) void {
+        if (self.pending_prompt) |prompt| self.allocator.free(prompt);
+        self.pending_prompt = null;
+    }
+
+    /// **The app-server's side of the turn**, after each poll's lines: the
+    /// answers to its own requests, the prompt once the thread is open
+    /// (`turn/start`), and stdin closed once the turn is over, so the
+    /// process exits (killed `stop_grace_ms` later if it has not). Nothing
+    /// for an exec turn, or with no process (a replayed capture).
+    fn serviceAppServer(self: *CodexHost) void {
+        const progress = &self.text_progress;
+        const child = if (self.child) |*running| running else return;
+        if (self.turn_transport != .app_server) return;
+        for (progress.replies.items) |reply| {
+            if (child.stdin) |stdin| stdin.writeStreamingAll(self.io, reply) catch |err| {
+                log.warn("answering codex app-server failed: {s}", .{@errorName(err)});
+            };
+            self.allocator.free(reply);
+        }
+        progress.replies.clearRetainingCapacity();
+        if (progress.thread_ready) {
+            progress.thread_ready = false;
+            if (self.pending_prompt) |prompt| {
+                defer self.dropPendingPrompt();
+                if (appServerTurnStart(self.allocator, progress.main_thread orelse "", prompt)) |line| {
+                    defer self.allocator.free(line);
+                    if (child.stdin) |stdin| stdin.writeStreamingAll(self.io, line) catch |err| {
+                        log.warn("turn/start to codex app-server failed: {s}", .{@errorName(err)});
+                    };
+                } else |_| {
+                    log.warn("turn/start not sent: out of memory", .{});
+                    progress.turn_over = true;
+                }
+            }
+        }
+        if (progress.turn_over and child.stdin != null) {
+            self.closeStdin();
+            self.linger_deadline_ms = std.Io.Timestamp.now(self.io, .awake).toMilliseconds() + stop_grace_ms;
+        }
+    }
+
+    /// An app-server whose stdin was closed `stop_grace_ms` ago and that
+    /// still runs: the turn's `result` is held until it is gone.
+    fn lingeredPastGrace(self: *const CodexHost) bool {
+        if (self.child == null or self.linger_deadline_ms == 0) return false;
+        return std.Io.Timestamp.now(self.io, .awake).toMilliseconds() >= self.linger_deadline_ms;
     }
 
     fn opInterrupt(ctx: *anyopaque) api.Error!void {
@@ -1100,9 +1332,17 @@ pub const CodexHost = struct {
                 return err;
             };
         }
+        self.serviceAppServer();
         // A finished turn is reaped here, not as a session exit: the session
         // stays open for the next `send`.
-        const turn: TurnState = if (self.child == null) .none else if (both_eof) .{ .exited = self.reapTurn() } else .running;
+        const turn: TurnState = if (self.child == null)
+            .none
+        else if (both_eof)
+            .{ .exited = self.reapTurn() }
+        else if (self.lingeredPastGrace())
+            .{ .exited = self.killTurn() }
+        else
+            .running;
         try self.settleTurnEnd(allocator, &events, turn);
         return events.toOwnedSlice(allocator);
     }
@@ -1120,8 +1360,8 @@ pub const CodexHost = struct {
     /// **A turn's `result` goes out once, when its process is gone.** While
     /// the process runs, the `result` this poll converted is held; it goes
     /// out when the process exits or is killed (Stop in its last second).
-    /// A process that exits with no `result` gets one made up
-    /// (`appendTurnEnd`). Public so a test can end a turn with no process
+    /// A process that exits with no `result`, or that `interrupt` killed,
+    /// gets one made up (`appendTurnEnd`). Public so a test can end a turn with no process
     /// behind it.
     pub fn settleTurnEnd(self: *CodexHost, allocator: Allocator, events: *std.ArrayList(api.Event), turn: TurnState) api.Error!void {
         if (turn == .running) {
@@ -1141,7 +1381,13 @@ pub const CodexHost = struct {
             self.turn_interrupted = false;
             return;
         }
-        if (turn == .exited) try self.appendTurnEnd(allocator, events, turn.exited);
+        if (turn == .exited) {
+            try self.appendTurnEnd(allocator, events, turn.exited);
+        } else if (self.turn_interrupted) {
+            // `interrupt` killed the process and forgot it: nothing is left to
+            // reap, and the turn still ends, once.
+            try self.appendTurnEnd(allocator, events, -1);
+        }
     }
 
     fn dropHeldResult(self: *CodexHost) void {
@@ -1318,6 +1564,18 @@ pub const CodexHost = struct {
         self.child = null;
     }
 
+    /// Kills the running turn's process (`kill` reaps it too) and joins its
+    /// readers; returns the code of a turn that did not end by itself.
+    fn killTurn(self: *CodexHost) i32 {
+        log.warn("codex app-server still ran {d} ms after its turn ended; killed", .{stop_grace_ms});
+        if (self.child) |*child| child.kill(self.io);
+        self.joinReaders();
+        self.closeStdin();
+        self.child = null;
+        self.linger_deadline_ms = 0;
+        return -1;
+    }
+
     fn closeStdin(self: *CodexHost) void {
         const child = &(self.child orelse return);
         if (child.stdin) |stdin| {
@@ -1429,23 +1687,89 @@ pub const CodexHost = struct {
 
 // ─── The JSONL parser ───────────────────────────────────────────────────────
 
-/// How much of each streaming item's text has already been emitted, so an
-/// `item.updated` carrying the whole text so far becomes a `text_delta` of only
-/// the new suffix. Owned by the host and cleared at the start of every turn.
+/// **What the parser remembers across the lines of one turn**, owned by the
+/// host and cleared at the start of every turn (`clear`):
+///
+/// - how much of each streaming item's text went out already, so an
+///   `item.updated` carrying the whole text so far becomes a `text_delta` of
+///   only the new suffix;
+/// - the reasoning summary so far, per item, which the app-server streams in
+///   pieces and the chat shows whole (`Event.thinking` replaces by id);
+/// - the items whose card went out, so a completion with no start still makes
+///   one and an update makes no second;
+/// - the turn's sub-agents: which thread is whose, and whether its end was told;
+/// - for `codex app-server`, the host's to-do list: the main thread is ready
+///   for `turn/start`, the turn is over (close stdin), answers to the server's
+///   requests.
 pub const TextProgress = struct {
     entries: std.ArrayList(Entry) = .empty,
+    reasoning: std.ArrayList(Reasoning) = .empty,
+    started: std.ArrayList([]u8) = .empty,
+    agents: std.ArrayList(Agent) = .empty,
+    /// The app-server's main thread (`thread/start` / `thread/resume`'s
+    /// answer). Every other thread is a sub-agent's.
+    main_thread: ?[]u8 = null,
+    /// The main thread's tokens this turn: the sum of every model call's
+    /// (`thread/tokenUsage/updated`'s `last`).
+    usage: ?api.Usage = null,
+    /// The main thread is open: the host sends `turn/start`, then clears it.
+    thread_ready: bool = false,
+    /// The turn is over (its `turn/completed`, or a request it failed): the
+    /// host closes stdin and the app-server exits.
+    turn_over: bool = false,
+    /// JSON-RPC answers to the server's own requests, each a line the host
+    /// writes to stdin and frees.
+    replies: std.ArrayList([]u8) = .empty,
+    /// Counts the turns, so `codex exec`'s item ids (`item_0` again every
+    /// turn) still make a sub-agent card id no earlier turn used.
+    turn_serial: u32 = 0,
 
     const Entry = struct { id: []u8, emitted: usize };
+    const Reasoning = struct { id: []u8, text: std.ArrayList(u8) = .empty, part: i64 = 0 };
+    /// One sub-agent: its thread, the card (the `spawn_agent` call) its work
+    /// folds under, whether its end was told, and its last words. A
+    /// sub-agent's own sub-agent (`nested`) works under the same card and
+    /// tells it nothing of its own: the card is the first one's.
+    /// `busy`: the app-server shows its own turn open, or a follow-up to it
+    /// is on its way; a wait that answers "completed" meanwhile is old news.
+    pub const Agent = struct { thread: []u8, call: []u8, ended: bool = false, said: []u8 = &.{}, nested: bool = false, busy: bool = false };
 
     pub fn deinit(self: *TextProgress, allocator: Allocator) void {
-        for (self.entries.items) |entry| allocator.free(entry.id);
+        self.clear(allocator);
         self.entries.deinit(allocator);
-        self.entries = .empty;
+        self.reasoning.deinit(allocator);
+        self.started.deinit(allocator);
+        self.agents.deinit(allocator);
+        self.replies.deinit(allocator);
+        self.* = .{};
     }
 
-    /// Forgets every item (the ids restart at `item_0` each turn).
-    pub fn clear(self: *TextProgress) void {
-        for (self.entries.items) |*entry| entry.emitted = 0;
+    /// Forgets the turn: every item (the exec ids restart at `item_0`), its
+    /// sub-agents, its thread and the host's to-do list.
+    pub fn clear(self: *TextProgress, allocator: Allocator) void {
+        for (self.entries.items) |entry| allocator.free(entry.id);
+        self.entries.clearRetainingCapacity();
+        for (self.reasoning.items) |*entry| {
+            allocator.free(entry.id);
+            entry.text.deinit(allocator);
+        }
+        self.reasoning.clearRetainingCapacity();
+        for (self.started.items) |id| allocator.free(id);
+        self.started.clearRetainingCapacity();
+        for (self.agents.items) |agent| {
+            allocator.free(agent.thread);
+            allocator.free(agent.call);
+            allocator.free(agent.said);
+        }
+        self.agents.clearRetainingCapacity();
+        for (self.replies.items) |reply| allocator.free(reply);
+        self.replies.clearRetainingCapacity();
+        if (self.main_thread) |thread| allocator.free(thread);
+        self.main_thread = null;
+        self.usage = null;
+        self.thread_ready = false;
+        self.turn_over = false;
+        self.turn_serial +%= 1;
     }
 
     /// The part of `text` not yet emitted for `id`, recording the new length.
@@ -1472,6 +1796,53 @@ pub const TextProgress = struct {
         }
         return 0;
     }
+
+    /// The sub-agent working on `thread`, if this turn spawned it.
+    pub fn agentOn(self: *const TextProgress, thread: []const u8) ?*Agent {
+        for (self.agents.items) |*agent| {
+            if (std.mem.eql(u8, agent.thread, thread)) return agent;
+        }
+        return null;
+    }
+
+    fn addAgent(self: *TextProgress, allocator: Allocator, thread: []const u8, call: []const u8, nested: bool) Allocator.Error!*Agent {
+        if (self.agentOn(thread)) |known| return known;
+        const thread_copy = try allocator.dupe(u8, thread);
+        errdefer allocator.free(thread_copy);
+        const call_copy = try allocator.dupe(u8, call);
+        errdefer allocator.free(call_copy);
+        try self.agents.append(allocator, .{ .thread = thread_copy, .call = call_copy, .nested = nested });
+        return &self.agents.items[self.agents.items.len - 1];
+    }
+
+    /// Records that `id`'s card went out; false when it already had.
+    fn noteStarted(self: *TextProgress, allocator: Allocator, id: []const u8) Allocator.Error!bool {
+        for (self.started.items) |known| {
+            if (std.mem.eql(u8, known, id)) return false;
+        }
+        const copy = try allocator.dupe(u8, id);
+        errdefer allocator.free(copy);
+        try self.started.append(allocator, copy);
+        return true;
+    }
+
+    fn reasoningFor(self: *TextProgress, allocator: Allocator, id: []const u8) Allocator.Error!*Reasoning {
+        for (self.reasoning.items) |*entry| {
+            if (std.mem.eql(u8, entry.id, id)) return entry;
+        }
+        const copy = try allocator.dupe(u8, id);
+        errdefer allocator.free(copy);
+        try self.reasoning.append(allocator, .{ .id = copy });
+        return &self.reasoning.items[self.reasoning.items.len - 1];
+    }
+
+    /// Whether a line on `thread` is the main agent's: no thread named, or
+    /// the main thread (or none known yet: a sub-agent cannot come first).
+    fn isMain(self: *const TextProgress, thread: ?[]const u8) bool {
+        const named = thread orelse return true;
+        const main = self.main_thread orelse return true;
+        return std.mem.eql(u8, named, main);
+    }
 };
 
 pub const ParseError = error{
@@ -1485,10 +1856,32 @@ pub const freeEvent = @import("stream.zig").freeEvent;
 /// Frees a slice of events and the slice itself.
 pub const freeEvents = @import("stream.zig").freeEvents;
 
-/// Parses one `codex exec --json` stdout line into zero or more `api.Event`s.
+/// The kind a sub-agent's card says it is (`Event.Subagent.kind`).
+pub const subagent_kind = "sub-agent";
+/// What a sub-agent still working when the main turn ended says: the turn's
+/// process exits, and the sub-agent with it.
+pub const stopped_with_turn = "stopped: the turn ended before it finished";
+
+/// The app-server's request ids for one turn (`appServerOpening`, `appServerTurnStart`).
+pub const rpc_initialize_id = 1;
+pub const rpc_thread_id = 2;
+pub const rpc_turn_id = 3;
+
+/// `codex app-server`'s token counts (`TokenUsageBreakdown`): `inputTokens`
+/// already includes `cachedInputTokens`, as in `turn.completed.usage`.
+pub const app_server_usage_fields: turn_usage.UsageFields = .{
+    .input = &.{"inputTokens"},
+    .cached = &.{"cachedInputTokens"},
+    .output = &.{"outputTokens"},
+};
+
+/// Parses one stdout line of a Codex turn into zero or more `api.Event`s:
+/// a `codex exec --json` line (it has a `type`) or a `codex app-server`
+/// JSON-RPC message (it has a `method` or an `id`).
 ///
-/// The mapping (verified 2026-09-03, schema names taken from the CLI binary;
-/// re-captured on 0.155.0-alpha.9.2 on 2026-09-26 with a scripted model):
+/// **`codex exec --json`** (verified 2026-09-03, schema names taken from the
+/// CLI binary; re-captured on 0.155.0-alpha.9.2 on 2026-09-26 and on 0.178.0
+/// on 2026-12-16 with a scripted model):
 /// - `thread.started` → `init` (its `thread_id` is the resume id)
 /// - `turn.started` → nothing
 /// - `turn.completed` → `result{ok=true}` with the last agent message as text
@@ -1496,6 +1889,7 @@ pub const freeEvents = @import("stream.zig").freeEvents;
 /// - `item.started` / `item.updated` / `item.completed` carry an `item` whose
 ///   `type` selects the mapping:
 ///   - `agent_message` → `text_delta` while it grows, `assistant_text` when done
+///     (0.178 prints only the whole message: exec never streams it)
 ///   - `mcp_tool_call` → `tool_use` on start, `tool_result` on completion: the
 ///     result's text blocks (0.155 prints the MCP result object), or
 ///     `error.message` as a failure
@@ -1506,14 +1900,22 @@ pub const freeEvents = @import("stream.zig").freeEvents;
 ///   - `web_search` → `tool_use` "web_search" / `tool_result`
 ///   - `reasoning` → `thinking` (a collapsed card in the chat)
 ///   - `todo_list` → `todo` with the whole list, on start and every update
-///   - `collab_tool_call` → dropped (debug log only)
+///   - `tool_call` (0.178's code-mode `exec`, a script that calls tools) →
+///     a step named by its `tool`
+///   - `collab_tool_call` → the sub-agent cards (`appendCollab`)
+///   - any other kind → a step named by its kind, never nothing
 /// - the adapter's own `zigame.session_open` → the synthetic `init`
 ///
-/// `progress` tracks partial text across lines; `owner` is the allocator that
-/// owns `progress`'s ids (the host's), while every event string is allocated
-/// with `allocator`. `duration_ms` is measured by the host (Codex reports none)
-/// and `session_id` is the thread id the host knows: `turn.completed` does not
-/// repeat it, so without this the closing `result` would carry an empty id.
+/// **`codex app-server`** (`parseRpc`): the same cards from its notifications,
+/// with the answer streamed (`item/agentMessage/delta`), the reasoning
+/// summary streamed, and the sub-agents' own steps.
+///
+/// `progress` tracks the turn across lines; `owner` is the allocator that
+/// owns `progress`'s memory (the host's), while every event string is
+/// allocated with `allocator`. `duration_ms` is measured by the host (exec
+/// reports none) and `session_id` is the thread id the host knows:
+/// `turn.completed` does not repeat it, so without this the closing `result`
+/// would carry an empty id.
 pub fn parseLine(
     allocator: Allocator,
     line: []const u8,
@@ -1541,7 +1943,12 @@ pub fn parseLine(
         .object => |value| value,
         else => return error.InvalidJson,
     };
-    const kind = getString(object, "type") orelse return error.InvalidJson;
+    const kind = getString(object, "type") orelse {
+        if (object.get("method") != null or object.get("id") != null) {
+            return parseRpc(allocator, arena, object, progress, owner, duration_ms, session_id, out);
+        }
+        return error.InvalidJson;
+    };
 
     if (std.mem.eql(u8, kind, "zigame.session_open")) {
         return appendInit(allocator, object, out);
@@ -1550,10 +1957,12 @@ pub fn parseLine(
         return appendInit(allocator, object, out);
     }
     if (std.mem.eql(u8, kind, "turn.completed")) {
-        return appendResult(allocator, object, duration_ms, session_id, true, out);
+        try appendResult(allocator, object, duration_ms, session_id, true, out);
+        return endOpenAgents(allocator, progress, out);
     }
     if (std.mem.eql(u8, kind, "turn.failed")) {
-        return appendResult(allocator, object, duration_ms, session_id, false, out);
+        try appendResult(allocator, object, duration_ms, session_id, false, out);
+        return endOpenAgents(allocator, progress, out);
     }
     if (std.mem.eql(u8, kind, "turn.started")) return;
     if (std.mem.eql(u8, kind, "item.started") or
@@ -1569,12 +1978,15 @@ pub fn parseLine(
 
 /// `thread.started` (and the adapter's synthetic open) → `Event.init`.
 fn appendInit(allocator: Allocator, object: std.json.ObjectMap, out: *std.ArrayList(api.Event)) ParseError!void {
-    const session_id = try allocator.dupe(u8, getString(object, "thread_id") orelse "");
+    return appendInitOf(allocator, getString(object, "thread_id") orelse "", getString(object, "model") orelse "codex", if (object.get("mcp_configured")) |value| value == .bool and value.bool else true, out);
+}
+
+fn appendInitOf(allocator: Allocator, thread_id: []const u8, model_name: []const u8, mcp_connected: bool, out: *std.ArrayList(api.Event)) ParseError!void {
+    const session_id = try allocator.dupe(u8, thread_id);
     errdefer allocator.free(session_id);
-    const model = try allocator.dupe(u8, getString(object, "model") orelse "codex");
+    const model = try allocator.dupe(u8, model_name);
     errdefer allocator.free(model);
     // Codex never reports MCP health; `mcp_configured` is what the adapter knows.
-    const mcp_connected = if (object.get("mcp_configured")) |value| value == .bool and value.bool else true;
     try out.append(allocator, .{ .init = .{
         .session_id = session_id,
         .model = model,
@@ -1612,9 +2024,14 @@ fn appendResult(
             text = "the Codex turn failed";
         }
     }
+    const usage = if (getObject(object, "usage")) |found| turn_usage.readUsage(found, turn_usage.codex_fields) else null;
+    return appendResultOf(allocator, ok, text, duration_ms, getString(object, "thread_id") orelse session_id, usage, out);
+}
+
+fn appendResultOf(allocator: Allocator, ok: bool, text: []const u8, duration_ms: u64, session_id: []const u8, usage: ?api.Usage, out: *std.ArrayList(api.Event)) ParseError!void {
     const text_copy = try allocator.dupe(u8, text);
     errdefer allocator.free(text_copy);
-    const id_copy = try allocator.dupe(u8, getString(object, "thread_id") orelse session_id);
+    const id_copy = try allocator.dupe(u8, session_id);
     errdefer allocator.free(id_copy);
     try out.append(allocator, .{ .result = .{
         .ok = ok,
@@ -1623,7 +2040,7 @@ fn appendResult(
         .cost_usd = 0,
         .duration_ms = duration_ms,
         .session_id = id_copy,
-        .usage = if (getObject(object, "usage")) |usage| turn_usage.readUsage(usage, turn_usage.codex_fields) else null,
+        .usage = usage,
     } });
 }
 
@@ -1662,47 +2079,28 @@ fn appendItem(
         const server = getString(item, "server") orelse "";
         const tool = getString(item, "tool") orelse "";
         const name = try std.fmt.allocPrint(arena, "{s}__{s}", .{ server, tool });
-        if (!completed) return appendToolUse(allocator, arena, out, id, name, item, "arguments");
+        const input = try jsonOf(arena, item.get("arguments"));
+        if (!completed) return startStep(allocator, progress, owner, out, id, name, input, "");
         // A failed call carries `error.message` and a null `result`
         // (captured on 0.155: "MCP tool call requires approval, but approval
         // policy is never").
         if (getObject(item, "error")) |failure| {
-            return appendToolResultRaw(allocator, out, id, getString(failure, "message") orelse "the MCP tool call failed", true);
+            return finishStep(allocator, progress, owner, out, id, name, input, "", getString(failure, "message") orelse "the MCP tool call failed", true);
         }
-        return appendToolResultRaw(allocator, out, id, try mcpResultText(arena, item.get("result")), statusFailed(item));
+        return finishStep(allocator, progress, owner, out, id, name, input, "", try mcpResultText(arena, item.get("result")), statusFailed(item));
     }
 
     if (std.mem.eql(u8, item_type, "command_execution")) {
-        if (!completed) {
-            const input = try std.json.Stringify.valueAlloc(arena, .{ .command = getString(item, "command") orelse "" }, .{});
-            return appendToolUseRaw(allocator, out, id, "shell", input);
-        }
-        const output = getString(item, "aggregated_output") orelse "";
-        // `declined` (0.155): an approval said no, so nothing ran and
-        // `exit_code` is null — a failure the card must name, not a silent
-        // success with no output.
-        if (statusIs(item, "declined")) {
-            const text = if (output.len > 0)
-                try std.fmt.allocPrint(arena, "declined: the command did not run\n{s}", .{output})
-            else
-                "declined: the command did not run";
-            return appendToolResultRaw(allocator, out, id, text, true);
-        }
-        const failed = if (item.get("exit_code")) |code| code == .integer and code.integer != 0 else false;
-        return appendToolResultRaw(allocator, out, id, output, failed or statusFailed(item));
+        const input = try std.json.Stringify.valueAlloc(arena, .{ .command = getString(item, "command") orelse "" }, .{});
+        if (!completed) return startStep(allocator, progress, owner, out, id, "shell", input, "");
+        return finishCommand(allocator, arena, progress, owner, out, id, input, "", getString(item, "aggregated_output") orelse "", item.get("exit_code"), item);
     }
 
     if (std.mem.eql(u8, item_type, "reasoning")) {
         // 0.155 prints a reasoning summary once, as `item.completed`; any
         // started/updated line carries the text so far and replaces it.
         const text = getString(item, "text") orelse return;
-        if (std.mem.trim(u8, text, " \t\r\n").len == 0) return;
-        const id_copy = try allocator.dupe(u8, id);
-        errdefer allocator.free(id_copy);
-        const text_copy = try allocator.dupe(u8, text);
-        errdefer allocator.free(text_copy);
-        try out.append(allocator, .{ .thinking = .{ .id = id_copy, .text = text_copy } });
-        return;
+        return appendThinking(allocator, out, id, text);
     }
 
     if (std.mem.eql(u8, item_type, "todo_list")) {
@@ -1716,34 +2114,605 @@ fn appendItem(
         // flag), printed as items in the middle of a turn that goes on: the
         // log drawer's, never a failed turn.
         const message = getString(item, "message") orelse return;
-        const copy = try allocator.dupe(u8, message);
-        errdefer allocator.free(copy);
-        try out.append(allocator, .{ .stderr_line = copy });
-        return;
+        return appendStderr(allocator, out, message);
     }
 
     if (std.mem.eql(u8, item_type, "file_change")) {
-        if (!completed) return appendToolUse(allocator, arena, out, id, "apply_patch", item, "changes");
-        const summary = try changeSummary(arena, item);
-        return appendToolResultRaw(allocator, out, id, summary, statusFailed(item));
+        const input = try jsonOf(arena, item.get("changes"));
+        if (!completed) return startStep(allocator, progress, owner, out, id, "apply_patch", input, "");
+        return finishStep(allocator, progress, owner, out, id, "apply_patch", input, "", try changeSummary(arena, item), statusFailed(item) or statusIs(item, "declined"));
     }
 
     if (std.mem.eql(u8, item_type, "web_search")) {
-        if (!completed) {
-            const input = try std.json.Stringify.valueAlloc(arena, .{ .query = getString(item, "query") orelse "" }, .{});
-            return appendToolUseRaw(allocator, out, id, "web_search", input);
-        }
-        return appendToolResultRaw(allocator, out, id, getString(item, "query") orelse "", false);
+        const input = try std.json.Stringify.valueAlloc(arena, .{ .query = getString(item, "query") orelse "" }, .{});
+        if (!completed) return startStep(allocator, progress, owner, out, id, "web_search", input, "");
+        return finishStep(allocator, progress, owner, out, id, "web_search", input, "", getString(item, "query") orelse "", false);
     }
 
-    // `collab_tool_call` has no chat card yet.
-    log.debug("ignored codex item of type {s}", .{item_type});
+    if (std.mem.eql(u8, item_type, "tool_call")) {
+        // 0.178's code mode: the model's `exec` script, which calls other
+        // tools (they come as their own items). The line says only which tool.
+        const name = getString(item, "tool") orelse "tool_call";
+        const input = try otherFields(arena, item);
+        if (!completed) return startStep(allocator, progress, owner, out, id, name, input, "");
+        return finishStep(allocator, progress, owner, out, id, name, input, "", if (statusFailed(item)) "failed" else "done", statusFailed(item));
+    }
+
+    if (std.mem.eql(u8, item_type, "collab_tool_call")) {
+        const call = readCollab(arena, item, .exec) orelse return;
+        const card = if (progress.turn_serial == 0) id else try std.fmt.allocPrint(arena, "{s}~{d}", .{ id, progress.turn_serial });
+        return appendCollab(allocator, arena, progress, owner, out, card, call, completed, null);
+    }
+
+    return appendGenericStep(allocator, arena, progress, owner, out, id, item_type, item, completed, "");
+}
+
+// ─── codex app-server ───────────────────────────────────────────────────────
+
+/// One `codex app-server` JSON-RPC message → events (and the host's to-do
+/// list in `progress`). Captured from 0.178.0 and 0.166.0 on 2026-12-16 with
+/// a scripted model:
+/// - the answer to `thread/start` / `thread/resume` → `init` (the thread
+///   id) and `thread_ready`; an error answer to any of the turn's requests →
+///   a failed `result` that says what Codex said
+/// - `item/agentMessage/delta` → `text_delta`; `item/completed` of the
+///   `agentMessage` → `assistant_text` (the whole message, which replaces it)
+/// - `item/reasoning/summaryTextDelta` → `thinking` with the summary so far
+/// - `item/started` / `item/completed` → the same cards as exec's items
+///   (`appendAppItem`); a sub-agent's own (another thread's) fold under its card
+/// - `turn/plan/updated` → `todo`; `thread/tokenUsage/updated` → the turn's tokens
+/// - the main thread's `turn/completed` → `result`; a sub-agent's → its end
+/// - `error`, `warning` and their kin → `stderr_line`
+/// - a request of the server's own (an approval the hook did not answer, an
+///   elicitation) → a "no" in `replies` and a log line saying so
+fn parseRpc(
+    allocator: Allocator,
+    arena: Allocator,
+    object: std.json.ObjectMap,
+    progress: *TextProgress,
+    owner: Allocator,
+    duration_ms: u64,
+    session_id: []const u8,
+    out: *std.ArrayList(api.Event),
+) ParseError!void {
+    const method = getString(object, "method") orelse return appendResponse(allocator, object, progress, owner, duration_ms, session_id, out);
+    if (object.get("id")) |request_id| return answerServerRequest(allocator, arena, method, request_id, progress, owner, out);
+    const params = getObject(object, "params") orelse return;
+    const thread = getString(params, "threadId");
+    const main = progress.isMain(thread);
+
+    if (std.mem.eql(u8, method, "item/agentMessage/delta")) {
+        // A sub-agent's words stream too; its card shows them whole.
+        if (!main) return;
+        const piece = getString(params, "delta") orelse return;
+        if (piece.len == 0) return;
+        const copy = try allocator.dupe(u8, piece);
+        errdefer allocator.free(copy);
+        try out.append(allocator, .{ .text_delta = copy });
+        return;
+    }
+    if (std.mem.eql(u8, method, "item/reasoning/summaryTextDelta")) {
+        if (!main) return;
+        const item_id = getString(params, "itemId") orelse return;
+        const piece = getString(params, "delta") orelse return;
+        const part = if (params.get("summaryIndex")) |value| (if (value == .integer) value.integer else 0) else 0;
+        const entry = try progress.reasoningFor(owner, item_id);
+        if (entry.text.items.len > 0 and part != entry.part) try entry.text.appendSlice(owner, "\n\n");
+        entry.part = part;
+        try entry.text.appendSlice(owner, piece);
+        return appendThinking(allocator, out, item_id, entry.text.items);
+    }
+    if (std.mem.eql(u8, method, "item/started") or std.mem.eql(u8, method, "item/completed")) {
+        const item = getObject(params, "item") orelse return;
+        return appendAppItem(allocator, arena, item, std.mem.eql(u8, method, "item/completed"), thread, progress, owner, out);
+    }
+    if (std.mem.eql(u8, method, "turn/started")) {
+        // A sub-agent that had ended took up a follow-up.
+        if (main) return;
+        const woken = progress.agentOn(thread.?) orelse return;
+        woken.busy = true;
+        return wake(allocator, out, woken, "follow-up");
+    }
+    if (std.mem.eql(u8, method, "turn/completed")) {
+        const turn = getObject(params, "turn") orelse return;
+        const status = getString(turn, "status") orelse "completed";
+        const failure = if (getObject(turn, "error")) |found| getString(found, "message") else null;
+        if (!main) {
+            const agent = progress.agentOn(thread.?) orelse return;
+            agent.busy = false;
+            if (std.mem.eql(u8, status, "completed")) return tellEnd(allocator, out, agent, .done, "");
+            return tellEnd(allocator, out, agent, .failed, failure orelse status);
+        }
+        progress.turn_over = true;
+        const ok = std.mem.eql(u8, status, "completed");
+        const text = if (ok) "" else if (std.mem.eql(u8, status, "interrupted")) interrupted_text else failure orelse "the Codex turn failed";
+        const reported: ?u64 = if (turn.get("durationMs")) |value| (if (value == .integer and value.integer >= 0) @intCast(value.integer) else null) else null;
+        try appendResultOf(allocator, ok, text, reported orelse duration_ms, thread orelse session_id, progress.usage, out);
+        return endOpenAgents(allocator, progress, out);
+    }
+    if (std.mem.eql(u8, method, "turn/plan/updated")) {
+        if (!main) return;
+        const turn_id = getString(params, "turnId") orelse "";
+        return appendPlan(allocator, out, try std.fmt.allocPrint(arena, "plan-{s}", .{turn_id}), params.get("plan"));
+    }
+    if (std.mem.eql(u8, method, "thread/tokenUsage/updated")) {
+        if (!main) return;
+        const tokens = getObject(params, "tokenUsage") orelse return;
+        const last = getObject(tokens, "last") orelse return;
+        const call = turn_usage.readUsage(last, app_server_usage_fields) orelse return;
+        var sum = progress.usage orelse api.Usage{};
+        sum.input_tokens +|= call.input_tokens;
+        sum.cached_input_tokens +|= call.cached_input_tokens;
+        sum.output_tokens +|= call.output_tokens;
+        progress.usage = sum;
+        return;
+    }
+    if (std.mem.eql(u8, method, "error")) {
+        const failure = getObject(params, "error") orelse return;
+        const message = getString(failure, "message") orelse return;
+        const retrying = if (params.get("willRetry")) |value| value == .bool and value.bool else false;
+        if (!retrying) return appendStderr(allocator, out, message);
+        return appendStderr(allocator, out, try std.fmt.allocPrint(arena, "Codex retries: {s}", .{message}));
+    }
+    if (std.mem.eql(u8, method, "warning") or std.mem.eql(u8, method, "configWarning") or
+        std.mem.eql(u8, method, "deprecationNotice") or std.mem.eql(u8, method, "guardianWarning"))
+    {
+        // Each sub-agent repeats the session's warnings.
+        if (!main) return;
+        const message = getString(params, "message") orelse getString(params, "summary") orelse return;
+        return appendStderr(allocator, out, message);
+    }
+    if (std.mem.eql(u8, method, "mcpServer/startupStatus/updated")) {
+        if (!main or !std.mem.eql(u8, getString(params, "status") orelse "", "failed")) return;
+        const failure = getString(params, "error") orelse "no reason given";
+        return appendStderr(allocator, out, try std.fmt.allocPrint(arena, "Codex could not start the MCP server {s}: {s}", .{ getString(params, "name") orelse "?", failure }));
+    }
+    log.debug("ignored codex app-server notification {s}", .{method});
+}
+
+/// The answer to one of the turn's own requests (`rpc_*_id`).
+fn appendResponse(
+    allocator: Allocator,
+    object: std.json.ObjectMap,
+    progress: *TextProgress,
+    owner: Allocator,
+    duration_ms: u64,
+    session_id: []const u8,
+    out: *std.ArrayList(api.Event),
+) ParseError!void {
+    const id_value = object.get("id") orelse return;
+    const id: i64 = if (id_value == .integer) id_value.integer else return;
+    if (getObject(object, "error")) |failure| {
+        if (id < rpc_initialize_id or id > rpc_turn_id) return;
+        // The turn cannot start: say what Codex said, and end it.
+        progress.turn_over = true;
+        var buffer: [512]u8 = undefined;
+        const text = std.fmt.bufPrint(&buffer, "codex app-server refused the turn: {s}", .{getString(failure, "message") orelse "no reason given"}) catch "codex app-server refused the turn";
+        return appendResultOf(allocator, false, text, duration_ms, session_id, null, out);
+    }
+    if (id != rpc_thread_id) return;
+    const result = getObject(object, "result") orelse return;
+    const thread = getObject(result, "thread") orelse return;
+    const thread_id = getString(thread, "id") orelse return;
+    if (progress.main_thread) |old| owner.free(old);
+    progress.main_thread = null;
+    progress.main_thread = try owner.dupe(u8, thread_id);
+    progress.thread_ready = true;
+    return appendInitOf(allocator, thread_id, getString(result, "model") orelse "codex", true, out);
+}
+
+/// **A request of the server's own** gets a "no" (`replies`): approvals go
+/// through the PermissionRequest hook, which answers before Codex asks its
+/// client, so one that reaches here is one the editor never offered to answer.
+/// Unanswered, it would hold the turn forever.
+fn answerServerRequest(
+    allocator: Allocator,
+    arena: Allocator,
+    method: []const u8,
+    request_id: std.json.Value,
+    progress: *TextProgress,
+    owner: Allocator,
+    out: *std.ArrayList(api.Event),
+) ParseError!void {
+    const Answer = struct { method: []const u8, result: []const u8 };
+    const answers = [_]Answer{
+        .{ .method = "item/commandExecution/requestApproval", .result = "{\"decision\":\"decline\"}" },
+        .{ .method = "item/fileChange/requestApproval", .result = "{\"decision\":\"decline\"}" },
+        .{ .method = "execCommandApproval", .result = "{\"decision\":\"denied\"}" },
+        .{ .method = "applyPatchApproval", .result = "{\"decision\":\"denied\"}" },
+        .{ .method = "mcpServer/elicitation/request", .result = "{\"action\":\"decline\"}" },
+        .{ .method = "item/permissions/requestApproval", .result = "{\"permissions\":{}}" },
+        .{ .method = "item/tool/requestUserInput", .result = "{\"answers\":{}}" },
+        .{ .method = "item/tool/call", .result = "{\"success\":false,\"errorMessage\":\"the zigame editor offers no dynamic tools\"}" },
+    };
+    const id_json = try jsonOf(arena, request_id);
+    var reply: ?[]u8 = null;
+    for (answers) |answer| {
+        if (std.mem.eql(u8, answer.method, method)) {
+            reply = try std.fmt.allocPrint(owner, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"result\":{s}}}\n", .{ id_json, answer.result });
+        }
+    }
+    const line = reply orelse try std.fmt.allocPrint(owner, "{{\"jsonrpc\":\"2.0\",\"id\":{s},\"error\":{{\"code\":-32601,\"message\":{f}}}}}\n", .{
+        id_json,
+        std.json.fmt(try std.fmt.allocPrint(arena, "the zigame editor does not answer {s}", .{method}), .{}),
+    });
+    {
+        errdefer owner.free(line);
+        try progress.replies.append(owner, line);
+    }
+    return appendStderr(allocator, out, try std.fmt.allocPrint(arena, "Codex asked the editor {s}; it said no (approvals go through the PermissionRequest hook)", .{method}));
+}
+
+/// One `item/started` / `item/completed` of the app-server. A sub-agent's
+/// (another thread's) steps fold under its card; its words are its news.
+fn appendAppItem(
+    allocator: Allocator,
+    arena: Allocator,
+    item: std.json.ObjectMap,
+    completed: bool,
+    thread: ?[]const u8,
+    progress: *TextProgress,
+    owner: Allocator,
+    out: *std.ArrayList(api.Event),
+) ParseError!void {
+    const item_type = getString(item, "type") orelse return;
+    const id = getString(item, "id") orelse "";
+    // A thread this turn did not spawn (yet): nothing of the main chat's.
+    const agent: ?*TextProgress.Agent = if (progress.isMain(thread)) null else progress.agentOn(thread.?) orelse return;
+    const parent = if (agent) |found| found.call else "";
+
+    if (std.mem.eql(u8, item_type, "userMessage") or std.mem.eql(u8, item_type, "hookPrompt") or
+        std.mem.eql(u8, item_type, "functionCallOutput")) return;
+
+    if (std.mem.eql(u8, item_type, "agentMessage")) {
+        if (!completed) return;
+        const text = getString(item, "text") orelse return;
+        if (agent) |found| {
+            owner.free(found.said);
+            found.said = &.{};
+            found.said = try owner.dupe(u8, text);
+            return appendNews(allocator, out, found, .said, text);
+        }
+        const copy = try allocator.dupe(u8, text);
+        errdefer allocator.free(copy);
+        try out.append(allocator, .{ .assistant_text = copy });
+        return;
+    }
+    if (std.mem.eql(u8, item_type, "reasoning") or std.mem.eql(u8, item_type, "plan")) {
+        if (agent != null or !completed) return;
+        if (getString(item, "text")) |text| return appendThinking(allocator, out, id, text);
+        const summary = try joinStrings(arena, item.get("summary"));
+        return appendThinking(allocator, out, id, if (summary.len > 0) summary else try joinStrings(arena, item.get("content")));
+    }
+    if (std.mem.eql(u8, item_type, "commandExecution")) {
+        const input = try std.json.Stringify.valueAlloc(arena, .{ .command = getString(item, "command") orelse "" }, .{});
+        if (!completed) return startStep(allocator, progress, owner, out, id, "shell", input, parent);
+        return finishCommand(allocator, arena, progress, owner, out, id, input, parent, getString(item, "aggregatedOutput") orelse "", item.get("exitCode"), item);
+    }
+    if (std.mem.eql(u8, item_type, "fileChange")) {
+        const input = try jsonOf(arena, item.get("changes"));
+        if (!completed) return startStep(allocator, progress, owner, out, id, "apply_patch", input, parent);
+        return finishStep(allocator, progress, owner, out, id, "apply_patch", input, parent, try changeSummary(arena, item), statusFailed(item) or statusIs(item, "declined"));
+    }
+    if (std.mem.eql(u8, item_type, "mcpToolCall")) {
+        const name = try std.fmt.allocPrint(arena, "{s}__{s}", .{ getString(item, "server") orelse "", getString(item, "tool") orelse "" });
+        const input = try jsonOf(arena, item.get("arguments"));
+        if (!completed) return startStep(allocator, progress, owner, out, id, name, input, parent);
+        if (getObject(item, "error")) |failure| {
+            return finishStep(allocator, progress, owner, out, id, name, input, parent, getString(failure, "message") orelse "the MCP tool call failed", true);
+        }
+        return finishStep(allocator, progress, owner, out, id, name, input, parent, try mcpResultText(arena, item.get("result")), statusFailed(item));
+    }
+    if (std.mem.eql(u8, item_type, "dynamicToolCall")) {
+        const tool = getString(item, "tool") orelse "tool";
+        const name = if (getString(item, "namespace")) |space| try std.fmt.allocPrint(arena, "{s}__{s}", .{ space, tool }) else tool;
+        const input = try jsonOf(arena, item.get("arguments"));
+        if (!completed) return startStep(allocator, progress, owner, out, id, name, input, parent);
+        const failed = statusFailed(item) or (if (item.get("success")) |value| value == .bool and !value.bool else false);
+        return finishStep(allocator, progress, owner, out, id, name, input, parent, try mcpResultText(arena, if (item.get("contentItems")) |items| blk: {
+            var wrapper: std.json.ObjectMap = .empty;
+            try wrapper.put(arena, "content", items);
+            break :blk std.json.Value{ .object = wrapper };
+        } else null), failed);
+    }
+    if (std.mem.eql(u8, item_type, "webSearch")) {
+        const input = try std.json.Stringify.valueAlloc(arena, .{ .query = getString(item, "query") orelse "" }, .{});
+        if (!completed) return startStep(allocator, progress, owner, out, id, "web_search", input, parent);
+        return finishStep(allocator, progress, owner, out, id, "web_search", input, parent, getString(item, "query") orelse "", false);
+    }
+    if (std.mem.eql(u8, item_type, "imageView")) {
+        const input = try std.json.Stringify.valueAlloc(arena, .{ .path = getString(item, "path") orelse "" }, .{});
+        if (!completed) return startStep(allocator, progress, owner, out, id, "view_image", input, parent);
+        return finishStep(allocator, progress, owner, out, id, "view_image", input, parent, getString(item, "path") orelse "", false);
+    }
+    if (std.mem.eql(u8, item_type, "collabAgentToolCall")) {
+        const call = readCollab(arena, item, .app_server) orelse return;
+        return appendCollab(allocator, arena, progress, owner, out, id, call, completed, agent);
+    }
+    if (std.mem.eql(u8, item_type, "subAgentActivity")) {
+        const working = progress.agentOn(getString(item, "agentThreadId") orelse return) orelse return;
+        return appendNews(allocator, out, working, .working, getString(item, "kind") orelse "working");
+    }
+    if (std.mem.eql(u8, item_type, "contextCompaction")) {
+        if (agent != null or !completed) return;
+        return appendStderr(allocator, out, "Codex compacted the conversation to fit its context");
+    }
+    return appendGenericStep(allocator, arena, progress, owner, out, id, item_type, item, completed, parent);
+}
+
+// ─── Sub-agents ─────────────────────────────────────────────────────────────
+
+/// A sub-agent call, read from either shape.
+const Collab = struct {
+    /// The model's tool, in snake case: `spawn_agent`, `wait_agent`,
+    /// `send_input`, `resume_agent`, `close_agent`, …
+    tool: []const u8,
+    receivers: []const []const u8,
+    prompt: []const u8,
+    /// Each receiver's `{status, message}` (snake or camel status).
+    states: ?std.json.ObjectMap,
+    failed: bool,
+};
+
+const Shape = enum { exec, app_server };
+
+/// `collab_tool_call` (exec: `tool`, `receiver_thread_ids`, `prompt`,
+/// `agents_states`, `status`) or `collabAgentToolCall` (app-server: the same
+/// in camel case, `tool` too: `spawnAgent`, `wait`, `sendInput`, …).
+fn readCollab(arena: Allocator, item: std.json.ObjectMap, shape: Shape) ?Collab {
+    const raw_tool = getString(item, "tool") orelse return null;
+    const receivers_value = item.get(if (shape == .exec) "receiver_thread_ids" else "receiverThreadIds");
+    var receivers: std.ArrayList([]const u8) = .empty;
+    if (receivers_value) |value| if (value == .array) {
+        for (value.array.items) |entry| if (entry == .string) receivers.append(arena, entry.string) catch return null;
+    };
+    return .{
+        .tool = snakeTool(arena, raw_tool) catch return null,
+        .receivers = receivers.items,
+        .prompt = getString(item, "prompt") orelse "",
+        .states = getObject(item, if (shape == .exec) "agents_states" else "agentsStates"),
+        .failed = statusFailed(item),
+    };
+}
+
+/// `spawnAgent` → `spawn_agent`; `wait` → `wait_agent` (the model's name for it).
+fn snakeTool(arena: Allocator, raw: []const u8) Allocator.Error![]const u8 {
+    if (std.mem.eql(u8, raw, "wait")) return "wait_agent";
+    var out: std.ArrayList(u8) = .empty;
+    for (raw) |char| {
+        if (std.ascii.isUpper(char)) {
+            try out.append(arena, '_');
+            try out.append(arena, std.ascii.toLower(char));
+        } else try out.append(arena, char);
+    }
+    return out.items;
+}
+
+/// How a sub-agent stands, from a state's `status` in either spelling.
+fn standing(status: []const u8) enum { working, done, failed } {
+    if (std.mem.eql(u8, status, "completed")) return .done;
+    if (std.mem.eql(u8, status, "running") or std.mem.eql(u8, status, "pending_init") or std.mem.eql(u8, status, "pendingInit")) return .working;
+    return .failed;
+}
+
+/// **A sub-agent call → the folded sub-agent cards** (`editor/chat_subagents.zig`,
+/// the cards Claude Code's subagents get):
+/// - `spawn_agent` is the card: a `tool_use` when it starts; when it ends,
+///   a `subagent` `started` (with the task) per spawned agent, and a
+///   `tool_result` that leaves the card working (`async_launched`).
+/// - every other call on an agent this turn spawned is a step of THAT agent's
+///   card, one per agent it names (`<call>/<thread>`). One that wakes an
+///   agent (`send_input`, `resume_agent`, …) is logged when it starts and
+///   makes an ended card work again (`resumed`); the agent's state it reports
+///   is from before the input. One that waits on or closes an agent
+///   (`wait_agent`, `close_agent`, …) is logged when it ends, for each agent it
+///   says something of, and their states tell each one's end (`done` /
+///   `failed`, once): logged at its start, a wait would be the last step of
+///   every agent it waits on.
+/// - a call that names no agent of this turn is a card of its own.
+/// `agent` is the sub-agent that made the call (app-server), whose card its
+/// call and any agent it spawns fold under; null for the main agent's.
+fn appendCollab(
+    allocator: Allocator,
+    arena: Allocator,
+    progress: *TextProgress,
+    owner: Allocator,
+    out: *std.ArrayList(api.Event),
+    card: []const u8,
+    call: Collab,
+    completed: bool,
+    agent: ?*TextProgress.Agent,
+) ParseError!void {
+    const own_parent = if (agent) |found| found.call else "";
+    if (std.mem.eql(u8, call.tool, "spawn_agent")) {
+        const input = try std.json.Stringify.valueAlloc(arena, .{ .prompt = call.prompt }, .{});
+        if (!completed) return startStep(allocator, progress, owner, out, card, call.tool, input, own_parent);
+        if (call.failed or call.receivers.len == 0) {
+            return finishStep(allocator, progress, owner, out, card, call.tool, input, own_parent, "the sub-agent did not start", true);
+        }
+        _ = try startStepOnce(allocator, progress, owner, out, card, call.tool, input, own_parent);
+        // A sub-agent's own sub-agents work under its card.
+        const root = if (agent) |found| found.call else card;
+        for (call.receivers) |thread| {
+            const spawned = try progress.addAgent(owner, thread, root, agent != null);
+            if (agent == null) {
+                try appendSubagent(allocator, out, .{ .parent_id = root, .agent_id = spawned.thread, .what = .started, .text = call.prompt, .kind = subagent_kind });
+            }
+        }
+        return appendToolResultFull(allocator, out, card, "started", false, own_parent, agent == null);
+    }
+
+    const wakes = std.mem.eql(u8, call.tool, "send_input") or std.mem.eql(u8, call.tool, "resume_agent") or
+        std.mem.eql(u8, call.tool, "send_message") or std.mem.eql(u8, call.tool, "followup_task");
+    const input = if (call.prompt.len > 0) try std.json.Stringify.valueAlloc(arena, .{ .message = call.prompt }, .{}) else "{}";
+    var named: usize = 0;
+    for (call.receivers) |thread| {
+        const target = progress.agentOn(thread) orelse continue;
+        named += 1;
+        const step = try std.fmt.allocPrint(arena, "{s}/{s}", .{ card, thread });
+        if (!completed) {
+            if (!wakes) continue;
+            // The app-server shows the follow-up's own turn, which ends it;
+            // exec shows only what the waits say.
+            if (progress.main_thread != null) target.busy = true;
+            try wake(allocator, out, target, "follow-up");
+            _ = try startStepOnce(allocator, progress, owner, out, step, call.tool, input, target.call);
+            continue;
+        }
+        const state = if (call.states) |states| (if (states.get(thread)) |value| (if (value == .object) value.object else null) else null) else null;
+        const status = if (state) |found| getString(found, "status") orelse "" else "";
+        const message = if (state) |found| getString(found, "message") orelse "" else "";
+        const line = if (status.len == 0)
+            (if (call.failed) "failed" else "done")
+        else if (message.len > 0)
+            try std.fmt.allocPrint(arena, "{s}: {s}", .{ status, message })
+        else
+            status;
+        try finishStep(allocator, progress, owner, out, step, call.tool, input, target.call, line, call.failed);
+        if (wakes or status.len == 0) continue;
+        switch (standing(status)) {
+            .working => {},
+            // Old news while its own turn runs (Codex 0.166 can answer a
+            // wait with the state from before a follow-up).
+            .done => if (!target.busy) try tellEnd(allocator, out, target, .done, message),
+            .failed => try tellEnd(allocator, out, target, .failed, if (message.len > 0) message else statusWords(status)),
+        }
+    }
+    if (named > 0) return;
+    // An agent of an earlier turn, or none: a card of its own.
+    const own_input = try std.json.Stringify.valueAlloc(arena, .{ .targets = call.receivers, .message = call.prompt }, .{});
+    if (!completed) return startStep(allocator, progress, owner, out, card, call.tool, own_input, own_parent);
+    return finishStep(allocator, progress, owner, out, card, call.tool, own_input, own_parent, if (call.failed) "failed" else "done", call.failed);
+}
+
+/// An agent that had ended takes up new work (a follow-up): its card works again.
+fn wake(allocator: Allocator, out: *std.ArrayList(api.Event), agent: *TextProgress.Agent, why: []const u8) ParseError!void {
+    if (!agent.ended) return;
+    agent.ended = false;
+    return appendNews(allocator, out, agent, .resumed, why);
+}
+
+/// What a sub-agent's state that is not a success says on its card.
+fn statusWords(status: []const u8) []const u8 {
+    if (std.mem.eql(u8, status, "shutdown")) return "closed";
+    if (std.mem.eql(u8, status, "not_found") or std.mem.eql(u8, status, "notFound")) return "not found";
+    if (std.mem.eql(u8, status, "errored")) return "failed";
+    return status;
+}
+
+/// A sub-agent's end, told once: `done` with its last words unless its card
+/// already has them, or `failed` with why.
+fn tellEnd(allocator: Allocator, out: *std.ArrayList(api.Event), agent: *TextProgress.Agent, what: api.SubagentWhat, words: []const u8) ParseError!void {
+    if (agent.ended) return;
+    agent.ended = true;
+    const text = if (what == .done and std.mem.eql(u8, std.mem.trim(u8, words, " \t\r\n"), std.mem.trim(u8, agent.said, " \t\r\n"))) "" else words;
+    return appendNews(allocator, out, agent, what, text);
+}
+
+/// The main turn ended: every sub-agent still working stops with it.
+fn endOpenAgents(allocator: Allocator, progress: *TextProgress, out: *std.ArrayList(api.Event)) ParseError!void {
+    for (progress.agents.items) |*agent| try tellEnd(allocator, out, agent, .failed, stopped_with_turn);
+}
+
+fn appendNews(allocator: Allocator, out: *std.ArrayList(api.Event), agent: *const TextProgress.Agent, what: api.SubagentWhat, text: []const u8) ParseError!void {
+    if (agent.nested) return;
+    return appendSubagent(allocator, out, .{ .parent_id = agent.call, .agent_id = agent.thread, .what = what, .text = text });
+}
+
+fn appendSubagent(allocator: Allocator, out: *std.ArrayList(api.Event), news: api.Subagent) ParseError!void {
+    const parent_id = try allocator.dupe(u8, news.parent_id);
+    errdefer allocator.free(parent_id);
+    const agent_id = try allocator.dupe(u8, news.agent_id);
+    errdefer allocator.free(agent_id);
+    const text = try allocator.dupe(u8, news.text);
+    errdefer allocator.free(text);
+    const kind = try allocator.dupe(u8, news.kind);
+    errdefer allocator.free(kind);
+    try out.append(allocator, .{ .subagent = .{ .parent_id = parent_id, .agent_id = agent_id, .what = news.what, .text = text, .kind = kind } });
+}
+
+// ─── Steps ──────────────────────────────────────────────────────────────────
+
+/// **Any other item is a step**, named by its kind, so nothing Codex does
+/// is silent: its fields are the input, its status the answer.
+fn appendGenericStep(
+    allocator: Allocator,
+    arena: Allocator,
+    progress: *TextProgress,
+    owner: Allocator,
+    out: *std.ArrayList(api.Event),
+    id: []const u8,
+    item_type: []const u8,
+    item: std.json.ObjectMap,
+    completed: bool,
+    parent: []const u8,
+) ParseError!void {
+    const input = try otherFields(arena, item);
+    if (!completed) return startStep(allocator, progress, owner, out, id, item_type, input, parent);
+    const failed = statusFailed(item);
+    return finishStep(allocator, progress, owner, out, id, item_type, input, parent, if (failed) "failed" else getString(item, "status") orelse "done", failed);
+}
+
+/// A step's card, once per item (an `item.updated` makes no second one).
+fn startStep(allocator: Allocator, progress: *TextProgress, owner: Allocator, out: *std.ArrayList(api.Event), id: []const u8, name: []const u8, input: []const u8, parent: []const u8) ParseError!void {
+    _ = try startStepOnce(allocator, progress, owner, out, id, name, input, parent);
+}
+
+fn startStepOnce(allocator: Allocator, progress: *TextProgress, owner: Allocator, out: *std.ArrayList(api.Event), id: []const u8, name: []const u8, input: []const u8, parent: []const u8) ParseError!bool {
+    if (!try progress.noteStarted(owner, id)) return false;
+    try appendToolUseRaw(allocator, out, id, name, input, parent);
+    return true;
+}
+
+/// A step's answer, after its card (made now if its start never came).
+fn finishStep(allocator: Allocator, progress: *TextProgress, owner: Allocator, out: *std.ArrayList(api.Event), id: []const u8, name: []const u8, input: []const u8, parent: []const u8, content: []const u8, is_error: bool) ParseError!void {
+    _ = try startStepOnce(allocator, progress, owner, out, id, name, input, parent);
+    return appendToolResultFull(allocator, out, id, content, is_error, parent, false);
+}
+
+/// A command's answer: its output; `declined` (nothing ran, `exit_code`
+/// null) is a failure the card must name, not a silent success with no output.
+fn finishCommand(allocator: Allocator, arena: Allocator, progress: *TextProgress, owner: Allocator, out: *std.ArrayList(api.Event), id: []const u8, input: []const u8, parent: []const u8, output: []const u8, exit_code: ?std.json.Value, item: std.json.ObjectMap) ParseError!void {
+    if (statusIs(item, "declined")) {
+        const text = if (output.len > 0)
+            try std.fmt.allocPrint(arena, "declined: the command did not run\n{s}", .{output})
+        else
+            "declined: the command did not run";
+        return finishStep(allocator, progress, owner, out, id, "shell", input, parent, text, true);
+    }
+    const failed = if (exit_code) |code| code == .integer and code.integer != 0 else false;
+    return finishStep(allocator, progress, owner, out, id, "shell", input, parent, output, failed or statusFailed(item));
+}
+
+fn appendThinking(allocator: Allocator, out: *std.ArrayList(api.Event), id: []const u8, text: []const u8) ParseError!void {
+    if (std.mem.trim(u8, text, " \t\r\n").len == 0) return;
+    const id_copy = try allocator.dupe(u8, id);
+    errdefer allocator.free(id_copy);
+    const text_copy = try allocator.dupe(u8, text);
+    errdefer allocator.free(text_copy);
+    try out.append(allocator, .{ .thinking = .{ .id = id_copy, .text = text_copy } });
+}
+
+fn appendStderr(allocator: Allocator, out: *std.ArrayList(api.Event), message: []const u8) ParseError!void {
+    const copy = try allocator.dupe(u8, message);
+    errdefer allocator.free(copy);
+    try out.append(allocator, .{ .stderr_line = copy });
 }
 
 /// A `todo_list` item's `items` (`[{"text":…,"completed":bool}]`) → one
 /// `Event.todo` carrying the whole list. Entries that are not objects with a
 /// text are skipped rather than failing the line.
 fn appendTodo(allocator: Allocator, out: *std.ArrayList(api.Event), id: []const u8, items_value: ?std.json.Value) ParseError!void {
+    return appendSteps(allocator, out, id, items_value, "text", "completed");
+}
+
+/// `turn/plan/updated`'s `plan` (`[{"step":…,"status":"completed"|…}]`) →
+/// one `Event.todo` with the whole list.
+fn appendPlan(allocator: Allocator, out: *std.ArrayList(api.Event), id: []const u8, plan: ?std.json.Value) ParseError!void {
+    return appendSteps(allocator, out, id, plan, "step", "status");
+}
+
+fn appendSteps(allocator: Allocator, out: *std.ArrayList(api.Event), id: []const u8, items_value: ?std.json.Value, text_key: []const u8, done_key: []const u8) ParseError!void {
     var items: std.ArrayList(api.TodoItem) = .empty;
     errdefer {
         for (items.items) |entry| allocator.free(entry.text);
@@ -1752,8 +2721,12 @@ fn appendTodo(allocator: Allocator, out: *std.ArrayList(api.Event), id: []const 
     if (items_value) |value| if (value == .array) {
         for (value.array.items) |entry| {
             if (entry != .object) continue;
-            const text = getString(entry.object, "text") orelse continue;
-            const done = if (entry.object.get("completed")) |completed| completed == .bool and completed.bool else false;
+            const text = getString(entry.object, text_key) orelse continue;
+            const done = if (entry.object.get(done_key)) |flag| switch (flag) {
+                .bool => |yes| yes,
+                .string => |status| std.mem.eql(u8, status, "completed"),
+                else => false,
+            } else false;
             const text_copy = try allocator.dupe(u8, text);
             errdefer allocator.free(text_copy);
             try items.append(allocator, .{ .text = text_copy, .done = done });
@@ -1795,7 +2768,7 @@ fn mcpResultText(arena: Allocator, result: ?std.json.Value) ParseError![]const u
             for (content.array.items, 0..) |block, index| {
                 if (index > 0) out.writer.writeByte('\n') catch return error.OutOfMemory;
                 const kind = if (block == .object) getString(block.object, "type") orelse "?" else "?";
-                const text = if (block == .object and std.mem.eql(u8, kind, "text")) getString(block.object, "text") else null;
+                const text = if (block == .object and (std.mem.eql(u8, kind, "text") or std.mem.eql(u8, kind, "inputText"))) getString(block.object, "text") else null;
                 if (text) |shown| {
                     out.writer.writeAll(shown) catch return error.OutOfMemory;
                 } else {
@@ -1808,7 +2781,8 @@ fn mcpResultText(arena: Allocator, result: ?std.json.Value) ParseError![]const u
     }
 }
 
-/// "add a.zig, update b.zig" for a `file_change` item.
+/// "add a.zig, update b.zig" for a `file_change` item. A change's `kind` is
+/// a word (exec) or `{"type": word}` (app-server).
 fn changeSummary(arena: Allocator, item: std.json.ObjectMap) ParseError![]const u8 {
     const changes = item.get("changes") orelse return "";
     if (changes != .array) return "";
@@ -1819,28 +2793,42 @@ fn changeSummary(arena: Allocator, item: std.json.ObjectMap) ParseError![]const 
         const change = value.object;
         if (!first) out.writer.writeAll(", ") catch return error.OutOfMemory;
         first = false;
-        out.writer.print("{s} {s}", .{
-            getString(change, "kind") orelse "change",
-            getString(change, "path") orelse "?",
-        }) catch return error.OutOfMemory;
+        const kind = getString(change, "kind") orelse if (getObject(change, "kind")) |object| getString(object, "type") orelse "change" else "change";
+        out.writer.print("{s} {s}", .{ kind, getString(change, "path") orelse "?" }) catch return error.OutOfMemory;
     }
     return out.written();
 }
 
-fn appendToolUse(
-    allocator: Allocator,
-    arena: Allocator,
-    out: *std.ArrayList(api.Event),
-    id: []const u8,
-    name: []const u8,
-    item: std.json.ObjectMap,
-    input_key: []const u8,
-) ParseError!void {
-    const input_json = if (item.get(input_key)) |value|
-        std.json.Stringify.valueAlloc(arena, value, .{}) catch return error.OutOfMemory
-    else
-        "{}";
-    return appendToolUseRaw(allocator, out, id, name, input_json);
+/// A value as JSON text ("{}" for none).
+fn jsonOf(arena: Allocator, value: ?std.json.Value) ParseError![]const u8 {
+    const found = value orelse return "{}";
+    return std.json.Stringify.valueAlloc(arena, found, .{}) catch error.OutOfMemory;
+}
+
+/// An item's fields but its `id`, `type` and `status`, as a JSON object: a
+/// step's input when the item has no input of its own.
+fn otherFields(arena: Allocator, item: std.json.ObjectMap) ParseError![]const u8 {
+    var copy: std.json.ObjectMap = .empty;
+    var iterator = item.iterator();
+    while (iterator.next()) |entry| {
+        const key = entry.key_ptr.*;
+        if (std.mem.eql(u8, key, "id") or std.mem.eql(u8, key, "type") or std.mem.eql(u8, key, "status")) continue;
+        try copy.put(arena, key, entry.value_ptr.*);
+    }
+    return jsonOf(arena, .{ .object = copy });
+}
+
+/// The strings of an array joined with blank lines ("" for none).
+fn joinStrings(arena: Allocator, value: ?std.json.Value) ParseError![]const u8 {
+    const found = value orelse return "";
+    if (found != .array) return "";
+    var out: std.ArrayList(u8) = .empty;
+    for (found.array.items) |entry| {
+        if (entry != .string or entry.string.len == 0) continue;
+        if (out.items.len > 0) try out.appendSlice(arena, "\n\n");
+        try out.appendSlice(arena, entry.string);
+    }
+    return out.items;
 }
 
 fn appendToolUseRaw(
@@ -1849,6 +2837,7 @@ fn appendToolUseRaw(
     id: []const u8,
     name: []const u8,
     input_json: []const u8,
+    parent: []const u8,
 ) ParseError!void {
     const id_copy = try allocator.dupe(u8, id);
     errdefer allocator.free(id_copy);
@@ -1856,21 +2845,33 @@ fn appendToolUseRaw(
     errdefer allocator.free(name_copy);
     const input_copy = try allocator.dupe(u8, input_json);
     errdefer allocator.free(input_copy);
-    try out.append(allocator, .{ .tool_use = .{ .id = id_copy, .name = name_copy, .input_json = input_copy } });
+    const parent_copy = try allocator.dupe(u8, parent);
+    errdefer allocator.free(parent_copy);
+    try out.append(allocator, .{ .tool_use = .{ .id = id_copy, .name = name_copy, .input_json = input_copy, .parent_id = parent_copy } });
 }
 
-fn appendToolResultRaw(
+fn appendToolResultFull(
     allocator: Allocator,
     out: *std.ArrayList(api.Event),
     id: []const u8,
     content: []const u8,
     is_error: bool,
+    parent: []const u8,
+    async_launched: bool,
 ) ParseError!void {
     const id_copy = try allocator.dupe(u8, id);
     errdefer allocator.free(id_copy);
     const content_copy = try allocator.dupe(u8, content);
     errdefer allocator.free(content_copy);
-    try out.append(allocator, .{ .tool_result = .{ .tool_use_id = id_copy, .content = content_copy, .is_error = is_error } });
+    const parent_copy = try allocator.dupe(u8, parent);
+    errdefer allocator.free(parent_copy);
+    try out.append(allocator, .{ .tool_result = .{
+        .tool_use_id = id_copy,
+        .content = content_copy,
+        .is_error = is_error,
+        .parent_id = parent_copy,
+        .async_launched = async_launched,
+    } });
 }
 
 fn getObject(object: std.json.ObjectMap, key: []const u8) ?std.json.ObjectMap {

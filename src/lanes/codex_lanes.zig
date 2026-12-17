@@ -471,6 +471,9 @@ pub const CodexLanes = struct {
             .lane_token = &session.token,
             .extra_args = self.options.extra_args,
             .auto_compact_tokens = auto_compact_tokens,
+            // A lane's group shows its steps and its words, never a reply as
+            // it is written (`take`), so its turns stay on `codex exec`.
+            .transport = .exec,
         });
         return session;
     }
@@ -731,7 +734,8 @@ pub const CodexLanes = struct {
                 const events = try session.host.host().poll(allocator);
                 defer stream.freeEvents(allocator, events);
                 for (events) |event| try self.take(allocator, session, event);
-                // A killed turn says nothing more (`CodexHost.interrupt`).
+                // A killed turn ends at most with an `interrupted` result
+                // (`CodexHost.interrupt`), which keeps the end set above.
                 if (stopping) try self.finish(session);
             },
             .checkpointing => if (session.checkpoint_done.load(.acquire)) {

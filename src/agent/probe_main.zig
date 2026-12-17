@@ -1,6 +1,7 @@
-//! `zig build agent-probe -- <chat|approve|interrupt|question>
+//! `zig build agent-probe -- <chat|approve|interrupt|question|stream>
 //! [--provider claude|codex|gemini] [--claude <exe>] [--out <dir>]
-//! [--max-turns N] [--fake-model <url>] [--deny]`: drives a REAL agent CLI through its
+//! [--max-turns N] [--fake-model <url>] [--deny] [--transport app-server|exec]
+//! [--multi-agent]`: drives a REAL agent CLI through its
 //! adapter and records what it sends (docs/AGENT_PROTOCOL.md is written from
 //! these captures). Every mode costs API money (prompts are tiny and
 //! `--max-turns` is small) EXCEPT a run with `--fake-model`, which points the
@@ -10,6 +11,10 @@
 //! - Gemini: `tools/agent/gemini_fake_model.mjs serve`, with HOME set to the
 //!   home the tool prints. The key the CLI is given is made up, so no account
 //!   is ever used.
+//!
+//! Codex turns run `codex app-server` (the reply streams) unless
+//! `--transport exec` asks for `codex exec --json`; `--multi-agent` turns on
+//! Codex's sub-agent tools for the stand-in's `--scenario collab`.
 //!
 //! `--provider` selects the adapter; `--claude` names the executable for any of
 //! them (the flag keeps its old name so existing invocations still work).
@@ -38,6 +43,8 @@
 //!   `destroy` is pre-approved and never asks).
 //! - `question`: same endpoint; the prompt asks the agent to use
 //!   AskUserQuestion, so the payload of a question prompt is captured.
+//! - `stream`: the stub server; the reply must come in more than one piece,
+//!   spread over time, before its result (Codex: `serve --script stream`).
 //! - `interrupt`: the stub server; a long-running prompt is interrupted with the
 //!   in-band control request after the first text delta, then a second short
 //!   turn checks the session survived.
@@ -50,7 +57,7 @@ const ClaudeHost = agent.ClaudeHost;
 const jsonrpc = zigame.mcp.jsonrpc;
 const Stringify = std.json.Stringify;
 
-const Mode = enum { chat, approve, interrupt, question };
+const Mode = enum { chat, approve, interrupt, question, stream };
 
 const Args = struct {
     mode: Mode,
@@ -64,11 +71,16 @@ const Args = struct {
     fake_model: ?[]const u8 = null,
     /// Answer every permission request with a no.
     deny: bool = false,
+    /// Codex: how a turn talks to the CLI (`--transport app-server|exec`).
+    transport: agent.codex.Transport = .app_server,
+    /// Codex with `--fake-model`: turn on its sub-agent tools, for the
+    /// stand-in's `collab` script (`--multi-agent`).
+    multi_agent: bool = false,
 };
 
 /// The `-c` overrides that point Codex at `tools/agent/codex_fake_model.mjs
 /// serve` instead of a real model (the same list the tool passes itself).
-fn fakeModelArgs(arena: std.mem.Allocator, base_url: []const u8) ![]const []const u8 {
+fn fakeModelArgs(arena: std.mem.Allocator, base_url: []const u8, multi_agent: bool) ![]const []const u8 {
     var args: std.ArrayList([]const u8) = .empty;
     const overrides = [_][]const u8{
         "model_provider=\"zfake\"",
@@ -82,7 +94,7 @@ fn fakeModelArgs(arena: std.mem.Allocator, base_url: []const u8) ![]const []cons
         "features.plugins=false",
         "features.apps=false",
         "features.goals=false",
-        "features.multi_agent=false",
+        if (multi_agent) "features.multi_agent=true" else "features.multi_agent=false",
         "tools.update_plan.enabled=true",
     };
     for (overrides) |override| try args.appendSlice(arena, &.{ "-c", override });
@@ -180,7 +192,8 @@ pub fn main(init: std.process.Init) !void {
         },
         .codex => |codex_host| {
             codex_host.options.capture = capture;
-            if (args.fake_model) |url| codex_host.options.extra_args = try fakeModelArgs(arena, url);
+            if (args.fake_model) |url| codex_host.options.extra_args = try fakeModelArgs(arena, url, args.multi_agent);
+            codex_host.options.transport = args.transport;
         },
         .gemini => |gemini_host| {
             gemini_host.options.capture = capture;
@@ -202,7 +215,7 @@ pub fn main(init: std.process.Init) !void {
     var approve_server: ?*ApproveServer = null;
     var approver: ProbeApprover = .{ .host = host_union };
     switch (args.mode) {
-        .chat, .interrupt => {
+        .chat, .interrupt, .stream => {
             stub = try zigame.mcp.StubOps.create(gpa, io);
             stub_server = try zigame.mcp.Server.start(gpa, .{ .port = 0, .io = io }, stub.?.ops());
             mcp_url = try stub_server.?.url(arena);
@@ -241,7 +254,7 @@ pub fn main(init: std.process.Init) !void {
         .gemini => &agent.gemini.default_allowed_tools,
     };
     const allowed: []const []const u8 = switch (args.mode) {
-        .chat, .interrupt => provider_allowed,
+        .chat, .interrupt, .stream => provider_allowed,
         .approve, .question => &.{},
     };
     const config: api.SpawnConfig = .{
@@ -262,7 +275,10 @@ pub fn main(init: std.process.Init) !void {
     defer arena_argv.deinit();
     const argv_preview: []const []const u8 = switch (host_union) {
         .claude => |claude_host| try ClaudeHost.buildArgv(arena_argv.allocator(), config, "<uuid>", claude_host.options.extra_args),
-        .codex => |codex_host| try agent.CodexHost.buildArgv(arena_argv.allocator(), config, codex_host.options.sandbox, null, codex_host.options.extra_args, null),
+        .codex => |codex_host| switch (agent.CodexHost.turnTransport(codex_host.options.transport, config)) {
+            .exec => try agent.CodexHost.buildArgv(arena_argv.allocator(), config, codex_host.options.sandbox, null, codex_host.options.extra_args, null),
+            .app_server => try agent.CodexHost.buildAppServerArgv(arena_argv.allocator(), config, codex_host.options.extra_args, null, null),
+        },
         .gemini => |gemini_host| try agent.GeminiHost.buildArgv(arena_argv.allocator(), config, agent.gemini.policy_file, gemini_host.options.extra_args),
     };
     // For Codex this is the turn without its approval hook: the hook's trust
@@ -281,6 +297,7 @@ pub fn main(init: std.process.Init) !void {
         .approve => "Use the Write tool to create a file named hello.txt containing hi, then reply done.",
         .question => "Use the AskUserQuestion tool to ask me whether I prefer red or blue (two options), then reply with my answer only.",
         .interrupt => "Count from 1 to 300, one number per line, no other text.",
+        .stream => "Count from one to twenty in words, one per line, no other text.",
     };
     try agent_host.send(.{ .text = prompt });
     std.debug.print("sent: {s}\n", .{prompt});
@@ -307,6 +324,9 @@ pub fn main(init: std.process.Init) !void {
         outcome.tool_results, outcome.text_deltas,    outcome.result_seen,   outcome.result_ok,
         outcome.permissions,  outcome.second_turn_ok,
     });
+    std.debug.print("== reply pieces from +{?d}ms to +{?d}ms, result at +{?d}ms; sub-agent news={d}\n", .{
+        outcome.first_delta_ms, outcome.last_delta_ms, outcome.result_ms, outcome.subagent_news,
+    });
     const passed = switch (args.mode) {
         // `mcp_connected` is only evidence when the provider reports it; Codex
         // and Gemini never mention MCP health in their streams.
@@ -315,6 +335,10 @@ pub fn main(init: std.process.Init) !void {
             outcome.tool_uses > 0 and outcome.tool_results > 0 and outcome.result_seen,
         .approve, .question => outcome.init_seen and outcome.permissions > 0 and outcome.result_seen,
         .interrupt => outcome.init_seen and outcome.second_turn_ok == true,
+        // The reply came in more than one piece, spread over time, before
+        // its result.
+        .stream => outcome.init_seen and outcome.result_seen and outcome.text_deltas > 1 and
+            outcome.last_delta_ms.? > outcome.first_delta_ms.?,
     };
     std.debug.print("{s}\n", .{if (passed) "PROBE PASSED" else "PROBE FAILED"});
     if (!passed) return error.ProbeFailed;
@@ -326,6 +350,13 @@ const Outcome = struct {
     tool_uses: u32 = 0,
     tool_results: u32 = 0,
     text_deltas: u32 = 0,
+    /// When the first and the last piece of the reply came, and the result:
+    /// ms after the turn was sent. A reply that streams has them apart.
+    first_delta_ms: ?i64 = null,
+    last_delta_ms: ?i64 = null,
+    result_ms: ?i64 = null,
+    /// Sub-agent news (`Event.subagent`) and the cards it names.
+    subagent_news: u32 = 0,
     result_seen: bool = false,
     result_ok: bool = false,
     permissions: u32 = 0,
@@ -337,6 +368,7 @@ const Outcome = struct {
 fn drive(gpa: std.mem.Allocator, io: std.Io, agent_host: api.AgentHost, mode: Mode, deny: bool, stderr_file: std.Io.File) !Outcome {
     var outcome: Outcome = .{};
     var waited_ms: i64 = 0;
+    const started_ms = std.Io.Timestamp.now(io, .awake).toMilliseconds();
     const timeout_ms: i64 = 240_000;
     var interrupted = false;
     while (waited_ms < timeout_ms) {
@@ -350,7 +382,10 @@ fn drive(gpa: std.mem.Allocator, io: std.Io, agent_host: api.AgentHost, mode: Mo
             },
             .text_delta => |text| {
                 outcome.text_deltas += 1;
-                if (outcome.text_deltas <= 3) std.debug.print("[delta] {s}\n", .{text});
+                const at_ms = std.Io.Timestamp.now(io, .awake).toMilliseconds() - started_ms;
+                if (outcome.first_delta_ms == null) outcome.first_delta_ms = at_ms;
+                outcome.last_delta_ms = at_ms;
+                if (outcome.text_deltas <= 3) std.debug.print("[delta +{d}ms] {s}\n", .{ at_ms, text });
                 if (mode == .interrupt and !interrupted) {
                     interrupted = true;
                     std.debug.print("[probe] sending interrupt\n", .{});
@@ -390,6 +425,7 @@ fn drive(gpa: std.mem.Allocator, io: std.Io, agent_host: api.AgentHost, mode: Mo
             .result => |result| {
                 outcome.result_seen = true;
                 outcome.result_ok = result.ok;
+                outcome.result_ms = std.Io.Timestamp.now(io, .awake).toMilliseconds() - started_ms;
                 std.debug.print("[result] ok={} turns={d} cost=${d:.4} duration={d}ms session={s} text={s}\n", .{ result.ok, result.num_turns, result.cost_usd, result.duration_ms, result.session_id, result.text[0..@min(result.text.len, 300)] });
             },
             .retry => |retry| std.debug.print("[retry] {d}/{d} {s}\n", .{ retry.attempt, retry.max_retries, retry.error_kind }),
@@ -399,7 +435,10 @@ fn drive(gpa: std.mem.Allocator, io: std.Io, agent_host: api.AgentHost, mode: Mo
                 for (todo.items) |item| std.debug.print(" [{s}] {s};", .{ if (item.done) "x" else " ", item.text });
                 std.debug.print("\n", .{});
             },
-            .subagent => |news| std.debug.print("[subagent] {s} {s} {s}: {s}\n", .{ news.parent_id, news.agent_id, @tagName(news.what), news.text[0..@min(news.text.len, 200)] }),
+            .subagent => |news| {
+                outcome.subagent_news += 1;
+                std.debug.print("[subagent] {s} {s} {s}: {s}\n", .{ news.parent_id, news.agent_id, @tagName(news.what), news.text[0..@min(news.text.len, 200)] });
+            },
             .stderr_line => |line| {
                 std.debug.print("[stderr] {s}\n", .{line});
                 stderr_file.writeStreamingAll(io, line) catch {};
@@ -476,6 +515,15 @@ fn parseArgs(init: std.process.Init, arena: std.mem.Allocator) !Args {
             args.fake_model = try arena.dupe(u8, iterator.next() orelse return usage());
         } else if (std.mem.eql(u8, arg, "--deny")) {
             args.deny = true;
+        } else if (std.mem.eql(u8, arg, "--multi-agent")) {
+            args.multi_agent = true;
+        } else if (std.mem.eql(u8, arg, "--transport")) {
+            const name = iterator.next() orelse return usage();
+            if (std.mem.eql(u8, name, "app-server")) {
+                args.transport = .app_server;
+            } else if (std.mem.eql(u8, name, "exec")) {
+                args.transport = .exec;
+            } else return usage();
         } else if (std.meta.stringToEnum(Mode, arg)) |parsed| {
             mode = parsed;
         } else {
@@ -487,7 +535,7 @@ fn parseArgs(init: std.process.Init, arena: std.mem.Allocator) !Args {
 }
 
 fn usage() error{InvalidArguments} {
-    std.debug.print("usage: zig build agent-probe -- <chat|approve|interrupt|question> [--provider claude|codex|gemini] [--exe <path>] [--out <dir>] [--max-turns N] [--fake-model <url>] [--deny]\n", .{});
+    std.debug.print("usage: zig build agent-probe -- <chat|approve|interrupt|question|stream> [--provider claude|codex|gemini] [--exe <path>] [--out <dir>] [--max-turns N] [--fake-model <url>] [--deny] [--transport app-server|exec] [--multi-agent]\n", .{});
     return error.InvalidArguments;
 }
 

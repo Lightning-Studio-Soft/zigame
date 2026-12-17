@@ -129,18 +129,6 @@ test "a resumed turn reports the same thread id, which is what makes resume work
     try expectEqualStrings("two", second_turn.items()[1].assistant_text);
 }
 
-test "turn.started produces nothing and an unknown event never breaks the stream" {
-    var parsed = try Parsed.run(
-        \\{"type":"turn.started"}
-        \\{"type":"item.completed","item":{"id":"i","type":"some_future_item","items":[]}}
-        \\{"type":"some.future.event","payload":1}
-        \\{"type":"item.completed","item":{"id":"j","type":"agent_message","text":"done"}}
-    );
-    defer parsed.deinit();
-    try expectEqual(@as(usize, 1), parsed.items().len);
-    try expectEqualStrings("done", parsed.items()[0].assistant_text);
-}
-
 test "a non-JSON stdout line is reported as InvalidJson so the host can log it" {
     var list: std.ArrayList(api.Event) = .empty;
     defer list.deinit(testing.allocator);
@@ -211,7 +199,10 @@ test "a failed command execution marks its tool result as an error" {
         \\{"type":"item.completed","item":{"id":"c","type":"command_execution","command":"false","aggregated_output":"boom","exit_code":1,"status":"failed"}}
     );
     defer parsed.deinit();
-    const result = parsed.items()[0].tool_result;
+    // A completion with no start still opens its card first.
+    try expectEqual(@as(usize, 2), parsed.items().len);
+    try expectEqualStrings("c", parsed.items()[0].tool_use.id);
+    const result = parsed.items()[1].tool_result;
     try expect(result.is_error);
     try expectEqualStrings("boom", result.content);
 }
@@ -371,6 +362,513 @@ test "turn.failed becomes a failed result carrying the error message" {
     const result = parsed.items()[0].result;
     try expect(!result.ok);
     try expectEqualStrings("model request failed: 429", result.text);
+}
+
+// ─── codex-cli 0.178.0: streaming, steps and sub-agents (2026-12-16) ──────
+//
+// Captured as the 0.155 ones were (`tools/agent/codex_fake_model.mjs`, a
+// scratch CODEX_HOME, no model call), through `codex exec --json` and through
+// `codex app-server` (JSON-RPC on stdio, which the host runs by default).
+// Paths are shortened to D:\proj; the app-server's `remoteControl` and
+// `account/rateLimits` notifications (a machine name, an install id) are left
+// out. 0.166.0 printed the same shapes.
+
+/// app-server: a reasoning summary in three pieces, then a reply in five.
+const app_stream = @embedFile("fixtures/codex_app_stream.jsonl");
+/// app-server: two sub-agents at once; the first lists the entities; the
+/// main agent waits for both, sends the first a follow-up and waits again.
+const app_collab = @embedFile("fixtures/codex_app_collab.jsonl");
+/// The same turn through `codex exec --json`, which says less.
+const exec_collab = @embedFile("fixtures/codex_exec_collab.jsonl");
+/// exec with code mode: the model's script (`exec`) calls `list_entities`.
+const exec_codemode = @embedFile("fixtures/codex_exec_codemode.jsonl");
+/// The same code-mode turn through the app-server.
+const app_codemode = @embedFile("fixtures/codex_app_codemode.jsonl");
+
+/// The thread ids in the 0.178 sub-agent captures.
+const exec_first_agent = "01a280c3-2907-71e1-9983-71a1fa61c2f1";
+const exec_second_agent = "01a280c3-2918-7193-ab29-446ec43587c1";
+const app_main_thread = "01a280c3-3166-7193-ad93-5fbc6b1f1f37";
+const app_first_agent = "01a280c3-31ae-7320-89b8-0656bae7aa6f";
+const app_second_agent = "01a280c3-31c1-7fb1-ba29-9f5c3425a593";
+
+const ToolUse = @FieldType(api.Event, "tool_use");
+const ToolResult = @FieldType(api.Event, "tool_result");
+
+/// Every `tool_use` of `parsed` named `name`, in order.
+fn toolUses(parsed: *const Parsed, name: []const u8, out: *[16]ToolUse) []ToolUse {
+    var count: usize = 0;
+    for (parsed.items()) |event| {
+        if (event != .tool_use or !std.mem.eql(u8, event.tool_use.name, name) or count == out.len) continue;
+        out[count] = event.tool_use;
+        count += 1;
+    }
+    return out[0..count];
+}
+
+/// The `subagent` news of `parsed` about the card `parent`, in order.
+fn newsOf(parsed: *const Parsed, parent: []const u8, out: *[16]api.Subagent) []api.Subagent {
+    var count: usize = 0;
+    for (parsed.items()) |event| {
+        if (event != .subagent or !std.mem.eql(u8, event.subagent.parent_id, parent) or count == out.len) continue;
+        out[count] = event.subagent;
+        count += 1;
+    }
+    return out[0..count];
+}
+
+/// The `tool_result` of the call `id`.
+fn resultOf(parsed: *const Parsed, id: []const u8) ?ToolResult {
+    for (parsed.items()) |event| {
+        if (event == .tool_result and std.mem.eql(u8, event.tool_result.tool_use_id, id)) return event.tool_result;
+    }
+    return null;
+}
+
+test "0.178 exec: a code-mode script is a step, and each tool it calls is a step of its own" {
+    // A real run made 57 of these and the chat showed none of them.
+    var parsed = try Parsed.run(exec_codemode);
+    defer parsed.deinit();
+    var found: [16]ToolUse = undefined;
+    const scripts = toolUses(&parsed, "exec", &found);
+    try expectEqual(@as(usize, 1), scripts.len);
+    try expectEqualStrings("item_2", scripts[0].id);
+    const script_end = resultOf(&parsed, "item_2").?;
+    try expect(!script_end.is_error);
+    var calls: [16]ToolUse = undefined;
+    try expectEqual(@as(usize, 1), toolUses(&parsed, "zigame__list_entities", &calls).len);
+    try expect(std.mem.indexOf(u8, resultOf(&parsed, "item_3").?.content, "Main Camera") != null);
+    try expectEqualStrings("done", parsed.first(.assistant_text).?.assistant_text);
+}
+
+test "0.178 app-server: a code-mode script's tool calls are steps" {
+    var parsed = try Parsed.run(app_codemode);
+    defer parsed.deinit();
+    var calls: [16]ToolUse = undefined;
+    const listed = toolUses(&parsed, "zigame__list_entities", &calls);
+    try expectEqual(@as(usize, 1), listed.len);
+    try expect(std.mem.startsWith(u8, listed[0].id, "exec-"));
+    try expect(std.mem.indexOf(u8, resultOf(&parsed, listed[0].id).?.content, "Main Camera") != null);
+    try expect(parsed.first(.result).?.result.ok);
+}
+
+test "0.178 app-server: the reply streams in pieces as the model writes it, then arrives whole" {
+    // `codex exec --json` printed the same reply once, whole, after the
+    // model had streamed it for a second and a half: the chat looked hung.
+    var parsed = try Parsed.run(app_stream);
+    defer parsed.deinit();
+
+    const init = parsed.first(.init).?.init;
+    try expectEqualStrings("01a280b8-311e-7c63-accf-a68f43f0abaa", init.session_id);
+    try expectEqualStrings("fake-model", init.model);
+
+    var streamed: std.ArrayList(u8) = .empty;
+    defer streamed.deinit(testing.allocator);
+    var pieces: usize = 0;
+    var whole_at: ?usize = null;
+    var first_piece_at: ?usize = null;
+    for (parsed.items(), 0..) |event, index| switch (event) {
+        .text_delta => |piece| {
+            pieces += 1;
+            if (first_piece_at == null) first_piece_at = index;
+            try streamed.appendSlice(testing.allocator, piece);
+        },
+        .assistant_text => whole_at = index,
+        else => {},
+    };
+    try expectEqual(@as(usize, 5), pieces);
+    try expectEqualStrings("The scene has one camera and no cubes yet.", streamed.items);
+    try expect(first_piece_at.? < whole_at.?);
+    try expectEqualStrings("The scene has one camera and no cubes yet.", parsed.items()[whole_at.?].assistant_text);
+
+    // The reasoning summary grows on one card (the same id replaces it).
+    var thoughts: usize = 0;
+    var last_thought: []const u8 = "";
+    for (parsed.items()) |event| if (event == .thinking) {
+        thoughts += 1;
+        try expectEqualStrings("reasoning_0_0", event.thinking.id);
+        last_thought = event.thinking.text;
+    };
+    try expect(thoughts >= 3);
+    try expectEqualStrings("**Looking at the scene**\n\nOne camera, no cubes.", last_thought);
+
+    const result = parsed.first(.result).?.result;
+    try expect(result.ok);
+    try expectEqual(@as(u64, 2083), result.duration_ms);
+    try expectEqualStrings("01a280b8-311e-7c63-accf-a68f43f0abaa", result.session_id);
+    try expectEqual(@as(u64, 100), result.usage.?.input_tokens);
+    try expectEqual(@as(u64, 10), result.usage.?.output_tokens);
+    try expectEqual(@as(usize, 1), parsed.count(.result));
+    // The model's metadata warning goes to the log, once.
+    try expectEqual(@as(usize, 1), parsed.count(.stderr_line));
+}
+
+test "0.178 app-server: two sub-agents at once are two cards, each with its task, its own steps, its words and its end" {
+    var parsed = try Parsed.run(app_collab);
+    defer parsed.deinit();
+
+    // The two `spawn_agent` calls are the two cards, in the main chat.
+    var spawns: [16]ToolUse = undefined;
+    const cards = toolUses(&parsed, "spawn_agent", &spawns);
+    try expectEqual(@as(usize, 2), cards.len);
+    try expectEqualStrings("call_spawn_a", cards[0].id);
+    try expectEqualStrings("call_spawn_b", cards[1].id);
+    for (cards) |card| try expectEqualStrings("", card.parent_id);
+    // Each card's answer leaves it working: the agent goes on.
+    try expect(resultOf(&parsed, "call_spawn_a").?.async_launched);
+    try expect(resultOf(&parsed, "call_spawn_b").?.async_launched);
+
+    var first: [16]api.Subagent = undefined;
+    const first_news = newsOf(&parsed, "call_spawn_a", &first);
+    try expectEqual(api.SubagentWhat.started, first_news[0].what);
+    try expectEqualStrings(app_first_agent, first_news[0].agent_id);
+    try expectEqualStrings("SUBAGENT-A: count the cubes in the scene.", first_news[0].text);
+    try expectEqualStrings(codex.subagent_kind, first_news[0].kind);
+    // Its words, its end; the follow-up wakes it; its new words, its end again.
+    const expected = [_]struct { api.SubagentWhat, []const u8 }{
+        .{ .started, "SUBAGENT-A: count the cubes in the scene." },
+        .{ .said, "Two cubes." },
+        .{ .done, "" },
+        .{ .resumed, "follow-up" },
+        .{ .said, "And one light." },
+        .{ .done, "" },
+    };
+    try expectEqual(expected.len, first_news.len);
+    for (expected, first_news) |want, got| {
+        try expectEqual(want[0], got.what);
+        try expectEqualStrings(want[1], got.text);
+    }
+
+    var second: [16]api.Subagent = undefined;
+    const second_news = newsOf(&parsed, "call_spawn_b", &second);
+    try expectEqual(@as(usize, 3), second_news.len);
+    try expectEqualStrings(app_second_agent, second_news[0].agent_id);
+    try expectEqual(api.SubagentWhat.said, second_news[1].what);
+    try expectEqualStrings("One light.", second_news[1].text);
+    try expectEqual(api.SubagentWhat.done, second_news[2].what);
+
+    // The first agent's own call folds under its card, never the main chat.
+    var own: [16]ToolUse = undefined;
+    const listed = toolUses(&parsed, "zigame__list_entities", &own);
+    try expectEqual(@as(usize, 1), listed.len);
+    try expectEqualStrings("call_spawn_a", listed[0].parent_id);
+    try expectEqualStrings("call_spawn_a", resultOf(&parsed, listed[0].id).?.parent_id);
+
+    // The main agent's waits and its follow-up are steps of the agent they name.
+    var waits: [16]ToolUse = undefined;
+    const waited = toolUses(&parsed, "wait_agent", &waits);
+    try expectEqual(@as(usize, 3), waited.len);
+    try expectEqualStrings("call_spawn_a", waited[0].parent_id);
+    try expectEqualStrings("call_spawn_b", waited[1].parent_id);
+    try expectEqualStrings("call_spawn_a", waited[2].parent_id);
+    try expectEqualStrings("call_wait_first_0/" ++ app_first_agent, waited[0].id);
+    try expectEqualStrings("completed: Two cubes.", resultOf(&parsed, waited[0].id).?.content);
+    var sends: [16]ToolUse = undefined;
+    const sent = toolUses(&parsed, "send_input", &sends);
+    try expectEqual(@as(usize, 1), sent.len);
+    try expectEqualStrings("call_spawn_a", sent[0].parent_id);
+    try expect(std.mem.indexOf(u8, sent[0].input_json, "SUBAGENT-FOLLOWUP") != null);
+
+    // Only the main agent's reply streams into the chat.
+    var streamed: std.ArrayList(u8) = .empty;
+    defer streamed.deinit(testing.allocator);
+    for (parsed.items()) |event| if (event == .text_delta) try streamed.appendSlice(testing.allocator, event.text_delta);
+    try expectEqualStrings("The sub-agents counted two cubes and one light.", streamed.items);
+    try expectEqual(@as(usize, 1), parsed.count(.assistant_text));
+    // One end for the turn, the main thread's; each thread repeats the
+    // model's warning, the log shows it once.
+    try expectEqual(@as(usize, 1), parsed.count(.result));
+    try expectEqualStrings(app_main_thread, parsed.first(.result).?.result.session_id);
+    try expectEqual(@as(usize, 1), parsed.count(.stderr_line));
+    for (parsed.items()) |event| if (event == .subagent) try expect(event.subagent.what != .failed);
+}
+
+test "0.178 app-server: a wait that answers before a follow-up began does not end the card (as 0.166 can)" {
+    // Codex 0.166 answered the main agent's second wait with the state from
+    // before the follow-up ("completed: Two cubes."), then the sub-agent's
+    // follow-up turn began, and the main turn ended before it finished. The
+    // card works from the follow-up until the turn stops it: never "done"
+    // in between.
+    var parsed: Parsed = .{};
+    defer parsed.deinit();
+    var lines: [80][]const u8 = undefined;
+    var count: usize = 0;
+    var split = std.mem.splitScalar(u8, app_collab, '\n');
+    while (split.next()) |line| : (count += 1) lines[count] = line;
+    const stale = try std.mem.replaceOwned(u8, testing.allocator, lines[69], "And one light.", "Two cubes.");
+    defer testing.allocator.free(stale);
+    var order: [60][]const u8 = undefined;
+    @memcpy(order[0..56], lines[0..56]);
+    order[56] = stale; // the second wait, answered at once
+    order[57] = lines[57]; // the sub-agent's follow-up turn begins
+    order[58] = lines[76]; // the main turn ends
+    for (order[0..59]) |line| {
+        try codex.parseLine(testing.allocator, line, &parsed.progress, testing.allocator, 0, "", &parsed.list);
+    }
+
+    var news_buffer: [16]api.Subagent = undefined;
+    const news = newsOf(&parsed, "call_spawn_a", &news_buffer);
+    var woken: usize = 0;
+    while (woken < news.len and news[woken].what != .resumed) woken += 1;
+    const after = news[woken..];
+    try expectEqual(@as(usize, 2), after.len);
+    try expectEqual(api.SubagentWhat.resumed, after[0].what);
+    try expectEqual(api.SubagentWhat.failed, after[1].what);
+    try expectEqualStrings(codex.stopped_with_turn, after[1].text);
+    // What Codex answered the wait is still its step's result.
+    try expectEqualStrings("completed: Two cubes.", resultOf(&parsed, "call_wait_again/" ++ app_first_agent).?.content);
+}
+
+test "0.178 exec: sub-agents are the same cards, with what exec says of them" {
+    // exec prints no sub-agent's own steps or words: its card has the
+    // main agent's calls and each agent's last message.
+    var parsed = try Parsed.run(exec_collab);
+    defer parsed.deinit();
+    var spawns: [16]ToolUse = undefined;
+    const cards = toolUses(&parsed, "spawn_agent", &spawns);
+    try expectEqual(@as(usize, 2), cards.len);
+
+    var first: [16]api.Subagent = undefined;
+    const first_news = newsOf(&parsed, cards[0].id, &first);
+    const expected = [_]struct { api.SubagentWhat, []const u8 }{
+        .{ .started, "SUBAGENT-A: count the cubes in the scene." },
+        .{ .done, "Two cubes." },
+        .{ .resumed, "follow-up" },
+        .{ .done, "And one light." },
+    };
+    try expectEqual(expected.len, first_news.len);
+    for (expected, first_news) |want, got| {
+        try expectEqual(want[0], got.what);
+        try expectEqualStrings(want[1], got.text);
+        try expectEqualStrings(exec_first_agent, got.agent_id);
+    }
+    var second: [16]api.Subagent = undefined;
+    const second_news = newsOf(&parsed, cards[1].id, &second);
+    try expectEqual(@as(usize, 2), second_news.len);
+    try expectEqualStrings(exec_second_agent, second_news[1].agent_id);
+    try expectEqualStrings("One light.", second_news[1].text);
+
+    // A wait that named both and came back for one is a step of that one only.
+    var waits: [16]ToolUse = undefined;
+    const waited = toolUses(&parsed, "wait_agent", &waits);
+    try expectEqual(@as(usize, 3), waited.len);
+    try expectEqualStrings(cards[0].id, waited[0].parent_id);
+    try expectEqualStrings(cards[1].id, waited[1].parent_id);
+    try expectEqual(@as(usize, 1), parsed.count(.result));
+}
+
+test "0.178: a sub-agent still working when the turn ends is stopped with it" {
+    var parsed = try Parsed.run(
+        \\{"type":"item.completed","item":{"id":"item_1","type":"collab_tool_call","tool":"spawn_agent","sender_thread_id":"main","receiver_thread_ids":["kid"],"prompt":"Count.","agents_states":{"kid":{"status":"pending_init","message":null}},"status":"completed"}}
+        \\{"type":"turn.completed","usage":{"input_tokens":1,"cached_input_tokens":0,"output_tokens":1}}
+    );
+    defer parsed.deinit();
+    var found: [16]api.Subagent = undefined;
+    const news = newsOf(&parsed, "item_1", &found);
+    try expectEqual(@as(usize, 2), news.len);
+    try expectEqual(api.SubagentWhat.started, news[0].what);
+    try expectEqual(api.SubagentWhat.failed, news[1].what);
+    try expectEqualStrings(codex.stopped_with_turn, news[1].text);
+}
+
+test "0.178: an item kind the parser does not know is a step, never nothing" {
+    var parsed = try Parsed.run(
+        \\{"type":"turn.started"}
+        \\{"type":"item.started","item":{"id":"i","type":"some_future_item","what":"thing"}}
+        \\{"type":"item.completed","item":{"id":"i","type":"some_future_item","what":"thing","status":"completed"}}
+        \\{"type":"some.future.event","payload":1}
+        \\{"type":"item.completed","item":{"id":"j","type":"agent_message","text":"done"}}
+    );
+    defer parsed.deinit();
+    try expectEqual(@as(usize, 3), parsed.items().len);
+    const step = parsed.items()[0].tool_use;
+    try expectEqualStrings("some_future_item", step.name);
+    try expectEqualStrings("{\"what\":\"thing\"}", step.input_json);
+    try expectEqualStrings("i", parsed.items()[1].tool_result.tool_use_id);
+    try expectEqualStrings("done", parsed.items()[2].assistant_text);
+}
+
+test "0.178 app-server: an interrupted turn says so, and a refused thread ends the turn saying why" {
+    var interrupted = try Parsed.run(
+        \\{"method":"turn/completed","params":{"threadId":"t","turn":{"id":"u","items":[],"status":"interrupted","error":null}}}
+    );
+    defer interrupted.deinit();
+    try expect(!interrupted.first(.result).?.result.ok);
+    try expectEqualStrings(codex.interrupted_text, interrupted.first(.result).?.result.text);
+
+    var refused = try Parsed.run(
+        \\{"id":1,"result":{"userAgent":"zigame/0.178.0","platformFamily":"windows","platformOs":"windows"}}
+        \\{"id":2,"error":{"code":-32600,"message":"no rollout found for thread id 01a2"}}
+    );
+    defer refused.deinit();
+    const result = refused.first(.result).?.result;
+    try expect(!result.ok);
+    try expect(std.mem.indexOf(u8, result.text, "no rollout found for thread id 01a2") != null);
+}
+
+test "0.178 app-server: the plan is the to-do list, each step done or not" {
+    var parsed = try Parsed.run(
+        \\{"method":"turn/plan/updated","params":{"threadId":"t","turnId":"u","explanation":null,"plan":[{"step":"Look","status":"completed"},{"step":"Build","status":"inProgress"}]}}
+    );
+    defer parsed.deinit();
+    const todo = parsed.first(.todo).?.todo;
+    try expectEqual(@as(usize, 2), todo.items.len);
+    try expectEqualStrings("Look", todo.items[0].text);
+    try expect(todo.items[0].done);
+    try expect(!todo.items[1].done);
+}
+
+test "0.178 app-server: a request of the server's own gets a no, and the log says so" {
+    // Approvals go through the hook, which answers before Codex asks its
+    // client: a request that still comes would hold the turn forever.
+    var parsed = try Parsed.run(
+        \\{"id":7,"method":"item/commandExecution/requestApproval","params":{"threadId":"t","turnId":"u","itemId":"i","command":"rm -rf /"}}
+        \\{"id":"x8","method":"item/tool/requestUserInput","params":{"threadId":"t"}}
+        \\{"id":9,"method":"some/futureRequest","params":{}}
+    );
+    defer parsed.deinit();
+    const replies = parsed.progress.replies.items;
+    try expectEqual(@as(usize, 3), replies.len);
+    try expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"decision\":\"decline\"}}\n", replies[0]);
+    try expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":\"x8\",\"result\":{\"answers\":{}}}\n", replies[1]);
+    try expect(std.mem.startsWith(u8, replies[2], "{\"jsonrpc\":\"2.0\",\"id\":9,\"error\":{\"code\":-32601,"));
+    try expectEqual(@as(usize, 3), parsed.count(.stderr_line));
+    try expect(std.mem.indexOf(u8, parsed.first(.stderr_line).?.stderr_line, "item/commandExecution/requestApproval") != null);
+}
+
+test "0.178 app-server: the thread's answer opens the turn, and the main thread's end closes it" {
+    var parsed = try Parsed.run(app_collab);
+    defer parsed.deinit();
+    try expect(parsed.progress.thread_ready);
+    try expect(parsed.progress.turn_over);
+    try expectEqualStrings(app_main_thread, parsed.progress.main_thread.?);
+
+    // A sub-agent's end is not the turn's.
+    var early: Parsed = .{};
+    defer early.deinit();
+    var lines = std.mem.splitScalar(u8, app_collab, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.indexOf(u8, line, "\"call_wait_again\"") != null) break;
+        if (std.mem.trim(u8, line, " \t\r\n").len == 0) continue;
+        try codex.parseLine(testing.allocator, line, &early.progress, testing.allocator, 0, "", &early.list);
+    }
+    try expect(!early.progress.turn_over);
+    try expectEqual(@as(usize, 0), early.count(.result));
+}
+
+test "0.178: each turn's sub-agent cards are new cards, though exec numbers its items from item_0 every turn" {
+    // The chat finds a group by its card's id: a second turn's spawn must
+    // not land in the first turn's group.
+    var parsed: Parsed = .{};
+    defer parsed.deinit();
+    var ids: [2][]const u8 = undefined;
+    for (&ids) |*id| {
+        parsed.progress.clear(testing.allocator);
+        const before = parsed.list.items.len;
+        var lines = std.mem.splitScalar(u8, exec_collab, '\n');
+        while (lines.next()) |line| {
+            if (std.mem.trim(u8, line, " \t\r\n").len == 0) continue;
+            try codex.parseLine(testing.allocator, line, &parsed.progress, testing.allocator, 0, "", &parsed.list);
+        }
+        for (parsed.list.items[before..]) |event| if (event == .tool_use and std.mem.eql(u8, event.tool_use.name, "spawn_agent")) {
+            id.* = event.tool_use.id;
+            break;
+        };
+    }
+    try expect(!std.mem.eql(u8, ids[0], ids[1]));
+    try expect(std.mem.startsWith(u8, ids[0], "item_1"));
+    try expect(std.mem.startsWith(u8, ids[1], "item_1"));
+}
+
+fn appConfig() api.SpawnConfig {
+    return .{
+        .provider = .codex,
+        .executable = "C:/codex.exe",
+        .cwd = "D:/proj",
+        .mcp_url = "http://127.0.0.1:51800/mcp",
+        .permission_mode = .default,
+        .model = "gpt-6.3-astra",
+        .effort = "high",
+    };
+}
+
+test "0.178 app-server: a turn runs codex app-server with the engine's server, the hook and the limits as overrides" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const argv = try codex.CodexHost.buildAppServerArgv(arena, appConfig(), &.{}, real_trust_arg, 200_000);
+    try expectEqualStrings("C:/codex.exe", argv[0]);
+    try expectEqualStrings("app-server", argv[1]);
+    try expectEqualStrings("-c", argv[indexOfArg(argv, codex_hook.config_arg).? - 1]);
+    try expectEqualStrings("-c", argv[indexOfArg(argv, real_trust_arg).? - 1]);
+    try expect(indexOfArg(argv, "mcp_servers.zigame.url=\"http://127.0.0.1:51800/mcp\"") != null);
+    try expect(toolsOverride(argv) != null);
+    try expect(indexOfArg(argv, "model_auto_compact_token_limit=200000") != null);
+    try expect(indexOfArg(argv, "model_reasoning_effort=\"high\"") != null);
+    // exec's flags are thread/start's parameters here, and there is no prompt argument.
+    for ([_][]const u8{ "exec", "--json", "--approve-for-me", "--sandbox", "-C", "-m", "resume", "-" }) |flag| {
+        try expect(indexOfArg(argv, flag) == null);
+    }
+    const without_hook = try codex.CodexHost.buildAppServerArgv(arena, appConfig(), &.{}, null, null);
+    try expect(indexOfArg(without_hook, codex_hook.config_arg) == null);
+}
+
+test "0.178 app-server: the opening starts a thread, or resumes the project's, with its folder, model, sandbox and approvals" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const fresh = try codex.CodexHost.appServerOpening(arena, appConfig(), .workspace_write, null, true);
+    var lines = std.mem.splitScalar(u8, fresh, '\n');
+    try expect(std.mem.indexOf(u8, lines.next().?, "\"id\":1,\"method\":\"initialize\"") != null);
+    try expectEqualStrings("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}", lines.next().?);
+    // With the hook: approvals go to it, then Codex's own reviewer (exec's
+    // --approve-for-me), never to the editor as a request.
+    try expectEqualStrings(
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"thread/start\",\"params\":{\"cwd\":\"D:/proj\",\"model\":\"gpt-6.3-astra\",\"sandbox\":\"workspace-write\",\"approvalPolicy\":\"on-request\",\"approvalsReviewer\":\"auto_review\"}}",
+        lines.next().?,
+    );
+    try expectEqualStrings("", lines.next().?);
+    try expect(lines.next() == null);
+
+    // Without it, exec's sandbox and policy; a known thread is resumed.
+    var config = appConfig();
+    config.model = null;
+    const resumed = try codex.CodexHost.appServerOpening(arena, config, .read_only, "01a0673e", false);
+    try expect(std.mem.indexOf(u8, resumed, "\"id\":2,\"method\":\"thread/resume\",\"params\":{\"threadId\":\"01a0673e\",\"cwd\":\"D:/proj\",\"sandbox\":\"read-only\",\"approvalPolicy\":\"never\"}}\n") != null);
+
+    const turn_start = try codex.CodexHost.appServerTurnStart(arena, "01a0673e", "Make \"it\" jump.\n");
+    try expectEqualStrings("{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"turn/start\",\"params\":{\"threadId\":\"01a0673e\",\"input\":[{\"type\":\"text\",\"text\":\"Make \\\"it\\\" jump.\\n\"}]}}\n", turn_start);
+}
+
+test "D49 through the app-server: bypass opens the thread with full access, approvals never and every engine tool approved; an Explain turn stays read-only" {
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var config = appConfig();
+    config.permission_mode = .bypass;
+    // Bypass runs without the hook, as exec's turn does.
+    const skips = try codex.CodexHost.appServerOpening(arena, config, .workspace_write, null, false);
+    try expect(std.mem.indexOf(u8, skips, "\"sandbox\":\"danger-full-access\",\"approvalPolicy\":\"never\"}}\n") != null);
+    try expect(std.mem.indexOf(u8, skips, "approvalsReviewer") == null);
+    const argv = try codex.CodexHost.buildAppServerArgv(arena, config, &.{}, null, null);
+    var all_approved = false;
+    for (argv) |arg| {
+        if (std.mem.indexOf(u8, arg, "run_lua = {approval_mode = \"approve\"}") != null) all_approved = true;
+    }
+    try expect(all_approved);
+    const explain = try codex.CodexHost.appServerOpening(arena, config, .read_only, null, false);
+    try expect(std.mem.indexOf(u8, explain, "\"sandbox\":\"read-only\",\"approvalPolicy\":\"never\"}}\n") != null);
+}
+
+test "0.178: a turn runs the app-server, but an untrusted folder's runs exec, the one that can leave the person's config out" {
+    var config = appConfig();
+    try expectEqual(codex.Transport.app_server, codex.CodexHost.turnTransport(.app_server, config));
+    try expectEqual(codex.Transport.exec, codex.CodexHost.turnTransport(.exec, config));
+    config.project_settings = false;
+    try expectEqual(codex.Transport.exec, codex.CodexHost.turnTransport(.app_server, config));
+    // The default is the transport that streams.
+    try expectEqual(codex.Transport.app_server, (codex.Options{}).transport);
 }
 
 // ─── The argv ───────────────────────────────────────────────────────────────
@@ -809,6 +1307,25 @@ test "a turn ends once, when Codex exits a poll after its turn.completed line" {
     try expectEqual(@as(usize, 1), events.items.len);
     try expect(!events.items[0].result.ok);
     try expectEqualStrings("the Codex CLI exited without finishing the turn", events.items[0].result.text);
+}
+
+test "a turn Stop killed ends with a result that says so, once, so the chat stops waiting" {
+    // `interrupt` kills the process and forgets it: the next poll has no
+    // process to reap, and the turn must still end.
+    const host = try codex.CodexHost.create(testing.allocator, .{});
+    defer host.destroy();
+    var events: std.ArrayList(api.Event) = .empty;
+    defer {
+        for (events.items) |event| codex.freeEvent(testing.allocator, event);
+        events.deinit(testing.allocator);
+    }
+    host.turn_interrupted = true;
+    try host.settleTurnEnd(testing.allocator, &events, .none);
+    try expectEqual(@as(usize, 1), events.items.len);
+    try expect(!events.items[0].result.ok);
+    try expectEqualStrings(codex.interrupted_text, events.items[0].result.text);
+    try host.settleTurnEnd(testing.allocator, &events, .none);
+    try expectEqual(@as(usize, 1), events.items.len);
 }
 
 /// A `result` event as the parser makes one, freed with `codex.freeEvent`.

@@ -14,6 +14,12 @@ you trust it ([why](PRIVACY.md#trusting-a-project)).
 Type what you want. Your own Claude Code, Codex or Gemini CLI does the work. The agent changes the
 project's files, plays the game, looks at screenshots and runs the tests through zigame's tools.
 
+- **You see the agent work.** Its reply appears as the model writes it (Codex in a project you have
+  not trusted sends it whole). Every step it takes is a row you can open: a tool call, a command, a
+  file change, a script, a search. Each helper agent it starts (a Claude Code subagent, a Codex
+  sub-agent) is a folded card with its task, whether it is working, done or failed, and its last
+  step; open the card for its log. A message the agent sends a helper, or a wait for one, goes on
+  that helper's card.
 - **Approval cards** ask before anything that needs your yes, and show the whole request. *Always
   allow* remembers your answer on this computer, and Settings → General → Permissions… lists them.
 - **`/`** opens every command zigame has, so a small change doesn't need the agent: `/place`, `/undo`,
