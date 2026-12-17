@@ -843,6 +843,14 @@ effect on the next frame without disturbing the body. Changing `motion`, the sha
 its dimensions, `offset`, `lock_rotation` or `is_trigger` rebuilds the body from
 scratch — it keeps its `Transform` but loses its velocity.
 
+**A destroyed id handed out again is a new body.** The free list gives a destroyed
+entity's id to the next spawn, often in the same frame (a script that swaps a crate for its
+pieces, an agent's `edit_entities` list). Before it syncs, the physics world drops every
+body and character whose id was born after its last sync (`World.bornAfter`), with the
+joints, vehicle and contacts that held it, so the new entity starts where its `Transform`
+says, at rest, and never takes the old one's place and speed. The audio engine does the
+same for its sounds and music.
+
 A `CharacterBody` is rebuilt only when its capsule (`radius`, `height`) changes;
 slope, step height, gravity and mass are re-read every step. Writing a *different*
 position to a character's `Transform` than the one physics last wrote is understood

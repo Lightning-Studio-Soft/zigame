@@ -156,6 +156,9 @@ pub const PhysicsWorld = struct {
     /// The project folder `configure` was given (owned; empty before), for
     /// what reads a project file beside the simulation (the kit's pieces).
     root: []const u8 = "",
+    /// The world's `write_revision` when `sync` last ran: an entity born
+    /// after it whose id still has a body is a new entity on a reused id.
+    synced_revision: u64 = 0,
 
     pub const StateError = state_mod.Error || error{OutOfMemory};
 
@@ -391,11 +394,21 @@ pub const PhysicsWorld = struct {
         }
     }
 
-    /// Bring the simulation in line with the ECS.
+    /// Bring the simulation in line with the ECS. A body or a character whose
+    /// id was destroyed and handed out again since the last sync is dropped
+    /// first (its joints, vehicle and contacts with it), so the new entity on
+    /// that id gets a body of its own where its `Transform` says, at rest,
+    /// never the old one's place and speed (docs/PHYSICS.md -> "Where physics
+    /// runs in a frame").
     pub fn sync(self: *PhysicsWorld, world: *World) void {
+        const now = world.write_revision;
         switch (self.backend) {
-            inline else => |backend| backend.sync(world),
+            inline else => |backend| {
+                backend.forgetReborn(world, self.synced_revision);
+                backend.sync(world);
+            },
         }
+        self.synced_revision = now;
     }
 
     /// Advance the simulation by `dt` seconds.

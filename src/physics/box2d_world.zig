@@ -307,6 +307,26 @@ pub const Box2dWorld = struct {
 
     // ─── Sync ───────────────────────────────────────────────────────────
 
+    /// Drop the body and the character of every entity born after
+    /// `revision` (`World.bornAfter`): its id was destroyed and handed out
+    /// again since then, so what this world holds for it is the old
+    /// entity's (`PhysicsWorld.sync`).
+    pub fn forgetReborn(self: *Box2dWorld, world: *const World, revision: u64) void {
+        var reborn: std.ArrayList(Entity) = .empty;
+        defer reborn.deinit(self.allocator);
+        var bodies = self.bodies.keyIterator();
+        while (bodies.next()) |entity| {
+            if (world.bornAfter(entity.*, revision)) reborn.append(self.allocator, entity.*) catch continue;
+        }
+        for (reborn.items) |entity| self.removeEntity(entity);
+        reborn.clearRetainingCapacity();
+        var characters = self.characters.keyIterator();
+        while (characters.next()) |entity| {
+            if (world.bornAfter(entity.*, revision)) reborn.append(self.allocator, entity.*) catch continue;
+        }
+        for (reborn.items) |entity| self.removeCharacter(entity);
+    }
+
     /// Bring the simulation in line with the world, exactly as the 3D world
     /// does: create, retune, move and drop.
     pub fn sync(self: *Box2dWorld, world: *World) void {
