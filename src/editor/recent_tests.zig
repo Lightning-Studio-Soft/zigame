@@ -96,8 +96,91 @@ test "the list is capped at max_entries, dropping the oldest" {
         try list.touch(.{ .path = path, .name = "P", .opened_at = @intCast(index) });
     }
     try testing.expectEqual(recent.max_entries, list.items().len);
-    try testing.expectEqualStrings("/games/p14", list.items()[0].path);
+    var newest_buffer: [64]u8 = undefined;
+    try testing.expectEqualStrings(try std.fmt.bufPrint(&newest_buffer, "/games/p{d}", .{recent.max_entries + 4}), list.items()[0].path);
     try testing.expectEqualStrings("/games/p5", list.items()[recent.max_entries - 1].path);
+}
+
+test "thirty projects opened one after another all stay in the list" {
+    // Ten was the cap, and a week of trying templates pushed real projects out.
+    var list = recent.List.init(testing.allocator);
+    defer list.deinit();
+    for (0..30) |index| {
+        var buffer: [64]u8 = undefined;
+        const path = try std.fmt.bufPrint(&buffer, "/games/p{d}", .{index});
+        try list.touch(.{ .path = path, .name = "P", .opened_at = @intCast(index + 1) });
+    }
+    try testing.expectEqual(@as(usize, 30), list.items().len);
+    try testing.expectEqualStrings("/games/p0", list.items()[29].path);
+}
+
+test "remove forgets one entry and leaves the others in order" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var list = recent.List.init(testing.allocator);
+    defer list.deinit();
+    try list.touch(.{ .path = "/games/a", .name = "A", .opened_at = 1 });
+    try list.touch(.{ .path = sandbox.path(), .name = "Here", .opened_at = 2 });
+    try list.touch(.{ .path = "/games/c", .name = "C", .opened_at = 3 });
+
+    try testing.expect(list.remove(sandbox.path()));
+    try testing.expect(!list.remove("/games/nowhere"));
+    try testing.expectEqual(@as(usize, 2), list.items().len);
+    try testing.expectEqualStrings("/games/c", list.items()[0].path);
+    try testing.expectEqualStrings("/games/a", list.items()[1].path);
+    // The list forgets; the folder stays.
+    try std.Io.Dir.cwd().access(std.testing.io, sandbox.path(), .{});
+}
+
+test "relocate points a moved project at its new folder, in the same place, listed once" {
+    var list = recent.List.init(testing.allocator);
+    defer list.deinit();
+    try list.touch(.{ .path = "/games/new-home", .name = "Stale", .opened_at = 1 });
+    try list.touch(.{ .path = "/games/old-home", .name = "Moved", .opened_at = 2 });
+    try list.touch(.{ .path = "/games/other", .name = "Other", .opened_at = 3 });
+
+    try testing.expect(try list.relocate("/games/old-home", "/games/new-home"));
+    try testing.expect(!(try list.relocate("/games/never", "/games/x")));
+    try testing.expectEqual(@as(usize, 2), list.items().len);
+    try testing.expectEqualStrings("/games/other", list.items()[0].path);
+    try testing.expectEqualStrings("/games/new-home", list.items()[1].path);
+    try testing.expectEqualStrings("Moved", list.items()[1].name);
+    try testing.expectEqual(@as(i64, 2), list.items()[1].opened_at);
+}
+
+test "sortNewestFirst puts the newest first and an unknown time last" {
+    var list = recent.decode(testing.allocator,
+        \\{ "version": 1, "projects": [
+        \\  { "path": "/games/old", "opened_at": 100 },
+        \\  { "path": "/games/unknown" },
+        \\  { "path": "/games/new", "opened_at": 300 },
+        \\  { "path": "/games/middle", "opened_at": 200 } ] }
+    );
+    defer list.deinit();
+    list.sortNewestFirst();
+    const expected = [_][]const u8{ "/games/new", "/games/middle", "/games/old", "/games/unknown" };
+    for (expected, list.items()) |path, entry| try testing.expectEqualStrings(path, entry.path);
+}
+
+test "shortPath writes the home folder as ~, and only at a separator" {
+    var buffer: [256]u8 = undefined;
+    try testing.expectEqualStrings("~/zigame/sky-climb", recent.shortPath(&buffer, "/users/player/zigame/sky-climb", "/users/player"));
+    try testing.expectEqualStrings("~/zigame/sky-climb", recent.shortPath(&buffer, "/users/player/zigame/sky-climb", "/users/player/"));
+    // Another folder that merely starts with the same letters.
+    try testing.expectEqualStrings("/users/player2/game", recent.shortPath(&buffer, "/users/player2/game", "/users/player"));
+    try testing.expectEqualStrings("/games/x", recent.shortPath(&buffer, "/games/x", ""));
+    try testing.expectEqualStrings("/users/player", recent.shortPath(&buffer, "/users/player", "/users/player"));
+    if (is_windows) {
+        try testing.expectEqualStrings("~\\Games\\Pong", recent.shortPath(&buffer, "C:\\Users\\Player\\Games\\Pong", "c:\\users\\player"));
+    }
+}
+
+test "a search matches every word in the name or the path, whatever the case" {
+    const entry: recent.Entry = .{ .path = "/games/zigame/sky-climb", .name = "Sky Climb" };
+    try testing.expect(recent.matches(entry, ""));
+    try testing.expect(recent.matches(entry, "sky"));
+    try testing.expect(recent.matches(entry, "CLIMB zigame"));
+    try testing.expect(!recent.matches(entry, "sky pong"));
 }
 
 test "a corrupt or absent file reads as an empty list, never an error" {

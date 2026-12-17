@@ -41,7 +41,7 @@ fn sheet() Welcome {
     // not depend on it.
     made.recent.deinit();
     made.recent = recent.List.init(testing.allocator);
-    made.missing = @splat(false);
+    made.reload();
     return made;
 }
 
@@ -150,6 +150,7 @@ test "a recent row opens its project and a vanished one says so" {
 
     try pane.recent.touch(.{ .path = "/definitely/not/here", .name = "Gone", .opened_at = 1 });
     try pane.recent.touch(.{ .path = created, .name = "Listed", .opened_at = 2 });
+    pane.reload();
 
     pane.openRecent(0);
     try testing.expectEqualStrings(created, pane.takeOpened().?);
@@ -284,19 +285,20 @@ test "the Examples card: a real click on Open a copy opens a fresh copy, and the
 
         // The folder the person picks is the Location field.
         typeInto(&scene.sheet.location_buffer, sandbox.path());
-        // The card sits under New project, at the bottom of a 860-pixel-tall
-        // sheet: scroll it into view the way a person would.
-        try harness.open();
-        try harness.moveTo(@as(f32, @floatFromInt(width)) / 2, @as(f32, @floatFromInt(height)) / 2);
-        scene.draw();
-        try harness.close();
-        for (0..8) |_| {
+        // The examples are a page of their own: Examples, beside New project
+        // and Open folder…, opens it.
+        {
             try harness.open();
-            try harness.wheel(-3);
+            const button = dvui.tagGet(welcome.tags.examples) orelse return error.NoExamplesButton;
+            try testing.expect(button.visible);
+            // A frame that draws nothing would drop every widget's state.
             scene.draw();
             try harness.close();
+            const middle = button.rect.center();
+            try harness.clickAt(&scene, middle.x, middle.y);
         }
         try harness.settle(&scene, 12);
+        try testing.expectEqual(welcome.Page.examples, scene.sheet.page);
         const index = try exampleIndex("sky_climb");
         try harness.open();
         const found = dvui.tagGet(welcome.example_tags[index]) orelse return error.NoExampleButton;
@@ -343,7 +345,9 @@ test "Create with no name says so where the person is looking, and hands the key
     const harness_mod = @import("pane_test_harness.zig");
     const message = "Give your game a name first.";
     for (ui_dump.scales) |scale| {
-        // Short enough that the sheet scrolls and Create is below the fold.
+        // Short enough that the old sheet scrolled and Create was below the
+        // fold; Create is on the page's heading now, with the gallery
+        // scrolling inside its own box under it, so it is on screen at once.
         const width: u32 = @intFromFloat(@round(1000 * scale));
         const height: u32 = @intFromFloat(@round(560 * scale));
         var harness = try harness_mod.openShared(testing.allocator, width, height);
@@ -379,8 +383,8 @@ test "Create with no name says so where the person is looking, and hands the key
             try harness.settle(&scene, 2);
         }
         const button = create orelse return error.NoCreateButton;
-        // The top banner's place is scrolled out: this is the live gate's view.
-        try testing.expect(notches > 0);
+        // Nothing had to scroll to reach it.
+        try testing.expectEqual(@as(usize, 0), notches);
 
         try harness.clickAt(&scene, button.x + button.w / 2, button.y + button.h / 2);
         try harness.settle(&scene, 12);

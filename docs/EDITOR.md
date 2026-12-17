@@ -9,6 +9,32 @@ zigame editor my-game
 The first time you open a project, a card lists the code of its own it could run, and asks whether
 you trust it ([why](PRIVACY.md#trusting-a-project)).
 
+## The first screen
+
+`zigame` with no project shows the first screen. Its top line, at every window size, is the
+version and **New project**, **Open folder…**, **Examples** and **Documentation** (these docs, for
+your version, in your browser).
+
+- **Open folder…** asks your system's folder picker. A project opens. A folder inside a project
+  offers to open that project, an empty folder offers to make a new project in it, and any other
+  folder offers to make one inside it, never over what is there. Where the system has no folder
+  picker, a path field takes the folder instead.
+- **Recent projects** lists what you opened, newest first: the name, the folder (your home folder
+  as `~`) and when. The list scrolls in a box of its own, so the buttons above it never move. Once
+  it is long, a search keeps the rows that match every word you type, in the name or the folder;
+  Enter opens the first.
+- Projects whose folder is gone, or no longer holds a `project.json`, fold into one line under the
+  list ("3 recent projects can't be found"). **Show** lists them; **Locate…** finds one again when
+  you pick the folder it moved to; ✕ and **Remove all** take them off the list. Removing a project
+  from the list never touches its folder.
+- **New project** takes the game's name, where it goes (**Browse…**) and a template, and makes it
+  with `git init` and a first commit. **Examples** opens a copy of a finished example game in that
+  same folder; the example itself never changes. Esc goes back to the recent list.
+- With nothing opened yet, it starts on New project with the keyboard in Name.
+
+A row that is removed or filtered out eases away, the rows below slide up, and the folded group
+and each page ease open; under **Reduced motion** (see "Motion") each change shows on one frame.
+
 ## The chat
 
 Type what you want. Your own Claude Code, Codex or Gemini CLI does the work. The agent changes the
