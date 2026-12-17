@@ -29,6 +29,8 @@ tools/zig build test:all -Dtest-filter="name"   # COMPILE only the tests whose n
 tools/zig build test -Dtest-filter=a_tests -Dtest-filter=b.c_tests.test   # given again, a test runs when its name contains any word
 tools/zig build test:core       # the core tier's own binary only (src/core.zig), and `test:rest` the rest of `test`: CI runs
                                 # `test:core` in shards, each a list of filters from `tools/graph plan` (docs/TESTING.md -> "CI")
+tools/zig build test:core -Dbuild-only   # any step, built with its tests and programs, none of them run: the cache entries a
+                                # run would fill (CI's push of a commit the merge queue already tested)
 tools/zig build fuzz            # the fuzz tests alone: every parser of a stranger's file, corpus mode, ~10 s (also inside `test`)
 ZIGAME_FUZZ_ITERATIONS=20000 ZIGAME_FUZZ_SEED=7 tools/zig build fuzz   # longer, from elsewhere; ZIGAME_FUZZ_ONLY=<target>,
                                 # ZIGAME_FUZZ_REPRO=<iteration> + ZIGAME_FUZZ_CURRENT=<file> turn a report into a corpus file

@@ -36,6 +36,11 @@ pub fn build(b: *std.Build) void {
     // zones are nothing at all.
     const enable_tracy = b.option(bool, "tracy", "Build the Tracy profiler client into zigame (zones in the tick and the render; free when off; needs -Dtracy-src)") orelse false;
     const tracy_src = b.option([]const u8, "tracy-src", "A checkout of wolfpld/tracy (v0.11.1) whose public/TracyClient.cpp -Dtracy=true compiles");
+    // Builds a step's tests and programs without running them, into the same cache entries a
+    // run uses: CI's push of a commit the merge queue already tested (docs/TESTING.md -> "CI").
+    // Deferred, so it rewires the steps once every one is declared.
+    const build_only = b.option(bool, "build-only", "Build what the steps need, their tests and programs too, but run none of them (`test:core`, `fuzz`, `fixtures`, ...)") orelse false;
+    defer if (build_only) skipRuns(b);
 
     // ─── External dependencies ───────────────────────────────────────────────
     // zmath is vendored (vendor/zmath). Everything GPU/platform/UI comes through the
@@ -664,6 +669,31 @@ pub fn build(b: *std.Build) void {
         full_test_step.dependOn(&run_full_tests.step);
         // The browser game compiles as part of "all": see `web_game_compile`.
         if (web_game_compile) |compile| full_test_step.dependOn(compile);
+    }
+}
+
+/// `-Dbuild-only`: every top-level step builds what it builds, but none of the programs it
+/// runs itself (a test binary, the fixtures writer, the changelog check) runs. Each run step a
+/// top-level step depends on, through run steps only, is replaced by what that run depends on:
+/// the compiled test, the program and their inputs, each the same cache entry a run would use.
+/// A run whose output another step needs (a generator, the docs site's pages) is that step's
+/// input, so it still runs.
+fn skipRuns(b: *std.Build) void {
+    const arena = b.allocator;
+    for (b.top_level_steps.values()) |top| {
+        var kept: std.ArrayList(*std.Build.Step) = .empty;
+        var pending: std.ArrayList(*std.Build.Step) = .empty;
+        var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
+        pending.appendSlice(arena, top.step.dependencies.items) catch @panic("OOM");
+        while (pending.pop()) |dependency| {
+            if ((seen.getOrPut(arena, dependency) catch @panic("OOM")).found_existing) continue;
+            if (dependency.tag == .run) {
+                pending.appendSlice(arena, dependency.dependencies.items) catch @panic("OOM");
+            } else {
+                kept.append(arena, dependency) catch @panic("OOM");
+            }
+        }
+        top.step.dependencies = kept;
     }
 }
 
