@@ -2390,7 +2390,9 @@ dropped connection, a mirror's 502), with a `::warning::` that names it; a compi
 failing test fails at once, even one that prints the same words, and so does a build that runs
 past its limit, after printing every process still alive (`bash tools/ci/retry_test.sh` tests
 it). No other failure in CI is ever run again. On
-Windows, Defender's real-time scanning is off for the job. Runs on a branch (a push to `main`,
+Windows, Defender's real-time scanning is off for the job when it was on; a runner whose
+Defender is not running, or refuses, goes on with a warning (`bash tools/ci/defender_test.sh`,
+with pwsh). Runs on a branch (a push to `main`,
 the nightly run, a run by hand) save the caches, which every run of that branch restores, and
 every pull request into it (`.github/actions/zig-save`): the packages with Zig's global
 cache, and a build cache `.zig-cache/` per kind of job (the core shards, `rest`, the checks,

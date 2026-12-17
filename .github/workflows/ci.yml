@@ -181,10 +181,23 @@ jobs:
       matrix: ${{ fromJSON(needs.changes.outputs.windows_matrix) }}
     steps:
       # Defender scans every file the compiler and the tests write. The runner is thrown away
-      # after the job, so its real-time scanning is off for the job.
+      # after the job, so its real-time scanning is off for the job. Only a speed-up: a runner
+      # whose Defender is not running, or that refuses the change, goes on with a warning
+      # (tools/ci/defender_test.sh).
       - name: Real-time scanning off
         shell: pwsh
-        run: Set-MpPreference -DisableRealtimeMonitoring $true
+        run: |
+          try {
+              if ((Get-MpComputerStatus).RealTimeProtectionEnabled) {
+                  Set-MpPreference -DisableRealtimeMonitoring $true
+                  'Real-time scanning is off for this job.'
+              } else {
+                  'Real-time scanning was already off.'
+              }
+          } catch {
+              "::warning::Real-time scanning stays as it was, so this job may run slower: $($_.Exception.Message)"
+          }
+          exit 0
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -353,7 +366,18 @@ jobs:
     steps:
       - name: Real-time scanning off
         shell: pwsh
-        run: Set-MpPreference -DisableRealtimeMonitoring $true
+        run: |
+          try {
+              if ((Get-MpComputerStatus).RealTimeProtectionEnabled) {
+                  Set-MpPreference -DisableRealtimeMonitoring $true
+                  'Real-time scanning is off for this job.'
+              } else {
+                  'Real-time scanning was already off.'
+              }
+          } catch {
+              "::warning::Real-time scanning stays as it was, so this job may run slower: $($_.Exception.Message)"
+          }
+          exit 0
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
