@@ -57,14 +57,30 @@ show_and_stop() {
 
 log="$(mktemp)"
 trap 'rm -f "$log"' EXIT
+pid=""
+trap '[ -n "$pid" ] && kill "$pid" 2>/dev/null; exit 130' INT TERM
+
+# The command writes into the log file, never into a pipe, and `tail` shows the file as it grows.
+# On Windows a Git Bash pipe is asynchronous, and the pinned Zig's std ends a program that writes
+# 64 KiB or more to one at once with exit code 3 and no message: zig build writes a failed step's
+# whole stderr so (codeberg.org/ziglang/zig/issues/35603). `tail --pid` is GNU's (Linux, Git Bash);
+# with another tail the log is printed when the command ends.
+follow=0
+tail --pid=$$ -n 0 /dev/null 2> /dev/null && follow=1
 
 for wait in ${ZIGAME_CI_RETRY_WAITS:-20 90} last; do
+    # `<&0`: a command started with & would read /dev/null otherwise.
     if [ -n "$timeout_cmd" ]; then
-        "$timeout_cmd" "$hang_after" "$@" 2>&1 | tee "$log"
+        "$timeout_cmd" "$hang_after" "$@" > "$log" 2>&1 <&0 &
     else
-        "$@" 2>&1 | tee "$log"
+        "$@" > "$log" 2>&1 <&0 &
     fi
-    code="${PIPESTATUS[0]}"
+    pid=$!
+    [ "$follow" = 1 ] && tail -n +1 -f -s 0.1 --pid="$pid" "$log"
+    wait "$pid"
+    code=$?
+    pid=""
+    [ "$follow" = 1 ] || cat "$log"
     [ "$code" = 0 ] && exit 0
 
     if [ -n "$timeout_cmd" ] && [ "$code" = 124 ]; then

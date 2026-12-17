@@ -57,6 +57,45 @@ expect "a coloured fetch failure is tried again" 0 2 bash "$flaky" 1 $'\e[1m/run
 expect "a failing test that prints a fetch's words fails at once" 1 1 bash "$flaky" 9 "update_tests.zig:88: error: HTTP request failed: ConnectionRefused" 1
 expect "a fetch's words in a test's log line are not a fetch" 1 1 bash "$flaky" 9 "warning(update): server connection failed: ConnectionTimedOut" 1
 
+# The command writes into a file, never into a pipe: on Windows a Git Bash pipe is asynchronous,
+# and the pinned Zig's std ends a program that writes 64 KiB or more to one at once with exit code
+# 3 and no message (zig build writes a failed step's whole stderr so).
+cat > "$scratch/no-pipe.sh" <<'EOF'
+#!/usr/bin/env bash
+runs="$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 ))"
+echo "$runs" > "$COUNT"
+if [ -p /dev/stdout ] || [ -p /dev/stderr ]; then echo "my output is a pipe" >&2; exit 7; fi
+echo "Build Summary: 3/3 steps succeeded"
+EOF
+expect "the command's output goes into a file, not a pipe" 0 1 bash "$scratch/no-pipe.sh"
+if grep -qx "Build Summary: 3/3 steps succeeded" "$scratch/out"; then passed=$((passed + 1)); else
+    echo "FAIL what the command prints is shown as it runs"
+    sed 's/^/  | /' "$scratch/out" | tail -8
+    failed=$((failed + 1))
+fi
+
+# A tail without --pid (the BSD one): the log is printed when the command ends.
+mkdir -p "$scratch/bsd"
+printf '#!/usr/bin/env bash\nfor a in "$@"; do case "$a" in --pid*) echo "tail: illegal option" >&2; exit 1 ;; esac; done\nexec %s "$@"\n' "$(command -v tail)" > "$scratch/bsd/tail"
+chmod +x "$scratch/bsd/tail"
+export COUNT="$scratch/count-bsd"
+PATH="$scratch/bsd:$PATH" bash tools/ci/retry.sh bash "$flaky" 0 "" 0 > "$scratch/out" 2>&1
+if [ $? = 0 ] && grep -qx "Build Summary: 3/3 steps succeeded" "$scratch/out"; then passed=$((passed + 1)); else
+    echo "FAIL with a tail that cannot follow a process, the output is shown when the command ends"
+    sed 's/^/  | /' "$scratch/out" | tail -8
+    failed=$((failed + 1))
+fi
+
+# All of a big output arrives, the last line included.
+export COUNT="$scratch/count-big"
+bash tools/ci/retry.sh bash -c 'head -c 4194304 /dev/zero | tr "\0" x >&2; echo; echo "the last line"' > "$scratch/out" 2>&1
+if [ "$(tr -cd x < "$scratch/out" | wc -c)" -eq 4194304 ] && [ "$(tail -1 "$scratch/out")" = "the last line" ]; then
+    passed=$((passed + 1))
+else
+    echo "FAIL 4 MiB from the command arrive whole, and the line after them"
+    failed=$((failed + 1))
+fi
+
 # A run again says so, with the reason, as a warning on the job's page.
 export COUNT="$scratch/count-warning"
 bash tools/ci/retry.sh bash "$flaky" 1 "$zon bad HTTP response code: '502 Bad Gateway'" 1 > "$scratch/out" 2>&1
@@ -77,6 +116,13 @@ echo "$runs" > "$COUNT"
 echo done
 EOF
     expect "a run that hangs is stopped and fails at once with 124" 124 1 --hang-after 1 bash "$scratch/hang.sh" 9
+    if grep -q "^::error::.*did not finish in 1s; still running:" "$scratch/out" && ! grep -qx done "$scratch/out"; then
+        passed=$((passed + 1))
+    else
+        echo "FAIL a run that hangs says so, and is stopped before it ends"
+        sed 's/^/  | /' "$scratch/out" | tail -8
+        failed=$((failed + 1))
+    fi
     expect "a run that finishes inside --hang-after passes" 0 1 --hang-after 20 bash "$scratch/hang.sh" 0
 else
     echo "skip: no timeout command here, so the hang tests do not run"

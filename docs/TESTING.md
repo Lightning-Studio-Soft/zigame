@@ -2439,6 +2439,16 @@ adapter, so pixel and golden assertions skip exactly as they do on the Linux run
 `CI` variable is unset, so frame budgets are asserted: add `-e CI=1` after `docker run` to
 measure them instead, as the runner does. The last line printed is `linux job: ok`.
 
+### Traps
+
+- **On Windows, a `zig build` whose output goes through a Git Bash pipe (`| tee`, `| grep`), or
+  into Git Bash's own window, can stop with exit code 3 and no message** once a step prints
+  more than 64 KiB at once, as a failed test step's captured output does. Such a pipe is
+  asynchronous, and Zig's standard library ends a program whose write to one does not finish
+  at once ([ziglang/zig#35603](https://codeberg.org/ziglang/zig/issues/35603)). Run it from
+  `cmd`, PowerShell or Windows Terminal, or send the output to a file and read that:
+  `tools/ci/retry.sh` and `tools/verify.sh` do (`bash tools/ci/retry_test.sh` tests it).
+
 ## How to test: what to run
 
 Moved from AGENTS.md.
