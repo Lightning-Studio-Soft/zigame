@@ -304,16 +304,20 @@ jobs:
   # (printed, so a finding is a (target, seed, iteration) triple anyone re-runs): on a pull
   # request, 1,000 variants of each target whose files import a changed file; in the merge
   # queue and on main, 5,000 of every target. The nightly run adds Zig's coverage-guided fuzzer
-  # (`--fuzz` exists only off Windows on this pin), which no one waits on: on the public runner
-  # `--fuzz=50K` over every target ran past 20 minutes, printing nothing until it ends. Nothing
-  # is discarded: the output is printed on failure, with the last input run (a crash cannot
-  # report its own input; ZIGAME_FUZZ_CURRENT keeps it on disk).
+  # (`--fuzz` exists only off Windows on this pin), each target for the inputs
+  # tools/ci/fuzz_budgets.txt gives it: measured so a runner three times slower than the machine
+  # they were measured on ends the step in a third of its limit. Only a finding fails; a run
+  # still going at GUIDED_MINUTES stops with a warning. It is nightly, not in the merge queue:
+  # the instrumented build and the runs take far more than a few minutes, and what it finds is
+  # most often in code the pull request did not touch. Nothing is discarded: the output is
+  # printed on failure, with the input (corpus mode keeps it in ZIGAME_FUZZ_CURRENT, Zig's
+  # fuzzer in .zig-cache/f/crash) and the command that runs it again.
   fuzz:
     name: fuzz
     needs: changes
     if: needs.changes.outputs.fuzz != '' || needs.changes.outputs.extras == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ github.event_name == 'schedule' && 80 || 45 }}
+    timeout-minutes: ${{ github.event_name == 'schedule' && 130 || 45 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -323,12 +327,12 @@ jobs:
           cache: fuzz
 
       - name: Fuzz the parsers
-        timeout-minutes: ${{ github.event_name == 'schedule' && 70 || 35 }}
+        timeout-minutes: ${{ github.event_name == 'schedule' && 120 || 35 }}
         env:
           TARGETS: ${{ needs.changes.outputs.extras == 'true' && 'all' || needs.changes.outputs.fuzz }}
           ITERATIONS: ${{ needs.changes.outputs.extras == 'true' && '5000' || '1000' }}
           GUIDED: ${{ github.event_name == 'schedule' }}
-          GUIDED_MINUTES: 50
+          GUIDED_MINUTES: 110
         run: bash tools/ci/fuzz.sh
 
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' }}

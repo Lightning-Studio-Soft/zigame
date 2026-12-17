@@ -2243,15 +2243,31 @@ a seed on purpose).
 Every target also has a `std.testing.fuzz` test (`fuzz.smithOne`): in a plain run it replays the
 seeds once; under `--fuzz` the compiler instruments the test binary and Zig's fuzzer drives it,
 with the same verdicts. On this Zig pin `--fuzz` exists only off Windows (`--fuzz not yet
-implemented for windows`) and on 64-bit hosts; `--fuzz=200K` runs a bounded amount, bare
-`--fuzz` runs until stopped and serves a web UI. Pass `-Dgpu=false` on a machine without the
+implemented for windows`) and on 64-bit hosts; `--fuzz=200K` runs that many inputs of each
+fuzz test, in one process, and bare `--fuzz` runs until stopped, one process per core, and serves
+a web UI. `ZIGAME_FUZZ_ONLY` picks the targets. Pass `-Dgpu=false` on a machine without the
 design system's dependencies: the fuzz step is core tier. The step builds with LLVM on purpose:
 the self-hosted x86_64 backend emits no coverage points and the run ends in `corrupted coverage
-file: pcs_len was zero`. Measured in Docker (ubuntu:24.04) on the finished branch: `--fuzz=50K`
-made 779,601 runs (13,492 unique) over all fifteen targets, reached 8,464 of 33,639 coverage
-points (25.2 %), and found nothing; the corpus mode at 2,000 variants passed there too (221/221).
-Coverage-guided mode mutates bytes near the seeds; the structure-aware edits are corpus mode's,
-which is why both run.
+file: pcs_len was zero`. Coverage-guided mode mutates bytes near the seeds; the structure-aware
+edits are corpus mode's, which is why both run.
+
+A finding ends the run. Zig keeps the input in `.zig-cache/f/crash` (a little-endian u32
+length, then the bytes the target was given), and a hang is named by the watchdog, as in corpus
+mode. `tools/ci/fuzz.sh` prints that input in base64 and the command that runs it again:
+
+```bash
+ZIGAME_FUZZ_ONLY=png ZIGAME_FUZZ_INPUT=fuzz-finding-png.bin tools/zig build fuzz
+```
+
+**In CI**, the nightly run: `tools/ci/fuzz.sh` builds the instrumented binary once, then runs
+the targets that share a budget in `tools/ci/fuzz_budgets.txt` together, for that many inputs
+each. A run that ends its budget passes and prints each target's runs and coverage; only a
+finding fails. The budgets are measured: on a runner three times slower than the machine they
+were measured on, the whole step (the corpus pass, the build and these runs) ends within a third
+of its time limit. A run still going at `GUIDED_MINUTES`, counted from the step's start and set
+below the step's limit (which is there for a hang), stops and passes with a warning that names
+the targets it did not finish. It is not in the merge queue: it takes far longer than a few
+minutes, and what it finds is most often in code the pull request did not touch.
 
 ### Property tests
 
@@ -2274,8 +2290,9 @@ values, not files:
 A file under `src/fuzz/targets/` exporting a `fuzz.Target` (a name, the format the mutator
 should assume, a `run` function, and optionally a budget, a dictionary of tokens, a `repair` and
 a structure-aware `mutate`), a line in `targets.zig`'s `all`, a folder of seeds under
-`tests/fuzz/` listed in `corpus.zig`, and its two tests in `fuzz_tests.zig`. Seeds should be
-small (a few KiB) and should each reach a different part of the parser.
+`tests/fuzz/` listed in `corpus.zig`, its two tests in `fuzz_tests.zig`, and its number of
+coverage-guided inputs in `tools/ci/fuzz_budgets.txt` (`bash tools/ci/fuzz_test.sh` fails without
+one). Seeds should be small (a few KiB) and should each reach a different part of the parser.
 
 ### What it does not cover
 
@@ -2356,8 +2373,8 @@ compile check, 5,000 variants of every target, the benches (`tools/ci/bench.sh`:
 and the report's shape gate, three timed samples are printed, then the same for the scale
 scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets" above), and the Windows
 binary with its play tests, gate, determinism check and benches. The nightly run adds the
-coverage-guided `zig build fuzz --fuzz=50K` ("Fuzzing" above), failing when it has not
-finished in 50 minutes. The runners have no GPU adapter, so the pixel and golden assertions
+coverage-guided fuzzer, each target for its own number of inputs ("Fuzzing" above → "In CI"):
+only a finding fails it. The runners have no GPU adapter, so the pixel and golden assertions
 skip there with a reason — the same behaviour a developer gets on a machine without one — and
 `CI` being set turns frame budgets into measurements.
 
