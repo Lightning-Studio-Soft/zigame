@@ -311,6 +311,9 @@ pub const SubagentWhat = enum {
     said,
     /// It is working (`text` is the tool it last used).
     working,
+    /// It took up new work after it had ended: a follow-up the main agent
+    /// sent it (Codex's `send_input`; `text` says what woke it).
+    resumed,
     /// It finished (`text` is its summary).
     done,
     /// It failed or was stopped (`text` is what it said, if anything).

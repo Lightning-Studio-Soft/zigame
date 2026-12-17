@@ -15,6 +15,7 @@ const builtin = @import("builtin");
 const api = @import("../ops/api.zig");
 const lane_route = @import("../mcp/lane_route.zig");
 const forward = @import("forward.zig");
+const StdinWriter = @import("../agent/stdin_writer.zig").StdinWriter;
 
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.lanes);
@@ -55,7 +56,9 @@ const Worker = struct {
     trusted: bool,
     child: std.process.Child,
     pid: i64,
-    stdin: ?std.Io.File,
+    /// Its stdin, written by a thread of its own (`agent/stdin_writer.zig`);
+    /// closed when it is asked to stop, freed when it is released.
+    stdin: ?*StdinWriter,
     watcher: ?std.Thread = null,
     state: api.LaneWorkerState = .starting,
     port: u16 = 0,
@@ -116,7 +119,7 @@ pub const Workers = struct {
 
     fn release(self: *Workers, worker: *Worker) void {
         if (worker.watcher) |thread| thread.join();
-        if (worker.stdin) |file| file.close(self.io);
+        if (worker.stdin) |writer| writer.finish();
         self.allocator.free(worker.folder);
         for (worker.answers.items) |text| self.allocator.free(text);
         worker.answers.deinit(self.allocator);
@@ -248,7 +251,13 @@ pub const Workers = struct {
             log.warn("lane '{s}': cannot start its worker: {s}", .{ name, @errorName(err) });
             return error.SpawnFailed;
         };
-        const stdin = child.stdin.?;
+        // Written by a thread of its own: a worker that reads late never
+        // holds the editor, or this lock (`agent/stdin_writer.zig`).
+        const stdin = StdinWriter.start(self.allocator, child.stdin.?, "a lane's worker") catch {
+            killProcess(&child);
+            _ = child.wait(self.io) catch {};
+            return error.SpawnFailed;
+        };
         const stdout = child.stdout.?;
         child.stdin = null;
         child.stdout = null;
@@ -264,22 +273,26 @@ pub const Workers = struct {
         };
         var line_buffer: [max_handshake_bytes]u8 = undefined;
         const line = handshakeLine(&line_buffer, .{ .token = &worker.token, .trusted = trusted, .lane = name }) catch unreachable;
-        stdin.writeStreamingAll(self.io, line) catch |err| {
+        stdin.write(line) catch |err| {
             log.warn("lane '{s}': its worker took no handshake: {s}", .{ name, @errorName(err) });
         };
         worker.watcher = std.Thread.spawn(.{}, watch, .{ self, worker, stdout }) catch {
-            stdin.close(self.io);
-            worker.stdin = null;
             stdout.close(self.io);
             if (!worker.reaping) killProcess(&worker.child);
             _ = worker.child.wait(self.io) catch {};
+            stdin.finish();
+            worker.stdin = null;
             return error.SpawnFailed;
         };
         self.lanes.put(self.allocator, owned_name, worker) catch |err| {
-            // Never reached in practice; the worker is asked to go.
-            if (worker.stdin) |file| file.close(self.io);
-            worker.stdin = null;
+            // Never reached in practice; the worker is asked to go. Its
+            // watcher takes this lock, so it is joined outside it.
+            stdin.close();
+            self.mutex.unlock(self.io);
             worker.watcher.?.join();
+            self.mutex.lockUncancelable(self.io);
+            stdin.finish();
+            worker.stdin = null;
             return err;
         };
         log.info("lane '{s}': worker {d} starting", .{ name, worker.pid });
@@ -343,10 +356,10 @@ pub const Workers = struct {
         const worker = self.lanes.get(name) orelse return false;
         if (worker.state != .starting and worker.state != .running) return false;
         worker.stopping = true;
-        if (worker.stdin) |file| {
-            file.writeStreamingAll(self.io, "stop\n") catch {};
-            file.close(self.io);
-            worker.stdin = null;
+        // Closed, not freed: `release` ends the writer once the worker is reaped.
+        if (worker.stdin) |writer| {
+            writer.write("stop\n") catch {};
+            writer.close();
         }
         if (!self.waitEnded(name, worker, self.options.stop_grace_ms)) {
             log.warn("lane '{s}': worker {d} did not stop within {d} ms; killing it", .{ name, worker.pid, self.options.stop_grace_ms });
@@ -395,8 +408,8 @@ pub const Workers = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         const worker = self.lanes.get(name) orelse return false;
-        const file = worker.stdin orelse return false;
-        file.writeStreamingAll(self.io, line) catch return false;
+        const writer = worker.stdin orelse return false;
+        writer.write(line) catch return false;
         return true;
     }
 

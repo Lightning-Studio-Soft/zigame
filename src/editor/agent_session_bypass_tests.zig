@@ -398,6 +398,10 @@ test "D49: Codex runs each turn with full access and approvals never in bypass; 
     try fixture.bypass(true);
     const live = try fixture.sessionOver(&fixture.project, .codex, cli, .{});
     defer live.destroy();
+    // The flags below are `codex exec`'s; through the app-server the same
+    // sandbox and policy open the thread (codex_tests.zig, "D49 through the
+    // app-server").
+    live.host.codex.options.transport = .exec;
     try live.spawn();
     try live.send(.{ .text = "hello" });
     const skips = try argsOf(live);

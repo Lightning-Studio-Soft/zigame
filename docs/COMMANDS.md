@@ -654,12 +654,18 @@ gate's stand-in (docs/TESTING.md).
 ```bash
 tools/zig build agent-probe -- approve [--deny] --provider codex --exe <codex> --fake-model <url>   # the approve round trip through the REAL Codex CLI
                                                # against `codex_fake_model.mjs serve --script lua|fetch` (CODEX_HOME set to the home it prints)
+tools/zig build agent-probe -- chat|stream|interrupt --provider codex --exe <codex> --fake-model <url> [--transport app-server|exec] [--multi-agent]
+                                               # a whole turn through the REAL Codex CLI against `serve --script collab|stream`: `stream` checks
+                                               # the reply came in pieces over time; app-server (the default) streams, exec (what an untrusted
+                                               # folder runs) does not; --multi-agent turns on Codex's sub-agent tools for `collab`
 tools/zig build agent-probe -- approve [--deny] --provider gemini --exe <gemini> --fake-model <url>   # the same through the REAL Gemini CLI against
                                                # gemini_fake_model.mjs serve (HOME set to the home it prints; Part III §6)
 tools/agent_probe.sh                           # the REAL Claude Code CLI through the agent host, recording the protocol (costs API money)
-node tools/agent/codex_fake_model.mjs plan|mcp|escalate|destroy|lua|fetch [--allowlist] [--approve-for-me --hook] [--reply allow|deny]
+node tools/agent/codex_fake_model.mjs plan|mcp|escalate|destroy|lua|fetch|stream|collab|codemode [--allowlist] [--approve-for-me --hook]
+                                      [--reply allow|deny] [--app-server] [--multi-agent] [--code-mode]
                                                # the real Codex CLI against a scripted model (no login, no model call, scratch CODEX_HOME):
-                                               # re-captures src/agent/fixtures/codex_*_turn.jsonl after a Codex bump
+                                               # re-captures src/agent/fixtures/codex_*.jsonl after a Codex bump (--app-server: the
+                                               # JSON-RPC transport the editor uses; stdout-times.txt says whether the reply streamed)
 node tools/agent/gemini_fake_model.mjs <scenario> --gemini <bundle/gemini.js> [--out DIR]
                                                # the real Gemini CLI against a scripted model (no account, scratch HOME): re-captures
                                                # src/agent/fixtures/gemini_*.jsonl after a Gemini bump

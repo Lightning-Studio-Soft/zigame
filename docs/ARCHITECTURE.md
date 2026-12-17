@@ -483,16 +483,22 @@ than one:
 
 | | Claude Code | Codex CLI | Gemini CLI |
 | --- | --- | --- | --- |
-| Process model | **one per session**, turns on stdin | **one per turn** (`codex exec`) | one per session (`gemini --acp`, JSON-RPC on stdin and stdout) |
-| Resume | `--resume <uuid>` | `exec resume <thread-id>` | `session/load`, else a fresh session that says so |
-| Interrupt | in-band `control_request` | kill the turn's process | in-band `session/cancel` |
+| Process model | **one per session**, turns on stdin | **one per turn**: `codex app-server` (JSON-RPC on stdin and stdout), or `codex exec` in a project not trusted | one per session (`gemini --acp`, JSON-RPC on stdin and stdout) |
+| Resume | `--resume <uuid>` | `thread/resume <thread-id>` (`exec resume <thread-id>` through exec); a thread becomes the session's once Codex takes a turn in it | `session/load`, else a fresh session that says so |
+| Interrupt | in-band `control_request` | kill the turn's whole process tree, never waiting on the frame | in-band `session/cancel` |
 | Approvals | `--permission-prompt-tool` → our MCP `approve` | PermissionRequest `mcp_tool` hook → our MCP `approve`, under `--approve-for-me`, trusted via `codex app-server hooks/list`; allowlist per tool (`approval_mode`) | `session/request_permission` to the host, which calls our MCP `approve` itself; what asks is the editor's own policy file |
 | MCP config | `--mcp-config` JSON on the argv | `-c mcp_servers.zigame.url=…` per invocation | in `session/new` |
 | Tool prefix | `mcp__zigame__` | `zigame__` | `zigame__` |
-| Cost | `total_cost_usd` — the conversation's RUNNING total; a turn's cost is the step (`turn_usage.Meter`) | tokens only (`turn.completed.usage`) | tokens only |
+| Cost | `total_cost_usd` — the conversation's RUNNING total; a turn's cost is the step (`turn_usage.Meter`) | tokens only: `thread/tokenUsage/updated`, its `last` counted once per new `total` (`turn.completed.usage` through exec) | tokens only |
 | Read-only turn (Explain) | `set_permission_mode` → `plan`, back after the `result` | that turn in `--sandbox read-only` | `session/set_mode` → `plan`, back before the next turn |
 | Plan turn ("Plan first") | as Explain, until `ExitPlanMode` reaches `approve` → the plan card | not offered (`plan_turns = false`) | not offered |
 | Models (the picker) | family aliases → `--model` | `debug models --bundled` catalog → `-m` | the CLI's default only |
+
+Every host writes its child's stdin through `agent/stdin_writer.zig`: a thread per child writes in
+order, and the frame only queues (a pipe holds 4 KiB on Windows). Every host runs its child in a
+process group (POSIX) or a job object (Windows) of its own and kills it whole, never waiting on the
+frame (`agent/process_tree.zig`). On Windows the job also ends the tree if the editor ends, even by a
+crash; a child that ends by itself leaves what it started running, as on POSIX.
 
 Every one of those differences is declared in **`api.Capabilities`** (on the vtable, with
 Claude-shaped defaults) and read from the host. Nothing in `src/editor/` tests

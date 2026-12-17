@@ -17,11 +17,16 @@
 //! cleanup, and both reader threads are blocked *inside* those two handles, so
 //! `stop` takes the pipe ends out of the `Child` first (see `terminate`), kills,
 //! waits for the readers to see EOF, joins them, and closes the pipes last.
+//!
+//! `sendLine` only queues: a thread of its own writes the child's stdin
+//! (`agent/stdin_writer.zig`), so a line to a child that is not reading yet
+//! never holds the frame.
 const std = @import("std");
 const discover = @import("../agent/discover.zig");
 const agent_api = @import("../agent/api.zig");
 const program_path = @import("../util/program_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const StdinWriter = @import("../agent/stdin_writer.zig").StdinWriter;
 const log = @import("../util/log.zig").scoped(.chat);
 
 const Allocator = std.mem.Allocator;
@@ -129,6 +134,8 @@ pub const ConsoleProcess = struct {
     command: []u8,
     /// The child's stdin is a pipe the card writes to (`sendLine`).
     accepts_input: bool = false,
+    /// That pipe, written by a thread of its own (`agent/stdin_writer.zig`).
+    stdin_writer: ?*StdinWriter = null,
     /// **The first link the output printed** (`https://…` up to whitespace),
     /// under `mutex`: what the sign-in card shows whole, with Open and Copy
     /// link, however narrow the card is.
@@ -195,11 +202,21 @@ pub const ConsoleProcess = struct {
             self.failStart("could not start: {s}", .{@errorName(err)});
             return self;
         };
-        self.accepts_input = options.stdin == .pipe and child.stdin != null;
+        if (options.stdin == .pipe) if (child.stdin) |stdin| {
+            self.stdin_writer = StdinWriter.start(allocator, stdin, "a console card's command") catch {
+                // No reader thread exists yet, so `kill` closing the pipes is safe.
+                child.kill(self.io);
+                self.failStart("could not start a writer thread", .{});
+                return self;
+            };
+            child.stdin = null;
+        };
+        self.accepts_input = self.stdin_writer != null;
 
         self.stdout_thread = std.Thread.spawn(.{}, readerThread, .{ self, child.stdout.?, StreamKind.stdout }) catch {
             // No reader thread exists yet, so `kill` closing both pipes is safe.
             child.kill(self.io);
+            self.finishWriter();
             self.failStart("could not start a reader thread", .{});
             return self;
         };
@@ -214,6 +231,7 @@ pub const ConsoleProcess = struct {
             self.awaitReaderEof();
             self.joinReaders();
             self.closePipes();
+            self.finishWriter();
             self.failStart("could not start a reader thread", .{});
             return self;
         };
@@ -257,6 +275,7 @@ pub const ConsoleProcess = struct {
         }
         self.joinReaders();
         self.closePipes();
+        self.finishWriter();
         if (was_running) {
             self.mutex.lockUncancelable(self.io);
             self.end_ms = nowMs(self.io);
@@ -298,6 +317,13 @@ pub const ConsoleProcess = struct {
             }
             std.Io.sleep(self.io, .fromMilliseconds(2), .awake) catch return;
         }
+    }
+
+    /// The child is gone or killed: the stdin writer's thread ends
+    /// (`StdinWriter.finish`, which waits a moment at most).
+    fn finishWriter(self: *ConsoleProcess) void {
+        if (self.stdin_writer) |writer| writer.finish();
+        self.stdin_writer = null;
     }
 
     /// Release the read ends `terminate` took over. Safe to call twice, and a
@@ -351,19 +377,26 @@ pub const ConsoleProcess = struct {
         NoInput,
         /// It is not running any more.
         NotRunning,
-        /// The pipe refused the bytes (the child closed its end).
+        /// The child no longer reads, or more than the writer holds already
+        /// waits for it.
         WriteFailed,
     };
 
-    /// **Write `text` and a newline to the child's stdin** — a pasted sign-in
-    /// code. The owning thread only (it reaps first, like every entry point).
+    /// **Queue `text` and a newline for the child's stdin** — a pasted sign-in
+    /// code. Never waits on the pipe: the writer's thread writes it
+    /// (`agent/stdin_writer.zig`). The owning thread only (it reaps first,
+    /// like every entry point).
     pub fn sendLine(self: *ConsoleProcess, text: []const u8) SendError!void {
         if (!self.accepts_input) return error.NoInput;
         if (!self.isRunning()) return error.NotRunning;
-        const child = if (self.child) |*value| value else return error.NotRunning;
-        const stdin = child.stdin orelse return error.NotRunning;
-        stdin.writeStreamingAll(self.io, text) catch return error.WriteFailed;
-        stdin.writeStreamingAll(self.io, "\n") catch return error.WriteFailed;
+        const writer = self.stdin_writer orelse return error.NotRunning;
+        // One write, so the line goes whole or not at all.
+        const line = std.mem.concat(self.allocator, u8, &.{ text, "\n" }) catch return error.WriteFailed;
+        defer self.allocator.free(line);
+        writer.write(line) catch |err| {
+            log.warn("the console's command took no input: {s}", .{@errorName(err)});
+            return error.WriteFailed;
+        };
     }
 
     /// The first link the output printed, copied into `out` ("" until one
@@ -573,6 +606,8 @@ pub const ConsoleProcess = struct {
                 got_code = true;
             }
         }
+        // Nobody reads its stdin any more: the writer closes it (never waits).
+        if (self.stdin_writer) |writer| writer.close();
         self.mutex.lockUncancelable(self.io);
         if (self.status == .running) self.status = .exited;
         if (got_code) self.exit_code = code;

@@ -24,12 +24,19 @@
 //!   fresh session and its `init` says so (`started_over`).
 //!
 //! Threading: the reader threads only queue lines. The protocol runs on the
-//! frame loop (`poll`, `send`, `interrupt`, `stop`), which is the only writer
-//! of the child's stdin; a permission question waits on its own thread.
+//! frame loop (`poll`, `send`, `interrupt`, `stop`), the only one to queue lines
+//! for the child's stdin, which a thread of its own writes (`stdin_writer.zig`:
+//! the frame never waits for the CLI to read); a permission question waits on
+//! its own thread. `stop` kills the CLI with everything it started and
+//! never waits on the frame for it (`process_tree.zig`: npm's `gemini.cmd`
+//! is cmd.exe running node, and a kill of cmd.exe alone left node holding
+//! the pipes, and the editor waiting).
 const std = @import("std");
 const blocking_io = @import("../util/blocking_io.zig");
 const program_path = @import("../util/program_path.zig");
 const api = @import("api.zig");
+const StdinWriter = @import("stdin_writer.zig").StdinWriter;
+const process_tree = @import("process_tree.zig");
 const claude = @import("claude.zig");
 const acp = @import("gemini_acp.zig");
 const policy = @import("gemini_policy.zig");
@@ -160,12 +167,24 @@ pub const GeminiHost = struct {
     refusing: bool = true,
 
     child: ?std.process.Child = null,
+    /// The child's stdin, written by a thread of its own: a line past the
+    /// pipe's buffer never holds the frame (`stdin_writer.zig`).
+    stdin_writer: ?*StdinWriter = null,
     /// A CLI is on the other end (its child, or `Options.wire`).
     live: bool = false,
     stdout_thread: ?std.Thread = null,
     stderr_thread: ?std.Thread = null,
     stdout_eof: bool = false,
     stderr_eof: bool = false,
+    /// The child's whole process tree, for the kill (`process_tree.zig`).
+    tree: process_tree.ProcessTree = .{},
+    /// Bumped when a killed child is given up on (`leaveChild`): its readers'
+    /// late lines and ends are dropped (under `mutex`).
+    reader_generation: u32 = 0,
+    /// The host's hold on itself (until `destroy`) and one for each child
+    /// given up on whose thread (`process_tree.Orphan`) still runs: their
+    /// readers use the host's mutex and `Io`. The last frees it (`letGo`).
+    holds: std.atomic.Value(u32) = .init(1),
 
     config: ?OwnedConfig = null,
     phase: Phase = .closed,
@@ -362,7 +381,18 @@ pub const GeminiHost = struct {
         if (self.session_id) |session_id| self.allocator.free(session_id);
         if (self.config) |config| config.deinit(self.allocator);
         if (self.reported_models) |*list| list.deinit();
-        self.allocator.destroy(self);
+        self.letGo();
+    }
+
+    /// Lets go of one of the host's `holds`; the last frees it (`process_tree.Orphan`).
+    pub fn letGo(self: *GeminiHost) void {
+        if (self.holds.fetchSub(1, .acq_rel) == 1) self.allocator.destroy(self);
+    }
+
+    /// Whether every child given up on has ended, waiting at most `limit_ms`
+    /// (a test's, before `destroy`, so its allocator sees nothing left).
+    pub fn awaitOrphans(self: *GeminiHost, limit_ms: i64) bool {
+        return process_tree.awaitOrphans(self.io, &self.holds, limit_ms);
     }
 
     /// The contract interface over this host.
@@ -566,6 +596,9 @@ pub const GeminiHost = struct {
             .stdout = .pipe,
             .stderr = .pipe,
             .create_no_window = true,
+            // The whole tree, for a kill (`process_tree.zig`).
+            .pgid = process_tree.spawn_pgid,
+            .start_suspended = process_tree.start_suspended,
         }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.FileNotFound, error.InvalidExe, error.AccessDenied, error.PermissionDenied, error.NotDir, error.IsDir => {
@@ -578,17 +611,33 @@ pub const GeminiHost = struct {
             },
         };
 
-        self.stdout_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stdout.?, StreamKind.stdout }) catch {
-            child.kill(self.io);
+        self.tree = process_tree.ProcessTree.adopt(&child, "gemini");
+        self.mutex.lockUncancelable(self.io);
+        const generation = self.reader_generation;
+        self.mutex.unlock(self.io);
+
+        const writer = StdinWriter.start(self.allocator, child.stdin.?, "gemini") catch {
+            self.killUnread(&child);
             return error.SpawnFailed;
         };
-        self.stderr_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stderr.?, StreamKind.stderr }) catch {
-            child.kill(self.io);
+        child.stdin = null;
+        self.stdout_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stdout.?, StreamKind.stdout, generation }) catch {
+            self.killUnread(&child);
+            writer.finish();
+            return error.SpawnFailed;
+        };
+        self.stderr_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stderr.?, StreamKind.stderr, generation }) catch {
+            // The stdout reader ends once the whole tree is gone; then the
+            // pipes may close.
+            self.tree.kill(&child, true);
             self.stdout_thread.?.join();
             self.stdout_thread = null;
+            self.killUnread(&child);
+            writer.finish();
             return error.SpawnFailed;
         };
         self.child = child;
+        self.stdin_writer = writer;
     }
 
     /// Lines of the session before (its `exited` included) are not this one's.
@@ -1417,22 +1466,12 @@ pub const GeminiHost = struct {
             if (self.turn != null and self.phase == .open) self.interrupt() catch |err| log.debug("gemini was not told to stop its turn: {s}", .{@errorName(err)});
             self.closeStdin();
             if (self.child == null) self.hangUp();
-            const deadline = (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(self.options.stop_grace_ms), .clock = .awake } }).toDeadline(self.io);
-            self.mutex.lockUncancelable(self.io);
-            while (!(self.stdout_eof and self.stderr_eof)) {
-                self.changed.waitTimeout(self.io, &self.mutex, deadline) catch break;
-            }
-            const gone = self.stdout_eof and self.stderr_eof;
-            self.mutex.unlock(self.io);
             var code: i32 = -1;
-            if (gone) {
+            if (self.waitForPipes(self.options.stop_grace_ms)) {
                 code = self.reap();
             } else {
-                log.warn("gemini did not exit within {d} ms of stdin closing; killing it", .{self.options.stop_grace_ms});
-                if (self.child) |*child| child.kill(self.io);
-                self.joinReaders();
-                self.child = null;
-                self.live = false;
+                log.warn("gemini did not exit within {d} ms of stdin closing; killing it with what it started", .{self.options.stop_grace_ms});
+                code = self.killTree();
             }
             self.pushExited(code, "") catch |err| log.warn("the end of the gemini session was not queued: {s}", .{@errorName(err)});
         }
@@ -1453,7 +1492,9 @@ pub const GeminiHost = struct {
         try self.push(.{ .exited = .{ .code = code, .reason = copy } });
     }
 
+    /// Closes the child's stdin once what is queued is written; never waits.
     fn closeStdin(self: *GeminiHost) void {
+        if (self.stdin_writer) |writer| writer.close();
         const child = &(self.child orelse return);
         if (child.stdin) |stdin| {
             stdin.close(self.io);
@@ -1461,11 +1502,81 @@ pub const GeminiHost = struct {
         }
     }
 
+    /// The child is gone or killed: the stdin writer's thread ends (`StdinWriter.finish`).
+    fn finishWriter(self: *GeminiHost) void {
+        if (self.stdin_writer) |writer| writer.finish();
+        self.stdin_writer = null;
+    }
+
+    /// Waits at most `limit_ms` for both pipes to reach their end; true when
+    /// they have.
+    fn waitForPipes(self: *GeminiHost, limit_ms: i64) bool {
+        const deadline = (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(limit_ms), .clock = .awake } }).toDeadline(self.io);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (!(self.stdout_eof and self.stderr_eof)) {
+            self.changed.waitTimeout(self.io, &self.mutex, deadline) catch break;
+        }
+        return self.stdout_eof and self.stderr_eof;
+    }
+
+    /// **Kills the child's whole tree and never holds the frame.**
+    /// `std.process.Child.kill` ended only npm's cmd.exe, and node, still
+    /// holding the pipes, kept the frame in `joinReaders` until it ended by
+    /// itself. The pipes closed within `process_tree.kill_drain_ms`, the
+    /// child is reaped; still open, it is left to a thread of its own
+    /// (`leaveChild`).
+    fn killTree(self: *GeminiHost) i32 {
+        if (self.child) |*child| self.tree.kill(child, true);
+        if (self.waitForPipes(process_tree.kill_drain_ms)) return self.reap();
+        self.leaveChild();
+        return -1;
+    }
+
+    /// **Gives up on a killed child whose pipes stay open** (something it
+    /// started left the tree and holds them): a thread of its own
+    /// (`process_tree.Orphan`) joins the readers when the pipes close, then
+    /// reaps it; their late lines are dropped (`reader_generation`).
+    fn leaveChild(self: *GeminiHost) void {
+        self.refuseEverything();
+        const child = self.child orelse return;
+        self.mutex.lockUncancelable(self.io);
+        self.reader_generation +%= 1;
+        self.stdout_eof = true;
+        self.stderr_eof = true;
+        self.mutex.unlock(self.io);
+        const orphan: process_tree.Orphan(GeminiHost) = .{
+            .host = self,
+            .label = "gemini",
+            .child = child,
+            .stdout_thread = self.stdout_thread,
+            .stderr_thread = self.stderr_thread,
+            .stdin_writer = self.stdin_writer,
+            .tree = self.tree,
+        };
+        self.child = null;
+        self.stdout_thread = null;
+        self.stderr_thread = null;
+        self.stdin_writer = null;
+        self.tree = .{};
+        self.live = false;
+        orphan.handOff();
+    }
+
+    /// A child no reader reads yet (a start that failed half way): its whole
+    /// tree ends and it is reaped.
+    fn killUnread(self: *GeminiHost, child: *std.process.Child) void {
+        self.tree.kill(child, true);
+        _ = child.wait(self.io) catch {};
+        self.tree.release();
+    }
+
     /// Both pipes are closed: join the readers, collect the process.
     fn reap(self: *GeminiHost) i32 {
         self.refuseEverything();
         self.joinReaders();
         self.closeStdin();
+        self.finishWriter();
         var code: i32 = -1;
         if (self.child) |*child| {
             const term = child.wait(self.io) catch |err| blk: {
@@ -1479,6 +1590,7 @@ pub const GeminiHost = struct {
             log.info("gemini exited ({f})", .{term});
         }
         self.child = null;
+        self.tree.release();
         self.live = false;
         return code;
     }
@@ -1520,11 +1632,18 @@ pub const GeminiHost = struct {
             if (!self.live) return error.NotRunning;
             return wire.writer.writeAll(bytes) catch error.WriteFailed;
         }
-        const child = self.child orelse return error.NotRunning;
-        const stdin = child.stdin orelse return error.NotRunning;
-        stdin.writeStreamingAll(self.io, bytes) catch |err| {
-            log.warn("write to gemini stdin failed: {s}", .{@errorName(err)});
-            return error.WriteFailed;
+        if (self.child == null) return error.NotRunning;
+        // Queued for a thread of its own: never waits on the pipe (`stdin_writer.zig`).
+        const writer = self.stdin_writer orelse return error.NotRunning;
+        if (writer.isClosing()) return error.NotRunning;
+        writer.write(bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Closed => {
+                log.warn("gemini no longer reads its stdin", .{});
+                return error.WriteFailed;
+            },
+            // The writer said why.
+            error.Full => return error.WriteFailed,
         };
     }
 
@@ -1532,7 +1651,10 @@ pub const GeminiHost = struct {
 
     const StreamKind = enum { stdout, stderr };
 
-    fn readLines(self: *GeminiHost, file: std.Io.File, kind: StreamKind) void {
+    /// A reader thread: queues each line of `file` until its end.
+    /// `generation` is `reader_generation` when the child started: once the
+    /// host has given it up (`leaveChild`), its lines and its end are dropped.
+    fn readLines(self: *GeminiHost, file: std.Io.File, kind: StreamKind, generation: u32) void {
         var buffer: [64 * 1024]u8 = undefined;
         var reader = file.readerStreaming(self.io, &buffer);
         var line: std.Io.Writer.Allocating = .init(self.allocator);
@@ -1547,12 +1669,12 @@ pub const GeminiHost = struct {
             if (at_delimiter) reader.interface.toss(1);
             if (!at_delimiter and streamed == 0) break;
             const text = std.mem.trimEnd(u8, line.written(), "\r");
-            if (kind == .stdout) if (self.options.capture) |capture| {
+            if (kind == .stdout and self.isCurrent(generation)) if (self.options.capture) |capture| {
                 capture.writeStreamingAll(self.io, text) catch {};
                 capture.writeStreamingAll(self.io, "\n") catch {};
             };
             const copy = self.allocator.dupe(u8, text) catch break;
-            self.push(switch (kind) {
+            self.pushFrom(generation, switch (kind) {
                 .stdout => .{ .stdout_line = copy },
                 .stderr => .{ .stderr_line = copy },
             }) catch {
@@ -1561,12 +1683,33 @@ pub const GeminiHost = struct {
             };
         }
         self.mutex.lockUncancelable(self.io);
-        switch (kind) {
+        if (generation == self.reader_generation) switch (kind) {
             .stdout => self.stdout_eof = true,
             .stderr => self.stderr_eof = true,
-        }
+        };
         self.changed.broadcast(self.io);
         self.mutex.unlock(self.io);
+    }
+
+    /// Whether the reader of the child `generation` still reads the host's
+    /// child (`leaveChild` has not given it up).
+    fn isCurrent(self: *GeminiHost, generation: u32) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return generation == self.reader_generation;
+    }
+
+    /// `push` for a reader thread of the child `generation`: a line of a
+    /// child the host gave up on is freed instead.
+    fn pushFrom(self: *GeminiHost, generation: u32, item: Incoming) Allocator.Error!void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (generation != self.reader_generation) {
+            self.freeIncoming(item);
+            return;
+        }
+        try self.incoming.append(self.allocator, item);
+        self.changed.broadcast(self.io);
     }
 
     fn push(self: *GeminiHost, item: Incoming) Allocator.Error!void {

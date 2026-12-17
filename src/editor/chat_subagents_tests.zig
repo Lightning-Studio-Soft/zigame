@@ -727,3 +727,76 @@ test "Ask about this copy puts the keyboard in the composer: the words typed nex
     try shell.typed("now");
     try expectEqualStrings(try std.fmt.bufPrint(&wanted, "@{s} make it jump @{s} higher @{s} now", .{ lane, lane, lane }), shell.composer());
 }
+
+/// Codex 0.178 through `codex app-server`: two sub-agents at once, the first
+/// with a call of its own; the main agent waits for both, sends the first a
+/// follow-up and waits again (`src/agent/codex_tests.zig` has the capture's story).
+const codex_app_collab = @embedFile("../agent/fixtures/codex_app_collab.jsonl");
+
+test "Codex 0.178's sub-agents are cards as Claude Code's are: two at once, each its task, steps, words and end, and a follow-up works the card again" {
+    const fixture = try Fixture.create();
+    defer fixture.destroy();
+    const codex = agent_mod.codex;
+    var progress: codex.TextProgress = .{};
+    defer progress.deinit(allocator);
+    var resumed: usize = 0;
+    var lines = std.mem.splitScalar(u8, codex_app_collab, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.trim(u8, line, " \t\r\n").len == 0) continue;
+        var events: std.ArrayList(Event) = .empty;
+        defer {
+            for (events.items) |event| codex.freeEvent(allocator, event);
+            events.deinit(allocator);
+        }
+        try codex.parseLine(allocator, line, &progress, allocator, 0, "", &events);
+        for (events.items) |event| {
+            try fixture.fold(event);
+            if (event == .tool_use and std.mem.eql(u8, event.tool_use.parent_id, "call_spawn_a") and
+                std.mem.endsWith(u8, event.tool_use.name, "list_entities"))
+            {
+                // While it works, its card says so with its last step; the
+                // other is still working too.
+                const working = try fixture.tool("call_spawn_a");
+                try expectEqual(conversation.ToolStatus.running, working.status);
+                try expect(std.mem.startsWith(u8, working.summary, "working · SUBAGENT-A: count the cubes in the scene."));
+                try expect(std.mem.indexOf(u8, working.summary, "list_entities") != null);
+                try expectEqual(@as(usize, 2), fixture.pane.subagents.working());
+            }
+            if (event == .subagent and event.subagent.what == .resumed) {
+                // The follow-up: the first card works again, the second stays done.
+                resumed += 1;
+                try expectEqual(conversation.ToolStatus.running, (try fixture.tool("call_spawn_a")).status);
+                try expectEqual(conversation.ToolStatus.ok, (try fixture.tool("call_spawn_b")).status);
+                try expectEqual(@as(usize, 1), fixture.pane.subagents.working());
+            }
+        }
+    }
+    try expectEqual(@as(usize, 1), resumed);
+
+    // Two cards in the main chat, the two `spawn_agent` calls: every other
+    // step folds into one of them.
+    try expectEqual(@as(usize, 2), fixture.cards());
+    const first = try fixture.tool("call_spawn_a");
+    const second = try fixture.tool("call_spawn_b");
+    try expectEqual(conversation.ToolStatus.ok, first.status);
+    try expectEqual(conversation.ToolStatus.ok, second.status);
+    try expect(std.mem.startsWith(u8, first.summary, "done · SUBAGENT-A: count the cubes in the scene."));
+    try expect(std.mem.startsWith(u8, second.summary, "done · SUBAGENT-B: count the lights in the scene."));
+    // The first card's log, in order: its task, its own call, its words, the
+    // main agent's wait and follow-up, the agent taking it up (its own turn
+    // begins), its new words, its end.
+    var at: usize = 0;
+    for ([_][]const u8{ "SUBAGENT-A: count the cubes", "list_entities", "Two cubes.", "wait_agent", "send_input", "— follow-up —", "And one light.", "— done —" }) |part| {
+        const found = std.mem.indexOfPos(u8, first.details, at, part) orelse {
+            std.debug.print("not found after {d}: {s}\nlog:\n{s}\n", .{ at, part, first.details });
+            return error.TestExpectedEqual;
+        };
+        at = found + part.len;
+    }
+    // The second's log has its own words and wait, and nothing of the first's.
+    try expect(std.mem.indexOf(u8, second.details, "One light.") != null);
+    try expect(std.mem.indexOf(u8, second.details, "wait_agent") != null);
+    try expect(std.mem.indexOf(u8, second.details, "list_entities") == null);
+    try expect(std.mem.indexOf(u8, second.details, "Two cubes.") == null);
+    try expectEqual(@as(usize, 0), fixture.pane.subagents.working());
+}

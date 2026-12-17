@@ -13,6 +13,11 @@
 //!   its own turn.
 //! - A `lane` subagent's group opens with its `Agent` call, so one whose
 //!   copy is never made still says so: failed, and why (`Hooks.failureOf`).
+//! - **Codex's sub-agents** are the same cards (`agent/codex.zig`
+//!   `appendCollab`): its `spawn_agent` call is the card, and the main
+//!   agent's `wait_agent` / `send_input` on an agent are steps of that
+//!   agent's card. A follow-up wakes an agent that had ended (`resumed`):
+//!   its card works again until its next end.
 //! - **Joined with the lane views** (`joinViews`, each frame): a lane's
 //!   group wears its view's colour (`Groups.colours`), sets its view's label
 //!   (waiting for you while one of its cards is open, done, failed), its
@@ -263,6 +268,12 @@ fn onNews(self: *ChatPane, agent: *AgentSession, news: agent_api.Subagent) !void
             self.allocator.free(group.last_tool);
             group.last_tool = &.{};
             group.last_tool = try self.allocator.dupe(u8, chat_pane.displayToolName(self.toolPrefix(), news.text));
+        },
+        .resumed => {
+            // A follow-up woke an agent that had ended (Codex's `send_input`).
+            group.state = .working;
+            const words = std.mem.trim(u8, news.text, " \t\r\n");
+            try sayFmt(self, group, "\n— {s} —\n", .{if (words.len > 0) words else "working again"});
         },
         .done, .failed => {
             group.state = if (news.what == .done) .done else .failed;
