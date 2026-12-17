@@ -154,3 +154,33 @@ test "a write to the stdin of a child that has ended fails on the writer's threa
     }
     return error.TestExpectedClosed;
 }
+
+test "a write past what a stdin may hold queued fails and says so, and the writes around it still reach the child in order" {
+    var reader = try slowReader("2");
+    defer reader.deinit();
+    const writer = try stdin_writer.StdinWriter.startLimited(testing.allocator, reader.child.stdin.?, "the stand-in", 1024 * 1024);
+    reader.child.stdin = null;
+    var finished = false;
+    defer if (!finished) writer.finish();
+
+    const first = try testing.allocator.alloc(u8, 600 * 1024);
+    defer testing.allocator.free(first);
+    @memset(first, 'a');
+    const second = try testing.allocator.alloc(u8, 600 * 1024);
+    defer testing.allocator.free(second);
+    @memset(second, 'b');
+    // The child reads nothing for two seconds, so the first stays queued and
+    // the second would pass the 1 MiB this writer holds.
+    try writer.write(first);
+    try testing.expectError(error.Full, writer.write(second));
+    try writer.write("the last line\n");
+    writer.close();
+
+    const text = try reader.file("got", 20_000);
+    defer testing.allocator.free(text);
+    try expectEqual(first.len + "the last line\n".len, text.len);
+    try expect(std.mem.startsWith(u8, text, first));
+    try expect(std.mem.endsWith(u8, text, "the last line\n"));
+    finished = true;
+    writer.finish();
+}

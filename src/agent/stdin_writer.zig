@@ -8,13 +8,16 @@
 //! `write` queues a copy and returns; the thread writes the copies in the
 //! order they came, then, once asked (`close`), closes the pipe: what an
 //! exec turn waits for to begin. A write that fails (the child is gone)
-//! drops the rest, and later `write`s say so. `finish` waits a moment for
+//! drops the rest, and later `write`s say so. A write that would leave more
+//! than `max_queued_bytes` waiting for the child is refused (`error.Full`):
+//! the ones before and after it still go, in order. `finish` waits a moment for
 //! the thread; one still stuck in a write past that (a child that neither
 //! reads nor ends) frees the writer itself when the write ends.
 //!
 //! Every host that writes a child's stdin goes through it: the agent
-//! adapters (`claude.zig`, `codex.zig`, `gemini.zig`) and the lane workers
-//! (`lanes/workers.zig`).
+//! adapters (`claude.zig`, `codex.zig`, `gemini.zig`), the lane workers
+//! (`lanes/workers.zig`) and the chat's console cards
+//! (`editor/console_card.zig`).
 const std = @import("std");
 const log = @import("../util/log.zig").scoped(.agent);
 
@@ -23,6 +26,11 @@ const Allocator = std.mem.Allocator;
 /// How long `finish` waits for the thread. A child that is gone fails every
 /// write at once, so only one that is still alive and not reading takes it.
 pub const finish_wait_ms: i64 = 500;
+
+/// The most a writer holds for its child before it refuses a write
+/// (`StdinWriter.write`): a child that never reads would otherwise grow the
+/// queue without end.
+pub const max_queued_bytes: usize = 64 * 1024 * 1024;
 
 /// A child's stdin and the thread that writes it. Heap-allocated: the thread
 /// keeps its address. `finish` frees it, or leaves that to the thread.
@@ -44,6 +52,8 @@ pub const StdinWriter = struct {
     queue: std.ArrayList([]u8) = .empty,
     /// Bytes queued or being written (`pendingBytes`).
     pending: usize = 0,
+    /// The most `pending` may reach (`max_queued_bytes`).
+    limit: usize,
     /// No more writes: the pipe closes once the queue is written.
     closing: bool = false,
     /// A write failed: the child no longer reads.
@@ -58,26 +68,41 @@ pub const StdinWriter = struct {
         OutOfMemory,
         /// `close` was called, or a write failed: the child no longer reads.
         Closed,
+        /// The write would leave more than the limit waiting for the child.
+        Full,
     };
 
     /// Takes `file` (a child's stdin, which the caller no longer closes) and
-    /// starts the thread. On an error the file is left to the caller.
+    /// starts the thread, holding at most `max_queued_bytes` for the child.
+    /// On an error the file is left to the caller.
     pub fn start(allocator: Allocator, file: std.Io.File, label: []const u8) error{ OutOfMemory, SystemResources }!*StdinWriter {
+        return startLimited(allocator, file, label, max_queued_bytes);
+    }
+
+    /// `start`, holding at most `limit` bytes for the child.
+    pub fn startLimited(allocator: Allocator, file: std.Io.File, label: []const u8, limit: usize) error{ OutOfMemory, SystemResources }!*StdinWriter {
         const self = try allocator.create(StdinWriter);
         errdefer allocator.destroy(self);
-        self.* = .{ .allocator = allocator, .threaded = .init_single_threaded, .io = undefined, .file = file, .label = label };
+        self.* = .{ .allocator = allocator, .threaded = .init_single_threaded, .io = undefined, .file = file, .label = label, .limit = limit };
         self.io = self.threaded.io();
         self.thread = std.Thread.spawn(.{}, run, .{self}) catch return error.SystemResources;
         return self;
     }
 
-    /// Queues a copy of `bytes` for the child; never waits on the pipe.
+    /// Queues a copy of `bytes` for the child; never waits on the pipe. A
+    /// write that would leave more than the limit waiting is refused, and the
+    /// log says so.
     pub fn write(self: *StdinWriter, bytes: []const u8) Error!void {
-        const copy = try self.allocator.dupe(u8, bytes);
-        errdefer self.allocator.free(copy);
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         if (self.closing or self.broken) return error.Closed;
+        // `pending` never passes `limit`, so this cannot wrap.
+        if (bytes.len > self.limit - self.pending) {
+            log.warn("{s} has {d} bytes of its stdin unread: a write of {d} more is refused (the limit is {d})", .{ self.label, self.pending, bytes.len, self.limit });
+            return error.Full;
+        }
+        const copy = try self.allocator.dupe(u8, bytes);
+        errdefer self.allocator.free(copy);
         try self.queue.append(self.allocator, copy);
         self.pending += copy.len;
         self.changed.broadcast(self.io);

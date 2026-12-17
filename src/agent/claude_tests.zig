@@ -1120,3 +1120,36 @@ test "a chosen effort is passed as --effort, and none leaves the CLI's own" {
     const none = try ClaudeHost.buildArgv(arena_state.allocator(), plain, "unused", &.{});
     for (none) |arg| try testing.expect(!std.mem.eql(u8, arg, "--effort"));
 }
+
+test "Stop ends a Claude Code that keeps running with everything it started, and never waits for what held its pipes" {
+    // Its stdin closed, the CLI stays, and a process it started holds its
+    // output (npm's `claude.cmd` is cmd.exe running node). The kill ended
+    // only the process the host started, and the frame then waited in
+    // `joinReaders` until the rest ended by itself.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const executable = try writeStandIn(&tmp, "deaf-claude", if (is_windows)
+        "Start-Sleep -Seconds 9\r\nSet-Content -Path survived -Value x\r\n"
+    else
+        "#!/bin/sh\n(sleep 9; echo > survived) &\nwait\n");
+    defer testing.allocator.free(executable);
+    var cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd_len = try tmp.dir.realPath(testing.io, &cwd_buffer);
+    const host = try ClaudeHost.create(testing.allocator, .{});
+    defer host.destroy();
+    const agent = host.host();
+    try agent.spawn(.{ .provider = .claude, .executable = executable, .cwd = cwd_buffer[0..cwd_len], .mcp_url = "http://127.0.0.1:1/mcp" });
+    try std.Io.sleep(testing.io, .fromMilliseconds(1_000), .awake);
+
+    const before = nowMs();
+    agent.stop();
+    const stop_ms = nowMs() - before;
+    if (stop_ms >= claude.stop_grace_ms + 1_500) std.debug.print("stop took {d} ms\n", .{stop_ms});
+    try expect(stop_ms < claude.stop_grace_ms + 1_500);
+    // Nothing it started lives on.
+    try std.Io.sleep(testing.io, .fromMilliseconds(4_500), .awake);
+    try expect(blk: {
+        tmp.dir.access(testing.io, "survived", .{}) catch break :blk true;
+        break :blk false;
+    });
+}

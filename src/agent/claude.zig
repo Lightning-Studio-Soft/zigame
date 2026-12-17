@@ -7,7 +7,10 @@
 //! `stream.parseLine` into `api.Event`s owned by the caller's allocator; `send`
 //! queues a user turn as one JSON line for the stdin writer's thread (it never
 //! waits for the CLI to read: `stdin_writer.zig`); `interrupt` writes the in-band
-//! `control_request`; `stop` closes stdin, waits up to five seconds and kills.
+//! `control_request`; `stop` closes stdin, waits up to five seconds, then kills
+//! the CLI with everything it started and never waits on the frame for it
+//! (`process_tree.zig`: npm's `claude.cmd` is cmd.exe running node, and a
+//! kill of cmd.exe alone left node holding the pipes, and the editor waiting).
 //!
 //! Approvals do not travel over stdio: the CLI calls the engine's MCP
 //! `approve` tool (`--permission-prompt-tool mcp__zigame__approve`) from its
@@ -23,6 +26,7 @@ const builtin = @import("builtin");
 const api = @import("api.zig");
 const stream = @import("stream.zig");
 const StdinWriter = @import("stdin_writer.zig").StdinWriter;
+const process_tree = @import("process_tree.zig");
 const models_mod = @import("models.zig");
 
 const Allocator = std.mem.Allocator;
@@ -410,6 +414,15 @@ pub const ClaudeHost = struct {
     stderr_thread: ?std.Thread = null,
     stdout_eof: bool = false,
     stderr_eof: bool = false,
+    /// The child's whole process tree, for the kill (`process_tree.zig`).
+    tree: process_tree.ProcessTree = .{},
+    /// Bumped when a killed child is given up on (`giveUp`): its readers'
+    /// late lines and ends are dropped (under `mutex`).
+    reader_generation: u32 = 0,
+    /// The host's hold on itself (until `destroy`) and one for each child
+    /// given up on whose thread (`process_tree.Orphan`) still runs: their
+    /// readers use the host's mutex and `Io`. The last frees it (`letGo`).
+    holds: std.atomic.Value(u32) = .init(1),
     /// Set once the child has been reaped (`poll` after both pipes closed, or `stop`).
     exit_code: ?i32 = null,
     session_id: ?[]u8 = null,
@@ -463,7 +476,18 @@ pub const ClaudeHost = struct {
         if (self.session_id) |session_id| self.allocator.free(session_id);
         self.forgetStartup();
         if (self.reported_models) |*list| list.deinit();
-        self.allocator.destroy(self);
+        self.letGo();
+    }
+
+    /// Lets go of one of the host's `holds`; the last frees it (`process_tree.Orphan`).
+    pub fn letGo(self: *ClaudeHost) void {
+        if (self.holds.fetchSub(1, .acq_rel) == 1) self.allocator.destroy(self);
+    }
+
+    /// Whether every child given up on has ended, waiting at most `limit_ms`
+    /// (a test's, before `destroy`, so its allocator sees nothing left).
+    pub fn awaitOrphans(self: *ClaudeHost, limit_ms: i64) bool {
+        return process_tree.awaitOrphans(self.io, &self.holds, limit_ms);
     }
 
     /// The contract interface over this host.
@@ -913,6 +937,9 @@ pub const ClaudeHost = struct {
             .stdout = .pipe,
             .stderr = .pipe,
             .create_no_window = true,
+            // The whole tree, for a kill (`process_tree.zig`).
+            .pgid = process_tree.spawn_pgid,
+            .start_suspended = process_tree.start_suspended,
         }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.FileNotFound, error.InvalidExe, error.AccessDenied, error.PermissionDenied, error.NotDir, error.IsDir => {
@@ -925,30 +952,33 @@ pub const ClaudeHost = struct {
             },
         };
 
+        self.tree = process_tree.ProcessTree.adopt(&child, "claude");
+
         self.mutex.lockUncancelable(self.io);
         self.stdout_eof = false;
         self.stderr_eof = false;
         self.exit_code = null;
+        const generation = self.reader_generation;
         self.mutex.unlock(self.io);
 
         const writer = StdinWriter.start(self.allocator, child.stdin.?, "claude") catch {
-            child.kill(self.io);
+            self.killUnread(&child);
             return error.SpawnFailed;
         };
         child.stdin = null;
-        self.stdout_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stdout.?, StreamKind.stdout }) catch {
-            child.kill(self.io);
+        self.stdout_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stdout.?, StreamKind.stdout, generation }) catch {
+            self.killUnread(&child);
             writer.finish();
             return error.SpawnFailed;
         };
-        self.stderr_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stderr.?, StreamKind.stderr }) catch {
-            child.kill(self.io);
-            writer.finish();
-            self.mutex.lockUncancelable(self.io);
-            self.stdout_eof = true;
-            self.mutex.unlock(self.io);
+        self.stderr_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stderr.?, StreamKind.stderr, generation }) catch {
+            // The stdout reader ends once the whole tree is gone; then the
+            // pipes may close.
+            self.tree.kill(&child, true);
             self.stdout_thread.?.join();
             self.stdout_thread = null;
+            self.killUnread(&child);
+            writer.finish();
             return error.SpawnFailed;
         };
         self.child = child;
@@ -1126,6 +1156,8 @@ pub const ClaudeHost = struct {
                 log.warn("claude no longer reads its stdin", .{});
                 return error.WriteFailed;
             },
+            // The writer said why.
+            error.Full => return error.WriteFailed,
         };
     }
 
@@ -1272,31 +1304,82 @@ pub const ClaudeHost = struct {
     }
 
     /// Closes stdin, waits up to `stop_grace_ms` for the child to exit, then
-    /// kills it; joins the reader threads; queues the `exited` event.
+    /// kills it with everything it started (`killTree`); queues the `exited`
+    /// event.
     pub fn stop(self: *ClaudeHost) void {
         if (self.child == null) return;
         self.closeStdin();
-        const deadline = (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(stop_grace_ms), .clock = .awake } }).toDeadline(self.io);
-        self.mutex.lockUncancelable(self.io);
-        while (!(self.stdout_eof and self.stderr_eof)) {
-            self.changed.waitTimeout(self.io, &self.mutex, deadline) catch break;
-        }
-        const exited = self.stdout_eof and self.stderr_eof;
-        self.mutex.unlock(self.io);
-
         var code: i32 = -1;
-        if (exited) {
+        if (self.waitForPipes(stop_grace_ms)) {
             code = self.reap();
         } else {
-            log.warn("claude did not exit within {d} ms of stdin closing; killing it", .{stop_grace_ms});
-            if (self.child) |*child| child.kill(self.io);
-            self.joinReaders();
-            self.finishWriter();
-            self.child = null;
-            self.exit_code = -1;
+            log.warn("claude did not exit within {d} ms of stdin closing; killing it with what it started", .{stop_grace_ms});
+            code = self.killTree();
         }
         self.pending.cancelAll();
         self.push(.{ .exited = code }) catch {};
+    }
+
+    /// Waits at most `limit_ms` for both pipes to reach their end; true when
+    /// they have.
+    fn waitForPipes(self: *ClaudeHost, limit_ms: i64) bool {
+        const deadline = (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(limit_ms), .clock = .awake } }).toDeadline(self.io);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (!(self.stdout_eof and self.stderr_eof)) {
+            self.changed.waitTimeout(self.io, &self.mutex, deadline) catch break;
+        }
+        return self.stdout_eof and self.stderr_eof;
+    }
+
+    /// **Kills the child's whole tree and never holds the frame.**
+    /// `std.process.Child.kill` ended only npm's cmd.exe, and node, still
+    /// holding the pipes, kept the frame in `joinReaders` until it ended by
+    /// itself. The pipes closed within `process_tree.kill_drain_ms`, the
+    /// child is reaped; still open, it is left to a thread of its own
+    /// (`giveUp`).
+    fn killTree(self: *ClaudeHost) i32 {
+        if (self.child) |*child| self.tree.kill(child, true);
+        if (self.waitForPipes(process_tree.kill_drain_ms)) return self.reap();
+        self.giveUp();
+        return -1;
+    }
+
+    /// **Gives up on a killed child whose pipes stay open** (something it
+    /// started left the tree and holds them): a thread of its own
+    /// (`process_tree.Orphan`) joins the readers when the pipes close, then
+    /// reaps it; their late lines are dropped (`reader_generation`).
+    fn giveUp(self: *ClaudeHost) void {
+        const child = self.child orelse return;
+        self.mutex.lockUncancelable(self.io);
+        self.reader_generation +%= 1;
+        self.stdout_eof = true;
+        self.stderr_eof = true;
+        self.mutex.unlock(self.io);
+        const orphan: process_tree.Orphan(ClaudeHost) = .{
+            .host = self,
+            .label = "claude",
+            .child = child,
+            .stdout_thread = self.stdout_thread,
+            .stderr_thread = self.stderr_thread,
+            .stdin_writer = self.stdin_writer,
+            .tree = self.tree,
+        };
+        self.child = null;
+        self.stdout_thread = null;
+        self.stderr_thread = null;
+        self.stdin_writer = null;
+        self.tree = .{};
+        self.exit_code = -1;
+        orphan.handOff();
+    }
+
+    /// A child no reader reads yet (a start that failed half way): its whole
+    /// tree ends and it is reaped.
+    fn killUnread(self: *ClaudeHost, child: *std.process.Child) void {
+        self.tree.kill(child, true);
+        _ = child.wait(self.io) catch {};
+        self.tree.release();
     }
 
     /// Closes the child's stdin once what is queued is written; never waits.
@@ -1333,6 +1416,7 @@ pub const ClaudeHost = struct {
             log.info("claude exited ({f})", .{term});
         }
         self.child = null;
+        self.tree.release();
         self.exit_code = code;
         self.pending.cancelAll();
         return code;
@@ -1353,7 +1437,10 @@ pub const ClaudeHost = struct {
 
     const StreamKind = enum { stdout, stderr };
 
-    fn readLines(self: *ClaudeHost, file: std.Io.File, kind: StreamKind) void {
+    /// A reader thread: queues each line of `file` until its end.
+    /// `generation` is `reader_generation` when the child started: once the
+    /// host has given it up (`giveUp`), its lines and its end are dropped.
+    fn readLines(self: *ClaudeHost, file: std.Io.File, kind: StreamKind, generation: u32) void {
         var buffer: [64 * 1024]u8 = undefined;
         var reader = file.readerStreaming(self.io, &buffer);
         var line: std.Io.Writer.Allocating = .init(self.allocator);
@@ -1368,7 +1455,7 @@ pub const ClaudeHost = struct {
             if (at_delimiter) reader.interface.toss(1);
             if (!at_delimiter and streamed == 0) break;
             const text = std.mem.trimEnd(u8, line.written(), "\r");
-            if (kind == .stdout) {
+            if (kind == .stdout and self.isCurrent(generation)) {
                 if (self.options.capture) |capture| {
                     capture.writeStreamingAll(self.io, text) catch {};
                     capture.writeStreamingAll(self.io, "\n") catch {};
@@ -1379,18 +1466,38 @@ pub const ClaudeHost = struct {
                 .stdout => .{ .stdout_line = copy },
                 .stderr => .{ .stderr_line = copy },
             };
-            self.push(item) catch {
+            self.pushFrom(generation, item) catch {
                 self.allocator.free(copy);
                 break;
             };
         }
         self.mutex.lockUncancelable(self.io);
-        switch (kind) {
+        if (generation == self.reader_generation) switch (kind) {
             .stdout => self.stdout_eof = true,
             .stderr => self.stderr_eof = true,
-        }
+        };
         self.changed.broadcast(self.io);
         self.mutex.unlock(self.io);
+    }
+
+    /// Whether the reader of the child `generation` still reads the host's
+    /// child (`giveUp` has not given it up).
+    fn isCurrent(self: *ClaudeHost, generation: u32) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return generation == self.reader_generation;
+    }
+
+    /// `push` for a reader thread of the child `generation`: a line of a
+    /// child the host gave up on is freed instead.
+    fn pushFrom(self: *ClaudeHost, generation: u32, item: Incoming) Allocator.Error!void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (generation != self.reader_generation) {
+            self.freeIncoming(item);
+            return;
+        }
+        try self.incoming.append(self.allocator, item);
     }
 
     fn push(self: *ClaudeHost, item: Incoming) Allocator.Error!void {

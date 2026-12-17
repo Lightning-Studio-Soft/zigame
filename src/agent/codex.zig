@@ -41,7 +41,7 @@
 //!   lives on.
 //! - `stop` kills any running turn and emits `exited`.
 //! - **A kill ends the turn's whole process tree and never holds the frame**
-//!   (`ProcessTree`, `CodexHost.endTurn`): npm's `codex.cmd` is cmd.exe
+//!   (`process_tree.zig`, `CodexHost.endTurn`): npm's `codex.cmd` is cmd.exe
 //!   running node running codex.exe, and a kill of cmd.exe alone left the
 //!   other two running. On POSIX a process left holding the pipes held the
 //!   editor too: closing a pipe does not end a read there, so the reader
@@ -91,6 +91,8 @@ const turn_usage = @import("turn_usage.zig");
 const codex_hook = @import("codex_hook.zig");
 const codex_trust = @import("codex_trust.zig");
 const StdinWriter = @import("stdin_writer.zig").StdinWriter;
+const process_tree = @import("process_tree.zig");
+const ProcessTree = process_tree.ProcessTree;
 
 const Allocator = std.mem.Allocator;
 const is_windows = builtin.os.tag == .windows;
@@ -249,7 +251,7 @@ pub const stop_grace_ms: i64 = 5000;
 pub const answer_timeout_ms: i64 = 60_000;
 /// How long a killed turn's pipes may stay open before the host gives up
 /// on them (`CodexHost.orphanTurn`): the most a Stop holds the frame.
-pub const kill_drain_ms: i64 = 300;
+pub const kill_drain_ms = process_tree.kill_drain_ms;
 /// `result.text` of a turn the user interrupted.
 pub const interrupted_text = "interrupted";
 
@@ -461,7 +463,7 @@ pub const CodexHost = struct {
     /// (under `mutex`).
     reader_generation: u32 = 0,
     /// The host's hold on itself (until `destroy`) and one for each turn
-    /// given up on whose thread (`Orphan.reap`) still runs: their readers use
+    /// given up on whose thread (`process_tree.Orphan`) still runs: their readers use
     /// the host's mutex and `Io`. The last to let go frees it (`letGo`), so
     /// `destroy` never waits for a process.
     holds: std.atomic.Value(u32) = .init(1),
@@ -549,8 +551,8 @@ pub const CodexHost = struct {
         self.letGo();
     }
 
-    /// Lets go of one of the host's `holds`; the last frees it.
-    fn letGo(self: *CodexHost) void {
+    /// Lets go of one of the host's `holds`; the last frees it (`process_tree.Orphan`).
+    pub fn letGo(self: *CodexHost) void {
         if (self.holds.fetchSub(1, .acq_rel) == 1) self.allocator.destroy(self);
     }
 
@@ -1197,8 +1199,8 @@ pub const CodexHost = struct {
             .stderr = .pipe,
             .create_no_window = true,
             // The whole tree, for a kill (`ProcessTree`).
-            .pgid = if (is_windows) null else 0,
-            .start_suspended = is_windows,
+            .pgid = process_tree.spawn_pgid,
+            .start_suspended = process_tree.start_suspended,
         }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.FileNotFound, error.InvalidExe, error.AccessDenied, error.PermissionDenied, error.NotDir, error.IsDir => {
@@ -1210,7 +1212,7 @@ pub const CodexHost = struct {
                 return error.SpawnFailed;
             },
         };
-        self.tree = ProcessTree.adopt(&child);
+        self.tree = ProcessTree.adopt(&child, "codex");
 
         self.mutex.lockUncancelable(self.io);
         self.stdout_eof = false;
@@ -1260,7 +1262,10 @@ pub const CodexHost = struct {
             // its answer comes (`serviceAppServer`). stdin stays open until
             // the turn ends: closed, the app-server exits.
             .app_server => {
-                self.pending_prompt = try self.allocator.dupe(u8, prompt);
+                self.pending_prompt = self.allocator.dupe(u8, prompt) catch {
+                    self.endTurn(true);
+                    return error.OutOfMemory;
+                };
                 self.writeStdin(opening) catch |err| {
                     self.endTurn(true);
                     return err;
@@ -1275,7 +1280,7 @@ pub const CodexHost = struct {
         const writer = self.stdin_writer orelse return error.NotRunning;
         writer.write(bytes) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
-            error.Closed => return error.WriteFailed,
+            error.Closed, error.Full => return error.WriteFailed,
         };
     }
 
@@ -1348,14 +1353,14 @@ pub const CodexHost = struct {
         return .{ .exited = -1 };
     }
 
-    /// **An app-server that does not answer its opening** (`initialize`,
-    /// the thread's request) within `Options.answer_timeout_ms` ends the
-    /// turn as failed; it is then closed, and killed if it lingers, as any
-    /// turn that is over.
+    /// **An app-server that does not take the turn** (answer `initialize`,
+    /// the thread's request and `turn/start`) within
+    /// `Options.answer_timeout_ms` of its start ends the turn as failed; it
+    /// is then closed, and killed if it lingers, as any turn that is over.
     fn checkAnswered(self: *CodexHost, allocator: Allocator, events: *std.ArrayList(api.Event)) api.Error!void {
         const progress = &self.text_progress;
         if (self.child == null or self.turn_transport != .app_server) return;
-        if (progress.main_thread != null or progress.turn_over) return;
+        if (progress.turn_taken or progress.turn_over) return;
         const limit_ms: u64 = @intCast(@max(0, self.options.answer_timeout_ms));
         const waited_ms = self.turnDurationMs();
         if (waited_ms < limit_ms) return;
@@ -1708,20 +1713,20 @@ pub const CodexHost = struct {
 
     /// **Gives up on a killed turn whose pipes stay open**: something it
     /// started left the tree and holds them. A thread of its own
-    /// (`Orphan.reap`) joins the readers when the pipes close, then closes
+    /// (`process_tree.Orphan`) joins the readers when the pipes close, then closes
     /// them and reaps the process; the readers' late lines are dropped
     /// (`reader_generation`). The host forgets the turn at once, so the
     /// next one can start.
     fn orphanTurn(self: *CodexHost) void {
         const child = self.child orelse return;
-        log.warn("a killed codex turn's pipes stay open (something it started holds them); a thread of its own waits for them", .{});
         self.mutex.lockUncancelable(self.io);
         self.reader_generation +%= 1;
         self.stdout_eof = true;
         self.stderr_eof = true;
         self.mutex.unlock(self.io);
-        const orphan: Orphan = .{
+        const orphan: process_tree.Orphan(CodexHost) = .{
             .host = self,
+            .label = "codex turn",
             .child = child,
             .stdout_thread = self.stdout_thread,
             .stderr_thread = self.stderr_thread,
@@ -1735,26 +1740,13 @@ pub const CodexHost = struct {
         self.tree = .{};
         self.linger_deadline_ms = 0;
         self.kill_deadline_ms = 0;
-        const owned = self.allocator.create(Orphan) catch return orphan.abandon();
-        owned.* = orphan;
-        _ = self.holds.fetchAdd(1, .acq_rel);
-        const thread = std.Thread.spawn(.{}, Orphan.reap, .{owned}) catch {
-            _ = self.holds.fetchSub(1, .acq_rel);
-            self.allocator.destroy(owned);
-            return orphan.abandon();
-        };
-        thread.detach();
+        orphan.handOff();
     }
 
     /// Whether every turn given up on has ended, waiting at most `limit_ms`
     /// (a test's, before `destroy`, so its allocator sees nothing left).
     pub fn awaitOrphans(self: *CodexHost, limit_ms: i64) bool {
-        const started = std.Io.Timestamp.now(self.io, .awake).toMilliseconds();
-        while (self.holds.load(.acquire) > 1) {
-            if (std.Io.Timestamp.now(self.io, .awake).toMilliseconds() - started >= limit_ms) return false;
-            std.Io.sleep(self.io, .fromMilliseconds(10), .awake) catch return false;
-        }
-        return true;
+        return process_tree.awaitOrphans(self.io, &self.holds, limit_ms);
     }
 
     /// Closes the running turn's stdin once what is queued is written;
@@ -1900,124 +1892,6 @@ pub const CodexHost = struct {
     }
 };
 
-// ─── A turn's processes ─────────────────────────────────────────────────────
-
-/// **A turn's whole process tree**, so that a kill reaches what the turn
-/// started too: npm's `codex.cmd` is cmd.exe running node running
-/// codex.exe, which hold the turn's pipes as long as any of them runs. On
-/// POSIX the turn leads a process group of its own (`SpawnOptions.pgid`);
-/// on Windows it starts suspended, goes into a job object, then runs.
-const ProcessTree = struct {
-    job: if (is_windows) ?std.os.windows.HANDLE else void = if (is_windows) null else {},
-
-    /// Right after `spawn`: on Windows, the job object, and the process let
-    /// run (it starts suspended, so nothing it starts escapes the job).
-    fn adopt(child: *const std.process.Child) ProcessTree {
-        if (!is_windows) return .{};
-        defer _ = std.os.windows.ntdll.NtResumeThread(child.thread_handle, null);
-        const process = child.id orelse return .{};
-        const job = job_object.CreateJobObjectW(null, null) orelse {
-            log.warn("no job object for the codex turn: a kill ends only its first process", .{});
-            return .{};
-        };
-        // A process that asks to leave the job may: the job is for the
-        // kill, and Codex may run tools that ask.
-        var limits = std.mem.zeroes(job_object.BasicLimits);
-        limits.limit_flags = job_object.limit_breakaway_ok;
-        _ = job_object.SetInformationJobObject(job, job_object.basic_limit_information, &limits, @sizeOf(job_object.BasicLimits));
-        if (job_object.AssignProcessToJobObject(job, process) == 0) {
-            std.os.windows.CloseHandle(job);
-            log.warn("the codex turn is not in its job object: a kill ends only its first process", .{});
-            return .{};
-        }
-        return .{ .job = job };
-    }
-
-    /// Kills every process of the tree — or, `whole` false, only the first
-    /// — and waits for none: the pipes closing says they are gone.
-    fn kill(self: *const ProcessTree, child: *const std.process.Child, whole: bool) void {
-        const id = child.id orelse return;
-        if (is_windows) {
-            if (whole) if (self.job) |job| {
-                if (job_object.TerminateJobObject(job, 1) != 0) return;
-            };
-            _ = std.os.windows.ntdll.NtTerminateProcess(id, @fromBackingInt(1));
-        } else {
-            if (whole) std.posix.kill(-id, .KILL) catch |err| log.debug("codex's process group was gone: {s}", .{@errorName(err)});
-            std.posix.kill(id, .KILL) catch |err| log.debug("codex was gone: {s}", .{@errorName(err)});
-        }
-    }
-
-    /// Closes the job object (Windows), once the turn is reaped.
-    fn release(self: *ProcessTree) void {
-        if (is_windows) if (self.job) |job| std.os.windows.CloseHandle(job);
-        self.* = .{};
-    }
-};
-
-/// The Win32 job-object calls `ProcessTree` needs, which std does not declare.
-const job_object = struct {
-    const HANDLE = std.os.windows.HANDLE;
-    /// `JOBOBJECT_BASIC_LIMIT_INFORMATION`.
-    const BasicLimits = extern struct {
-        per_process_user_time_limit: i64,
-        per_job_user_time_limit: i64,
-        limit_flags: u32,
-        minimum_working_set_size: usize,
-        maximum_working_set_size: usize,
-        active_process_limit: u32,
-        affinity: usize,
-        priority_class: u32,
-        scheduling_class: u32,
-    };
-    /// `JobObjectBasicLimitInformation`.
-    const basic_limit_information: c_int = 2;
-    /// `JOB_OBJECT_LIMIT_BREAKAWAY_OK`.
-    const limit_breakaway_ok: u32 = 0x800;
-    extern "kernel32" fn CreateJobObjectW(attributes: ?*anyopaque, name: ?[*:0]const u16) callconv(.winapi) ?HANDLE;
-    extern "kernel32" fn SetInformationJobObject(job: HANDLE, class: c_int, info: *const anyopaque, length: u32) callconv(.winapi) c_int;
-    extern "kernel32" fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) callconv(.winapi) c_int;
-    extern "kernel32" fn TerminateJobObject(job: HANDLE, exit_code: c_uint) callconv(.winapi) c_int;
-};
-
-/// **A killed turn the host gave up on** (`CodexHost.orphanTurn`): its
-/// process, its reader and stdin-writer threads and its tree, until what
-/// holds its pipes ends.
-const Orphan = struct {
-    host: *CodexHost,
-    child: std.process.Child,
-    stdout_thread: ?std.Thread,
-    stderr_thread: ?std.Thread,
-    stdin_writer: ?*StdinWriter,
-    tree: ProcessTree,
-
-    /// Its own thread: joins the readers (they end when the pipes close) and
-    /// the stdin writer, then closes the pipes and reaps the process. The last thing it does
-    /// is let go of the host (`CodexHost.letGo`): after `destroy`, that frees it.
-    fn reap(self: *Orphan) void {
-        const host = self.host;
-        if (self.stdout_thread) |thread| thread.join();
-        if (self.stderr_thread) |thread| thread.join();
-        if (self.stdin_writer) |writer| writer.finish();
-        if (self.child.stdin) |stdin| {
-            stdin.close(host.io);
-            self.child.stdin = null;
-        }
-        if (self.child.id != null) _ = self.child.wait(host.io) catch |err| log.debug("waiting for a codex turn given up on failed: {s}", .{@errorName(err)});
-        self.tree.release();
-        host.allocator.destroy(self);
-        host.letGo();
-    }
-
-    /// No thread for it: its readers run on, and the host is never freed.
-    fn abandon(self: Orphan) void {
-        if (self.stdout_thread) |thread| thread.detach();
-        if (self.stderr_thread) |thread| thread.detach();
-        if (self.stdin_writer) |writer| writer.finishWithin(0);
-        _ = self.host.holds.fetchAdd(1, .acq_rel);
-    }
-};
-
 // ─── The JSONL parser ───────────────────────────────────────────────────────
 
 /// **What the parser remembers across the lines of one turn**, owned by the
@@ -2053,6 +1927,9 @@ pub const TextProgress = struct {
     usage_total: ?api.Usage = null,
     /// The main thread is open: the host sends `turn/start`, then clears it.
     thread_ready: bool = false,
+    /// The app-server answered `turn/start`: the turn is Codex's
+    /// (`CodexHost.checkAnswered` stops counting).
+    turn_taken: bool = false,
     /// The turn is over (its `turn/completed`, or a request it failed): the
     /// host closes stdin and the app-server exits.
     turn_over: bool = false,
@@ -2111,6 +1988,7 @@ pub const TextProgress = struct {
         self.usage = null;
         self.usage_total = null;
         self.thread_ready = false;
+        self.turn_taken = false;
         self.turn_over = false;
         self.turn_serial +%= 1;
     }
@@ -2680,6 +2558,7 @@ fn appendResponse(
         // Codex took the turn: from now on its thread is the session's. A
         // thread opened for a turn that never began (a Stop, a refusal) has
         // no instructions in it, and is never resumed.
+        progress.turn_taken = true;
         const thread_id = progress.main_thread orelse return;
         return appendInitOf(allocator, thread_id, progress.thread_model orelse "codex", true, out);
     }

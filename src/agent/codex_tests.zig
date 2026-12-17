@@ -1709,6 +1709,25 @@ test "an app-server that never answers ends its turn with a failure that says so
     try expect(std.mem.indexOf(u8, ending.text(), "did not answer") != null);
 }
 
+test "an app-server that opens the thread but never answers turn/start ends its turn with a failure that says so" {
+    // The opening answered, the turn was never taken: with the timeout
+    // counting only up to the thread's answer, it waited for ever.
+    var turn = try StandInTurn.start(
+        "deaf-codex",
+        comptime "#!/bin/sh\nread initialize\nread initialized\nread thread\n" ++ shSay(answer_initialize) ++ shSay(answer_thread) ++ "cat >/dev/null\n",
+        comptime ps_read ++ ps_read ++ ps_read ++ psSay(answer_initialize) ++ psSay(answer_thread) ++ "$null = [Console]::In.ReadToEnd()\r\n",
+        .{ .answer_timeout_ms = 1_000 },
+    );
+    defer turn.deinit();
+    var ending: Ending = .{};
+    try pollToEnd(turn.host, &ending, 15_000);
+    try expectEqual(@as(usize, 1), ending.results);
+    try expect(!ending.ok);
+    try expect(std.mem.indexOf(u8, ending.text(), "did not answer") != null);
+    // A thread no turn began in is never the session's.
+    try expect(turn.host.sessionId() == null);
+}
+
 /// A prompt past every platform's pipe buffer (4 KiB on Windows, up to 64
 /// KiB elsewhere), in letters only, so it reads the same inside JSON. Owned.
 fn bigPrompt() ![]u8 {

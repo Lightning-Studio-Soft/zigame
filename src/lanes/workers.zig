@@ -285,9 +285,12 @@ pub const Workers = struct {
             return error.SpawnFailed;
         };
         self.lanes.put(self.allocator, owned_name, worker) catch |err| {
-            // Never reached in practice; the worker is asked to go.
+            // Never reached in practice; the worker is asked to go. Its
+            // watcher takes this lock, so it is joined outside it.
             stdin.close();
+            self.mutex.unlock(self.io);
             worker.watcher.?.join();
+            self.mutex.lockUncancelable(self.io);
             stdin.finish();
             worker.stdin = null;
             return err;

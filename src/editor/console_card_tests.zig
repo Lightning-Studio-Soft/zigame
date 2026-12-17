@@ -291,3 +291,33 @@ test "a piped stdin takes a line (a pasted sign-in code); an ignored one refuses
     try testing.expect(!quiet.acceptsInput());
     try testing.expectError(error.NoInput, quiet.sendLine("anything"));
 }
+
+test "a line the console's child leaves unread never holds the caller, and reaches it whole" {
+    // Written on the caller's thread, a line past the pipe's buffer (4 KiB on
+    // Windows, up to 64 KiB elsewhere) held the editor until the child read it.
+    const argv: []const []const u8 = if (is_windows)
+        &.{ "powershell.exe", "-NoProfile", "-Command", "Start-Sleep -Seconds 2; $l = [Console]::In.ReadLine(); [Console]::Out.WriteLine('got ' + $l.Length)" }
+    else
+        &.{ "sh", "-c", "sleep 2; read l; echo \"got ${#l}\"" };
+    const process = try ConsoleProcess.startWith(testing.allocator, argv, ".", "read a long line late", .{ .stdin = .pipe });
+    defer process.destroy();
+    const line = try testing.allocator.alloc(u8, 200 * 1024);
+    defer testing.allocator.free(line);
+    @memset(line, 'x');
+
+    const before = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
+    try process.sendLine(line);
+    const took = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds() - before;
+    if (took >= 1_000) std.debug.print("sendLine took {d} ms\n", .{took});
+    try testing.expect(took < 1_000);
+
+    waitUntilDone(process);
+    try testing.expectEqual(@as(?i32, 0), process.snapshotStatus().exit_code);
+    const snapshot = process.lockLines();
+    defer snapshot.unlock();
+    var saw = false;
+    for (0..snapshot.len()) |index| {
+        if (std.mem.indexOf(u8, snapshot.get(index), "got 204800") != null) saw = true;
+    }
+    try testing.expect(saw);
+}
