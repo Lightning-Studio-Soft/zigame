@@ -111,6 +111,7 @@ test {
     _ = @import("editor_downloads_tests.zig");
     _ = @import("engine_release_tests.zig");
     _ = @import("update_engine_tests.zig");
+    _ = @import("update_engine_safety_tests.zig");
     _ = @import("update_engine_swap_tests.zig");
     _ = @import("update_engine_publish_tests.zig");
     _ = @import("update_engine_msi_tests.zig");

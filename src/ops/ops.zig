@@ -2272,6 +2272,7 @@ test {
     _ = @import("aim_ops.zig");
     _ = @import("place_ops.zig");
     _ = @import("entity_batch_ops.zig");
+    _ = @import("spawner_ops.zig");
     _ = @import("texture_ops.zig");
     // Rumble: every door writes a `rumble` trace row, and the host's device is
     // a seam a test stands in for (docs/PROJECT_FORMAT.md -> "Rumble").
