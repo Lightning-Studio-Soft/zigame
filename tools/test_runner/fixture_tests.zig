@@ -85,6 +85,18 @@ test "fixture leaves a program running" {
     });
 }
 
+test "fixture holds on when asked" {
+    // FIXTURE_HOLD_MS keeps the process alive while the rig watches what it holds.
+    const gpa = std.testing.allocator;
+    const text = std.testing.environ.getAlloc(gpa, "FIXTURE_HOLD_MS") catch |err| switch (err) {
+        error.EnvironmentVariableMissing => return,
+        else => return err,
+    };
+    defer gpa.free(text);
+    const milliseconds = try std.fmt.parseUnsigned(i64, text, 10);
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(milliseconds), .awake);
+}
+
 /// The C runtime's value of `name`.
 fn cGetenv(name: [*:0]const u8) ![]const u8 {
     const value = std.c.getenv(name) orelse return error.MissingInTheCRuntime;

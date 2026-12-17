@@ -19,9 +19,9 @@ test {
     _ = @import("shard_tests.zig");
 }
 
-/// What the fixture holds: eleven tests, one failing, and one skipped (two
+/// What the fixture holds: twelve tests, one failing, and one skipped (two
 /// off Windows, where the one that leaves a program running skips).
-const fixture_test_count = 11;
+const fixture_test_count = 12;
 const fixture_skips: usize = if (builtin.os.tag == .windows) 1 else 2;
 
 /// How long the runner's output may stay open after it exits. The program the
@@ -274,3 +274,63 @@ test "a shard that is not i/n is refused before any test runs" {
     try expect(std.mem.indexOf(u8, result.stderr, "--shard=4/3") != null);
     try expect(std.mem.indexOf(u8, result.stderr, "fixture one") == null);
 }
+
+/// How soon a shard must let go of a pipe it was started holding by accident.
+const stray_let_go_within_ms = 10_000;
+
+test "a shard lets go of another shard's pipe it was started holding" {
+    // zig build starts a binary's shards side by side, and Windows gives a new
+    // process every inheritable handle of its parent: a shard started while
+    // another's pipe ends were inheritable holds them, and zig build reads the
+    // other shard's output until this one ends. POSIX children get only the
+    // descriptors their options name.
+    if (builtin.os.tag != .windows) return error.SkipZigTest;
+    const windows = std.os.windows;
+    var rig = try Rig.init();
+    defer rig.deinit();
+
+    // Another shard's output, as zig build has it the moment this one starts:
+    // its own end not inheritable, the shard's end inheritable.
+    var read_end: windows.HANDLE = undefined;
+    var write_end: windows.HANDLE = undefined;
+    const inheritable: StrayPipe.Attributes = .{ .length = @sizeOf(StrayPipe.Attributes), .descriptor = null, .inherit = 1 };
+    if (StrayPipe.CreatePipe(&read_end, &write_end, &inheritable, 0) == 0) return error.NoPipe;
+    defer windows.CloseHandle(read_end);
+    var write_open = true;
+    defer if (write_open) windows.CloseHandle(write_end);
+    if (StrayPipe.SetHandleInformation(read_end, StrayPipe.HANDLE_FLAG_INHERIT, 0) == 0) return error.NoPipe;
+
+    const world_arg = try rig.worldArg("held");
+    defer allocator.free(world_arg);
+    try rig.environ.put("FIXTURE_HOLD_MS", "30000");
+    var child = try std.process.spawn(io, .{
+        .argv = &.{ runner_paths.fixture_exe, world_arg },
+        .environ_map = &rig.environ,
+        .stdin = .ignore,
+        .stdout = .ignore,
+        .stderr = .ignore,
+    });
+    defer child.kill(io);
+    windows.CloseHandle(write_end);
+    write_open = false;
+
+    // The pipe ends when its last writer lets go: the shard, at its start.
+    const started = std.Io.Timestamp.now(io, .awake).toMilliseconds();
+    while (StrayPipe.PeekNamedPipe(read_end, null, 0, null, null, null) != 0) {
+        const held = std.Io.Timestamp.now(io, .awake).toMilliseconds() - started;
+        if (held > stray_let_go_within_ms) {
+            std.debug.print("another shard's pipe stayed open {d} ms in this one\n", .{held});
+            return error.StrayPipeHeld;
+        }
+        try std.Io.sleep(io, .fromMilliseconds(20), .awake);
+    }
+}
+
+/// The Win32 calls the test above makes a pipe with.
+const StrayPipe = struct {
+    const HANDLE_FLAG_INHERIT: u32 = 0x1;
+    const Attributes = extern struct { length: u32, descriptor: ?*anyopaque, inherit: i32 };
+    extern "kernel32" fn CreatePipe(read: *std.os.windows.HANDLE, write: *std.os.windows.HANDLE, attributes: ?*const Attributes, size: u32) callconv(.winapi) i32;
+    extern "kernel32" fn SetHandleInformation(handle: std.os.windows.HANDLE, mask: u32, flags: u32) callconv(.winapi) i32;
+    extern "kernel32" fn PeekNamedPipe(pipe: std.os.windows.HANDLE, buffer: ?*anyopaque, size: u32, read: ?*u32, available: ?*u32, left: ?*u32) callconv(.winapi) i32;
+};

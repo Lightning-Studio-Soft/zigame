@@ -73,6 +73,8 @@ pub fn main(init: std.process.Init.Minimal) void {
         return mainSimple() catch |err| panic("test failure: {t}", .{err});
     }
 
+    if (builtin.os.tag == .windows) strays.close();
+
     const args = init.args.toSlice(fba.allocator()) catch |err| panic("unable to parse command line args: {t}", .{err});
 
     var listen = false;
@@ -166,6 +168,79 @@ fn now() Io.Clock.Timestamp {
 fn elapsedSince(start: Io.Clock.Timestamp) u64 {
     return @intCast(@max(0, start.durationTo(now()).raw.nanoseconds));
 }
+
+/// **A shard lets go of another shard's pipes** (Windows). zig build starts a
+/// binary's shards side by side from several threads, and the pinned std makes
+/// a child's ends of its pipes inheritable before it starts that child, with
+/// nothing to keep another start out of that moment. Windows gives a new
+/// process every inheritable handle of its parent, so a shard started then
+/// holds another shard's output open, and zig build reads that output until
+/// this shard ends too: past a minute it failed the other shard ("test runner
+/// failed to respond") though every test of it had passed. Before anything
+/// else the runner closes each inheritable pipe it was given that is not its
+/// own standard input, output or error, nor a progress pipe it was named.
+/// This guards a race of the pinned std only: Zig's master now serializes
+/// its Windows spawns with a lock (`process_spawn_mutex` in Io/Threaded.zig),
+/// so the next Zig bump can drop it once runner_tests.zig's stray pipe test
+/// passes without it.
+const strays = struct {
+    const OBJ_INHERIT: u32 = 0x2;
+    const FILE_TYPE_PIPE: u32 = 3;
+
+    /// `PROCESS_HANDLE_SNAPSHOT_INFORMATION` and its entries.
+    const Snapshot = extern struct { count: usize, reserved: usize };
+    const Entry = extern struct {
+        handle: std.os.windows.HANDLE,
+        handle_count: usize,
+        pointer_count: usize,
+        granted_access: u32,
+        object_type: u32,
+        attributes: u32,
+        reserved: u32,
+    };
+
+    extern "kernel32" fn GetFileType(file: std.os.windows.HANDLE) callconv(.winapi) u32;
+    extern "kernel32" fn GetEnvironmentVariableW(name: [*:0]const u16, value: [*]u16, size: u32) callconv(.winapi) u32;
+
+    /// The handle table at the start: the process's own few dozen and what
+    /// it inherited.
+    var table: [64 * 1024]u8 align(@alignOf(Entry)) = undefined;
+
+    /// Best effort: a table too big for `table` leaves every handle as it was.
+    fn close() void {
+        const windows = std.os.windows;
+        var returned: u32 = 0;
+        const status = windows.ntdll.NtQueryInformationProcess(windows.GetCurrentProcess(), .HandleInformation, &table, table.len, &returned);
+        if (status != .SUCCESS) return;
+        const snapshot: *const Snapshot = @ptrCast(&table);
+        const room = (table.len - @sizeOf(Snapshot)) / @sizeOf(Entry);
+        const entries: [*]const Entry = @ptrCast(@alignCast(&table[@sizeOf(Snapshot)]));
+        const own = windows.peb().ProcessParameters;
+        const progress = progressPipe();
+        for (entries[0..@min(snapshot.count, room)]) |entry| {
+            const handle = entry.handle;
+            if (entry.attributes & OBJ_INHERIT == 0) continue;
+            if (handle == own.hStdInput or handle == own.hStdOutput or handle == own.hStdError) continue;
+            if (progress == @intFromPtr(handle)) continue;
+            if (GetFileType(handle) != FILE_TYPE_PIPE) continue;
+            // A handle protected from closing stays: nothing to say about it.
+            _ = windows.ntdll.NtClose(handle);
+        }
+    }
+
+    /// The handle `ZIG_PROGRESS` names (std.Progress writes to it), or 0.
+    fn progressPipe() usize {
+        var value: [32]u16 = undefined;
+        const length = GetEnvironmentVariableW(std.unicode.utf8ToUtf16LeStringLiteral("ZIG_PROGRESS"), &value, value.len);
+        if (length == 0 or length > 19) return 0;
+        var number: usize = 0;
+        for (value[0..length]) |unit| {
+            if (unit < '0' or unit > '9') return 0;
+            number = number * 10 + (unit - '0');
+        }
+        return number;
+    }
+};
 
 /// **What a test leaves running dies with the runner** (Windows). A program a
 /// test starts inherits every inheritable handle of this process (std spawns

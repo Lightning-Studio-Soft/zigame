@@ -2001,6 +2001,18 @@ closed them: one still running a minute after the shard's last test failed the s
 "test runner failed to respond". The runner puts itself and everything it starts in a job
 that Windows kills when the runner exits. A test still waits for what it starts.
 
+**A shard lets go of another shard's pipes** (Windows). `zig build` starts a binary's shards
+at once from several threads, and the pinned std makes a child's end of each of its pipes
+inheritable just before it starts that child. Windows gives a new process every inheritable
+handle of its parent, so a shard started in that moment held another shard's output open
+until it ended itself, and `zig build` failed the other shard a minute after its last test
+had passed ("test runner failed to respond"). Before anything else, the runner closes every
+inheritable pipe it was given other than its own standard input, output and error. This guards
+a race of the pinned std only: Zig's master serializes its Windows spawns with a lock
+(`process_spawn_mutex` in `Io/Threaded.zig`), so the next Zig bump can drop `strays` in
+`tools/test_runner/runner.zig` once `runner_tests`' "a shard lets go of another shard's pipe
+it was started holding" passes without it.
+
 **A shard that does not end says why** (Windows). Once `zig build` says `exit`, the runner
 names the programs its tests left running, then writes every five seconds which step of
 ending it is in (leaving its world, exiting) and what its job still holds, so the output of
