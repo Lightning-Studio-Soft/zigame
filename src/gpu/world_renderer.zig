@@ -1658,6 +1658,8 @@ test {
     _ = @import("custom_material_render_tests.zig");
     _ = @import("capture_render_tests.zig");
     _ = @import("mesh_order_render_tests.zig");
+    // Every pipeline built on Direct3D 12 through FXC (docs/RENDERING.md -> "Traps").
+    _ = @import("d3d12_fxc_pipelines_tests.zig");
 }
 
 test "materials: presets, hex colours and the default" {
