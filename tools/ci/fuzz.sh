@@ -107,19 +107,22 @@ guided() {
         ZIGAME_FUZZ_ONLY="$names" timeout "$left" zig build fuzz --fuzz="$budget" --summary line \
             > "fuzz-guided-$group_count.out" 2>&1
         code=$?
-        if [ "$code" = 0 ]; then
+        # The pinned Zig's build runner reports a finding under --fuzz=<limit> and still exits 0:
+        # its words are the verdict, the exit code only adds to them.
+        if grep -qE "^error: |input saved to '" "fuzz-guided-$group_count.out" ||
+            { [ "$code" != 0 ] && [ "$code" != 124 ]; }; then
+            finding "fuzz-guided-$group_count.out" "$code"
+            found=1
+        elif [ "$code" = 0 ]; then
             echo "$budget iterations each, $(($(date +%s) - started)) s: $names"
             # One line per target from the fuzzer's report: runs, and coverage reached.
             awk '/^Fuzz test:/ { name = $0; sub(/.*fuzz: /, "", name); sub(/, coverage-guided.*/, "", name) }
                  /^Runs:/ { runs = $NF }
                  /^Coverage:/ { print "  " name ": " runs " runs, coverage " $(NF-1) " " $NF }' \
                 "fuzz-guided-$group_count.out"
-        elif [ "$code" = 124 ]; then
+        else
             echo "$budget iterations each: stopped $seconds s after the start: $names"
             unfinished+=($names)
-        else
-            finding "fuzz-guided-$group_count.out" "$code"
-            found=1
         fi
     done
     if [ "${#unfinished[@]}" != 0 ]; then

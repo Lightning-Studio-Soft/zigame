@@ -47,7 +47,8 @@ delta 300
 EOF
 
 # The fake zig: logs each call, and plays the fuzzer: a finding in FAKE_FIND, a run that outlives
-# the clock in FAKE_SLOW, else a report for each target it was given.
+# the clock in FAKE_SLOW, else a report for each target it was given. Like the pinned Zig's build
+# runner under --fuzz=<limit>, it reports a finding and still exits 0: only its words tell.
 cat > "$scratch/bin/zig" <<'EOF'
 #!/usr/bin/env bash
 fuzz=""
@@ -60,8 +61,8 @@ for target in ${ZIGAME_FUZZ_ONLY:-}; do
         mkdir -p .zig-cache/f
         printf '\004\000\000\000BOOMtail' > .zig-cache/f/crash
         echo "fuzz: $target: oracle (a property the target checks failed)"
+        echo "failed with error.FuzzFinding"
         echo "error: test 'fuzz.fuzz_tests.test.fuzz: $target, coverage-guided' exited with code 1; input saved to '$PWD/.zig-cache/f/crash'"
-        exit 1
     fi
     [ "$target" = "${FAKE_SLOW:-}" ] && sleep 30
 done
@@ -69,6 +70,7 @@ echo "======= FUZZING REPORT ======="
 for target in ${ZIGAME_FUZZ_ONLY:-}; do
     printf 'Step: run test fuzz\nFuzz test: "fuzz.fuzz_tests.test.fuzz: %s, coverage-guided" (1f)\nRuns: 0 -> %s\nUnique runs: 0 -> 9\nCoverage: 0/400 -> 100/400 (25.00%%)\n------------------------------\n' "$target" "$fuzz"
 done
+echo "Build Summary: 48/48 steps succeeded; 502/572 tests passed (70 skipped)"
 EOF
 chmod +x "$scratch/bin/zig"
 
