@@ -39,7 +39,7 @@ times slower, so judge speed only on the ReleaseFast build.
 ```bash
 tools/zig build test                          # the core tests: no graphics card needed
 tools/zig build test:all -Dtest-filter=name   # only the tests whose name has that word
-tools/zig build test:all                      # everything; needs a graphics card
+tools/zig build test:all                      # everything; needs a graphics card or a software one
 tools/zig fmt --check build.zig src/ game/ tools/
 tools/verify.sh                               # all of it, as we run it before a merge
 ```
@@ -87,10 +87,11 @@ with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
   already here: `fix(physics): …`, `feat(editor): …`, `docs: …`.
 - Fill in the template briefly: the problem, the fix, how you tested it and how to try it. It becomes
   the merged commit's message, so keep it to about 100 words for a small change and 250 at most, and
-  leave out how you found the problem and what the diff already shows. CI has no graphics card: it
-  runs the core tests and the templates' play tests, so run `test:all` yourself if you can. It runs
-  only what your change can affect: a docs change runs the docs checks, a code change the tests that
-  import what it changed ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)).
+  leave out how you found the problem and what the diff already shows. CI on a pull request runs
+  the core tests and the templates' play tests; the merge queue adds `test:all` on a software GPU, so
+  running it yourself is optional but finds a failure sooner. A pull request runs only what your
+  change can affect: a docs change runs the docs checks, a code change the tests that import what it
+  changed ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)).
 - An approved pull request goes into the merge queue, which runs everything on what the main branch
   will be. It lands when that passes; when it fails, it leaves the queue and the run says why.
 - **A change to what a person sees shows it**: screenshots, before and after, taken from a scratch

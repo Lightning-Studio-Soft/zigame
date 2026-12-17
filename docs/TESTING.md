@@ -1982,6 +1982,7 @@ runner, so the Build Summary's counts are the whole suite's.
 tools/zig build test -Dtest-jobs=8              # 8 processes (default: the cores, at most 16)
 tools/zig build test -Dtest-jobs=1              # one process, as Zig's own runner
 tools/zig build test -Dtest-jobs=8 -Dtest-shard=3   # shard 3 of 8 alone
+tools/zig build test:engine -Dtest-jobs=12 -Dtest-part=2/3   # shards 2, 5, 8 and 11 of 12: one of three machines
 tools/zig build test -Dtest-times=zig-out/times # every test's time, a file per shard
 ```
 
@@ -1989,7 +1990,9 @@ tools/zig build test -Dtest-times=zig-out/times # every test's time, a file per 
 tests, …` for `test:all`). The split depends only on the binary, `-Dtest-jobs` and the
 weights file, so shard 3 holds the same tests on every run: the same command again runs
 only the shards that failed (a passing shard's result is cached), and `-Dtest-shard=3` with
-the same `-Dtest-jobs` runs that one alone. The binary runs by hand as well:
+the same `-Dtest-jobs` runs that one alone. `-Dtest-part=i/n` splits the shards between n
+machines, part i taking every n-th from shard i, so each part gets its share of the slowest
+tests (CI's GPU jobs: "CI" below). The binary runs by hand as well:
 `<test binary> --shard=3/8 --world=<dir>` prints a line per test, as Zig's runner does.
 
 **The split** ([`tools/test_runner/shard.zig`](../tools/test_runner/shard.zig)) deals out
@@ -2509,9 +2512,32 @@ and the nightly run add the macOS compile check, 5,000 variants of every target,
 then the same for the scale scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets"
 above), and the Windows binary with its play tests, gate, determinism check and benches. The
 nightly run adds the coverage-guided fuzzer, each target for its own number of inputs
-("Fuzzing" above → "In CI"): only a finding fails it. The runners have no GPU adapter, so the
-pixel and golden assertions skip there with a reason — the same behaviour a developer gets on
-a machine without one — and `CI` being set turns frame budgets into measurements.
+("Fuzzing" above → "In CI"): only a finding fails it. `CI` being set turns frame budgets into
+measurements.
+
+**The GPU tier on a software GPU.** The runners have no graphics card, so the merge queue, an
+untested push to `main` and the nightly run run `test:all` on a software one: Mesa's lavapipe
+(Vulkan) on Linux, installed by the job as `mesa-vulkan-drivers`, and WARP (Direct3D 12), which
+Windows has, on Windows. `ZIGAME_ADAPTER=software` makes every headless device take wgpu's
+fallback adapter (the CPU kind) even on a machine that has a GPU beside it, and turns "no
+adapter" from a skip into a failure of every GPU test, so a runner whose driver did not install
+fails instead of passing on skips; an unknown value is refused (`gpu/headless.zig`). Each runner
+splits the binary's 12 shards between three jobs of four processes (`-Dtest-part`, "Shards"
+above): the first runs `zig build test:all`, which compiles the browser game too, and the others
+`zig build test:engine`, the engine's test binary alone. `SDL_VIDEO_DRIVER=offscreen` gives the
+HUD and the editor's panes the hidden window they draw through: with no display and no such
+driver, the pane tests skip. The pictures are held to the same tolerance as on a GPU
+("Pictures"); there is no set of pictures per adapter. A run by hand with `gpu_only` runs this
+tier alone on any branch: `gh workflow run ci.yml --ref <branch> -f gpu_only=true`. The same
+run on a Linux machine, beside its own GPU or without one:
+
+```bash
+ZIGAME_ADAPTER=software ZIGAME_BACKEND=vulkan SDL_VIDEO_DRIVER=offscreen \
+  tools/zig build test:all -Dtest-filter=headless_tests
+```
+
+It needs Mesa's Vulkan drivers (`mesa-vulkan-drivers` on Debian and Ubuntu). On Windows,
+`ZIGAME_ADAPTER=software ZIGAME_BACKEND=d3d12` runs on WARP.
 
 **The two checks `main` requires**, `ubuntu-latest` and `windows-latest`, are one job each that
 passes when every job of its runner passed or had nothing to do, and fails when `changes` did
@@ -2531,7 +2557,8 @@ with pwsh). Runs on a branch (a push to `main`,
 the nightly run, a run by hand) save the caches, which every run of that branch restores, and
 every pull request into it (`.github/actions/zig-save`): the packages with Zig's global
 cache, and a build cache `.zig-cache/` per kind of job (the core shards, `rest`, the checks,
-fuzzing), started again from empty by a run that saves it past 4 GB. Linux builds for any x86-64
+fuzzing; the GPU jobs restore the checks' and save none), started again from empty by a run that
+saves it past 4 GB. Linux builds for any x86-64
 CPU (`-Dcpu=baseline`, as Windows' `-Dtarget` does): the runners differ in CPU, and what one
 built for its own is a cache miss on another.
 
@@ -2579,7 +2606,7 @@ git archive --format=tar HEAD | docker run --rm -i ubuntu:24.04 bash -c '
 `git archive` sends the committed tree only — no `zig-pkg/` junction, no Windows
 `.zig-cache/`, nothing uncommitted — and the container fetches every package itself (the
 FreeType line is CI's mirror seed: Savannah 502s for hours). The container has no GPU
-adapter, so pixel and golden assertions skip exactly as they do on the Linux runner, and the
+adapter, so pixel and golden assertions skip exactly as they do in the Linux checks job, and the
 `CI` variable is unset, so frame budgets are asserted: add `-e CI=1` after `docker run` to
 measure them instead, as the runner does. The last line printed is `linux job: ok`.
 

@@ -33,6 +33,8 @@ tools/zig build test:core       # the core tier's own binary only (src/core.zig)
 tools/zig build test -Dtest-jobs=8 [-Dtest-shard=3]   # each big test binary (test, test:core, test:all) as 8 processes (default:
                                 # the cores, at most 16; 1 = one process); a failing step names its shard, -Dtest-shard runs that
                                 # one alone; -Dtest-times=<dir> writes every test's time (docs/TESTING.md -> "Shards")
+tools/zig build test:engine -Dtest-jobs=12 -Dtest-part=2/3   # `test:all` without the browser game's compile; -Dtest-part runs
+                                # every third shard from the second, one of three machines (CI's GPU jobs, docs/TESTING.md -> "CI")
 tools/zig build test:core -Dbuild-only   # any step, built with its tests and programs, none of them run: the cache entries a
                                 # run would fill (CI's push of a commit the merge queue already tested)
 tools/zig build fuzz            # the fuzz tests alone: every parser of a stranger's file, corpus mode, ~10 s (also inside `test`)

@@ -18,6 +18,24 @@ test "a shard reads as i/n counted from one" {
     }
 }
 
+test "a part of n jobs runs every n-th shard from its own number, and the parts run each shard once" {
+    // -Dtest-jobs=12 -Dtest-part=2/3: one of three CI jobs, four processes on its runner.
+    const part = try Shard.parse("2/3");
+    var held: [12]bool = undefined;
+    for (&held, 1..) |*slot, number| slot.* = shard.inPart(part, @intCast(number));
+    try expectEqualSlices(bool, &.{ false, true, false, false, true, false, false, true, false, false, true, false }, &held);
+    var times: [12]u32 = @splat(0);
+    for (1..4) |number| {
+        const each: Shard = .{ .number = @intCast(number), .count = 3 };
+        for (&times, 1..) |*count, shard_number| {
+            if (shard.inPart(each, @intCast(shard_number))) count.* += 1;
+        }
+    }
+    for (times) |count| try expectEqual(@as(u32, 1), count);
+    // The whole binary is one part that holds every shard.
+    for (1..5) |number| try testing.expect(shard.inPart(Shard.whole, @intCast(number)));
+}
+
 /// Every test lands in exactly one of `count` shards, and the shards' sizes
 /// add up to the binary's.
 fn expectPartition(names: []const []const u8, count: u32, weights: ?*const Weights) !void {
