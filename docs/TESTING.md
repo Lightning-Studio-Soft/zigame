@@ -1906,7 +1906,8 @@ Each query re-reads a file whose size or modification time changed. The binary a
 indexes are in the main tree's `.zig-cache/graph/`, which every worktree uses, and a new worktree
 starts from the main tree's index: a file with the same bytes is not parsed again. The binary is
 built for this machine's CPU; `ZIGAME_GRAPH_CPU=baseline` builds one for any x86-64 CPU, which CI
-caches, since its runners differ in CPU and a native binary stops on an instruction another lacks.
+caches, since its runners differ in CPU and a native binary stops on an instruction another lacks
+(`bash tools/ci/graph_cpu_test.sh` tests the choice).
 
 | Measured on this machine | Time |
 | --- | --- |

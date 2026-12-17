@@ -25,12 +25,17 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 src="$root/tools/code_graph"
 out="$root/.zig-cache/graph"
-# The binary this checkout uses and the pinned Zig's std, one a line.
+# The binary this checkout uses, the pinned Zig's std and the CPU it was built for, one a line.
 tool="$out/tool"
+# ZIGAME_GRAPH_CPU builds for another CPU than this one: CI keeps one binary for runners of
+# any CPU (baseline), where a native build stops on an instruction another runner lacks.
+cpu="${ZIGAME_GRAPH_CPU:-native}"
 
 fresh() {
   [[ -f "$tool" ]] || return 1
-  { read -r bin && read -r zig_std; } < "$tool" || return 1
+  local built_for
+  { read -r bin && read -r zig_std && read -r built_for; } < "$tool" || return 1
+  [[ "$built_for" == "$cpu" ]] || return 1
   [[ -x "$bin" && "$tool" -nt "$root/.zigversion" ]] || return 1
   local file
   for file in "$src"/*.zig; do [[ "$tool" -nt "$file" ]] || return 1; done
@@ -43,9 +48,6 @@ if ! fresh; then
   shared="$out"
   common="$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
   [[ "$common" == */.git ]] && shared="${common%/.git}/.zig-cache/graph"
-  # ZIGAME_GRAPH_CPU builds for another CPU than this one: CI keeps one binary for runners of
-  # any CPU (baseline), where a native build stops on an instruction another runner lacks.
-  cpu="${ZIGAME_GRAPH_CPU:-native}"
   key="$({ cat "$root/.zigversion" "$src"/*.zig; [[ "$cpu" == native ]] || echo "$cpu"; } | git hash-object --stdin)"
   bin="$shared/bin/zigame-graph-${key:0:16}$exe"
   if [[ ! -x "$bin" ]]; then
@@ -59,7 +61,7 @@ if ! fresh; then
     mv -f "$tmp" "$bin"
   fi
   zig_std="$(dirname "$("$root/tools/zig" --where)")/lib/std"
-  printf '%s\n%s\n' "$bin" "$zig_std" > "$tool.$$"
+  printf '%s\n%s\n%s\n' "$bin" "$zig_std" "$cpu" > "$tool.$$"
   mv -f "$tool.$$" "$tool"
 fi
 exec "$bin" --root "$root" --std "$zig_std" "$@"
