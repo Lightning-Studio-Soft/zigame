@@ -340,6 +340,9 @@ pub fn getEntities(ctx: Context, args: Args, out: *Stringify) CallError!void {
     if (names.len > api.max_read_components) return args.fail("argument \"components\" names {d}; at most {d} a call", .{ names.len, api.max_read_components });
     const offset = try args.optionalU32("offset", 0);
     const detail = (try args.optionalBool("detail")) orelse false;
+    // A selector (where, prefab, spawner, has) reads entities by what they are.
+    var why: api.SelectorWhy = .{};
+    const selector = if (args.map) |map| (api.parseSelector(map, &why) catch return writeErrorText(out, why.text())) else null;
     const request: api.GetEntitiesRequest = .{
         .entities = ids,
         .filter = (try args.optionalString("filter")) orelse "",
@@ -349,9 +352,11 @@ pub fn getEntities(ctx: Context, args: Args, out: *Stringify) CallError!void {
         // Only the page this answer shows is read and written.
         .offset = offset,
         .budget = if (detail) 0 else answer_budget.rows_chars,
+        .select = selector,
     };
     const read = ctx.ops.getEntities(ctx.arena, request) catch |err| return writeOpsError(out, err);
     defer read.deinit();
+    if (read.refused.len > 0) return writeErrorText(out, read.refused);
 
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
@@ -360,6 +365,11 @@ pub fn getEntities(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try json.write(read.total);
     try json.objectField("matched");
     try json.write(read.matched);
+    if (selector != null) {
+        // Many similar entities in a few words: what is not the same in all.
+        try json.objectField("differs");
+        try json.write(read.differs);
+    }
     if (offset > 0) {
         try json.objectField("offset");
         try json.write(offset);

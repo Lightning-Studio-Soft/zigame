@@ -252,7 +252,7 @@ pub const BlenderCheckKind = enum { mesh, rig, animation };
 /// `select` would only ever report an empty one. Its doors are the editor's
 /// click and the MCP `select` / `get_selection` tools against a running session
 /// (`zigame mcp`, the editor), exactly as `play` and `pause` have no CLI either.
-pub const SceneAction = enum { ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, @"break", pose, aim, place, edit, read };
+pub const SceneAction = enum { ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, @"break", pose, aim, place, edit, read, unpack };
 
 /// `zigame version [dir] <action>` (docs/HISTORY.md).
 pub const VersionAction = enum { save, list, delete };
@@ -1895,6 +1895,8 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 // Everything is a flag: --at, --parent, --name.
                 .ragdoll => .{ .min = 0, .max = 0 },
                 .@"break" => .{ .min = 1, .max = 1 },
+                // `<id>`: a Spawner whose burst becomes ordinary entities.
+                .unpack => .{ .min = 1, .max = 1 },
                 // `<id> [pose-json]`; the dials are flags.
                 .pose => .{ .min = 1, .max = 2 },
                 // `<id> <x> <y> <z>` or `<id> <target-id>`; `--flat` keeps it level.
@@ -2434,6 +2436,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame scene <dir> place <rows-json> [--scene scenes/x.json|ui/x.json] [--group G] [--clear]", .tool = "place" },
     .{ .syntax = "zigame scene <dir> edit <rows-json | rows.json | ->", .tool = "edit_entities" },
     .{ .syntax = "zigame scene <dir> read [<id[,id...]>] [--filter F] [--component C] [--components A,B]", .tool = "get_entities" },
+    .{ .syntax = "zigame scene <dir> unpack <id>", .tool = "unpack_spawner" },
     .{ .syntax = "zigame asset <dir> add <file> [--kind texture|model|sound|font|hdri] [--at x,y,z] [--onto <id>] [--fit-height M] [--license L] [--author A] [--source S] [--json]", .tool = "import_asset" },
     .{ .syntax = "zigame asset <dir> add <file|folder|kit.zip>... [--into F] [--kinds model,texture] [--within F] [--fit-height M] [--license L] [--author A] [--source S] [--json]", .tool = "import_assets" },
     .{ .syntax = "zigame asset <dir> fetch <https-url> [--into F] [--kinds K] [--within F] [--fit-height M] [--license L] [--author A] [--source S] [--json]", .tool = "fetch_asset" },
@@ -2587,7 +2590,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.InvalidOptionValue => "invalid option value (--agent claude|codex|gemini, --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8)",
         error.MissingArgument => "missing argument",
         error.TooManyArguments => "too many arguments",
-        error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, aim, place, edit or read",
+        error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, aim, place, edit, read or unpack",
         error.UnknownVersionAction => "version action must be save, list or delete (`zigame version [dir] list`)",
         error.UnknownForkAction => "fork action must be new, list, switch, main or compare (`zigame fork [dir] list`)",
         error.UnknownAsideAction => "aside action must be list or restore (`zigame aside [dir] list`)",

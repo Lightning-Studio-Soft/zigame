@@ -91,6 +91,8 @@ const plain = [_]Mined{
     .{ .ask = "an npc that follows the player", .hits = &.{"zigame.nav.find_path"} },
     .{ .ask = "camera zoom", .hits = &.{"Camera"} },
     .{ .ask = "spawn enemies every few seconds", .hits = &.{"Spawner"} },
+    .{ .ask = "500 bouncing balls in different colors", .hits = &.{"Spawner"} },
+    .{ .ask = "many copies of the same thing", .hits = &.{"Spawner"} },
     .{ .ask = "make the player lose a life when falling off", .hits = &.{ "Damage", "Health", "Respawn", "PlayerController" } },
     .{ .ask = "fade to black between scenes", .hits = &.{ "SceneLoader", "zigame.ui.fade" } },
     .{ .ask = "change the game's title and icon", .hits = &.{ "set_window_settings", "set_metadata_settings" } },

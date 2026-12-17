@@ -78,6 +78,14 @@ pub fn spawnNow(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeSentence(ctx, out, "Spawner {d} made entity {d}.", .{ entity, made });
 }
 
+/// `unpack_spawner`: a Spawner's burst made as ordinary, saved entities.
+pub fn unpackSpawner(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const entity = try args.requiredEntity("entity");
+    const unpacked = ctx.ops.unpackSpawner(entity) catch |err| return writeOpsError(out, err);
+    if (unpacked.refused.len > 0) return writeSentence(ctx, out, "Nothing was unpacked: {s}.", .{unpacked.refused});
+    try writeSentence(ctx, out, "Spawner {d} made {d} ordinary entities, {d} onward; its burst is 0 now. Save the scene to keep them.", .{ entity, unpacked.copies, unpacked.first });
+}
+
 /// `set_bus_volume`: the player's mixer slider, for the agent.
 pub fn setBusVolume(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const bus = try args.requiredString("bus");

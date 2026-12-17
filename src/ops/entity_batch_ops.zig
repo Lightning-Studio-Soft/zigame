@@ -21,6 +21,9 @@ const field_access = @import("../ecs/field_access.zig");
 const serialization = @import("../scene/serialization.zig");
 const entity_ops = @import("entity_ops.zig");
 const json_depth = @import("../util/json_depth.zig");
+const spawner_ops = @import("spawner_ops.zig");
+const spawner_mod = @import("../components/spawner.zig");
+const entity_select = @import("entity_select.zig");
 
 const World = world_mod.World;
 const ComponentMeta = component_meta.ComponentMeta;
@@ -69,7 +72,18 @@ pub fn opGetEntities(ctx: *anyopaque, allocator: Allocator, request: api.GetEnti
     // Which entities match, each once, in the order they are answered.
     var matched: std.ArrayList(Entity) = .empty;
     var missing: std.ArrayList(Entity) = .empty;
-    if (request.entities.len > 0) {
+    if (request.select) |selector| {
+        // By what they are: the matches, narrowed as ever.
+        var why: api.SelectorWhy = .{};
+        const found = entity_select.matches(self, arena, selector, &why) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Refused => return .{ .arena = arena_state, .total = self.world.entityCount(), .refused = try arena.dupe(u8, why.text()) },
+        };
+        for (found) |entity| {
+            if (request.entities.len > 0 and std.mem.indexOfScalar(Entity, request.entities, entity) == null) continue;
+            if (wanted(self, entity, request.filter, holding)) try matched.append(arena, entity);
+        }
+    } else if (request.entities.len > 0) {
         var seen: std.AutoHashMapUnmanaged(Entity, void) = .empty;
         for (request.entities) |entity| {
             if ((try seen.getOrPut(arena, entity)).found_existing) continue;
@@ -103,6 +117,8 @@ pub fn opGetEntities(ctx: *anyopaque, allocator: Allocator, request: api.GetEnti
         .offset = first,
         .rows = rows.items,
         .missing = missing.items,
+        // Every match, not only the page: what is not the same in all.
+        .differs = if (request.select != null) try entity_select.differing(self, arena, matched.items) else &.{},
     };
 }
 
@@ -178,6 +194,9 @@ const Row = struct {
     /// `remove_component`'s component, `rename`'s and `spawn`'s name.
     text: []const u8 = "",
     parent: ?Entity = null,
+    /// The index of the row as written that made it (a selector's row makes
+    /// one for every match).
+    item: usize = 0,
 
     const Kind = enum { set_component, remove_component, rename, destroy, spawn };
 };
@@ -308,29 +327,32 @@ fn edit(self: *Session, allocator: Allocator, request: api.EditEntitiesRequest, 
         return result;
     }
 
-    // Every row read and checked against the view before any applies.
-    var rows = try arena.alloc(Row, items.len);
+    // Every row read and checked against the view before any applies; a row
+    // with a selector is checked once for every entity it matches.
+    var rows: std.ArrayList(Row) = .empty;
     var view: View = .{ .session = self, .arena = arena };
     var tally: Tally = .{};
     var said: Said = .{};
     for (items, 0..) |item, index| {
         said = .{};
-        rows[index] = check(self, &view, &tally, item, &said) catch |err| switch (err) {
+        const before = rows.items.len;
+        expand(self, &view, &tally, item, &rows, &said) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.Refused => {
                 result.refused = try std.fmt.allocPrint(arena, "edits[{d}]: {s}; nothing changed", .{ index, said.message() });
                 return result;
             },
         };
+        for (rows.items[before..]) |*made| made.item = index;
     }
 
     // Then every row, in order, through the single ops' own helpers. What
     // this op keeps of them is sized first, so only the world's own growth
     // is left to fail.
     var spawn_rows: usize = 0;
-    for (rows) |row| spawn_rows += @intFromBool(row.kind == .spawn);
+    for (rows.items) |row| spawn_rows += @intFromBool(row.kind == .spawn);
     var spawned = try std.ArrayList(Entity).initCapacity(arena, spawn_rows);
-    for (rows) |row| {
+    for (rows.items) |row| {
         switch (row.kind) {
             .set_component => try entity_ops.setComponentValue(self, &self.world, row.entity, row.meta.?, row.value),
             .remove_component => try entity_ops.removeComponentIn(self, &self.world, row.entity, row.text),
@@ -339,9 +361,10 @@ fn edit(self: *Session, allocator: Allocator, request: api.EditEntitiesRequest, 
             .spawn => spawned.appendAssumeCapacity(try entity_ops.spawnParsed(self, row.text, row.value.object, row.parent)),
         }
     }
-    if (door == .agent) result.note = editSnapshot(self, arena, rows);
+    if (door == .agent) result.note = editSnapshot(self, arena, rows.items);
 
-    result.rows = rows.len;
+    // The rows as written: a selector's row is one.
+    result.rows = items.len;
     result.fields_set = tally.fields_set;
     result.components_added = tally.components_added;
     result.components_removed = tally.components_removed;
@@ -349,10 +372,45 @@ fn edit(self: *Session, allocator: Allocator, request: api.EditEntitiesRequest, 
     result.destroyed = tally.destroyed;
     result.entities = tally.entities.count();
     result.spawned = spawned.items;
-    log.info("edit_entities: {d} rows applied", .{rows.len});
+    log.info("edit_entities: {d} rows applied ({d} edits)", .{ items.len, rows.items.len });
     return result;
 }
 
+/// One row as written: checked as it is, or, with a selector (`where`,
+/// `prefab`, `spawner`, `has`, `entity_select.zig`), once for every entity
+/// it matches, each as if the row had named it.
+fn expand(self: *Session, view: *View, tally: *Tally, item: Value, rows: *std.ArrayList(Row), said: *Said) CheckError!void {
+    const object = switch (item) {
+        .object => |object| object,
+        else => return rows.append(view.arena, try check(self, view, tally, item, said)),
+    };
+    var why: api.SelectorWhy = .{};
+    const found = api.parseSelector(object, &why) catch return refuse(said, "{s}", .{why.text()});
+    const selector = found orelse return rows.append(view.arena, try check(self, view, tally, item, said));
+    if (object.get("entity") != null) return refuse(said, "a row names entity or a selector (where, prefab, spawner, has), not both", .{});
+    if (object.get("do")) |named| {
+        if (named == .string and std.mem.eql(u8, named.string, "spawn")) return refuse(said, "a spawn row makes one entity: it takes no selector", .{});
+    }
+    const matched = entity_select.matches(self, view.arena, selector, &why) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Refused => return refuse(said, "{s}", .{why.text()}),
+    };
+    // The row without its selector, naming each match in turn.
+    var one: std.json.ObjectMap = .empty;
+    var keys = object.iterator();
+    while (keys.next()) |entry| {
+        if (!api.isSelectorKey(entry.key_ptr.*)) try one.put(view.arena, entry.key_ptr.*, entry.value_ptr.*);
+    }
+    var any = false;
+    for (matched) |entity| {
+        // A row above destroyed it: the selector no longer means it.
+        if (!view.alive(entity)) continue;
+        try one.put(view.arena, "entity", .{ .integer = entity });
+        try rows.append(view.arena, try check(self, view, tally, .{ .object = one }, said));
+        any = true;
+    }
+    if (!any) return refuse(said, "every entity the selector matches was destroyed by a row above", .{});
+}
 const CheckError = error{ OutOfMemory, Refused };
 
 /// Read one row and check it against the view, which it then updates as the
@@ -468,6 +526,9 @@ fn apply(self: *Session, meta: *const ComponentMeta, copy: []u8, fields: Value, 
             return refuse(said, "{s}: {s}", .{ meta.name, @errorName(err) });
         },
     };
+    // A Spawner's variation rows name real fields (`set_component` checks the same).
+    var reason: spawner_mod.layout.Reason = .{};
+    if (spawner_ops.badRows(self, meta, copy.ptr, &reason)) return refuse(said, "{s}", .{reason.text()});
 }
 
 fn metaOf(self: *Session, name: []const u8, said: *Said) CheckError!*const ComponentMeta {
@@ -542,7 +603,7 @@ fn snapshotRows(self: *Session, json: []u8, rows: []const Row, arena: Allocator,
     var diag = serialization.Diag{};
     serialization.worldFromJsonDiag(self.allocator, &scene_world, &self.registry, json, &diag) catch |err| return Session.mapLoadError(err, &diag);
     var changed = false;
-    for (rows, 0..) |row, index| {
+    for (rows) |row| {
         switch (row.kind) {
             .spawn, .destroy => continue,
             else => {},
@@ -561,9 +622,11 @@ fn snapshotRows(self: *Session, json: []u8, rows: []const Row, arena: Allocator,
         made catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
-                log.warn("edit_entities: edits[{d}] left out of the scene Stop restores ({s})", .{ index, @errorName(err) });
+                log.warn("edit_entities: edits[{d}] left out of the scene Stop restores ({s})", .{ row.item, @errorName(err) });
                 if (left_out.items.len == 0) why.* = @errorName(err);
-                try left_out.append(arena, index);
+                // A selector's row is named once, however many entities it reached.
+                const named = left_out.items.len > 0 and left_out.items[left_out.items.len - 1] == row.item;
+                if (!named) try left_out.append(arena, row.item);
                 continue;
             },
         };

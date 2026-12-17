@@ -532,6 +532,7 @@ pub const commands = [_]Command{
     .{ .name = "get_variables", .tool = "get_variables", .usage = "/get_variables" },
     .{ .name = "set_variable", .tool = "set_variable", .usage = "/set_variable <name> <number|true|false|word>", .positionals = &.{ "name", "value" }, .required = 2, .builder = .variable },
     .{ .name = "spawn_now", .tool = "spawn_now", .usage = "/spawn_now <entity with a Spawner>", .positionals = &.{"entity"}, .required = 1, .checkpoint = .never },
+    .{ .name = "unpack_spawner", .tool = "unpack_spawner", .usage = "/unpack_spawner <entity with a Spawner>", .help = "Make a Spawner's burst ordinary entities the scene saves; its burst goes to 0 (one undo step).", .positionals = &.{"entity"}, .required = 1 },
     .{ .name = "save_game", .tool = "save_game", .usage = "/save_game <slot>", .positionals = &.{"slot"}, .required = 1, .checkpoint = .never },
     .{ .name = "load_game", .tool = "load_game", .usage = "/load_game <slot>", .positionals = &.{"slot"}, .required = 1, .checkpoint = .never },
     .{ .name = "list_saves", .tool = "list_saves", .usage = "/list_saves" },

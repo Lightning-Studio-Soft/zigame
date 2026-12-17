@@ -666,7 +666,7 @@ components`; a test fails when the table has drifted).
 | `Health` | How much damage this can take. Emits hit and death, with an invulnerability window. | `max` number 100 (0…1000000) — The full bar, and what a Respawn refills to.<br>`current` number 100 (0…1000000) — How much is left right now.<br>`invulnerable` number 0.5 (0…60) — Seconds after a hit during which nothing can hurt this entity again.<br>`destroy_on_death` bool true — Remove the entity once its death reactions have run. Ignored when it has a Respawn.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
 | `Damage` | How much this hurts and who it may hurt. Applied by a Hitbox or a Projectile to a Health. | `amount` number 10 (0…1000000) — How much Health one hit takes off.<br>`cooldown` number 0.5 (0…600) — Seconds before this attacker may hit the same victim again.<br>`tag_filter` string "" — Only entities carrying this Tag are hurt; empty hurts everything with a Health.<br>`knockback` number 0 (0…1000) — Metres per second the victim is pushed away from the hit. 0 is a clean hit.<br>`destroy_on_hit` bool false — Remove the attacker once a hit lands (a mine, a thrown rock). |
 | `Hitbox` | A box that applies this entity's Damage to every Health standing in it. | `size` vec3 [0.5,0.5,0.5] — Half-extents of the box in metres: 0.5 is a one-metre cube.<br>`offset` vec3 [0,0,0] — Where the box sits relative to the entity, in metres.<br>`from_collider` bool false — Take the box from this entity's Collider instead of Size.<br>`enabled` bool true — Off makes the hitbox harmless — a sword between swings. |
-| `Spawner` | Copies a template entity on a clock, capped by how many are alive and how many in all. | `prefab` entity none — The entity (and its children) to copy. Used when Prefab Path is empty.<br>`prefab_path` string "" — Optional prefab JSON file under prefabs/ to instantiate.<br>`interval` number 2 (0.01…3600) — Seconds between one copy and the next.<br>`count` int 0 (0…1000000) — How many copies to make in all; 0 never stops.<br>`max_alive` int 5 (0…16) — How many copies may be alive at once (at most 16).<br>`lifetime` number 0 (0…3600) — Seconds each copy lives before removing itself; 0 leaves it alone.<br>`area` vec3 [0,0,0] — Half-extents of the box copies are scattered in. All zero stacks them on the spawner.<br>`offset` vec3 [0,0,0] — Where that box sits relative to the spawner, in metres.<br>`enabled` bool true — Off stops the clock; spawn_now and a reaction still work.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
+| `Spawner` | Many similar things (balls, coins, enemies) are one Spawner: it makes copies of a template, a burst at once when the game starts (in a box, grid, ring or line, each varied from a seed) and more on a clock. | `prefab` entity none — The entity (and its children) to copy. Used when Prefab Path is empty.<br>`prefab_path` string "" — Optional prefab JSON file under prefabs/ to instantiate.<br>`interval` number 2 (0.01…3600) — Seconds between one copy and the next.<br>`count` int 0 (0…1000000) — How many copies to make in all, the burst's included; 0 never stops.<br>`max_alive` int 5 (0…1000000) — How many copies the clock keeps alive at once (a burst makes all of its own).<br>`lifetime` number 0 (0…3600) — Seconds each copy lives before removing itself; 0 leaves it alone.<br>`area` vec3 [0,0,0] — Half-extents of the box copies are scattered in (round each point, for grid, ring and line). All zero puts them on the point.<br>`offset` vec3 [0,0,0] — Where the layout sits relative to the spawner, in metres (a line starts here).<br>`enabled` bool true — Off stops the clock and the burst at Play; spawn_now and a reaction still work.<br>`burst` int 0 (0…100000) — Copies made all at once when the game starts, and again on spawn_now. The editor draws them where they will start; the scene file never holds them.<br>`layout` enum `box` — Where copies go: box scatters them in Area, grid lines them up (Grid, Spacing), ring puts them round a circle (Radius), line spreads them from Offset to To.<br>`grid` vec3 [0,0,0] — Grid layout: how many copies along x, y and z. A 0 is worked out from the burst (one layer, square on x and z).<br>`spacing` vec3 [1,1,1] — Grid layout: metres between neighbours on x, y and z.<br>`radius` number 1 (0…100000) — Ring layout: the circle's radius in metres, round the y axis.<br>`to` vec3 [0,0,0] — Line layout: where the line ends, relative to the spawner (it starts at Offset).<br>`seed` int 0 (0…4294967295) — Picks the scatter and the variations: the same seed gives the same copies everywhere. 0 uses the spawner's id.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order.<br>`variations` up to 8 Variation rows — Each copy gets its own value of these fields, drawn between min and max from the seed: the same copy gets the same value every run. At most 8 rows. |
 | `Projectile` | Flies in a straight line (or an arc) and takes Health off what it reaches. | `speed` number 10 (0…10000) — Metres per second along Direction.<br>`direction` vec3 [0,0,-1] — Which way it goes, in the entity's own local space.<br>`lifetime` number 3 (0.01…600) — Seconds before it removes itself, hit or not.<br>`damage` number 10 (0…1000000) — How much Health a hit takes off.<br>`radius` number 0.3 (0.001…100) — How close it has to get, in metres.<br>`hit_tag` string "" — Only entities carrying this Tag are hit; empty hits anything with a Health.<br>`gravity` bool false — Pull it down as it flies, so it arcs.<br>`destroy_on_hit` bool true — Remove it when it hits something.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
 | `Shooter` | Fires copies of a Projectile on an input action or on a clock, at a fixed rate. | `projectile` entity none — The Projectile entity to copy. Nothing is fired without one.<br>`rate` number 3 (0.01…100) — Shots per second while the action is held.<br>`muzzle` vec3 [0,0,-1] — Where the bullet appears, relative to the shooter in its own local space.<br>`action` string "fire" — The input action that fires it (fire, jump, interact). Empty fires on nothing but Auto.<br>`auto` bool false — Fire on the clock with no input at all — a turret.<br>`enabled` bool true — Off stops it firing.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
 | `Checkpoint` | Sets the respawn point of whatever walks into it, and emits enter. | `size` vec3 [0.5,1,0.5] — Half-extents of the box in metres.<br>`offset` vec3 [0,0,0] — Where the box sits relative to the entity, in metres.<br>`respawn_offset` vec3 [0,0,0] — Where the entity is put back, relative to this one, in metres.<br>`filter_tag` string "player" — Only entities carrying this Tag set their respawn point here.<br>`enabled` bool true — Off makes it an ornament.<br>`reactions` up to 4 Reaction rows — When this happens, do that: at most 4 rows, run in order. |
@@ -1148,10 +1148,66 @@ applies a list of edits, in order, all or nothing:
   `auto_approved_mutators`). In a lane's view, the list runs on the editor's copy at once and goes
   to the lane as one `edit_entities` call (`editor/lane_views_edit.zig`); an entity its spawn rows
   made, selected on the copy, follows the id the lane gave it, as a single `spawn` does.
+- **A selector instead of an id.** A row may name the entities it edits by what they are:
+  `{"where": {"tag": "ball"}}` (or `{"where": {"name": "Ball"}}`, an exact name),
+  `{"prefab": "prefabs/ball.json"}` (its instances), `{"spawner": 12}` (that Spawner's
+  copies, while the game plays) or `{"has": "RigidBody"}`. The row edits every match, the whole
+  call stays all or nothing, and the answer counts what changed: `set 500 fields on 500 entities,
+  in 1 row`. A selector that matches nothing is refused, as is one with an id beside
+  it, or on a `spawn` row. While the game is stopped a Spawner's copies are not in the scene, so
+  `{"spawner": 12}` says where the change belongs: the template, or the spawner's `variations`
+  rows (`unpack_spawner` makes them ordinary entities). `get_entities` takes the same keys and
+  answers the matches with `differs`, the fields that are not the same on all of them
+  (`Transform.position`, `Material.base_color`).
 - After three single `get_entity` calls in a row, or three single edits, the answer adds one
   `next:` line naming the batch tool (again every tenth call of the run); any other tool ends the
   run, and a call that failed neither counts nor ends it (`CheckpointReminder.noteRun`,
   `mcp/entity_batch_tools_tests.zig`).
+
+## Spawners: one entity, many copies
+
+Many similar things (500 balls, a field of coins, a wave of enemies) are **one `Spawner`** and
+one template, never an entity each. The scene file holds the spawner and its template; the
+copies are made when the game starts and never saved, so 500 balls cost the file about a
+kilobyte, less than one saved ball, and edits to the template or the spawner reach every copy
+at the next Play.
+
+```json
+"Spawner": { "prefab": 3, "burst": 500, "layout": "grid", "grid": [10, 5, 10],
+             "spacing": [0.5, 0.5, 0.5], "seed": 7,
+             "variations": [ { "field": "velocity", "min": [-1.5, 0, -1.5, 0], "max": [1.5, 3, 1.5, 0] },
+                             { "field": "Material.base_color", "min": [0.2, 0.2, 0.2, 1], "max": [1, 1, 1, 1] } ] }
+```
+
+- **`burst`** copies are made on the first frame of play (at most 4,096 a frame; a bigger
+  burst finishes over the next frames), and again on `spawn_now`. The clock (`interval`,
+  `max_alive`, `count`) makes more after it; `count` includes the burst. A burst
+  emits one `spawned` event, whose `value` is how many it made.
+- **`layout`** places them: `box` scatters them in `area` round `offset`, `grid`
+  lines them up `grid` (counts on x, y, z; a 0 is worked out from the burst) `spacing` apart,
+  centred on the spawner on x and z and stacked up from it, `ring` puts them round a circle of
+  `radius` about the y axis, and `line`
+  spreads them from `offset` to `to`. For grid, ring and line, a non-zero `area` scatters each
+  copy round its point.
+- **`seed`** picks the scatter and the variations (0 uses the spawner's id): the same seed
+  gives the same copies on every machine, every run and after a reload.
+- **`variations`** rows (at most 8) give each copy its own value, drawn between `min` and `max`:
+  `velocity` (how fast it starts, given to its physics body), or any number, vector or colour
+  field as `Component.field` (`Transform.scale`, `Material.base_color`, `Light.intensity`). A
+  copy missing the component gets it with its defaults first. `uniform` draws once for every
+  lane (a size that keeps its shape, a grey). A row naming no field, a component that does not
+  exist or a field that is not a number is refused when it is written, with the reason
+  (`Spawner.variations[0].field "Nope.x": there is no component named Nope`).
+- **In the editor**, while stopped, the burst is drawn where Play will put it (a template made
+  of a primitive mesh); the scene tree shows the spawner as one row, `Balls ×500`, and the
+  copies none; a click on a copy in the view, stopped or playing, selects the spawner. Stop
+  removes the copies with the rest of the play.
+- **`unpack_spawner`** (MCP, `/unpack_spawner`, `zigame scene <dir> unpack <id>`) makes the
+  burst ordinary entities where the editor drew them, in one undo step, and sets the burst to
+  0: from then on they are saved, and each can be edited alone. It is refused while the game
+  plays and for a spawner with no burst or no template.
+- An agent that spawns the fifth entity in a row with the same components gets a `next:` line
+  naming the Spawner (`CheckpointReminder.noteSpawn`).
 
 ## Several scenes at once
 
@@ -1201,8 +1257,8 @@ physics, the scripts and the harness already walk; each file keeps its own ids.
 - **What a Spawner copies.** An entity field inside the template that points inside it (a
   child's `FollowCamera.target` at its sibling) points at the copy's own entity; one that
   points outside is kept. A template that holds its own Spawner (the Spawner is the
-  template, or under it) makes nothing, and all the Spawners in a world make at most 64
-  copies a tick between them.
+  template, or under it) makes nothing, and the clocks of all the Spawners in a world make at most 64
+  copies a tick between them (bursts, 4,096).
 - **The singletons are the base's.** `Screens`, `Variables`, `SubScenes` and the
   `Environment` are read from the lowest id, which is the base's (its ids are below
   everything loaded under it): a level's own is ignored while it is loaded under another

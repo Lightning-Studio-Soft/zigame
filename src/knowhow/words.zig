@@ -193,6 +193,8 @@ pub const synonyms = [_]Synonym{
     .{ "graffiti", "decal" },
     .{ "blood", "decal particle" },
     .{ "wave", "spawner waves wave" },
+    .{ "copies", "spawner burst copies" },
+    .{ "duplicates", "spawner burst copies" },
     .{ "horde", "crowd crowds" },
     .{ "swarm", "crowd crowds" },
     .{ "npc", "enemy" },

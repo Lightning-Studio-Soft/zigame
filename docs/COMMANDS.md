@@ -217,10 +217,16 @@ zig-out/bin/zigame scene <dir> edit '<rows-json>' | rows.json | -
                                                # rename, destroy and spawn rows checked whole, then applied in order, all or
                                                # nothing (a bad row is named: edits[2]: ...); saves the scene once. `-` reads
                                                # the rows from standard input (docs/PROJECT_FORMAT.md -> "Many entities in one call")
+                                               # A row may name its entities by a selector instead of an id: {"where": {"tag": T}},
+                                               # {"prefab": P}, {"spawner": id} or {"has": C}; it edits every match
 zig-out/bin/zigame scene <dir> read [<id[,id...]>] [--filter F] [--component C] [--components A,B]
                                                # the `get_entities` op (MCP `get_entities`, `/get_entities`): many entities
                                                # with every field of their components, one line of JSON each; ids not alive
                                                # are listed
+zig-out/bin/zigame scene <dir> unpack <id>
+                                               # the `unpack_spawner` op (MCP `unpack_spawner`, `/unpack_spawner`): a Spawner's
+                                               # burst made ordinary entities where the editor draws them, its burst set to 0;
+                                               # saves the scene (docs/PROJECT_FORMAT.md -> "Spawners: one entity, many copies")
 zig-out/bin/zigame scene <dir> ragdoll [--at x,y,z] [--parent <id>] [--name N]
                                                # the make_ragdoll op/tool: eleven jointed bodies (docs/PHYSICS.md ->
                                                # "Ragdolls") written into the scene and saved; Play drops it

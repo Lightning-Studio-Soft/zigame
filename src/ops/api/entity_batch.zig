@@ -12,6 +12,97 @@ const api = @import("../api.zig");
 const Entity = api.Entity;
 const freeArena = api.freeArena;
 
+/// **Entities by what they are**, not by id (`ops/entity_select.zig`): every
+/// key given must hold. An `edit_entities` row may carry one instead of
+/// `entity`, and `get_entities` takes one too.
+pub const EntitySelector = struct {
+    /// Entities whose `Tag` is exactly this ("" any).
+    tag: []const u8 = "",
+    /// Entities named exactly this ("" any).
+    name: []const u8 = "",
+    /// The root of every instance of this prefab file ("" any).
+    prefab: []const u8 = "",
+    /// The copies this Spawner made; they are live only while the game plays.
+    spawner: ?Entity = null,
+    /// Entities holding this component ("" any).
+    has: []const u8 = "",
+};
+
+/// The keys of a selector, in a row or in `get_entities`' arguments.
+pub const selector_keys = [_][]const u8{ "where", "prefab", "spawner", "has" };
+
+/// Whether `key` is one of `selector_keys`.
+pub fn isSelectorKey(key: []const u8) bool {
+    for (selector_keys) |known| {
+        if (std.mem.eql(u8, known, key)) return true;
+    }
+    return false;
+}
+
+/// Why a selector is refused, in words (`parseSelector`, `entity_select.matches`).
+pub const SelectorWhy = struct {
+    buffer: [320]u8 = undefined,
+    len: usize = 0,
+
+    /// The words.
+    pub fn text(self: *const SelectorWhy) []const u8 {
+        return self.buffer[0..self.len];
+    }
+
+    pub fn set(self: *SelectorWhy, comptime format: []const u8, format_args: anytype) error{Refused} {
+        var writer: std.Io.Writer = .fixed(&self.buffer);
+        // A message longer than the buffer is simply cut.
+        writer.print(format, format_args) catch {};
+        self.len = writer.buffered().len;
+        return error.Refused;
+    }
+};
+
+/// The selector in `object`'s keys, or null when it holds none of them.
+pub fn parseSelector(object: std.json.ObjectMap, why: *SelectorWhy) error{Refused}!?EntitySelector {
+    var selector: EntitySelector = .{};
+    var found = false;
+    if (object.get("where")) |value| {
+        found = true;
+        if (value != .object) return why.set("where is an object such as {{\"tag\": \"ball\"}} or {{\"name\": \"Coin\"}}", .{});
+        var iter = value.object.iterator();
+        while (iter.next()) |entry| {
+            const key = entry.key_ptr.*;
+            const said = switch (entry.value_ptr.*) {
+                .string => |string| string,
+                else => return why.set("where.{s} must be a string", .{key}),
+            };
+            if (std.mem.eql(u8, key, "tag")) {
+                selector.tag = said;
+            } else if (std.mem.eql(u8, key, "name")) {
+                selector.name = said;
+            } else return why.set("where.{s}: where takes tag and name", .{key});
+        }
+        if (selector.tag.len == 0 and selector.name.len == 0) return why.set("where names nothing: give a tag or a name", .{});
+    }
+    if (object.get("prefab")) |value| {
+        found = true;
+        selector.prefab = switch (value) {
+            .string => |string| string,
+            else => return why.set("prefab must be a prefab file such as \"prefabs/ball.json\"", .{}),
+        };
+    }
+    if (object.get("spawner")) |value| {
+        found = true;
+        selector.spawner = switch (value) {
+            .integer => |number| if (number < 0 or number > std.math.maxInt(Entity)) return why.set("spawner {d} is not an entity id", .{number}) else @as(Entity, @intCast(number)),
+            else => return why.set("spawner must be an entity id (an integer)", .{}),
+        };
+    }
+    if (object.get("has")) |value| {
+        found = true;
+        selector.has = switch (value) {
+            .string => |string| string,
+            else => return why.set("has must be a component name such as \"RigidBody\"", .{}),
+        };
+    }
+    return if (found) selector else null;
+}
 /// `get_entities`: which entities, and how much of each.
 pub const GetEntitiesRequest = struct {
     /// These entities, in this order. Empty: every entity, narrowed by `filter` and
@@ -31,6 +122,9 @@ pub const GetEntitiesRequest = struct {
     /// answered (the agent's page, `answer_budget.rows_chars`); 0 answers every
     /// row. Rows past the page are never written.
     budget: usize = 0,
+    /// Only the entities this matches (null: no selector). With one, the read
+    /// also says which fields differ among them (`differs`).
+    select: ?EntitySelector = null,
 };
 
 /// Most ids one `get_entities` call takes (an id asked twice counts once).
@@ -60,6 +154,11 @@ pub const EntitiesRead = struct {
     rows: []const EntityFields = &.{},
     /// Ids asked for that are not alive, in the order asked.
     missing: []const Entity = &.{},
+    /// With a selector: `Component.field` for every field not the same in all
+    /// the rows, `Component (held by k of n)` for one only some hold.
+    differs: []const []const u8 = &.{},
+    /// Why the selector matched nothing ("" when it did, or there was none).
+    refused: []const u8 = "",
 
     /// Free everything it holds.
     pub fn deinit(self: EntitiesRead) void {

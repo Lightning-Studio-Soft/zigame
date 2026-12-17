@@ -455,6 +455,17 @@ test "the guide stays inside its budget: it is read on every turn" {
     }
 }
 
+test "the guide sends many similar things to one spawner, never a spawn each" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var project = try sandbox.project("Many");
+    defer project.deinit();
+    const guide = try readGuide(&project, "AGENTS.md");
+    defer allocator.free(guide);
+    try expect(std.mem.indexOf(u8, guide, "many similar things (balls, coins, enemies) are ONE `Spawner`") != null);
+    try expect(std.mem.indexOf(u8, guide, "a selector row edits every match") != null);
+}
+
 test "the guide says a saved script's on_start does not run again, and where its setup goes instead" {
     // Run 9 (round fixes11, stream r9bugs): a script hot-reloaded mid-play
     // lost the table its `on_start` had built, and the next frame failed.

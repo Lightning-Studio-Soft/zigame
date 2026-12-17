@@ -18,6 +18,7 @@ const script_ops = @import("script_ops.zig");
 const variables_mod = @import("../components/variables.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const prefab_mod = @import("../scene/prefab.zig");
+const spawner_ops = @import("spawner_ops.zig");
 const Entity = api.Entity;
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.ops);
@@ -138,6 +139,9 @@ pub fn spawnParsed(self: *Session, name: []const u8, object: std.json.ObjectMap,
         const ptr = self.world.ensureComponentByMeta(entity, meta) catch return error.OutOfMemory;
         var diag = serialization.Diag{};
         serialization.applyComponentJsonRegistryDiag(&self.registry, meta, ptr, entry.value_ptr.*, &diag) catch |err| return Session.mapLoadError(err, &diag);
+        // A Spawner's variation rows name real fields (the new entity goes
+        // with the error).
+        try spawner_ops.refuseBadRows(self, meta, ptr);
     }
     if (parent) |under| {
         self.world.setParent(entity, under) catch |err| switch (err) {
@@ -174,10 +178,21 @@ fn setComponentIn(self: *Session, world: *World, request: api.SetComponentReques
 /// single tool and an `edit_entities` row both end here.
 pub fn setComponentValue(self: *Session, world: *World, entity: Entity, meta: *const world_mod.ComponentMeta, fields: std.json.Value) api.Error!void {
     const ptr = world.ensureComponentByMeta(entity, meta) catch return error.OutOfMemory;
+    // A Spawner's variation rows must name real fields: kept as it was to
+    // put back when they do not.
+    var before: components.Spawner = undefined;
+    const guarded = meta.type_id == components.typeId(components.Spawner);
+    if (guarded) @memcpy(std.mem.asBytes(&before), ptr[0..meta.size]);
     var diag = serialization.Diag{};
     // Through the REGISTRY: a `Script` also takes the fields its own file
     // declares (docs/SCRIPTING.md), validated against their declared range.
     serialization.applyComponentJsonRegistryDiag(&self.registry, meta, ptr, fields, &diag) catch |err| return Session.mapLoadError(err, &diag);
+    if (guarded) {
+        spawner_ops.refuseBadRows(self, meta, ptr) catch |err| {
+            @memcpy(ptr[0..meta.size], std.mem.asBytes(&before));
+            return err;
+        };
+    }
 }
 
 /// The `removeComponent` op: `Session.ops()` calls it through the vtable.
@@ -330,7 +345,8 @@ pub fn opSetVariable(ctx: *anyopaque, request: api.SetVariableRequest) api.Error
     log.info("set_variable {s}", .{request.name});
 }
 
-/// `spawn_now`: make a `Spawner` produce one copy right now.
+/// `spawn_now`: make a `Spawner` produce one copy right now (or, with a
+/// `burst`, the whole burst again).
 ///
 /// The clock is skipped; the caps are not — "make another" must never be a
 /// way round `max_alive`, or a person holding the button would fill the
@@ -346,7 +362,9 @@ pub fn opSpawnNow(ctx: *anyopaque, entity: api.Entity) api.Error!api.Entity {
     const made = components.spawner_mod.spawnNow(&context, entity) orelse
         return fail("spawn_now", "nothing was spawned (no prefab, or the caps are full)", error.InvalidField);
     for (context.requestedScenes()) |*request| tick_ops.queueScene(self, request);
-    scene_ops.claimLike(self, made, entity);
+    // Every copy joins the spawner's scene (a burst makes many); stopped,
+    // they are ordinary entities the scene saves.
+    spawner_ops.claimCopies(self, entity);
     self.event_log.recordFmt(.spawn, made, self.world.getName(made) orelse "", "{{\"from\":{d}}}", .{entity});
     log.info("spawn_now: entity {d} from spawner {d}", .{ made, entity });
     return made;

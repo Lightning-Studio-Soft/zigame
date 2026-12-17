@@ -214,6 +214,17 @@ pub fn runScene(init: std.process.Init, invocation: Invocation, out: *Writer) !u
             try ops.saveScene(scene_path);
             try out.print("broke {d} into {d} piece(s) (saved {s})\n", .{ entity, pieces, scene_path });
         },
+        // `unpack <id>`: a Spawner's burst made as ordinary entities.
+        .unpack => {
+            const entity = (try parseEntity(rest[0], out)) orelse return exit_usage;
+            const unpacked = ops.unpackSpawner(entity) catch |err| return describeOpsError(err, out);
+            if (unpacked.refused.len > 0) {
+                try out.print("zigame: nothing was unpacked: {s}\n", .{unpacked.refused});
+                return exit_failure;
+            }
+            try ops.saveScene(scene_path);
+            try out.print("unpacked spawner {d} into {d} entities from {d} (saved {s})\n", .{ entity, unpacked.copies, unpacked.first, scene_path });
+        },
         .pose => {
             const entity = (try parseEntity(rest[0], out)) orelse return exit_usage;
             ops.ragdollPose(.{

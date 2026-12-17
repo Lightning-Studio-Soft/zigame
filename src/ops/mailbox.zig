@@ -86,6 +86,7 @@ pub const Mailbox = struct {
         set_variable: struct { request: api.SetVariableRequest, result: api.Error!void = undefined },
         get_variables: struct { allocator: Allocator, result: api.Error![]api.VariableValue = undefined },
         spawn_now: struct { entity: api.Entity, result: api.Error!api.Entity = undefined },
+        unpack_spawner: struct { entity: api.Entity, result: api.Error!api.UnpackedSpawner = undefined },
         set_bus_volume: struct { request: api.SetBusVolumeRequest, result: api.Error!void = undefined },
         get_buses: struct { allocator: Allocator, result: api.Error![]api.BusVolume = undefined },
         show_screen: struct { request: api.ShowScreenRequest, result: api.Error!void = undefined },
@@ -474,6 +475,7 @@ pub const Mailbox = struct {
             .set_variable => |*call| call.result = self.direct.setVariable(call.request),
             .get_variables => |*call| call.result = self.direct.getVariables(call.allocator),
             .spawn_now => |*call| call.result = self.direct.spawnNow(call.entity),
+            .unpack_spawner => |*call| call.result = self.direct.unpackSpawner(call.entity),
             .set_bus_volume => |*call| call.result = self.direct.setBusVolume(call.request),
             .get_buses => |*call| call.result = self.direct.getBuses(call.allocator),
             .show_screen => |*call| call.result = self.direct.showScreen(call.request),
@@ -674,6 +676,7 @@ pub const Mailbox = struct {
         .setVariable = proxySetVariable,
         .getVariables = proxyGetVariables,
         .spawnNow = proxySpawnNow,
+        .unpackSpawner = proxyUnpackSpawner,
         .setBusVolume = proxySetBusVolume,
         .getBuses = proxyGetBuses,
         .showScreen = proxyShowScreen,
@@ -989,6 +992,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .spawn_now = .{ .entity = entity } } };
         from(ctx).submit(&request);
         return request.call.spawn_now.result;
+    }
+
+    fn proxyUnpackSpawner(ctx: *anyopaque, entity: api.Entity) api.Error!api.UnpackedSpawner {
+        var request = Request{ .call = .{ .unpack_spawner = .{ .entity = entity } } };
+        from(ctx).submit(&request);
+        return request.call.unpack_spawner.result;
     }
 
     fn proxySetBusVolume(ctx: *anyopaque, write: api.SetBusVolumeRequest) api.Error!void {
