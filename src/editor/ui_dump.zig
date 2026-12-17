@@ -911,6 +911,12 @@ pub const WelcomeScene = struct {
     /// The Location field's contents in a dump. A literal, not this machine's
     /// projects folder: a fixture must be the same picture everywhere.
     pub const fixed_location = "~/zigame";
+    /// The home `~` stands for: a literal, not this machine's, and long on
+    /// purpose. A test runner's own home is long enough to wrap a line that
+    /// names it, so a dump that read the real one measured a different sheet
+    /// on every machine; this one is longer than any line the sheet has room
+    /// for, at every scale (the welcome cards test checks that it is).
+    pub const fixed_home = "/home/a-long-folder-name-the-home-sits-under/a-second-long-folder-under-it/a-third-long-folder-under-that/a-fourth-for-a-runner-that-nests-its-homes-deeply/one-more-past-that/player";
     /// A recent-list file that does not exist, so the list is empty and the
     /// "Recent projects" card shows its own empty state.
     pub const no_recent_file = "\x00none";
@@ -921,6 +927,7 @@ pub const WelcomeScene = struct {
                 .create = .{ .git = false },
                 .recent_file = no_recent_file,
                 .location = fixed_location,
+                .home = fixed_home,
             }),
             .ctx = .{
                 // Never dereferenced: `drawSheet` is passed `false` for the
