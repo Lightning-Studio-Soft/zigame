@@ -1015,7 +1015,7 @@ test "D49 through the app-server: bypass opens the thread with full access, appr
     const argv = try codex.CodexHost.buildAppServerArgv(arena, config, &.{}, null, null);
     var all_approved = false;
     for (argv) |arg| {
-        if (std.mem.indexOf(u8, arg, "run_lua = {approval_mode = \"approve\"}") != null) all_approved = true;
+        if (codex.toolsOverrideApproves(arg, "run_lua")) all_approved = true;
     }
     try expect(all_approved);
     const explain = try codex.CodexHost.appServerOpening(arena, config, .read_only, null, false);
@@ -1304,7 +1304,7 @@ test "a Codex turn's command line keeps room under cmd.exe's 8,191 characters fo
     // Every mode but bypass runs with the PermissionRequest hook, and with it
     // the default mode's line was 8,486 characters: Codex did not start
     // through npm's codex.cmd. Each approved tool must cost little enough
-    // that the list can grow.
+    // that the list can grow, for an exec turn and for the app-server.
     const grown_all = comptime codex.toolsOverrideFrom(&(api.every_asking_engine_tool_name ++ tools_to_come));
     const grown = comptime codex.toolsOverrideFrom(&(api.engine_tool_names ++ tools_to_come));
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
@@ -1312,15 +1312,21 @@ test "a Codex turn's command line keeps room under cmd.exe's 8,191 characters fo
     const arena = arena_state.allocator();
     var over = false;
     for ([_]api.PermissionMode{ .default, .accept_edits, .plan, .dont_ask, .bypass }) |mode| {
+        const config = npmCodexConfig(mode);
         const trust_arg: ?[]const u8 = if (mode == .bypass) null else real_trust_arg;
-        const argv = try codex.CodexHost.buildTurnArgv(arena, npmCodexConfig(mode), .workspace_write, "01a0673e-8f54-7671-bd63-6632328bce4a", &.{}, trust_arg, 300_000);
-        const override = toolsOverride(argv) orelse return error.TestExpectedToolsOverride;
-        const with_more = if (mode == .bypass) grown_all else grown;
-        const length = cmdLineLength(argv) - override.len - std.mem.count(u8, override, "\"") +
-            with_more.len + std.mem.count(u8, with_more, "\"");
-        if (length > cmd_line_limit) {
-            std.debug.print("{s}: a {d}-character line with 20 more tools, over cmd.exe's {d} (today {d})\n", .{ @tagName(mode), length, cmd_line_limit, cmdLineLength(argv) });
-            over = true;
+        const lines = [_][]const []const u8{
+            try codex.CodexHost.buildTurnArgv(arena, config, .workspace_write, "01a0673e-8f54-7671-bd63-6632328bce4a", &.{}, trust_arg, 300_000),
+            try codex.CodexHost.buildAppServerArgv(arena, config, &.{}, trust_arg, 300_000),
+        };
+        for (lines) |argv| {
+            const override = toolsOverride(argv) orelse return error.TestExpectedToolsOverride;
+            const with_more = if (std.mem.eql(u8, override, codex.mcp_tools_override_all)) grown_all else grown;
+            const length = cmdLineLength(argv) - override.len - std.mem.count(u8, override, "\"") +
+                with_more.len + std.mem.count(u8, with_more, "\"");
+            if (length > cmd_line_limit) {
+                std.debug.print("{s} {s}: a {d}-character line with 20 more tools, over cmd.exe's {d} (today {d})\n", .{ argv[1], @tagName(mode), length, cmd_line_limit, cmdLineLength(argv) });
+                over = true;
+            }
         }
     }
     try expect(!over);

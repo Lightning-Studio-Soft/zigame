@@ -505,7 +505,7 @@ async function runCodex() {
 /// makes (an approval) is declined and logged.
 async function runAppServer() {
   const extra = [];
-  if (flag('allowlist')) extra.push('-c', 'mcp_servers.zigame.tools={spawn = {approval_mode = "approve"}, list_entities = {approval_mode = "approve"}}');
+  if (flag('allowlist')) extra.push('-c', "mcp_servers.zigame.tools={spawn.approval_mode='approve',list_entities.approval_mode='approve'}");
   if (flag('hook')) extra.push('-c', hookConfig, '-c', await hookTrust());
   const args = ['app-server', '-c', `mcp_servers.zigame.url="${mcpUrl}"`, ...providerArgs, ...extra];
   fs.writeFileSync(path.join(outDir, 'argv.json'), JSON.stringify([codexExe, ...args], null, 1));

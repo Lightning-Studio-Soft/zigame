@@ -833,7 +833,7 @@ pub const CodexHost = struct {
     ///   [-c hooks.PermissionRequest=[…] -c hooks.state={…}]   # with the hook
     ///   -c mcp_servers.zigame.url="http://127.0.0.1:<port>/mcp"
     ///   -c mcp_servers.zigame.tool_timeout_sec=900
-    ///   -c mcp_servers.zigame.tools={spawn = {approval_mode = "approve"}, …}
+    ///   -c mcp_servers.zigame.tools={spawn.approval_mode='approve',…}
     ///   [-c model_auto_compact_token_limit=<n>] [-c model_reasoning_effort="<level>"]
     /// ```
     ///
