@@ -5,7 +5,8 @@
 //! stdio; two reader threads turn its stdout lines and stderr lines into a
 //! mutex-guarded queue; `poll` (frame loop) parses the queued stdout lines with
 //! `stream.parseLine` into `api.Event`s owned by the caller's allocator; `send`
-//! writes a user turn as one JSON line; `interrupt` writes the in-band
+//! queues a user turn as one JSON line for the stdin writer's thread (it never
+//! waits for the CLI to read: `stdin_writer.zig`); `interrupt` writes the in-band
 //! `control_request`; `stop` closes stdin, waits up to five seconds and kills.
 //!
 //! Approvals do not travel over stdio: the CLI calls the engine's MCP
@@ -21,6 +22,7 @@ const blocking_io = @import("../util/blocking_io.zig");
 const builtin = @import("builtin");
 const api = @import("api.zig");
 const stream = @import("stream.zig");
+const StdinWriter = @import("stdin_writer.zig").StdinWriter;
 const models_mod = @import("models.zig");
 
 const Allocator = std.mem.Allocator;
@@ -401,6 +403,9 @@ pub const ClaudeHost = struct {
     changed: std.Io.Condition = .init,
     incoming: std.ArrayList(Incoming) = .empty,
     child: ?std.process.Child = null,
+    /// The child's stdin, written by a thread of its own: a message past the
+    /// pipe's buffer never holds the frame (`stdin_writer.zig`).
+    stdin_writer: ?*StdinWriter = null,
     stdout_thread: ?std.Thread = null,
     stderr_thread: ?std.Thread = null,
     stdout_eof: bool = false,
@@ -926,12 +931,19 @@ pub const ClaudeHost = struct {
         self.exit_code = null;
         self.mutex.unlock(self.io);
 
+        const writer = StdinWriter.start(self.allocator, child.stdin.?, "claude") catch {
+            child.kill(self.io);
+            return error.SpawnFailed;
+        };
+        child.stdin = null;
         self.stdout_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stdout.?, StreamKind.stdout }) catch {
             child.kill(self.io);
+            writer.finish();
             return error.SpawnFailed;
         };
         self.stderr_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stderr.?, StreamKind.stderr }) catch {
             child.kill(self.io);
+            writer.finish();
             self.mutex.lockUncancelable(self.io);
             self.stdout_eof = true;
             self.mutex.unlock(self.io);
@@ -940,6 +952,7 @@ pub const ClaudeHost = struct {
             return error.SpawnFailed;
         };
         self.child = child;
+        self.stdin_writer = writer;
         self.spawned_mode = config.permission_mode;
         self.restore_mode_after_turn = false;
         if (self.session_id) |old| self.allocator.free(old);
@@ -1101,12 +1114,18 @@ pub const ClaudeHost = struct {
         return self.writeStdin(line);
     }
 
+    /// Queues `bytes` for the child's stdin; never waits on the pipe
+    /// (`stdin_writer.zig`).
     fn writeStdin(self: *ClaudeHost, bytes: []const u8) api.Error!void {
-        const child = self.child orelse return error.NotRunning;
-        const stdin = child.stdin orelse return error.NotRunning;
-        stdin.writeStreamingAll(self.io, bytes) catch |err| {
-            log.warn("write to claude stdin failed: {s}", .{@errorName(err)});
-            return error.WriteFailed;
+        if (self.child == null) return error.NotRunning;
+        const writer = self.stdin_writer orelse return error.NotRunning;
+        if (writer.isClosing()) return error.NotRunning;
+        writer.write(bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Closed => {
+                log.warn("claude no longer reads its stdin", .{});
+                return error.WriteFailed;
+            },
         };
     }
 
@@ -1272,6 +1291,7 @@ pub const ClaudeHost = struct {
             log.warn("claude did not exit within {d} ms of stdin closing; killing it", .{stop_grace_ms});
             if (self.child) |*child| child.kill(self.io);
             self.joinReaders();
+            self.finishWriter();
             self.child = null;
             self.exit_code = -1;
         }
@@ -1279,7 +1299,9 @@ pub const ClaudeHost = struct {
         self.push(.{ .exited = code }) catch {};
     }
 
+    /// Closes the child's stdin once what is queued is written; never waits.
     fn closeStdin(self: *ClaudeHost) void {
+        if (self.stdin_writer) |writer| writer.close();
         const child = &(self.child orelse return);
         if (child.stdin) |stdin| {
             stdin.close(self.io);
@@ -1287,10 +1309,17 @@ pub const ClaudeHost = struct {
         }
     }
 
+    /// The child is gone or killed: the stdin writer's thread ends (`StdinWriter.finish`).
+    fn finishWriter(self: *ClaudeHost) void {
+        if (self.stdin_writer) |writer| writer.finish();
+        self.stdin_writer = null;
+    }
+
     /// Both pipes are closed: join the readers, wait for the process, record the code.
     fn reap(self: *ClaudeHost) i32 {
         self.joinReaders();
         self.closeStdin();
+        self.finishWriter();
         var code: i32 = -1;
         if (self.child) |*child| {
             const term = child.wait(self.io) catch |err| blk: {

@@ -24,12 +24,15 @@
 //!   fresh session and its `init` says so (`started_over`).
 //!
 //! Threading: the reader threads only queue lines. The protocol runs on the
-//! frame loop (`poll`, `send`, `interrupt`, `stop`), which is the only writer
-//! of the child's stdin; a permission question waits on its own thread.
+//! frame loop (`poll`, `send`, `interrupt`, `stop`), the only one to queue lines
+//! for the child's stdin, which a thread of its own writes (`stdin_writer.zig`:
+//! the frame never waits for the CLI to read); a permission question waits on
+//! its own thread.
 const std = @import("std");
 const blocking_io = @import("../util/blocking_io.zig");
 const program_path = @import("../util/program_path.zig");
 const api = @import("api.zig");
+const StdinWriter = @import("stdin_writer.zig").StdinWriter;
 const claude = @import("claude.zig");
 const acp = @import("gemini_acp.zig");
 const policy = @import("gemini_policy.zig");
@@ -160,6 +163,9 @@ pub const GeminiHost = struct {
     refusing: bool = true,
 
     child: ?std.process.Child = null,
+    /// The child's stdin, written by a thread of its own: a line past the
+    /// pipe's buffer never holds the frame (`stdin_writer.zig`).
+    stdin_writer: ?*StdinWriter = null,
     /// A CLI is on the other end (its child, or `Options.wire`).
     live: bool = false,
     stdout_thread: ?std.Thread = null,
@@ -578,17 +584,25 @@ pub const GeminiHost = struct {
             },
         };
 
+        const writer = StdinWriter.start(self.allocator, child.stdin.?, "gemini") catch {
+            child.kill(self.io);
+            return error.SpawnFailed;
+        };
+        child.stdin = null;
         self.stdout_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stdout.?, StreamKind.stdout }) catch {
             child.kill(self.io);
+            writer.finish();
             return error.SpawnFailed;
         };
         self.stderr_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stderr.?, StreamKind.stderr }) catch {
             child.kill(self.io);
+            writer.finish();
             self.stdout_thread.?.join();
             self.stdout_thread = null;
             return error.SpawnFailed;
         };
         self.child = child;
+        self.stdin_writer = writer;
     }
 
     /// Lines of the session before (its `exited` included) are not this one's.
@@ -1431,6 +1445,7 @@ pub const GeminiHost = struct {
                 log.warn("gemini did not exit within {d} ms of stdin closing; killing it", .{self.options.stop_grace_ms});
                 if (self.child) |*child| child.kill(self.io);
                 self.joinReaders();
+                self.finishWriter();
                 self.child = null;
                 self.live = false;
             }
@@ -1453,7 +1468,9 @@ pub const GeminiHost = struct {
         try self.push(.{ .exited = .{ .code = code, .reason = copy } });
     }
 
+    /// Closes the child's stdin once what is queued is written; never waits.
     fn closeStdin(self: *GeminiHost) void {
+        if (self.stdin_writer) |writer| writer.close();
         const child = &(self.child orelse return);
         if (child.stdin) |stdin| {
             stdin.close(self.io);
@@ -1461,11 +1478,18 @@ pub const GeminiHost = struct {
         }
     }
 
+    /// The child is gone or killed: the stdin writer's thread ends (`StdinWriter.finish`).
+    fn finishWriter(self: *GeminiHost) void {
+        if (self.stdin_writer) |writer| writer.finish();
+        self.stdin_writer = null;
+    }
+
     /// Both pipes are closed: join the readers, collect the process.
     fn reap(self: *GeminiHost) i32 {
         self.refuseEverything();
         self.joinReaders();
         self.closeStdin();
+        self.finishWriter();
         var code: i32 = -1;
         if (self.child) |*child| {
             const term = child.wait(self.io) catch |err| blk: {
@@ -1520,11 +1544,16 @@ pub const GeminiHost = struct {
             if (!self.live) return error.NotRunning;
             return wire.writer.writeAll(bytes) catch error.WriteFailed;
         }
-        const child = self.child orelse return error.NotRunning;
-        const stdin = child.stdin orelse return error.NotRunning;
-        stdin.writeStreamingAll(self.io, bytes) catch |err| {
-            log.warn("write to gemini stdin failed: {s}", .{@errorName(err)});
-            return error.WriteFailed;
+        if (self.child == null) return error.NotRunning;
+        // Queued for a thread of its own: never waits on the pipe (`stdin_writer.zig`).
+        const writer = self.stdin_writer orelse return error.NotRunning;
+        if (writer.isClosing()) return error.NotRunning;
+        writer.write(bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Closed => {
+                log.warn("gemini no longer reads its stdin", .{});
+                return error.WriteFailed;
+            },
         };
     }
 

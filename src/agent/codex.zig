@@ -50,6 +50,11 @@
 //!   Pipes still open `kill_drain_ms` after the kill (a process that left the
 //!   tree holds them), the turn is left to a thread of its own, which closes
 //!   them once its readers end; the host takes the next turn at once.
+//! - **Nothing written to a turn waits for Codex to read it** (the prompt,
+//!   the opening, `turn/start`, the answers to its requests): a thread of
+//!   the turn's own writes its stdin (`stdin_writer.zig`). A pipe holds 4
+//!   KiB on Windows, and a long prompt to npm's `codex.cmd` starting cold
+//!   held the editor until Codex read it.
 //!
 //! **Approvals go through Codex's PermissionRequest hook** (`codex_hook`,
 //! verified against 0.155.0-alpha.9.2 with a scripted model, 2026-09-26, and
@@ -85,6 +90,7 @@ const claude = @import("claude.zig");
 const turn_usage = @import("turn_usage.zig");
 const codex_hook = @import("codex_hook.zig");
 const codex_trust = @import("codex_trust.zig");
+const StdinWriter = @import("stdin_writer.zig").StdinWriter;
 
 const Allocator = std.mem.Allocator;
 const is_windows = builtin.os.tag == .windows;
@@ -419,6 +425,9 @@ pub const CodexHost = struct {
 
     /// The turn currently running, if any.
     child: ?std.process.Child = null,
+    /// The running turn's stdin, written by a thread of its own: a prompt
+    /// past the pipe's buffer never holds the frame (`stdin_writer.zig`).
+    stdin_writer: ?*StdinWriter = null,
     stdout_thread: ?std.Thread = null,
     stderr_thread: ?std.Thread = null,
     stdout_eof: bool = false,
@@ -1232,33 +1241,48 @@ pub const CodexHost = struct {
             self.endTurn(true);
             return error.SpawnFailed;
         };
+        self.stdin_writer = StdinWriter.start(self.allocator, child.stdin.?, "codex") catch {
+            self.endTurn(true);
+            return error.SpawnFailed;
+        };
+        self.child.?.stdin = null;
 
         switch (transport) {
             // The prompt is the child's whole stdin; closing it is what starts the turn.
             .exec => {
-                if (self.child.?.stdin) |stdin| {
-                    stdin.writeStreamingAll(self.io, prompt) catch |err| {
-                        log.warn("write to codex stdin failed: {s}", .{@errorName(err)});
-                        self.closeStdin();
-                        return error.WriteFailed;
-                    };
-                }
+                self.writeStdin(prompt) catch |err| {
+                    self.endTurn(true);
+                    return err;
+                };
                 self.closeStdin();
             },
             // The thread opens first; the prompt goes as `turn/start` when
             // its answer comes (`serviceAppServer`). stdin stays open until
             // the turn ends: closed, the app-server exits.
             .app_server => {
-                if (self.child.?.stdin) |stdin| {
-                    stdin.writeStreamingAll(self.io, opening) catch |err| {
-                        log.warn("write to codex app-server stdin failed: {s}", .{@errorName(err)});
-                        self.closeStdin();
-                        return error.WriteFailed;
-                    };
-                }
                 self.pending_prompt = try self.allocator.dupe(u8, prompt);
+                self.writeStdin(opening) catch |err| {
+                    self.endTurn(true);
+                    return err;
+                };
             },
         }
+    }
+
+    /// Queues `bytes` for the running turn's stdin; never waits on the pipe
+    /// (`stdin_writer.zig`).
+    fn writeStdin(self: *CodexHost, bytes: []const u8) api.Error!void {
+        const writer = self.stdin_writer orelse return error.NotRunning;
+        writer.write(bytes) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.Closed => return error.WriteFailed,
+        };
+    }
+
+    /// Whether the running turn's stdin is still open for writes.
+    fn stdinOpen(self: *CodexHost) bool {
+        const writer = self.stdin_writer orelse return false;
+        return !writer.isClosing();
     }
 
     fn dropPendingPrompt(self: *CodexHost) void {
@@ -1273,10 +1297,10 @@ pub const CodexHost = struct {
     /// for an exec turn, or with no process (a replayed capture).
     fn serviceAppServer(self: *CodexHost) void {
         const progress = &self.text_progress;
-        const child = if (self.child) |*running| running else return;
+        if (self.child == null) return;
         if (self.turn_transport != .app_server) return;
         for (progress.replies.items) |reply| {
-            if (child.stdin) |stdin| stdin.writeStreamingAll(self.io, reply) catch |err| {
+            self.writeStdin(reply) catch |err| {
                 log.warn("answering codex app-server failed: {s}", .{@errorName(err)});
             };
             self.allocator.free(reply);
@@ -1288,7 +1312,7 @@ pub const CodexHost = struct {
                 defer self.dropPendingPrompt();
                 if (appServerTurnStart(self.allocator, progress.main_thread orelse "", prompt)) |line| {
                     defer self.allocator.free(line);
-                    if (child.stdin) |stdin| stdin.writeStreamingAll(self.io, line) catch |err| {
+                    self.writeStdin(line) catch |err| {
                         log.warn("turn/start to codex app-server failed: {s}", .{@errorName(err)});
                     };
                 } else |_| {
@@ -1297,7 +1321,7 @@ pub const CodexHost = struct {
                 }
             }
         }
-        if (progress.turn_over and child.stdin != null) {
+        if (progress.turn_over and self.stdinOpen()) {
             self.closeStdin();
             self.linger_deadline_ms = std.Io.Timestamp.now(self.io, .awake).toMilliseconds() + self.options.stop_grace_ms;
         }
@@ -1696,10 +1720,18 @@ pub const CodexHost = struct {
         self.stdout_eof = true;
         self.stderr_eof = true;
         self.mutex.unlock(self.io);
-        const orphan: Orphan = .{ .host = self, .child = child, .stdout_thread = self.stdout_thread, .stderr_thread = self.stderr_thread, .tree = self.tree };
+        const orphan: Orphan = .{
+            .host = self,
+            .child = child,
+            .stdout_thread = self.stdout_thread,
+            .stderr_thread = self.stderr_thread,
+            .stdin_writer = self.stdin_writer,
+            .tree = self.tree,
+        };
         self.child = null;
         self.stdout_thread = null;
         self.stderr_thread = null;
+        self.stdin_writer = null;
         self.tree = .{};
         self.linger_deadline_ms = 0;
         self.kill_deadline_ms = 0;
@@ -1725,7 +1757,10 @@ pub const CodexHost = struct {
         return true;
     }
 
+    /// Closes the running turn's stdin once what is queued is written;
+    /// never waits.
     fn closeStdin(self: *CodexHost) void {
+        if (self.stdin_writer) |writer| writer.close();
         const child = &(self.child orelse return);
         if (child.stdin) |stdin| {
             stdin.close(self.io);
@@ -1733,10 +1768,13 @@ pub const CodexHost = struct {
         }
     }
 
-    /// Both pipes closed: join the readers, wait for the process, return its code.
+    /// Both pipes closed: join the readers and the stdin writer, wait for
+    /// the process, return its code.
     fn reapTurn(self: *CodexHost) i32 {
         self.joinReaders();
         self.closeStdin();
+        if (self.stdin_writer) |writer| writer.finish();
+        self.stdin_writer = null;
         var code: i32 = -1;
         // A reaped process has no `id`; waiting again trips an assert inside std.
         if (self.child) |*child| if (child.id != null) {
@@ -1943,21 +1981,24 @@ const job_object = struct {
 };
 
 /// **A killed turn the host gave up on** (`CodexHost.orphanTurn`): its
-/// process, its reader threads and its tree, until what holds its pipes ends.
+/// process, its reader and stdin-writer threads and its tree, until what
+/// holds its pipes ends.
 const Orphan = struct {
     host: *CodexHost,
     child: std.process.Child,
     stdout_thread: ?std.Thread,
     stderr_thread: ?std.Thread,
+    stdin_writer: ?*StdinWriter,
     tree: ProcessTree,
 
-    /// Its own thread: joins the readers (they end when the pipes close),
-    /// then closes the pipes and reaps the process. The last thing it does
+    /// Its own thread: joins the readers (they end when the pipes close) and
+    /// the stdin writer, then closes the pipes and reaps the process. The last thing it does
     /// is let go of the host (`CodexHost.letGo`): after `destroy`, that frees it.
     fn reap(self: *Orphan) void {
         const host = self.host;
         if (self.stdout_thread) |thread| thread.join();
         if (self.stderr_thread) |thread| thread.join();
+        if (self.stdin_writer) |writer| writer.finish();
         if (self.child.stdin) |stdin| {
             stdin.close(host.io);
             self.child.stdin = null;
@@ -1972,6 +2013,7 @@ const Orphan = struct {
     fn abandon(self: Orphan) void {
         if (self.stdout_thread) |thread| thread.detach();
         if (self.stderr_thread) |thread| thread.detach();
+        if (self.stdin_writer) |writer| writer.finishWithin(0);
         _ = self.host.holds.fetchAdd(1, .acq_rel);
     }
 };

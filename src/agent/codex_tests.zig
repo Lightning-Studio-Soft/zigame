@@ -1555,6 +1555,14 @@ const StandInTurn = struct {
     host: *codex.CodexHost,
 
     fn start(comptime name: []const u8, posix: []const u8, windows: []const u8, options: codex.Options) !StandInTurn {
+        var turn = try open(name, posix, windows, options);
+        errdefer turn.deinit();
+        try turn.host.send(.{ .text = "count the cubes" });
+        return turn;
+    }
+
+    /// `start` with no turn sent yet.
+    fn open(comptime name: []const u8, posix: []const u8, windows: []const u8, options: codex.Options) !StandInTurn {
         var tmp = testing.tmpDir(.{});
         errdefer tmp.cleanup();
         const executable = try writeCodexStandIn(&tmp, name, posix, windows);
@@ -1570,7 +1578,6 @@ const StandInTurn = struct {
             .mcp_url = "http://127.0.0.1:1/mcp",
             .approvals_via_mcp = false,
         });
-        try host.send(.{ .text = "count the cubes" });
         return .{ .tmp = tmp, .executable = executable, .host = host };
     }
 
@@ -1700,6 +1707,98 @@ test "an app-server that never answers ends its turn with a failure that says so
     try expectEqual(@as(usize, 1), ending.results);
     try expect(!ending.ok);
     try expect(std.mem.indexOf(u8, ending.text(), "did not answer") != null);
+}
+
+/// A prompt past every platform's pipe buffer (4 KiB on Windows, up to 64
+/// KiB elsewhere), in letters only, so it reads the same inside JSON. Owned.
+fn bigPrompt() ![]u8 {
+    const prompt = try testing.allocator.alloc(u8, 200 * 1024);
+    for (prompt, 0..) |*byte, index| byte.* = 'a' + @as(u8, @intCast(index % 26));
+    return prompt;
+}
+
+/// The file `name` in the turn's folder once the stand-in wrote it, waiting
+/// at most `limit_ms`. Owned.
+fn fileOnceThere(tmp: *testing.TmpDir, name: []const u8, limit_ms: i64) ![]u8 {
+    const started = nowMs();
+    while (nowMs() - started < limit_ms) {
+        if (tmp.dir.readFileAlloc(testing.io, name, testing.allocator, .limited(16 * 1024 * 1024))) |text| return text else |err| switch (err) {
+            error.FileNotFound => try std.Io.sleep(testing.io, .fromMilliseconds(50), .awake),
+            else => return err,
+        }
+    }
+    return error.Timeout;
+}
+
+/// Writes `got` through `got.part`, so the test never reads half of it.
+const ps_keep_prefix = "$here = (Get-Location).Path\r\n[IO.File]::WriteAllText((Join-Path $here 'got.part'), ";
+const ps_keep_suffix = ")\r\nMove-Item -Path (Join-Path $here 'got.part') -Destination (Join-Path $here 'got')\r\n";
+
+/// Answers the opening, then reads `turn/start` only three seconds later
+/// (a cold start, a busy app-server), and keeps the four lines it read in
+/// `got`.
+const sh_late_reader = "#!/bin/sh\nread -r first\nread -r second\nread -r third\n" ++ shSay(answer_initialize) ++ shSay(answer_thread) ++
+    "sleep 3\nread -r fourth\nprintf '%s\\n%s\\n%s\\n%s\\n' \"$first\" \"$second\" \"$third\" \"$fourth\" > got.part && mv got.part got\n" ++
+    shSay(answer_turn) ++ shSay(turn_done);
+const ps_late_reader = "$first = [Console]::In.ReadLine()\r\n$second = [Console]::In.ReadLine()\r\n$third = [Console]::In.ReadLine()\r\n" ++
+    psSay(answer_initialize) ++ psSay(answer_thread) ++
+    "Start-Sleep -Seconds 3\r\n$fourth = [Console]::In.ReadLine()\r\n" ++
+    ps_keep_prefix ++ "\"$first`n$second`n$third`n$fourth`n\"" ++ ps_keep_suffix ++
+    psSay(answer_turn) ++ psSay(turn_done);
+
+test "a prompt the app-server leaves unread never holds the frame, and reaches it whole after the opening" {
+    // Written on the frame's thread, a prompt past the pipe's buffer held
+    // the editor until Codex read it: npm's `codex.cmd` starting cold
+    // (cmd.exe, then node, then codex.exe), or an app-server busy elsewhere.
+    const prompt = try bigPrompt();
+    defer testing.allocator.free(prompt);
+    var turn = try StandInTurn.open("late-codex", sh_late_reader, ps_late_reader, .{});
+    defer turn.deinit();
+    const before = nowMs();
+    try turn.host.send(.{ .text = prompt });
+    const send_ms = nowMs() - before;
+    var ending: Ending = .{};
+    try pollToEnd(turn.host, &ending, 30_000);
+    if (send_ms >= 1_000 or ending.slowest_poll_ms >= 1_000) std.debug.print("send took {d} ms, the slowest poll {d} ms\n", .{ send_ms, ending.slowest_poll_ms });
+    try expect(send_ms < 1_000);
+    try expect(ending.slowest_poll_ms < 1_000);
+    try expectEqual(@as(usize, 1), ending.results);
+    try expect(ending.ok);
+
+    // In the order they were written: the opening, then the whole prompt.
+    const got = try fileOnceThere(&turn.tmp, "got", 10_000);
+    defer testing.allocator.free(got);
+    var lines = std.mem.splitScalar(u8, got, '\n');
+    try expect(std.mem.indexOf(u8, lines.next().?, "\"method\":\"initialize\"") != null);
+    try expect(std.mem.indexOf(u8, lines.next().?, "\"method\":\"initialized\"") != null);
+    try expect(std.mem.indexOf(u8, lines.next().?, "\"method\":\"thread/start\"") != null);
+    const turn_start = lines.next().?;
+    try expect(std.mem.indexOf(u8, turn_start, "\"method\":\"turn/start\"") != null);
+    try expect(std.mem.indexOf(u8, turn_start, prompt) != null);
+}
+
+test "an exec prompt Codex leaves unread never holds the frame, and reaches it whole" {
+    // A folder not trusted runs `codex exec`, whose stdin is the prompt.
+    const prompt = try bigPrompt();
+    defer testing.allocator.free(prompt);
+    var turn = try StandInTurn.open(
+        "late-exec-codex",
+        "#!/bin/sh\nsleep 3\ncat > got.part && mv got.part got\n",
+        "Start-Sleep -Seconds 3\r\n$text = [Console]::In.ReadToEnd()\r\n" ++ ps_keep_prefix ++ "$text" ++ ps_keep_suffix,
+        .{ .transport = .exec },
+    );
+    defer turn.deinit();
+    const before = nowMs();
+    try turn.host.send(.{ .text = prompt });
+    const send_ms = nowMs() - before;
+    if (send_ms >= 1_000) std.debug.print("send took {d} ms\n", .{send_ms});
+    try expect(send_ms < 1_000);
+    const got = try fileOnceThere(&turn.tmp, "got", 15_000);
+    defer testing.allocator.free(got);
+    try expect(std.mem.indexOf(u8, got, prompt) != null);
+    var ending: Ending = .{};
+    try pollToEnd(turn.host, &ending, 10_000);
+    try expectEqual(@as(usize, 1), ending.results);
 }
 
 /// A `result` event as the parser makes one, freed with `codex.freeEvent`.

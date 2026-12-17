@@ -568,6 +568,59 @@ test "end to end: spawn a fake CLI, read init, send a turn, get the result and e
     try expect(!agent.isRunning());
 }
 
+fn nowMs() i64 {
+    return std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
+}
+
+test "a message Claude Code leaves unread never holds the frame, and reaches it whole after the startup requests" {
+    // Written on the frame's thread, a message past the pipe's buffer (4 KiB
+    // on Windows, up to 64 KiB elsewhere) held the editor until the CLI read
+    // it: npm's `claude.cmd` starting cold, or a CLI busy elsewhere.
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    const executable = try writeStandIn(&tmp, "late-claude", if (is_windows)
+        "Start-Sleep -Seconds 2\r\n$text = [Console]::In.ReadToEnd()\r\n$here = (Get-Location).Path\r\n" ++
+            "[IO.File]::WriteAllText((Join-Path $here 'got.part'), $text)\r\n" ++
+            "Move-Item -Path (Join-Path $here 'got.part') -Destination (Join-Path $here 'got')\r\n"
+    else
+        "#!/bin/sh\nsleep 2\ncat > got.part && mv got.part got\n");
+    defer testing.allocator.free(executable);
+    var cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd_len = try tmp.dir.realPath(testing.io, &cwd_buffer);
+
+    const host = try ClaudeHost.create(testing.allocator, .{});
+    defer host.destroy();
+    const agent = host.host();
+    try agent.spawn(.{ .provider = .claude, .executable = executable, .cwd = cwd_buffer[0..cwd_len], .mcp_url = "http://127.0.0.1:1/mcp" });
+
+    // Letters only, so it reads the same inside the message's JSON.
+    const prompt = try testing.allocator.alloc(u8, 200 * 1024);
+    defer testing.allocator.free(prompt);
+    for (prompt, 0..) |*byte, index| byte.* = 'a' + @as(u8, @intCast(index % 26));
+    const before = nowMs();
+    try agent.send(.{ .text = prompt });
+    const send_ms = nowMs() - before;
+    if (send_ms >= 1_000) std.debug.print("send took {d} ms\n", .{send_ms});
+    try expect(send_ms < 1_000);
+
+    // `stop` closes stdin once everything is written; the stand-in keeps it.
+    agent.stop();
+    const got = blk: {
+        const started = nowMs();
+        while (nowMs() - started < 10_000) {
+            if (tmp.dir.readFileAlloc(testing.io, "got", testing.allocator, .limited(16 * 1024 * 1024))) |text| break :blk text else |err| switch (err) {
+                error.FileNotFound => try std.Io.sleep(testing.io, .fromMilliseconds(50), .awake),
+                else => return err,
+            }
+        }
+        return error.TestTimedOut;
+    };
+    defer testing.allocator.free(got);
+    const startup = @import("stream.zig").startup_requests;
+    try expect(std.mem.startsWith(u8, got, startup));
+    try expect(std.mem.indexOf(u8, got[startup.len..], prompt) != null);
+}
+
 // ─── A CLI that says nothing until it is spoken to (Claude Code 2.1.346) ────
 
 const quiet_initialize_answer =

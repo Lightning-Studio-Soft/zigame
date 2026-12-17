@@ -26,6 +26,7 @@ pub const turn_usage = @import("turn_usage.zig");
 pub const models = @import("models.zig");
 /// The project's agent state on disk, and the person's model and effort choice in it.
 pub const state_file = @import("state_file.zig");
+pub const stdin_writer = @import("stdin_writer.zig");
 pub const turbo = @import("turbo.zig");
 pub const turbo_run = @import("turbo_run.zig");
 pub const turbo_report = @import("turbo_report.zig");
