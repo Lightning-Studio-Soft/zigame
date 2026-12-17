@@ -157,8 +157,10 @@ test "a client that stalls mid-request is cut off at its read deadline, not befo
     try testing.expect(watching.elapsed_ms >= 250);
 }
 
-test "past max_connections one more is refused at once, and a freed slot serves again" {
-    var harness = try Harness.start(.{ .max_connections = 1, .read_timeout_ms = 400 });
+test "past max_connections one more is answered 503, and a freed slot serves again" {
+    // The read deadline is the suite's patience, so the stalled client holds
+    // its slot until it stops sending, however slow the machine.
+    var harness = try Harness.start(.{ .max_connections = 1, .read_timeout_ms = patience_ms });
     defer harness.stop();
     var stalled = try StalledClient.open(harness.server.port());
     defer stalled.close();
@@ -167,13 +169,13 @@ test "past max_connections one more is refused at once, and a freed slot serves 
     var refused: Call = .{ .port = harness.server.port(), .body = ping_body };
     try refused.start();
     const answered = refused.waitDone(patience_ms);
-    if (!answered) stalled.finishSending();
+    stalled.finishSending();
     refused.join();
     try testing.expect(answered);
-    // Refused: a 503, or a connection closed before it could be read.
-    try testing.expect(refused.failure != null or refused.status == .service_unavailable);
+    if (refused.failure) |err| std.debug.print("the refused call failed: {s}\n", .{@errorName(err)});
+    try testing.expectEqual(std.http.Status.service_unavailable, refused.status);
 
-    // Once the stalled client is cut off, the slot serves the next call.
+    // Once the stalled client stops sending, its slot serves the next call.
     try waitActive(harness.server, 0);
     var served: Call = .{ .port = harness.server.port(), .body = ping_body };
     try served.start();

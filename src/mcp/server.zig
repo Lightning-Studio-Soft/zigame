@@ -10,7 +10,7 @@
 //! an `Io` task of its own, side by side with the others — an `approve` call
 //! that waits ten minutes for the person's click holds its own connection and
 //! nothing else — up to `Options.max_connections` at once (one more is answered
-//! 503 and closed). A connection has `read_timeout_ms` from being accepted to
+//! 503 once its request is read: `refuse`). A connection has `read_timeout_ms` from being accepted to
 //! deliver its whole request and `write_timeout_ms` to take its response; past
 //! either it is closed, so a client that connects and stalls costs a slot for
 //! seconds and never the server. Running the call has no deadline (an approval
@@ -105,7 +105,7 @@ pub const Options = struct {
     /// How long writing one response may take — a client that stops reading
     /// is closed rather than holding its connection.
     write_timeout_ms: u32 = default_write_timeout_ms,
-    /// Connections served at once; one more is answered 503 and closed.
+    /// Connections served at once; one more is answered 503 (`refuse`).
     max_connections: u16 = default_max_connections,
     /// **Another tool set on this transport** (the editor driver): when
     /// set, `tools/list` and `tools/call` are its, never the engine's, the
@@ -231,6 +231,9 @@ pub const Server = struct {
     /// How many connections are being served right now — the listener's
     /// count against `Options.max_connections`.
     active: std.atomic.Value(u32) = .init(0),
+    /// How many refusals are being answered right now, each on a task of its
+    /// own (`refuse`).
+    refusing: std.atomic.Value(u32) = .init(0),
     /// The project tools the person approved while this server has run:
     /// shared by the calls served side by side, so it locks.
     grants: tools.ProjectToolGrants = .{},
@@ -344,19 +347,39 @@ pub const Server = struct {
     }
 
     /// Hand an accepted connection to a task of its own — or, past
-    /// `max_connections`, answer it 503 and close it at once.
+    /// `max_connections`, refuse it.
     fn admit(self: *Server, stream: std.Io.net.Stream) void {
         if (self.active.load(.acquire) >= self.options.max_connections) {
             log.warn("the MCP server is at its limit of {d} connections; one more was refused (503)", .{self.options.max_connections});
-            refuseBusy(self.io, stream);
+            self.refuse(stream);
             return;
         }
         _ = self.active.fetchAdd(1, .acq_rel);
-        self.connections.concurrent(self.io, serveConnection, .{ self, stream }) catch {
+        self.connections.concurrent(self.io, serveConnection, .{ self, stream, false }) catch {
             // No unit of concurrency to be had (a single-threaded `Io`): this
             // connection is served here, and the next waits for it.
             serveInline(self, stream);
         };
+    }
+
+    /// Refusals answered side by side. Each holds a task until its request is
+    /// in (the read deadline at most), so a flood of clients costs a few
+    /// tasks, never the listener.
+    const max_refusing: u32 = 4;
+
+    /// **A connection past `max_connections`** is answered 503 once its
+    /// request is read, on a task of its own with the read deadline, never on
+    /// the listener. A connection closed with its request unread is reset, and
+    /// a client reading its answer can meet the reset instead of the 503 (on
+    /// Windows a read that fails, with a stack trace in a Debug build).
+    /// Past `max_refusing`, or with no unit of concurrency, the 503 is written
+    /// from here and the connection closed at once (`refuseBusy`).
+    fn refuse(self: *Server, stream: std.Io.net.Stream) void {
+        if (self.refusing.fetchAdd(1, .acq_rel) < max_refusing) {
+            if (self.connections.concurrent(self.io, serveConnection, .{ self, stream, true })) |_| return else |_| {}
+        }
+        _ = self.refusing.fetchSub(1, .acq_rel);
+        refuseBusy(self.io, stream);
     }
 
     /// Which side of a connection's race finished first.
@@ -366,11 +389,13 @@ pub const Server = struct {
     };
 
     /// One connection, on its own task: the exchange and its watchdog race,
-    /// and whichever finishes first cancels the other.
-    fn serveConnection(self: *Server, stream: std.Io.net.Stream) void {
-        defer _ = self.active.fetchSub(1, .acq_rel);
+    /// and whichever finishes first cancels the other. A `refused` one is
+    /// answered 503 (`refuse`).
+    fn serveConnection(self: *Server, stream: std.Io.net.Stream, refused: bool) void {
+        const count = if (refused) &self.refusing else &self.active;
+        defer _ = count.fetchSub(1, .acq_rel);
         defer stream.close(self.io);
-        var exchange: Exchange = .{ .server = self, .stream = stream };
+        var exchange: Exchange = .{ .server = self, .stream = stream, .refused = refused };
         exchange.arm();
         var results: [2]Race = undefined;
         var select: std.Io.Select(Race) = .init(self.io, &results);
@@ -423,6 +448,9 @@ pub const Server = struct {
     const Exchange = struct {
         server: *Server,
         stream: std.Io.net.Stream,
+        /// Past `max_connections`: the request is read and answered 503
+        /// (`busyReply`), never run.
+        refused: bool = false,
         phase: std.atomic.Value(Phase) = .init(.reading),
         /// Awake-clock nanoseconds the current `reading` or `writing` phase
         /// must end by.
@@ -503,6 +531,22 @@ pub const Server = struct {
         }
     };
 
+    /// A refused request's answer: its body is read and dropped first (up to
+    /// the most a request may carry), so the connection closes with nothing
+    /// unread and the client reads the 503 (`refuse`).
+    fn busyReply(request: *std.http.Server.Request, transfer_buffer: []u8) RequestError!Reply {
+        const busy = plain(.service_unavailable, busy_body);
+        const body_reader = request.readerExpectContinue(transfer_buffer) catch |err| switch (err) {
+            error.HttpExpectationFailed => return busy,
+            error.WriteFailed => return error.WriteFailed,
+        };
+        _ = body_reader.discard(.limited(max_body_bytes)) catch |err| switch (err) {
+            error.EndOfStream => {},
+            error.ReadFailed => return error.ReadFailed,
+        };
+        return busy;
+    }
+
     /// What a request is answered with, built before anything is written.
     const Reply = struct {
         status: std.http.Status,
@@ -532,7 +576,11 @@ pub const Server = struct {
         };
         var arena_state = std.heap.ArenaAllocator.init(self.allocator);
         defer arena_state.deinit();
-        const reply = self.handleRequest(arena_state.allocator(), &request, exchange, &transfer_buffer) catch |err| {
+        const replied = if (exchange.refused)
+            busyReply(&request, &transfer_buffer)
+        else
+            self.handleRequest(arena_state.allocator(), &request, exchange, &transfer_buffer);
+        const reply = replied catch |err| {
             switch (err) {
                 // Given up at its deadline, or cut off mid-body (a client that
                 // went away, a deadline, a stop): nothing to answer.
@@ -938,16 +986,19 @@ pub const Server = struct {
     }
 };
 
-/// What a connection past `Options.max_connections` is told before it is
-/// closed — written whole, without reading its request.
+/// What a connection past `Options.max_connections` is told when even the
+/// refusals are full (`Server.refuse`): written whole, without reading its
+/// request.
 const busy_response = "HTTP/1.1 503 Service Unavailable\r\n" ++
     "content-type: text/plain\r\n" ++
     "connection: close\r\n" ++
     "content-length: " ++ std.fmt.comptimePrint("{d}", .{busy_body.len}) ++ "\r\n\r\n" ++ busy_body;
 const busy_body = "the zigame MCP server is serving as many connections as it allows; try again\n";
 
-/// Answer 503 and close, on the listener thread. A few dozen bytes into a
-/// fresh connection's send buffer never wait on the client.
+/// Answer 503 and close, on the listener thread: the last resort past
+/// `Server.max_refusing`. A few dozen bytes into a fresh connection's send
+/// buffer never wait on the client, but the request is never read, so the
+/// close resets the connection and the client may see the reset instead.
 fn refuseBusy(io: std.Io, stream: std.Io.net.Stream) void {
     defer stream.close(io);
     var buffer: [256]u8 = undefined;
