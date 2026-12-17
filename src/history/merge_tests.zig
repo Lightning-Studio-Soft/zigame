@@ -54,6 +54,7 @@ const Repo = struct {
         self.tmp = testing.tmpDir(.{});
         self.arena_state = .init(testing.allocator);
         self.registry = .init(testing.allocator);
+        errdefer self.deinit();
         try components.registerBuiltins(&self.registry);
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const length = try self.tmp.dir.realPath(testing.io, &buffer);

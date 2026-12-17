@@ -75,7 +75,11 @@ pub fn keyed(key: []const u8) error{OutOfMemory}!*Template {
 
 /// Every folder and regular file under `root`, read into memory that is never
 /// freed. A link (or anything else that is not a plain file) is refused: a
-/// copy of it would not be the same folder.
+/// copy of it would not be the same folder. A git that is still running when
+/// `make` returns (the `git maintenance run --auto` a commit starts in the
+/// background) can hold a lock file for a moment: no `.lock` file is kept,
+/// since a copy of one stops the next git, and a file gone before it is read
+/// is left out.
 fn capture(io: std.Io, root: []const u8) ![]const Template.Entry {
     // Owned by the template for the rest of the test binary: never freed.
     var arena_state: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
@@ -90,8 +94,11 @@ fn capture(io: std.Io, root: []const u8) ![]const Template.Entry {
         switch (entry.kind) {
             .directory => try entries.append(arena, .{ .path = try arena.dupe(u8, entry.path), .bytes = null }),
             .file => {
-                if (isSampleHook(entry.path)) continue;
-                const bytes = try entry.dir.readFileAlloc(io, entry.basename, arena, .unlimited);
+                if (isSampleHook(entry.path) or std.mem.endsWith(u8, entry.basename, ".lock")) continue;
+                const bytes = entry.dir.readFileAlloc(io, entry.basename, arena, .unlimited) catch |err| switch (err) {
+                    error.FileNotFound => continue,
+                    else => |other| return other,
+                };
                 try entries.append(arena, .{ .path = try arena.dupe(u8, entry.path), .bytes = bytes });
             },
             else => return error.NotAPlainFile,

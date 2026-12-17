@@ -193,3 +193,37 @@ test "a make that fails keeps nothing, and the next call makes it again" {
     try expectEqual(@as(u32, 2), calls);
     try expect(!template.made());
 }
+
+test "a lock file a git still running left in the folder is not kept: a copy of one would stop the next git" {
+    const WithLocks = struct {
+        root: []const u8,
+        fn make(self: @This()) anyerror!void {
+            try std.Io.Dir.cwd().createDirPath(io, self.root);
+            var dir = try std.Io.Dir.cwd().openDir(io, self.root, .{});
+            defer dir.close(io);
+            try dir.createDirPath(io, ".git/objects");
+            try dir.writeFile(io, .{ .sub_path = "project.json", .data = "{}\n" });
+            // What a detached `git maintenance run --auto` holds while it looks.
+            try dir.writeFile(io, .{ .sub_path = ".git/objects/maintenance.lock", .data = "" });
+            try dir.writeFile(io, .{ .sub_path = ".git/index.lock", .data = "" });
+        }
+    };
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const base = buffer[0..try tmp.dir.realPath(io, &buffer)];
+    const first = try std.fs.path.join(arena, &.{ base, "first" });
+    const second = try std.fs.path.join(arena, &.{ base, "second" });
+
+    var template: repo_template.Template = .{};
+    try template.layOrMake(io, first, WithLocks{ .root = first }, WithLocks.make);
+    try template.layOrMake(io, second, WithLocks{ .root = second }, WithLocks.make);
+    for (template.entries.?) |entry| try expect(!std.mem.endsWith(u8, entry.path, ".lock"));
+    var second_dir = try std.Io.Dir.cwd().openDir(io, second, .{});
+    defer second_dir.close(io);
+    try second_dir.access(io, "project.json", .{});
+    try std.testing.expectError(error.FileNotFound, second_dir.access(io, ".git/index.lock", .{}));
+}
