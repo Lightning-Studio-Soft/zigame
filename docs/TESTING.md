@@ -2529,8 +2529,11 @@ splits the binary's 12 shards between three jobs of four processes (`-Dtest-part
 above): the first runs `zig build test:all`, which compiles the browser game too, and the others
 `zig build test:engine`, the engine's test binary alone. `SDL_VIDEO_DRIVER=offscreen` gives the
 HUD and the editor's panes the hidden window they draw through: with no display and no such
-driver, the pane tests skip. The pictures are held to the same tolerance as on a GPU
-("Pictures"); there is no set of pictures per adapter. A run by hand with `gpu_only` runs this
+driver, the pane tests skip; the two window-icon tests skip under it, since it has no window
+icons. Each job writes every test's time (`-Dtest-times`), prints `tools/ci/test_times.sh`'s
+summary even after a time-out (each shard finished or the test it stopped in, then the slowest),
+and uploads the files as `gpu-test-times-<os>-<job>`. The pictures are held to the same
+tolerance as on a GPU ("Pictures"); there is no set of pictures per adapter. A run by hand with `gpu_only` runs this
 tier alone on any branch: `gh workflow run ci.yml --ref <branch> -f gpu_only=true`. The same
 run on a Linux machine, beside its own GPU or without one:
 
