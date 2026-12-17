@@ -210,17 +210,21 @@ pub fn drawActivity(self: *ChatPane) void {
 
 /// **The bar**: a thin segment sweeping along the composer's top edge while
 /// a turn runs (still, under reduced motion), fading in and out with the
-/// activity line. Drawn over the edge; it takes no room.
+/// activity line. Drawn over the edge; it takes no room. Its colours are the
+/// design system's opaque accent pair, the fade an opacity over the whole
+/// bar: a translucent accent over the dark surface goes murky
+/// (`theme_accent_tests.zig`).
 pub fn drawActivityBar(self: *const ChatPane, edge: dvui.Rect.Physical) void {
     const shown = self.motion.activity.shown();
     if (shown <= 0 or !(edge.w > 0)) return;
     const theme = ds.tokens.current;
     const scale = dvui.windowNaturalScale();
     const thickness = @round(2 * (if (scale > 0) scale else 1));
-    var bar: dvui.Rect.Physical = .{ .x = edge.x, .y = edge.y, .w = edge.w, .h = thickness };
-    const color = theme.accent.opacity(shown);
+    const bar: dvui.Rect.Physical = .{ .x = edge.x, .y = edge.y, .w = edge.w, .h = thickness };
+    const fade = ds.withOpacity(shown);
+    defer fade.restore();
     if (reduced(self)) {
-        bar.fill(.{}, .{ .color = .{ .color = color.opacity(0.6) } });
+        bar.fill(.{}, .{ .color = .{ .color = theme.accent } });
         return;
     }
     // A segment a third as wide as the edge, entering at the left and
@@ -232,9 +236,9 @@ pub fn drawActivityBar(self: *const ChatPane, edge: dvui.Rect.Physical) void {
     const left = @max(edge.x, start);
     const right = @min(edge.x + edge.w, start + width);
     if (right <= left) return;
-    bar.fill(.{}, .{ .color = .{ .color = color.opacity(0.25) } });
+    bar.fill(.{}, .{ .color = .{ .color = theme.accentSoft() } });
     const segment: dvui.Rect.Physical = .{ .x = left, .y = edge.y, .w = right - left, .h = thickness };
-    segment.fill(.{}, .{ .color = .{ .color = color } });
+    segment.fill(.{}, .{ .color = .{ .color = theme.accent } });
 }
 
 /// The New messages row's height, shown in full, logical px.
