@@ -556,7 +556,7 @@ pub fn build(b: *std.Build) void {
         .test_runner = sharding.testRunner(),
     });
     const test_step = b.step("test", "Run unit tests");
-    const core_step = b.step("test:core", "Run the core tier's own test binary (src/core.zig) only: what CI splits into shards");
+    const core_step = b.step("test:core", "Run the core tier's own test binary (src/core.zig) only: what CI splits across its runners, each running its share on all its cores");
     sharding.addRuns(unit_tests, "core", &.{ test_step, core_step });
 
     // ─── Release tools ───────────────────
@@ -591,9 +591,10 @@ pub fn build(b: *std.Build) void {
         if (b.top_level_steps.get("test:tools")) |tools| tools.step.dependOn(&run_graph_tests.step);
     }
 
-    // `test` is the core tier's own binary and the rest: CI runs the binary in shards
-    // (`test:core` with a list of `-Dtest-filter` words) and the rest once (docs/TESTING.md
-    // -> "CI"). Everything `test` depends on is wired by now.
+    // `test` is the core tier's own binary and the rest: CI runs the binary split across
+    // runners (`test:core` with a list of `-Dtest-filter` words, in shards on each runner's
+    // cores) and the rest once (docs/TESTING.md -> "CI"). Everything `test` depends on is
+    // wired by now.
     const rest_step = b.step("test:rest", "Run everything `test` runs but the core tier's own binary: the release tools, perf-check's and the server's tests");
     for (test_step.dependencies.items) |dep| {
         if (std.mem.indexOfScalar(*std.Build.Step, core_step.dependencies.items, dep) == null) rest_step.dependOn(dep);
@@ -699,7 +700,7 @@ const Sharding = struct {
 
     fn fromOptions(b: *std.Build) Sharding {
         const cores: u32 = @intCast(@min(std.Thread.getCpuCount() catch 1, default_cap));
-        const jobs = b.option(u32, "test-jobs", "Run each big test binary (test, test:all) as this many processes at once (default: the cores, at most 16; 1 = one process)") orelse cores;
+        const jobs = b.option(u32, "test-jobs", "Run each big test binary (test and test:core, test:all), filtered or not, as this many processes at once (default: the cores, at most 16; 1 = one process)") orelse cores;
         const only = b.option(u32, "test-shard", "Run only this shard (1 to -Dtest-jobs) of each big test binary: what a failing shard's name says");
         const times_dir = b.option([]const u8, "test-times", "Write every test's time to this folder, a file per shard, to remake tools/test_runner/slow-tests.tsv");
         if (jobs == 0) std.debug.panic("-Dtest-jobs=0: a test binary needs at least one process", .{});

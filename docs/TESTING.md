@@ -1940,8 +1940,9 @@ Its tests are in `test:tools`:
 
 Zig's own test runner runs a binary's tests one after another in one process, so a test
 binary used one core however many the machine had. `build.zig` runs each of the two big
-binaries (`test`'s core tier, `test:all`'s whole engine) as **several processes at once**,
-all of one compile: a Run step per shard, which `zig build` runs side by side. The runner is
+binaries (the core tier of `test` and `test:core`, `test:all`'s whole engine), filtered or
+not, as **several processes at once**, all of one compile: a Run step per shard, which `zig
+build` runs side by side. The runner is
 ours, [`tools/test_runner/runner.zig`](../tools/test_runner/runner.zig) (Zig's own plus
 shards): shard `i` of `n` runs only its share and reports only those tests to the build
 runner, so the Build Summary's counts are the whole suite's.
@@ -1984,6 +1985,10 @@ keeps Zig's own cache where it was. So a new test:
   `src/mcp/project_port_tests.zig`): every shard is given the same `--seed`, so a port made
   from `std.testing.random_seed` is the same port in all of them;
 - never counts on another test having run before it: that test may be in another process.
+
+**On CI** each job of the core tier runs its list of `-Dtest-filter` words this way, on all
+of its runner's cores ("CI" below): a filter narrows the binary, and the shards split what
+is left.
 
 **The clock is busy in a shard.** Its siblings load the machine, so the runner sets
 `ZIGAME_BUSY=1` in every shard of more than one: a wall-clock budget (`t.expect_frame_ms`,
@@ -2417,9 +2422,14 @@ changed file at any depth, and splits them into shards of about the same number 
 each a list of `-Dtest-filter` words; `tools/ci/plan.sh` turns that into each runner's matrix
 (`bash tools/ci/plan_test.sh` tests it). Each shard is one job, `zig build test:core` with
 its words (`--summary new` prints each step it built or ran and how long that took), and one more
-job runs `zig build test:rest` (the release tools', perf-check's and the server's tests). The
+job runs `zig build test:rest` (the release tools', perf-check's and the server's tests). A
+job splits its share again, into a process per core of its runner ("Shards: one test binary on
+every core" above: `-Dtest-jobs` is the cores unless given, and the slowest tests are dealt out
+first), so its steps are `run core tests, shard 3/4`. That is why a runner needs no more than
+two jobs (`--shards 2`), and a change that reaches half the tier or less one (`--shard-tests
+2700`): each job more is one more setup and one more compile of the same binary. The
 files most of the engine imports reach most of the tests, so a change to one runs most of the
-tier, in up to five shards a runner. A test that opens the
+tier. A test that opens the
 source tree when it runs (one that names `"src"` in a string: the scans for blocking calls,
 libc's environ, shader writes) runs for every change. A file under `src/` that is not Zig
 (a shader, a fixture) is followed through the Zig files that `@embedFile` it; one nothing

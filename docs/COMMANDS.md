@@ -28,8 +28,9 @@ tools/zig build test:all        # all tests, needs GPU deps (headless render, st
 tools/zig build test:all -Dtest-filter="name"   # COMPILE only the tests whose name contains this: 30 s, not 17 min
 tools/zig build test -Dtest-filter=a_tests -Dtest-filter=b.c_tests.test   # given again, a test runs when its name contains any word
 tools/zig build test:core       # the core tier's own binary only (src/core.zig), and `test:rest` the rest of `test`: CI runs
-                                # `test:core` in shards, each a list of filters from `tools/graph plan` (docs/TESTING.md -> "CI")
-tools/zig build test -Dtest-jobs=8 [-Dtest-shard=3]   # each big test binary (test, test:all) as 8 processes at once (default:
+                                # `test:core` as jobs, each a list of filters from `tools/graph plan` and each in -Dtest-jobs
+                                # shards on its runner's cores (docs/TESTING.md -> "CI")
+tools/zig build test -Dtest-jobs=8 [-Dtest-shard=3]   # each big test binary (test, test:core, test:all) as 8 processes (default:
                                 # the cores, at most 16; 1 = one process); a failing step names its shard, -Dtest-shard runs that
                                 # one alone; -Dtest-times=<dir> writes every test's time (docs/TESTING.md -> "Shards")
 tools/zig build fuzz            # the fuzz tests alone: every parser of a stranger's file, corpus mode, ~10 s (also inside `test`)

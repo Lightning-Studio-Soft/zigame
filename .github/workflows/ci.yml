@@ -119,9 +119,13 @@ jobs:
         env:
           LINUX: ${{ steps.modes.outputs.linux }}
           WINDOWS: ${{ steps.modes.outputs.windows }}
+        # Each job runs its list in shards on all of its runner's cores, the slowest tests dealt
+        # out first (`-Dtest-jobs`: docs/TESTING.md -> "Shards"), so two jobs a runner are enough,
+        # and a change that reaches half the tier or less (2,700 named tests) gets one: every
+        # job more is one more setup and one more compile of the same binary.
         run: |
-          bash tools/ci/plan.sh linux "$LINUX" --shards 5 --shard-tests 800 < changed.txt >> "$GITHUB_OUTPUT"
-          bash tools/ci/plan.sh windows "$WINDOWS" --shards 5 --shard-tests 800 < changed.txt >> "$GITHUB_OUTPUT"
+          bash tools/ci/plan.sh linux "$LINUX" --shards 2 --shard-tests 2700 < changed.txt >> "$GITHUB_OUTPUT"
+          bash tools/ci/plan.sh windows "$WINDOWS" --shards 2 --shard-tests 2700 < changed.txt >> "$GITHUB_OUTPUT"
 
       - name: Save the graph
         if: env.SAVE_CACHES == 'true' && steps.plan.outcome == 'success'
