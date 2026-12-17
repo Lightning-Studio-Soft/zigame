@@ -85,13 +85,25 @@ const Fixture = struct {
 /// SO_REUSEADDR, was refused (round lanes3, 2026-12-10: "expected 30488,
 /// found 57721"; `ss` on such a port: `TIME-WAIT 127.0.0.1:24656
 /// 127.0.0.1:47770`). A socket that only listened leaves nothing behind.
+///
+/// **Each call starts past the last port it handed out, from a random place
+/// per process.** Shards of the test binary run at once with the same seed
+/// (docs/TESTING.md -> "Shards"): a start taken from the seed alone gave them
+/// all the same port, so one shard's launch found it held by another's.
 fn freePort() !u16 {
-    const first: u16 = 20000;
-    const span: u16 = 12000;
-    const start: u16 = @intCast(std.testing.random_seed % span);
-    var tried: u16 = 0;
+    const first: u32 = 20000;
+    const span: u32 = 12000;
+    // 61 and 12000 share no factor, so the places walk through every port.
+    var place: u32 = next_port_place orelse random: {
+        var bytes: [4]u8 = undefined;
+        io.random(&bytes);
+        break :random std.mem.readInt(u32, &bytes, .little) % span;
+    };
+    defer next_port_place = place;
+    var tried: u32 = 0;
     while (tried < 200) : (tried += 1) {
-        const port = first + (start + tried * 61) % span;
+        const port: u16 = @intCast(first + (place * 61) % span);
+        place = (place + 1) % span;
         // Windows lets a second bind share a listened port (`port_owner.zig`).
         if (port_owner.listening(.{ 127, 0, 0, 1 }, port)) continue;
         const address = std.Io.net.IpAddress.parse("127.0.0.1", port) catch unreachable;
@@ -101,6 +113,9 @@ fn freePort() !u16 {
     }
     return error.NoFreePort;
 }
+
+/// Where `freePort` looks next; null until its first call picks a random place.
+var next_port_place: ?u32 = null;
 
 /// Threads that keep every core busy, as a full suite does (four streams'
 /// suites on one machine, 2026-12-10).
@@ -147,6 +162,14 @@ test "a port freePort hands out can be listened on at once, every time, with eve
     }
     if (taken > 0) std.debug.print("freePort: {d} of {d} ports could not be listened on at once\n", .{ taken, rounds });
     try testing.expectEqual(@as(u32, 0), taken);
+}
+
+test "freePort never hands out the same port twice in a row, whatever the seed every shard shares" {
+    // Shards of the test binary run at once with the same seed: a start taken
+    // from the seed alone gave every shard, and every call, the same port.
+    const first = try freePort();
+    const second = try freePort();
+    try testing.expect(first != second);
 }
 
 fn expectClean(fixture: *Fixture, what: []const u8) !void {
