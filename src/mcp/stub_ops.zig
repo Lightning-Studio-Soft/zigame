@@ -483,6 +483,8 @@ pub const StubOps = struct {
         .setSigning = setSigningFn,
         .testSigning = testSigningFn,
         .checkEngineUpdate = checkEngineUpdateFn,
+        .applyEngineUpdate = applyEngineUpdateFn,
+        .rollbackEngineUpdate = rollbackEngineUpdateFn,
         .reparent = reparentFn,
         .duplicate = duplicateFn,
         .listPrefabs = listPrefabsFn,
@@ -880,6 +882,16 @@ pub const StubOps = struct {
 
     /// …nor an editor whose version check it could report.
     fn checkEngineUpdateFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error![]u8 {
+        _ = ctx;
+        _ = allocator;
+        return error.NotSupported;
+    }
+    fn applyEngineUpdateFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error![]u8 {
+        _ = ctx;
+        _ = allocator;
+        return error.NotSupported;
+    }
+    fn rollbackEngineUpdateFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error![]u8 {
         _ = ctx;
         _ = allocator;
         return error.NotSupported;

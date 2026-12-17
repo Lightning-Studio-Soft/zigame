@@ -123,7 +123,10 @@ pub const LaneEdit = struct {
     last_click_x: f32 = 0,
     last_click_y: f32 = 0,
 
-    const Made = struct { seq: u64, local: Entity };
+    /// An edit that made entities, waiting for the lane's answer: `local` is
+    /// the copy's id for a spawn or a duplicate's first; `list` holds every id
+    /// an `edit_entities` call's spawn rows made on the copy (owned).
+    const Made = struct { seq: u64, local: Entity, list: []Entity = &.{} };
     const HeldWrite = struct { entity: Entity, component: []u8, fields: []u8, sent: bool = false };
 
     /// Open the copy of `name`'s world (`folder` its lane folder) and ask its
@@ -151,6 +154,7 @@ pub const LaneEdit = struct {
         if (self.held) self.hold(false);
         self.flush();
         std.Io.Dir.cwd().deleteFile(self.io, self.scene_file) catch {};
+        for (self.made.items) |made| self.allocator.free(made.list);
         self.made.deinit(self.allocator);
         self.held_writes.deinit(self.allocator);
         self.overlay.deinit();
@@ -239,6 +243,11 @@ pub const LaneEdit = struct {
         for (self.made.items, 0..) |made, index| {
             if (made.seq != reply.seq) continue;
             _ = self.made.orderedRemove(index);
+            defer self.allocator.free(made.list);
+            if (made.list.len > 0) {
+                self.followList(arena, made.list, reply.text);
+                break;
+            }
             if (entityIn(reply.text)) |theirs| if (theirs != made.local) {
                 // The worker gave the new entity another id (its agent made
                 // one meanwhile): follow it once the copy is fresh.
@@ -246,6 +255,24 @@ pub const LaneEdit = struct {
                 self.stale = true;
             };
             break;
+        }
+    }
+
+    /// An `edit_entities` answer's spawned ids against the copy's, row by row:
+    /// a selected entity the lane numbered differently (its agent made one
+    /// meanwhile) follows the lane's id, and the copy is refreshed. An answer
+    /// that names none (a refusal) leaves the selection; the refreshed copy
+    /// drops what is not there.
+    fn followList(self: *LaneEdit, arena: Allocator, ours: []const Entity, text: []const u8) void {
+        const theirs = spawnedIn(arena, text) orelse {
+            self.stale = true;
+            return;
+        };
+        if (std.mem.eql(Entity, ours, theirs)) return;
+        self.stale = true;
+        if (theirs.len != ours.len) return;
+        for (self.selection.entities[0..self.selection.len]) |*entity| {
+            if (std.mem.indexOfScalar(Entity, ours, entity.*)) |row| entity.* = theirs[row];
         }
     }
 
@@ -669,6 +696,31 @@ fn premultiplied(colour: [4]f32) dvui.Color.PMA {
 }
 
 /// The id in a spawn's answer (`{"entity":N,…}`), or a duplicate's first.
+/// The ids an `edit_entities` answer says its spawn rows made, in row order
+/// ("spawned 5 (7-5, 41, 42)": 7, 6, 5, 41, 42; `EditedEntities.writeIds`), or
+/// null when it names none or does not read as such a list.
+fn spawnedIn(arena: Allocator, text: []const u8) ?[]Entity {
+    const at = std.mem.indexOf(u8, text, "spawned ") orelse return null;
+    const open = std.mem.indexOfScalarPos(u8, text, at, '(') orelse return null;
+    const close = std.mem.indexOfScalarPos(u8, text, open, ')') orelse return null;
+    var ids: std.ArrayList(Entity) = .empty;
+    var items = std.mem.splitSequence(u8, text[open + 1 .. close], ", ");
+    while (items.next()) |item| {
+        const dash = std.mem.indexOfScalar(u8, item, '-');
+        const first = std.fmt.parseInt(Entity, item[0 .. dash orelse item.len], 10) catch return null;
+        const last = if (dash) |split| std.fmt.parseInt(Entity, item[split + 1 ..], 10) catch return null else first;
+        const count = @as(usize, if (last >= first) last - first else first - last) + 1;
+        if (ids.items.len + count > api.max_edit_rows) return null;
+        ids.ensureUnusedCapacity(arena, count) catch return null;
+        var step: usize = 0;
+        while (step < count) : (step += 1) {
+            const offset: Entity = @intCast(step);
+            ids.appendAssumeCapacity(if (last >= first) first + offset else first - offset);
+        }
+    }
+    return ids.items;
+}
+
 fn entityIn(text: []const u8) ?Entity {
     const key = std.mem.indexOf(u8, text, "\"entity\":") orelse std.mem.indexOf(u8, text, "[") orelse return null;
     var start = key;
@@ -702,6 +754,7 @@ pub const mirror_vtable: api.Ops.VTable = blk: {
     table.rename = rename;
     table.destroy = destroy;
     table.spawn = spawn;
+    table.editEntities = editEntities;
     table.reparent = reparent;
     table.duplicate = duplicate;
     table.select = select;
@@ -793,6 +846,26 @@ fn spawn(ctx: *anyopaque, request: api.SpawnRequest) api.Error!Entity {
     if (request.parent) |parent| args.field("parent", parent);
     if (args.send(edit, "spawn")) |seq| edit.made.append(edit.allocator, .{ .seq = seq, .local = entity }) catch {};
     return entity;
+}
+
+/// A list of edits: on the copy at once, then to the lane as the same list in
+/// one `edit_entities` call (one line, all or nothing there too). A refused
+/// list changed nothing on the copy and is not sent. The ids its spawn rows
+/// made on the copy are kept, as a single `spawn`'s is, until the lane answers
+/// with its own: a selected one the lane numbered differently follows it.
+fn editEntities(ctx: *anyopaque, allocator: Allocator, request: api.EditEntitiesRequest) api.Error!api.EditedEntities {
+    const result = try direct.editEntities(ctx, allocator, request);
+    if (result.refused.len > 0) return result;
+    const edit = editOf(ctx);
+    var args: Args = undefined;
+    args.init(edit.allocator);
+    args.raw("edits", request.edits_json);
+    const seq = args.send(edit, "edit_entities") orelse return result;
+    if (result.spawned.len > 0) {
+        const list = edit.allocator.dupe(Entity, result.spawned) catch return result;
+        edit.made.append(edit.allocator, .{ .seq = seq, .local = list[0], .list = list }) catch edit.allocator.free(list);
+    }
+    return result;
 }
 
 fn reparent(ctx: *anyopaque, request: api.ReparentRequest) api.Error!void {

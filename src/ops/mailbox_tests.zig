@@ -727,10 +727,18 @@ const StubOps = struct {
     fn checkEngineUpdate(_: *anyopaque, _: std.mem.Allocator) api.Error![]u8 {
         return error.NotSupported;
     }
+    fn applyEngineUpdate(_: *anyopaque, _: std.mem.Allocator) api.Error![]u8 {
+        return error.NotSupported;
+    }
+    fn rollbackEngineUpdate(_: *anyopaque, _: std.mem.Allocator) api.Error![]u8 {
+        return error.NotSupported;
+    }
 
     const vtable = api.Ops.VTable{
         .capture = capture,
         .checkEngineUpdate = checkEngineUpdate,
+        .applyEngineUpdate = applyEngineUpdate,
+        .rollbackEngineUpdate = rollbackEngineUpdate,
         .listEntities = listEntities,
         .getEntity = getEntity,
         .spawn = spawn,

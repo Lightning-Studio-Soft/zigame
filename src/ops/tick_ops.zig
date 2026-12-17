@@ -28,6 +28,7 @@ const guards_mod = harness.guards;
 const perf_ops = @import("perf_ops.zig");
 const net_live = @import("../net/live.zig");
 const bench_ops = @import("bench_ops.zig");
+const spawner_ops = @import("spawner_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
 const controller_ops = @import("controller_ops.zig");
@@ -264,6 +265,8 @@ pub fn tickSystems(self: *Session, dt: f32) void {
             // this frame's sync gives them bodies.
             if (self.kit) |*kit| kit.beforeStep(simulation, &self.world, dt);
             simulation.sync(&self.world);
+            // A spawner's new copies take the velocity their rows drew.
+            spawner_ops.launchCopies(simulation, &self.world);
             simulation.step(dt);
             simulation.writeBack(&self.world);
             if (self.after_physics) |hook| hook.call(hook.ctx, self);

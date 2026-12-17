@@ -483,8 +483,8 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\- `project.json` — name, engine version, `default_scene` (`{s}`), optional agent settings.
         \\- `scenes/*.json` — scenes: entities with components (format below), validated against
         \\  `.zigame/schema/scene.schema.json`.
-        \\- `scripts/*.lua` — behaviour in Lua, attached with a `Script` component ("Scripts" below).
-        \\- `assets/` — models, pictures, sounds and fonts, by project-relative path ("Assets" below).
+        \\- `scripts/*.lua` — behaviour in Lua, attached with a `Script` component.
+        \\- `assets/` — models, pictures, sounds and fonts, by project-relative path.
         \\- `prefabs/*.json` — a scene file with ONE root, used as instances (recipe "Prefabs").
         \\- `ui/*.json` — screens: a scene file with a `Screen` root (recipe "Screens").
         \\- `packages/<name>/` — shared behaviours and prefabs pinned in `project.json`
@@ -650,12 +650,13 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\
         \\## The loop — how to work here
         \\
-        \\1. Read before you write: `list_entities` / `get_entity` for the current state,
+        \\1. Read before you write: `list_entities` / `get_entities` for the current state,
         \\   `how_to` for what does the job, `get_schema` for field names. Never guess a name.
         \\2. Make the change with the tools: `spawn` / `set_component` / `remove_component` for one
-        \\   or two, **`place` for many** — a level's props, a screen's widgets, prefab instances —
-        \\   in one call and one checkpoint, and `aim` to point a camera or a light. Never write
-        \\   `scenes/*.json` or `ui/*.json` with a script; hand-edit a file only where no tool reaches.
+        \\   or two, **`edit_entities` for many edits**, **`place` to add many** (props, widgets,
+        \\   prefabs) in one call and one checkpoint, and **many similar things are ONE `Spawner`**,
+        \\   never a `spawn` each; `aim` points a camera or a light. Never write `scenes/*.json` or
+        \\   `ui/*.json` with a script; hand-edit a file only where no tool reaches.
         \\3. **After every visual change, call `screenshot` and look at the image** with your
         \\   image-capable file reader. Verify what is actually there, not what should be there.
         \\   Adjust and screenshot again until it is right.
@@ -663,8 +664,8 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\   validates the project, its scenes and assets, script errors from the last play, **and
         \\   runs the play tests in `tests/`**). Anything that moves or reacts is verified first by
         \\   playing it: `inject_input` -> `step` -> `events` (see "Verify your work").
-        \\5. **Commit with `checkpoint`** and a one-line summary once a step works (it saves the
-        \\   open scene first); the user's Undo reverts checkpoints, so keep them small and frequent.
+        \\5. **Commit with `checkpoint`** and a one-line summary once a step works; the user's
+        \\   Undo reverts checkpoints, so keep them small and frequent.
         \\
         \\## How changes persist
         \\
@@ -673,8 +674,8 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\- While the game plays, your `set_component`, `remove_component` and `rename` also
         \\  reach the scene Stop restores, so they stay after Stop:
         \\  never stop the game to make a change stick (the turn's context says if it plays).
-        \\- End a piece of work with `checkpoint` (saves the open scene, then commits), or call
-        \\  `save_scene` explicitly when you only want the file written.
+        \\- End a piece of work with `checkpoint` (saves the open scene, then commits);
+        \\  `save_scene` alone only writes the file.
         \\- Never hand-edit a scene file and mutate it through the tools in the same step: the
         \\  engine hot-reloads the file and one of the two edits is lost. Pick one per step.
         \\

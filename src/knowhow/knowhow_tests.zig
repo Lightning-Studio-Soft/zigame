@@ -24,6 +24,9 @@ pub const mined = [_]Mined{
     .{ .ask = "burst of particles at a position", .hits = &.{ "zigame.particles.burst", "zigame.particles.burst_at" } },
     .{ .ask = "custom material shader", .hits = &.{ "Custom materials", "Material", "CustomMaterial" } },
     .{ .ask = "move many entities at once fast", .hits = &.{"zigame.world.set_many"} },
+    // An agent that looped over set_component and get_entity, one call an entity.
+    .{ .ask = "set a component on many entities in one call", .hits = &.{"edit_entities"} },
+    .{ .ask = "read the fields of many entities at once", .hits = &.{"get_entities"} },
     .{ .ask = "world position to screen position", .hits = &.{"zigame.camera.world_to_screen"} },
     .{ .ask = "change the volume of the music bus from a script", .hits = &.{"zigame.audio.set_bus_volume"} },
     .{ .ask = "make a sound effect file", .hits = &.{"make_sound"} },
@@ -88,6 +91,8 @@ const plain = [_]Mined{
     .{ .ask = "an npc that follows the player", .hits = &.{"zigame.nav.find_path"} },
     .{ .ask = "camera zoom", .hits = &.{"Camera"} },
     .{ .ask = "spawn enemies every few seconds", .hits = &.{"Spawner"} },
+    .{ .ask = "500 bouncing balls in different colors", .hits = &.{"Spawner"} },
+    .{ .ask = "many copies of the same thing", .hits = &.{"Spawner"} },
     .{ .ask = "make the player lose a life when falling off", .hits = &.{ "Damage", "Health", "Respawn", "PlayerController" } },
     .{ .ask = "fade to black between scenes", .hits = &.{ "SceneLoader", "zigame.ui.fade" } },
     .{ .ask = "change the game's title and icon", .hits = &.{ "set_window_settings", "set_metadata_settings" } },

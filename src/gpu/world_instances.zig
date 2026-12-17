@@ -30,6 +30,7 @@ const log = @import("../util/log.zig").scoped(.render);
 
 const world_renderer = @import("world_renderer.zig");
 const world_materials = @import("world_materials.zig");
+const world_spawner_ghosts = @import("world_spawner_ghosts.zig");
 const Primitive = world_renderer.Primitive;
 const WorldRenderer = world_renderer.WorldRenderer;
 const materialFor = world_materials.materialFor;
@@ -383,6 +384,9 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     self.draw_scene_group = null;
     // Mesh particles are meshes: lit, shadowed, and sorted with the
     // translucent meshes below (docs/RENDERING.md → "Particles").
+    // A Spawner's burst before it starts, where Play will put it
+    // (docs/EDITOR.md -> "Spawners"); nothing in the world.
+    try world_spawner_ghosts.collect(self, world, camera_pos);
     try self.collectMeshParticles(world, camera_pos);
     // A crowd's units are meshes too: one instanced draw per crowd
     // (docs/SCALE.md → "Drawing"), until Phase 25 part 2's GPU-driven path.

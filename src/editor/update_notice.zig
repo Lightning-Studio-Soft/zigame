@@ -11,11 +11,15 @@
 //!   a day, on a worker with its own `std.Io` (`Checker`), never holding up a
 //!   frame; offline is silent.
 //! - **The line** over the conversation when the newest version read is newer
-//!   than this one: "zigame 1.0.1 is out", **Download** (the release page, in
-//!   the browser) and **Dismiss** (that version only). Nothing installs.
+//!   than this one: "zigame 1.0.1 is out", **Update and restart** (a copy that
+//!   updates itself: `Installer`), **Download** (the release page, in the
+//!   browser) and **Dismiss** (that version only). Once after a version on
+//!   trial did not start twice, the line says zigame went back.
 //! - **Settings → General → Privacy**: the switch, **Check for updates** (a
 //!   check now, whatever the switch: the click is the consent) with its result
-//!   in words, and **Release notes** (the latest release's page).
+//!   in words, and **Release notes** (the latest release's page); for a copy
+//!   that updates itself, **Install updates automatically** and **Go back to
+//!   <version>**, else why it updates by hand.
 //!
 //! The state is the editor's own `editor.json` → `update_check`, which the
 //! shell hands to the chat, the Settings sheet and the Session every frame.
@@ -29,6 +33,12 @@ const chat_pane = @import("chat_pane.zig");
 const update = @import("../package/update.zig");
 const engine_release = @import("../package/engine_release.zig");
 const version = @import("../version.zig");
+const update_engine = @import("../package/update_engine.zig");
+const update_swap = @import("../package/update_engine_swap.zig");
+const update_run = @import("../package/update_engine_run.zig");
+const engine_update_ops = @import("../ops/engine_update_ops.zig");
+const blocking_io = @import("../util/blocking_io.zig");
+const sdl3 = @import("sdl3");
 
 const ChatPane = chat_pane.ChatPane;
 const State = engine_release.State;
@@ -48,16 +58,30 @@ pub const check_now_tag = "settings.update_check";
 pub const notes_tag = "settings.update_notes";
 pub const result_tag = "settings.update_result";
 pub const result_download_tag = "settings.update_download";
+/// zigame updating itself: the line's button, the went-back line, and
+/// Settings' switch, button, Go back and words.
+pub const update_restart_tag = "update.line.update";
+pub const went_back_tag = "update.went_back";
+pub const went_back_dismiss_tag = "update.went_back.dismiss";
+pub const start_note_tag = "update.start_note";
+pub const start_note_dismiss_tag = "update.start_note.dismiss";
+pub const auto_tag = "settings.update_auto";
+pub const settings_update_tag = "settings.update_apply";
+pub const go_back_tag = "settings.update_go_back";
+pub const install_words_tag = "settings.update_install_words";
+pub const update_label = "Update and restart";
+pub const auto_label = "Install updates automatically";
+pub const auto_caption = "With the daily check on, a newer zigame downloads in the background and goes in the next time zigame starts. Your projects keep the engine version they name.";
 
 pub const question_title = "Check for new versions of zigame?";
-pub const question_body = "Once a day the editor asks GitHub which version is newest. It sends nothing else and installs nothing: a newer version shows a line here with a Download link.";
+pub const question_body = "Once a day the editor asks GitHub which version is newest. It sends nothing else and installs nothing on its own: a newer version shows a line here.";
 pub const yes_label = "Check once a day";
 pub const no_label = "No thanks";
 /// The chat's notes after an answer.
 pub const yes_note = "The editor will check for a newer zigame once a day. Settings → General → Privacy turns it off.";
 pub const no_note = "No version checks. Settings → General → Privacy has Check for updates, and turns the daily check on.";
 pub const daily_label = "Check for new versions of zigame once a day";
-pub const daily_caption = "Asks GitHub which version is newest; sends nothing else and installs nothing.";
+pub const daily_caption = "Asks GitHub which version is newest and sends nothing else.";
 pub const checking_words = "Checking…";
 
 // ─── Where a link goes ───────────────────────────────────────────────────────
@@ -185,6 +209,8 @@ pub const Checker = struct {
     /// **Keep a finished check** in `state` (the UI thread, once a frame).
     /// True on the frame one finished.
     pub fn poll(self: *Checker, state: *State, io: std.Io) bool {
+        // zigame updating itself keeps its own work on the same frame.
+        if (self == &shared) installer.poll(state);
         if (self.phase.load(.acquire) != @backingInt(Phase.done)) return false;
         engine_release.record(state, self.fetched, self.clock(io));
         if (self.manual) self.shown = self.fetched;
@@ -255,17 +281,68 @@ pub fn lineVersion(self: *const ChatPane) ?[]const u8 {
     return engine_release.bannerVersion(state, version.engine);
 }
 
-/// The line is up.
+/// The line is up: a newer version, the went-back line or the start's note.
 pub fn lineShown(self: *const ChatPane) bool {
-    return lineVersion(self) != null;
+    return lineVersion(self) != null or installer.wentBack() != null or installer.startNote() != null;
 }
 
-/// **"zigame 1.0.1 is out"**, with Download and Dismiss, over the conversation.
+/// **"zigame 1.0.1 is out"**, with Update and restart (when this copy updates
+/// itself), Download and Dismiss, over the conversation. Or, once after a
+/// version on trial did not start twice, the line that says so.
 pub fn drawLine(self: *ChatPane) void {
+    if (installer.wentBack()) |status| return drawWentBack(status);
+    if (installer.startNote()) |note| return drawStartNote(note);
     const newest = lineVersion(self) orelse return;
     const state = self.update_check.?;
+    var line = lineBox();
+    defer line.deinit();
+    var buffer: [64]u8 = undefined;
+    const said = installer.words();
+    // A version number in a short line: cut, if ever, at the end.
+    theme_dvui.oneLine(@src(), if (said.len > 0) said else engine_release.Verdict.newer.sentence(&buffer, version.engine, newest), .{}, lineWords());
+    const self_updating = installer.install() != null;
+    if (self_updating and !installer.downloading() and
+        layout.button(@src(), update_label, .filled).tag(update_restart_tag).gravityY(0.5).draw())
+    {
+        _ = installer.updateAndRestart();
+    }
+    if (layout.button(@src(), "Download", if (self_updating) .outlined else .filled).tag(download_tag).gravityY(0.5).draw()) {
+        if (!openPage(state.downloadPage())) self.convo.appendSystem("the browser could not be opened from here; the page is " ++ engine_release.latest_page) catch {};
+    }
+    if (layout.button(@src(), "Dismiss", .ghost).tag(dismiss_tag).gravityY(0.5).draw()) {
+        state.dismissed = state.newest;
+    }
+}
+
+fn drawWentBack(status: update_swap.Status) void {
+    var line = lineBox();
+    defer line.deinit();
+    var buffer: [160]u8 = undefined;
+    const words = std.fmt.bufPrint(&buffer, "zigame {s} did not start twice, so zigame {s} opened instead.", .{ status.went_back_from.slice(), status.went_back_to.slice() }) catch "zigame went back to the version before the update.";
+    // Dismiss first, packed from the right: an ellipsized label still asks
+    // for its whole text, so drawn last on a narrow chat the button was the
+    // one pushed off. Packed first it keeps its width and the words are cut.
+    if (layout.button(@src(), "Dismiss", .ghost).tag(went_back_dismiss_tag).gravityX(1).gravityY(0.5).draw()) installer.dismissWentBack();
+    // Two version numbers in a short line: cut, if ever, at the end.
+    var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .tag = went_back_tag });
+    theme_dvui.oneLine(@src(), words, .{}, lineWords());
+    cell.deinit();
+}
+
+fn drawStartNote(note: []const u8) void {
+    var line = lineBox();
+    defer line.deinit();
+    // Dismiss first, packed from the right, as on the went-back line.
+    if (layout.button(@src(), "Dismiss", .ghost).tag(start_note_dismiss_tag).gravityX(1).gravityY(0.5).draw()) installer.start_line_done = true;
+    // One line, like the went-back line: cut, if ever, at the end.
+    var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .tag = start_note_tag });
+    theme_dvui.oneLine(@src(), note, .{}, lineWords());
+    cell.deinit();
+}
+
+fn lineBox() *dvui.BoxWidget {
     const theme = ds.tokens.current;
-    var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
+    return dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
         .expand = .horizontal,
         .padding = ds.paddingXY(layout.snap(theme.space_md), layout.snap(theme.space_2xs)),
         .min_size_content = .{ .w = 0, .h = layout.control_height },
@@ -275,21 +352,16 @@ pub fn drawLine(self: *ChatPane) void {
         .color_border = .{ .color = theme.border_subtle },
         .tag = line_tag,
     });
-    defer line.deinit();
-    var buffer: [64]u8 = undefined;
-    // A version number in a short line: cut, if ever, at the end.
-    theme_dvui.oneLine(@src(), engine_release.Verdict.newer.sentence(&buffer, version.engine, newest), .{}, .{
+}
+
+fn lineWords() dvui.Options {
+    const theme = ds.tokens.current;
+    return .{
         .expand = .horizontal,
         .gravity_y = 0.5,
         .font = ds.fontMedium(theme.font_size_md),
         .color_text = .{ .color = theme.text_primary },
-    });
-    if (layout.button(@src(), "Download", .filled).tag(download_tag).gravityY(0.5).draw()) {
-        if (!openPage(state.downloadPage())) self.convo.appendSystem("the browser could not be opened from here; the page is " ++ engine_release.latest_page) catch {};
-    }
-    if (layout.button(@src(), "Dismiss", .ghost).tag(dismiss_tag).gravityY(0.5).draw()) {
-        state.dismissed = state.newest;
-    }
+    };
 }
 
 // ─── Settings → General → Privacy ────────────────────────────────────────────
@@ -321,6 +393,7 @@ pub fn drawSettings(state: *State) bool {
         .font = ds.font(theme.font_size_md),
         .color_text = .{ .color = theme_dvui.onGlass(.weak) },
     });
+    if (drawInstallSettings(state)) changed = true;
     const result = resultWords(state);
     {
         var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
@@ -337,7 +410,13 @@ pub fn drawSettings(state: *State) bool {
         // Download sits with the buttons, last, not beside the words: a
         // button after a sentence of its own width made a near-miss column
         // with Release notes in the row above (`ui_lint`'s column rule).
-        if (result.newer and layout.button(@src(), "Download", .filled).tag(result_download_tag).gravityY(0.5).draw()) {
+        const self_updating = installer.install() != null;
+        if (result.newer and self_updating and !installer.downloading() and
+            layout.button(@src(), update_label, .filled).tag(settings_update_tag).gravityY(0.5).draw())
+        {
+            _ = installer.updateAndRestart();
+        }
+        if (result.newer and layout.button(@src(), "Download", if (self_updating) .outlined else .filled).tag(result_download_tag).gravityY(0.5).draw()) {
             _ = openPage(state.downloadPage());
         }
     }
@@ -349,7 +428,77 @@ pub fn drawSettings(state: *State) bool {
             .color_text = .{ .color = theme_dvui.onGlass(.primary) },
         });
     }
+    // Under the answer it belongs with, not between the buttons and it.
+    drawGoBack();
     return changed;
+}
+
+/// **Install updates automatically**, or why this copy updates by hand.
+/// True when the setting changed.
+fn drawInstallSettings(state: *State) bool {
+    const theme = ds.tokens.current;
+    if (installer.notHere()) |why| {
+        var buffer: [160]u8 = undefined;
+        const words = std.fmt.bufPrint(&buffer, "Update and restart is not offered here: {s}.", .{why.describe()}) catch why.describe();
+        var line = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .tag = install_words_tag });
+        defer line.deinit();
+        theme_dvui.words(@src(), words, .{
+            .font = ds.font(theme.font_size_md),
+            .color_text = .{ .color = theme_dvui.onGlass(.weak) },
+        });
+        return false;
+    }
+    if (installer.install() == null) return false;
+    var changed = false;
+    {
+        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
+            .expand = .horizontal,
+            .min_size_content = .{ .w = 0, .h = layout.control_height },
+        });
+        defer row.deinit();
+        var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .min_size_content = .{ .w = 0, .h = layout.control_height },
+            .gravity_y = 0.5,
+            .tag = auto_tag,
+        });
+        defer cell.deinit();
+        var automatic = state.auto_install;
+        if (ds.checkbox(@src(), &automatic).size(.sm).label(auto_label).draw()) {
+            state.auto_install = automatic;
+            changed = true;
+        }
+    }
+    theme_dvui.words(@src(), auto_caption, .{
+        .font = ds.font(theme.font_size_md),
+        .color_text = .{ .color = theme_dvui.onGlass(.weak) },
+    });
+    return changed;
+}
+
+/// **Go back to <version>** (the version the last update replaced), and the
+/// words about the last attempt.
+fn drawGoBack() void {
+    if (installer.install() == null) return;
+    const theme = ds.tokens.current;
+    const status = installer.readStatus();
+    if (status.previous.len > 0 and !installer.downloading()) {
+        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
+            .expand = .horizontal,
+            .min_size_content = .{ .w = 0, .h = layout.control_height },
+        });
+        defer row.deinit();
+        var buffer: [64]u8 = undefined;
+        const label = std.fmt.bufPrint(&buffer, "Go back to {s}", .{status.previous.slice()}) catch "Go back";
+        if (layout.button(@src(), label, .outlined).tag(go_back_tag).gravityY(0.5).draw()) _ = installer.goBack();
+    }
+    const said = installer.words();
+    if (said.len == 0) return;
+    var line = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .tag = install_words_tag });
+    defer line.deinit();
+    theme_dvui.words(@src(), said, .{
+        .font = ds.font(theme.font_size_md),
+        .color_text = .{ .color = theme_dvui.onGlass(.primary) },
+    });
 }
 
 /// What **Check for updates** found, in words (null before a check), and
@@ -363,6 +512,342 @@ fn resultWords(state: *const State) struct { words: ?[]const u8, newer: bool } {
 
 /// The result's words outlive the frame they are formatted in.
 var result_buffer: [96]u8 = undefined;
+
+// ─── Updating zigame itself ──────────────────────────────────────────────────
+
+/// What `Installer` is doing.
+const Work = enum(u8) { idle, downloading, done };
+
+/// **Update and restart, Go back and the automatic download**, the editor's
+/// side of `package/update_engine*.zig` (docs/PACKAGING.md → "zigame updates
+/// itself"). The download runs on its own thread with its own `std.Io`; the
+/// UI thread (`poll`, from `Checker.poll` once a frame) keeps what it found
+/// and, for **Update and restart**, closes the editor the way its close
+/// button does: the command line's `Edge.end` puts the new version in place
+/// and starts it. Nothing downloads before the person's click, or before they
+/// turned **Install updates automatically** on.
+pub const Installer = struct {
+    work: std.atomic.Value(u8) = .init(@backingInt(Work.idle)),
+    /// Written by the worker before `work` turns `done`.
+    staged: update_engine.Staged = .{ .outcome = .up_to_date },
+    /// The download under way was a click: restart once it is in.
+    restart_after: bool = false,
+    /// The automatic download started in this run.
+    auto_started: bool = false,
+    /// The went-back line was dismissed or the start's line was read.
+    start_line_done: bool = false,
+    /// The ops' door is registered (`engine_update_ops.registered`).
+    registered: bool = false,
+    /// Words about the last attempt (the line and Settings show them).
+    words_buffer: [240]u8 = undefined,
+    words_len: usize = 0,
+    /// What waits and what is kept (read when something changed).
+    status: ?update_swap.Status = null,
+    /// A test's edge; null is the editor's (`Edge.current`).
+    edge: ?*update_run.Edge = null,
+    /// A test's fake GitHub; null is the network (and, in a test build, none).
+    fetcher: ?update.Fetcher = null,
+    /// A test's key and list; null is the built-in key and GitHub's list.
+    public_key: ?[]const u8 = null,
+    manifest_url: ?[]const u8 = null,
+    current_version: []const u8 = version.engine,
+    /// macOS: a test's codesign; null is the real check.
+    app_check: ?update_engine.AppCheck = null,
+    /// A test's window: counts the closes instead of closing.
+    closes: ?*usize = null,
+
+    fn edgeOf(self: *const Installer) ?*update_run.Edge {
+        return self.edge orelse update_run.Edge.current;
+    }
+
+    /// This copy's install, or null when it updates by hand (or this host
+    /// is not the editor).
+    pub fn install(self: *const Installer) ?*const update_engine.Install {
+        const edge = self.edgeOf() orelse return null;
+        return edge.install();
+    }
+
+    /// Why this copy updates by hand, when the editor knows it.
+    pub fn notHere(self: *const Installer) ?update_engine.NotHere {
+        const edge = self.edgeOf() orelse return null;
+        return switch (edge.found) {
+            .install => null,
+            .none => |why| why,
+        };
+    }
+
+    /// A download is under way.
+    pub fn downloading(self: *const Installer) bool {
+        return self.work.load(.acquire) == @backingInt(Work.downloading);
+    }
+
+    /// The words about the last attempt ("" when none).
+    pub fn words(self: *const Installer) []const u8 {
+        return self.words_buffer[0..self.words_len];
+    }
+
+    fn say(self: *Installer, comptime format: []const u8, arguments: anytype) void {
+        const written = std.fmt.bufPrint(&self.words_buffer, format, arguments) catch self.words_buffer[0..0];
+        self.words_len = written.len;
+    }
+
+    /// What waits and what is kept, read once and again after a change.
+    pub fn readStatus(self: *Installer) update_swap.Status {
+        if (self.status) |known| return known;
+        const found = self.install() orelse return .{};
+        const read = update_swap.readStatus(std.heap.page_allocator, ioOf(self), found);
+        self.status = read;
+        return read;
+    }
+
+    fn ioOf(self: *const Installer) std.Io {
+        const edge = self.edgeOf().?;
+        return edge.io;
+    }
+
+    /// **Update and restart**: download, check and stage the newest release
+    /// for this install, then close the editor; it comes back as the new
+    /// version. False (with words) when it cannot start.
+    pub fn updateAndRestart(self: *Installer) bool {
+        const edge = self.edgeOf() orelse {
+            self.say("{s}", .{update_engine.NotHere.other_layout.describe()});
+            return false;
+        };
+        if (self.install() == null) {
+            self.say("{s}", .{self.notHere().?.describe()});
+            return false;
+        }
+        if (self.downloading()) {
+            // The automatic download becomes this click's.
+            self.restart_after = true;
+            return true;
+        }
+        if (edge.othersOpen()) {
+            self.say("Another zigame window of this install is open: close it, then Update and restart.", .{});
+            return false;
+        }
+        return self.start(true);
+    }
+
+    /// **Go back to <version>**: the version the last update replaced, kept
+    /// on disk; the editor closes and that version starts.
+    pub fn goBack(self: *Installer) bool {
+        const found = self.install() orelse return false;
+        if (self.downloading()) return false;
+        const edge = self.edgeOf().?;
+        if (edge.othersOpen()) {
+            self.say("Another zigame window of this install is open: close it, then Go back.", .{});
+            return false;
+        }
+        const previous = update_swap.requestGoBack(std.heap.page_allocator, edge.io, found) catch null orelse {
+            self.say("No earlier zigame is kept here.", .{});
+            return false;
+        };
+        self.status = null;
+        self.say("Going back to zigame {s}…", .{previous.slice()});
+        self.restartNow();
+        return true;
+    }
+
+    /// What a download's worker owns: its own copy of the install, since the
+    /// editor's window may close (and free its edge) while it runs.
+    const Job = struct {
+        installer: *Installer,
+        install: update_engine.Install,
+        /// Started by itself, not by a click: the version this install went
+        /// back from is skipped.
+        auto: bool,
+    };
+
+    fn start(self: *Installer, restart_after: bool) bool {
+        if (self.work.load(.acquire) != @backingInt(Work.idle)) return false;
+        const found = self.install() orelse return false;
+        const job = std.heap.page_allocator.create(Job) catch return false;
+        job.* = .{
+            .installer = self,
+            .install = found.clone(std.heap.page_allocator) catch {
+                std.heap.page_allocator.destroy(job);
+                return false;
+            },
+            .auto = !restart_after,
+        };
+        self.restart_after = restart_after;
+        self.say("Downloading zigame…", .{});
+        self.work.store(@backingInt(Work.downloading), .release);
+        if (comptime builtin.single_threaded) {
+            runDownload(job);
+            return true;
+        }
+        const thread = std.Thread.spawn(.{}, runDownload, .{job}) catch |err| {
+            log.warn("update not started: {s}", .{@errorName(err)});
+            job.install.deinit(std.heap.page_allocator);
+            std.heap.page_allocator.destroy(job);
+            self.staged = .{ .outcome = .download_failed };
+            self.work.store(@backingInt(Work.done), .release);
+            return true;
+        };
+        thread.detach();
+        return true;
+    }
+
+    fn runDownload(job: *Job) void {
+        const self = job.installer;
+        self.staged = download(self, &job.install, job.auto);
+        job.install.deinit(std.heap.page_allocator);
+        std.heap.page_allocator.destroy(job);
+        self.work.store(@backingInt(Work.done), .release);
+    }
+
+    fn download(self: *Installer, found: *const update_engine.Install, auto: bool) update_engine.Staged {
+        // A worker's own `Io`: the Session's is single-caller, and the
+        // request's budget races a timer. It spawns (macOS's codesign), so
+        // it carries the process's environment.
+        var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{});
+        defer threaded.deinit();
+        blocking_io.inheritProcessEnviron(&threaded);
+        const worker_io = threaded.io();
+        // The version this install went back from (by itself, or by the
+        // person's Go back) is not downloaded again by itself; a click
+        // installs it.
+        const skip: engine_release.Version = if (auto) update_swap.readStatus(std.heap.page_allocator, worker_io, found).went_back_from else .{};
+        var http: update.HttpFetcher = undefined;
+        const fetcher = self.fetcher orelse if (builtin.is_test)
+            return .{ .outcome = .unreachable_list }
+        else
+            update_run.httpFetcher(&http, std.heap.page_allocator, worker_io);
+        return update_engine.stage(.{
+            .allocator = std.heap.page_allocator,
+            .io = worker_io,
+            .fetcher = fetcher,
+            .install = found,
+            .public_key = self.public_key orelse update_engine.public_key,
+            .manifest_url = self.manifest_url orelse update_engine.latest_manifest_url,
+            .current_version = self.current_version,
+            .skip = skip.slice(),
+            .app_check = self.app_check,
+        });
+    }
+
+    fn restartNow(self: *Installer) void {
+        update_run.restart.request();
+        if (self.closes) |count| {
+            count.* += 1;
+            return;
+        }
+        if (builtin.is_test) return;
+        // The window's close button's path: the editor closes as it always
+        // does, and the command line's `Edge.end` takes over.
+        sdl3.events.push(.{ .quit = .{ .common = .{ .timestamp = 0 } } }) catch |err| {
+            log.err("the editor could not close for the update: {s}", .{@errorName(err)});
+        };
+    }
+
+    /// **Once a frame** (UI thread): end a lasting start's trial, start the
+    /// automatic download when it is on and a newer version is known, and
+    /// keep a finished download: restart for a click, wait for the next
+    /// start otherwise.
+    pub fn poll(self: *Installer, state: *const State) void {
+        const edge = self.edgeOf() orelse return;
+        if (!self.registered and self.edge == null) {
+            engine_update_ops.registered = self.updater();
+            self.registered = true;
+        }
+        edge.confirmIfLasted();
+        if (self.work.load(.acquire) == @backingInt(Work.done)) {
+            self.finishDownload();
+        } else if (self.wantsAuto(state)) {
+            self.auto_started = true;
+            _ = self.start(false);
+        }
+    }
+
+    fn wantsAuto(self: *Installer, state: *const State) bool {
+        if (self.auto_started or !state.auto_install or state.choice != .on) return false;
+        if (self.install() == null) return false;
+        const newest = state.newest.slice();
+        if (newest.len == 0 or !engine_release.validVersion(newest) or !update.isNewer(newest, self.current_version)) return false;
+        const status = self.readStatus();
+        // Gone back from (by itself or by the person): never brought back by
+        // itself. Already waiting for the next start: nothing to download.
+        return !std.mem.eql(u8, status.went_back_from.slice(), newest) and !std.mem.eql(u8, status.pending.slice(), newest);
+    }
+
+    fn finishDownload(self: *Installer) void {
+        const staged = self.staged;
+        self.status = null;
+        self.work.store(@backingInt(Work.idle), .release);
+        switch (staged.outcome) {
+            .staged => {
+                if (self.restart_after) {
+                    self.say("zigame {s} is downloaded and checked: restarting…", .{staged.version.slice()});
+                    self.restartNow();
+                } else {
+                    self.say("zigame {s} is downloaded and checked: it goes in the next time zigame starts.", .{staged.version.slice()});
+                }
+            },
+            .up_to_date => self.say("zigame {s} is the newest release with a download for this install.", .{self.current_version}),
+            else => self.say("zigame was not updated: {s}.", .{staged.outcome.describe()}),
+        }
+        log.info("update: {s}", .{@tagName(staged.outcome)});
+    }
+
+    /// The went-back line: the version on trial did not start twice, so the
+    /// one before it opened. Null when there is nothing to say.
+    pub fn wentBack(self: *Installer) ?update_swap.Status {
+        if (self.start_line_done) return null;
+        const status = self.readStatus();
+        if (status.went_back_from.len == 0 or status.went_back_shown) return null;
+        return status;
+    }
+
+    /// The start's own line, once: an update this start could not put in
+    /// place and that the person must act on (an MSI update another zigame
+    /// kept from installing; a swap that could not be put back). Null when
+    /// there is nothing to say.
+    pub fn startNote(self: *const Installer) ?[]const u8 {
+        if (self.start_line_done) return null;
+        const edge = self.edgeOf() orelse return null;
+        return switch (edge.started.outcome) {
+            .msi_gave_up => "zigame was not updated: another zigame stayed open. Close it, then Update and restart",
+            .damaged => "An update was cut short and could not be put back: reinstall zigame",
+            else => null,
+        };
+    }
+
+    /// The went-back line was dismissed: it stays hidden.
+    pub fn dismissWentBack(self: *Installer) void {
+        self.start_line_done = true;
+        const found = self.install() orelse return;
+        update_swap.markWentBackShown(std.heap.page_allocator, ioOf(self), found);
+        self.status = null;
+    }
+
+    /// The ops' door: `apply_engine_update` and `rollback_engine_update`.
+    pub fn updater(self: *Installer) engine_update_ops.Updater {
+        return .{ .context = self, .vtable = &updater_vtable };
+    }
+
+    const updater_vtable: engine_update_ops.Updater.VTable = .{ .apply = applyForAgent, .rollback = rollbackForAgent };
+
+    fn applyForAgent(context: *anyopaque, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        const self: *Installer = @ptrCast(@alignCast(context));
+        const started = self.updateAndRestart();
+        return answer(allocator, started, if (started) "the download started; the editor restarts into the new version once it is checked" else self.words());
+    }
+
+    fn rollbackForAgent(context: *anyopaque, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
+        const self: *Installer = @ptrCast(@alignCast(context));
+        const started = self.goBack();
+        return answer(allocator, started, if (started) "the editor closes and the previous version starts" else self.words());
+    }
+
+    fn answer(allocator: std.mem.Allocator, started: bool, note: []const u8) error{OutOfMemory}![]u8 {
+        return std.json.Stringify.valueAlloc(allocator, .{ .started = started, .note = note }, .{});
+    }
+};
+
+/// The editor's one installer.
+pub var installer: Installer = .{};
 
 test {
     _ = @import("update_notice_tests.zig");

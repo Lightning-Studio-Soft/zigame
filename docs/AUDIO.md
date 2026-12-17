@@ -386,7 +386,9 @@ next one's.
 
 `update` points the listener, creates a `ma_sound` for every entity that gained an
 `AudioSource`, pushes only the fields that changed since the last frame, drops the
-sounds whose entity or component is gone, and reaps finished one-shots.
+sounds whose entity or component is gone, and reaps finished one-shots. A sound or a music
+player whose id was destroyed and handed out again since the last `update` (`World.bornAfter`)
+is dropped first: the new entity on that id starts its own sound, never the old one's.
 
 **Unlike physics and scripts, audio is also synced while stopped or paused.** Setting a
 clip in the inspector or through an MCP `set_component` should be audible without

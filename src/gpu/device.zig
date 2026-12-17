@@ -5,6 +5,7 @@ const wgpu = @import("wgpu");
 const platform = @import("../platform/window_sdl3.zig");
 const surface_format = @import("surface_format.zig");
 const submit_mod = @import("submit.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const passes = @import("passes.zig");
 const frame_gate_mod = @import("frame_gate.zig");
 const wayland_frames = @import("../platform/wayland_frames.zig");
@@ -231,19 +232,10 @@ pub const GpuDevice = struct {
                 .nextInChain = null,
                 .label = wgpu.WGPUStringView{ .data = "default", .length = 7 },
             },
-            .deviceLostCallbackInfo = .{
-                .nextInChain = null,
-                .mode = wgpu.WGPUCallbackMode_AllowSpontaneous,
-                .callback = null,
-                .userdata1 = null,
-                .userdata2 = null,
-            },
-            .uncapturedErrorCallbackInfo = .{
-                .nextInChain = null,
-                .callback = null,
-                .userdata1 = null,
-                .userdata2 = null,
-            },
+            // A GPU error is logged and its frame dropped, never an abort
+            // (`gpu_errors.zig`).
+            .deviceLostCallbackInfo = gpu_errors.deviceLostCallbackInfo(),
+            .uncapturedErrorCallbackInfo = gpu_errors.uncapturedErrorCallbackInfo(),
         };
 
         _ = wgpu.wgpuAdapterRequestDevice(adapter, &device_desc, .{

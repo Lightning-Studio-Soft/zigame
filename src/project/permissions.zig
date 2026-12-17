@@ -81,6 +81,19 @@ pub const project_tool_prefix = "project_";
 /// `ask_person` that every CLI asks through: an answer, not a permission).
 pub const never_remembered = [_][]const u8{ "approve", "ExitPlanMode", "AskUserQuestion", "ask_person" };
 
+/// **Asked every time**: no "Always allow", and skipping every prompt skips
+/// none of them, though the person may always deny them. Replacing zigame
+/// itself, or going back to the version before, closes the editor and
+/// changes the program every project runs on (docs/PRIVACY.md).
+pub const asked_every_time = [_][]const u8{ "apply_engine_update", "rollback_engine_update" };
+
+fn askedEveryTime(key: []const u8) bool {
+    for (asked_every_time) |name| {
+        if (std.mem.eql(u8, key, name)) return true;
+    }
+    return false;
+}
+
 /// **What skipping every prompt lets run**, in the words every door
 /// shows before it is turned on: the page's confirmation, `zigame
 /// permissions <dir> bypass on`.
@@ -194,6 +207,7 @@ pub fn isRememberable(key: Key) bool {
     for (never_remembered) |name| {
         if (std.mem.eql(u8, key.tool, name)) return false;
     }
+    if (askedEveryTime(key.tool)) return false;
     if (isProjectTool(key.tool) and key.digest == null) return false;
     return true;
 }
@@ -217,9 +231,10 @@ pub fn isDeniable(tool: []const u8) bool {
 /// **Whether skipping every prompt may answer a prompt for `tool`**:
 /// every tool but `never_remembered` — the plan card stays the person's
 /// click (an Explain or plan turn stays read-only), a question stays a
-/// question, and the bridge never approves itself.
+/// question, and the bridge never approves itself — and
+/// `asked_every_time`.
 pub fn skippable(tool: []const u8) bool {
-    return isDeniable(tool);
+    return isDeniable(tool) and !askedEveryTime(toolKey(tool));
 }
 
 /// A tool whose call changes nothing when one of its arguments says so.

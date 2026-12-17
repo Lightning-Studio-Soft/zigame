@@ -66,6 +66,16 @@ the least-used buttons go into **⋯** before the name gets shorter.
 
 Drop a picture, model, sound, font or `.hdr` sky on the preview to import it ([assets](ASSETS.md)).
 
+### Spawners
+
+A `Spawner` with a `burst` stands for all its copies ([Spawners](PROJECT_FORMAT.md#spawners-one-entity-many-copies)).
+While the game is stopped, the preview draws each copy where Play will put it, in its own size and colour (for a
+template with a built-in mesh such as `sphere` or `cube`; a model template shows its copies from Play on); the scene
+tree shows the spawner as one row, **Balls ×500**, and the copies none. Clicking a copy, stopped or playing, selects
+the spawner. Its card in the drawer picks the **Layout** (box, grid, ring, line) and lists the **Variations**: `+`
+adds a row that changes nothing yet (the template's own scale); then name its field and type its **Min** and **Max**.
+`/unpack_spawner` turns the copies into ordinary entities you can edit one by one.
+
 ## Play and test
 
 | Key | Does |
@@ -121,10 +131,26 @@ is not asked again. Settings → General → Privacy turns the daily check on or
 1.0.0 is the newest" or "Couldn't reach GitHub") and **Release notes** (the latest release's page).
 `zigame update check` does the same from a terminal.
 
-With the daily check on, a newer version shows a line over the conversation: **Download** opens its
-release page in your browser, **Dismiss** hides that version. Nothing installs itself. The agent's
-`check_engine_update` reports the setting and the last result. What is sent is in
-docs/PRIVACY.md.
+With the daily check on, a newer version shows a line over the conversation: **Update and restart**
+downloads it, checks it, closes the editor and opens the new version; **Download** opens its
+release page in your browser; **Dismiss** hides that version. Nothing downloads before you click,
+unless you turned on **Install updates automatically** in Settings → General → Privacy: then a
+newer version downloads in the background and goes in the next time zigame starts. The version
+it replaced is kept, and **Go back to <version>** in the same place returns to it; the automatic
+download then leaves the version you went back from alone. If a new version (or one you went back
+to) closes in its first seconds twice in a row, the next start goes back by itself and the line
+says so. Update and restart opens the same project again, and nothing else of the command line
+that started the editor (a `--say` turn is not sent twice). When an MSI install's update could
+not go in because another zigame stayed open, the line says so. Your projects keep the engine
+version they name. A copy zigame cannot update (one
+from a package manager, a build from source, a folder you cannot write) says why and keeps
+Download. How it works: docs/PACKAGING.md → "zigame updates itself".
+
+The agent's `check_engine_update` reports the setting and the last result; its
+`apply_engine_update` and `rollback_engine_update` ask you on the approval card every time: the
+card offers no Always allow for them, and skipping every prompt skips neither.
+`zigame update apply` and `zigame update rollback` do the same from a terminal. What is sent is
+in docs/PRIVACY.md.
 
 ## Sheets
 

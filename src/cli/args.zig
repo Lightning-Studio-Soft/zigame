@@ -252,7 +252,7 @@ pub const BlenderCheckKind = enum { mesh, rig, animation };
 /// `select` would only ever report an empty one. Its doors are the editor's
 /// click and the MCP `select` / `get_selection` tools against a running session
 /// (`zigame mcp`, the editor), exactly as `play` and `pause` have no CLI either.
-pub const SceneAction = enum { ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, @"break", pose, aim, place };
+pub const SceneAction = enum { ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, @"break", pose, aim, place, edit, read, unpack };
 
 /// `zigame version [dir] <action>` (docs/HISTORY.md).
 pub const VersionAction = enum { save, list, delete };
@@ -328,8 +328,12 @@ pub const ProgressAction = enum { ls, reset };
 pub const SigningAction = enum { ls, set, @"test" };
 /// The trusted folders: list them, trust one, forget one (`trust`).
 pub const TrustAction = enum { ls, add, rm };
-/// `zigame update <action>`: `check` asks GitHub for the newest zigame now.
-pub const UpdateAction = enum { check };
+/// `zigame update <action>`: `check` asks GitHub for the newest zigame now;
+/// `apply` updates this copy of zigame and `rollback` goes back
+/// (docs/PACKAGING.md → "zigame updates itself"); `finish-msi` is the MSI
+/// install's helper, started by zigame itself; `new-key` and `sign` are the
+/// maintainer's, making the release's signed `zigame-update.json`.
+pub const UpdateAction = enum { check, apply, rollback, @"finish-msi", @"new-key", sign };
 /// Turbo mode's files: the policies, one policy's rules, the run logs, a new
 /// policy copied from safe (`turbo`).
 pub const TurboAction = enum { ls, check, log, new };
@@ -420,6 +424,8 @@ pub const Invocation = struct {
     parent: ?u32 = null,
     /// `prefab revert --component <Name>`: revert only this component.
     component: ?[]const u8 = null,
+    /// `scene read --components A,B`: answer only these components of each entity.
+    components: ?[]const u8 = null,
     /// `prefab revert --component <Name> --field <name>`: only this field.
     field: ?[]const u8 = null,
     scenes_action: ?ScenesAction = null,
@@ -1819,12 +1825,21 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .add, .rm => .{ .min = 1, .max = 1 },
             });
         },
-        // `zigame update check`: no project — the editor's version check, asked now.
+        // `zigame update <action>`: no project — zigame's own version.
         .update => {
             if (found.len < 2) return error.MissingArgument;
-            invocation.update_action = std.meta.stringToEnum(UpdateAction, found[1]) orelse return error.UnknownUpdateAction;
+            const action = std.meta.stringToEnum(UpdateAction, found[1]) orelse return error.UnknownUpdateAction;
+            invocation.update_action = action;
             invocation.rest_start = 2;
-            try checkArity(found.len - 2, .{ .min = 0, .max = 0 });
+            try checkArity(found.len - 2, switch (action) {
+                .check, .apply, .rollback => .{ .min = 0, .max = 0 },
+                // `<install folder> [start]`
+                .@"finish-msi" => .{ .min = 1, .max = 3 },
+                // `<secret key file>`
+                .@"new-key" => .{ .min = 1, .max = 1 },
+                // `<downloads folder> <version> <secret key file>`
+                .sign => .{ .min = 3, .max = 3 },
+            });
         },
         .lanes => {
             if (found.len < 2) return error.MissingArgument;
@@ -1902,12 +1917,18 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 // Everything is a flag: --at, --parent, --name.
                 .ragdoll => .{ .min = 0, .max = 0 },
                 .@"break" => .{ .min = 1, .max = 1 },
+                // `<id>`: a Spawner whose burst becomes ordinary entities.
+                .unpack => .{ .min = 1, .max = 1 },
                 // `<id> [pose-json]`; the dials are flags.
                 .pose => .{ .min = 1, .max = 2 },
                 // `<id> <x> <y> <z>` or `<id> <target-id>`; `--flat` keeps it level.
                 .aim => .{ .min = 2, .max = 4 },
                 // `<rows-json>`; the scene, the group and --clear are flags.
                 .place => .{ .min = 1, .max = 1 },
+                // `<rows-json | rows.json | ->`.
+                .edit => .{ .min = 1, .max = 1 },
+                // `[<id[,id...]>]`; --filter, --component and --components narrow it.
+                .read => .{ .min = 0, .max = 1 },
             };
             const free = found.len - 3;
             if (free < arity.min) return error.MissingArgument;
@@ -2217,6 +2238,8 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.scale_given = true;
     } else if (std.mem.eql(u8, key, "parent")) {
         invocation.parent = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
+    } else if (std.mem.eql(u8, key, "components")) {
+        invocation.components = value;
     } else if (std.mem.eql(u8, key, "component")) {
         invocation.component = value;
     } else if (std.mem.eql(u8, key, "field")) {
@@ -2433,6 +2456,9 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame scene <dir> move|rotate|scale <id[,id...]> <x> <y> <z> [--absolute] [--space world|local]", .tool = "transform" },
     .{ .syntax = "zigame scene <dir> aim <id> <x> <y> <z> | <id> <target-id> [--flat]", .tool = "aim" },
     .{ .syntax = "zigame scene <dir> place <rows-json> [--scene scenes/x.json|ui/x.json] [--group G] [--clear]", .tool = "place" },
+    .{ .syntax = "zigame scene <dir> edit <rows-json | rows.json | ->", .tool = "edit_entities" },
+    .{ .syntax = "zigame scene <dir> read [<id[,id...]>] [--filter F] [--component C] [--components A,B]", .tool = "get_entities" },
+    .{ .syntax = "zigame scene <dir> unpack <id>", .tool = "unpack_spawner" },
     .{ .syntax = "zigame asset <dir> add <file> [--kind texture|model|sound|font|hdri] [--at x,y,z] [--onto <id>] [--fit-height M] [--license L] [--author A] [--source S] [--json]", .tool = "import_asset" },
     .{ .syntax = "zigame asset <dir> add <file|folder|kit.zip>... [--into F] [--kinds model,texture] [--within F] [--fit-height M] [--license L] [--author A] [--source S] [--json]", .tool = "import_assets" },
     .{ .syntax = "zigame asset <dir> fetch <https-url> [--into F] [--kinds K] [--within F] [--fit-height M] [--license L] [--author A] [--source S] [--json]", .tool = "fetch_asset" },
@@ -2521,6 +2547,11 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]", .text = "\"Publish from GitHub\": write .github/workflows/zigame-publish.yml into the project and make it one edit: checkpoint. On every v* tag pushed to GitHub it builds the game on each platform's own runner with that platform's tools (Windows: single-file exe + Inno Setup installer; Linux: tarball + AppImage; macOS: .app + .dmg) from the zigame runtime this engine pins, checked by sha256, and attaches them to the tag's release. Only pinned platforms get a job; --targets picks some. A workflow zigame did not write is kept unless --force. --sign signs the Windows builds with signtool and a .pfx from the repository secrets ZIGAME_SIGN_PFX (base64) and ZIGAME_SIGN_PASSWORD, and the macOS .app with codesign + notarytool from ZIGAME_MAC_P12, ZIGAME_MAC_P12_PASSWORD, ZIGAME_NOTARY_APPLE_ID, ZIGAME_NOTARY_TEAM_ID and ZIGAME_NOTARY_PASSWORD, which you set with `gh secret set <NAME>` (docs/PACKAGING.md -> \"Signing on GitHub\"). The MCP tool is write_publish_workflow (it never forces)." },
     .{ .syntax = "zigame update-check <dir>", .text = "Dev: run one update check against the zigame-launch.json in <dir> (a `zigame build` bundle) and print what it decided, staging a newer verified build under .update/ but never swapping it in — that only happens on the game's own next start." },
     .{ .syntax = "zigame update check [--json]", .text = "Is a newer zigame out? Asks GitHub once, now, for the latest release's runtimes.json (nothing else is sent; nothing installs) and prints this version, the newest and its release page; --json prints the check_engine_update answer. What it read is kept in the editor's own editor.json, so the editor's line shows a newer one when its daily check is on (docs/EDITOR.md -> \"A newer zigame\"). Exit 1 when GitHub could not be reached or its answer could not be read." },
+    .{ .syntax = "zigame update apply", .text = "Update this copy of zigame: download the newest release for this kind of install from GitHub (the person typing it is the consent), check it against zigame-update.json, signed with zigame's release key built into this program (size, SHA-256, the program inside; on macOS the app's signature and Gatekeeper), and put it in place when no zigame editor of this install is open, keeping the old version for rollback; with one open it goes in at the editor's next start. An MSI install is upgraded by Windows Installer once the command exits. A copy that is not a zigame download (a package manager's, a build from source) or a folder you cannot write says so and changes nothing. Projects keep their engine version. Exit 1 when nothing was updated (docs/PACKAGING.md -> \"zigame updates itself\")." },
+    .{ .syntax = "zigame update rollback", .text = "Go back to the zigame version the last update replaced (kept on disk; nothing downloads), now when no editor of this install is open, else at its next start. Exit 1 when no earlier version is kept." },
+    .{ .syntax = "zigame update new-key <secret-key-file>", .text = "Maintainers: make zigame's release key. Writes the secret half to <secret-key-file> (never over an existing file; readable by you alone; keep it out of every repository) and prints the public half, which goes into src/package/update_release_key.zig." },
+    .{ .syntax = "zigame update sign <downloads-dir> <version> <secret-key-file>", .text = "Maintainers: write <downloads-dir>/zigame-update.json, the release's signed list: the size, SHA-256 and release URL of each zigame download in the folder (zigame-windows-x86_64.zip and .msi, zigame-macos-aarch64.app.tar.gz, zigame-linux-x86_64.AppImage and .tar.gz), signed with the secret key; it expires 180 days after signing. Attach it to the release with the downloads." },
+    .{ .syntax = "zigame update finish-msi <install-dir> [start [<project-dir>]]", .text = "Started by zigame itself, from a copy outside the install: waits for every editor of an MSI install to close, checks the downloaded .msi against its signed list again, runs it with msiexec /qn (a per-user upgrade), keeps it for rollback, and with start opens zigame again (on the project that was open)." },
     .{ .syntax = "zigame planet <dir> stats [--json]", .tool = "planet_stats" },
     .{ .syntax = "zigame planet <dir> regenerate <id> [--at x,y,z] [--radius R] [--json]", .tool = "regenerate_region" },
     .{ .syntax = "zigame planet <dir> dig|fill|smooth <id> --at x,y,z [--radius R] [--json]", .tool = "edit_planet" },
@@ -2586,7 +2617,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.InvalidOptionValue => "invalid option value (--agent claude|codex|gemini, --size WxH, --render WxH, --camera game|editor|<bookmark>, --template empty|sandbox3d|platformer|top_down_2d|platformer_game, --example mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout, --space world|local, --port N, --ws-port N, --seconds N, --volume V, --pitch P, --low/--high 0..1, --pad 1..8)",
         error.MissingArgument => "missing argument",
         error.TooManyArguments => "too many arguments",
-        error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, aim or place",
+        error.UnknownSceneAction => "scene action must be ls, get, spawn, set, rename, rm, save, reparent, duplicate, move, rotate, scale, ragdoll, break, pose, aim, place, edit, read or unpack",
         error.UnknownVersionAction => "version action must be save, list or delete (`zigame version [dir] list`)",
         error.UnknownForkAction => "fork action must be new, list, switch, main or compare (`zigame fork [dir] list`)",
         error.UnknownAsideAction => "aside action must be list or restore (`zigame aside [dir] list`)",
@@ -2620,7 +2651,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownTripoAction => "tripo takes key set|clear|status, or a project and check, generate, poll, download, clean, import, jobs or budget (`zigame tripo . check prop art/refs/crate.png`)",
         error.UnknownDocsWhat => "docs takes one subject: components (`zigame docs components`)",
         error.UnknownTrustAction => "trust action must be ls, add <dir> or rm <dir> (`zigame trust add ./cloned-game`)",
-        error.UnknownUpdateAction => "update takes check (`zigame update check`): is a newer zigame out?",
+        error.UnknownUpdateAction => "update takes check, apply, rollback, new-key or sign (`zigame update check`: is a newer zigame out?)",
         error.UnknownTurboAction => "turbo action must be ls, check <policy>, log [run-id] or new <policy> (`zigame turbo check night`)",
         error.UnknownLanesAction => "lanes action must be ls, new [name], stop <name>, rm <name>, merge <name> or keep (`zigame lanes . new sky --label \"a red sky\"`)",
         error.UnknownSigningAction => "signing action must be ls, set or test (`zigame signing set '{\"windows\":{\"thumbprint\":\"<40 hex digits>\"}}'`)",

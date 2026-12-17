@@ -191,6 +191,11 @@ const read_cases = [_]Case{
             try std.testing.expect(fixture.world.isAlive(fixture.first));
         }
     }.run },
+    .{ .name = "bornAfter", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expect(!fixture.world.bornAfter(fixture.first, fixture.world.write_revision));
+        }
+    }.run },
     .{ .name = "entityCount", .run = struct {
         fn run(fixture: *Fixture) !void {
             try std.testing.expectEqual(@as(usize, 4), fixture.world.entityCount());
@@ -414,6 +419,29 @@ test "two worlds never share a revision, so a cache keyed on one cannot mistake 
     try std.testing.expect(second.write_revision != first_after);
     _ = try second.createEntity();
     try std.testing.expect(second.write_revision != first_after);
+}
+
+test "bornAfter tells a reborn id, handed out again since a revision, from the entity that had it then" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    const kept = try world.createEntity();
+    const doomed = try world.createEntity();
+    const synced = world.write_revision;
+    try std.testing.expect(!world.bornAfter(kept, synced));
+    try std.testing.expect(!world.bornAfter(doomed, synced));
+
+    // The free list hands the destroyed id straight back: a new entity.
+    world.destroyEntity(doomed);
+    const reborn = try world.createEntity();
+    try std.testing.expectEqual(doomed, reborn);
+    try std.testing.expect(world.bornAfter(reborn, synced));
+    try std.testing.expect(!world.bornAfter(kept, synced));
+    try std.testing.expect(!world.bornAfter(reborn, world.write_revision));
+
+    // A loader's explicit id is born when it is made, and an id never made never is.
+    try world.createEntityWithId(40);
+    try std.testing.expect(world.bornAfter(40, synced));
+    try std.testing.expect(!world.bornAfter(41, synced));
 }
 
 test "idLimit is one past the highest alive id, without a scan" {

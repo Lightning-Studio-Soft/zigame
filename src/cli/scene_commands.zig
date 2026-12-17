@@ -8,6 +8,7 @@ const ops_mod = @import("../ops/ops.zig");
 const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const headless = @import("../gpu/headless.zig");
+const rows_input = @import("rows_input.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -213,6 +214,17 @@ pub fn runScene(init: std.process.Init, invocation: Invocation, out: *Writer) !u
             try ops.saveScene(scene_path);
             try out.print("broke {d} into {d} piece(s) (saved {s})\n", .{ entity, pieces, scene_path });
         },
+        // `unpack <id>`: a Spawner's burst made as ordinary entities.
+        .unpack => {
+            const entity = (try parseEntity(rest[0], out)) orelse return exit_usage;
+            const unpacked = ops.unpackSpawner(entity) catch |err| return describeOpsError(err, out);
+            if (unpacked.refused.len > 0) {
+                try out.print("zigame: nothing was unpacked: {s}\n", .{unpacked.refused});
+                return exit_failure;
+            }
+            try ops.saveScene(scene_path);
+            try out.print("unpacked spawner {d} into {d} entities from {d} (saved {s})\n", .{ entity, unpacked.copies, unpacked.first, scene_path });
+        },
         .pose => {
             const entity = (try parseEntity(rest[0], out)) orelse return exit_usage;
             ops.ragdollPose(.{
@@ -345,6 +357,50 @@ pub fn runScene(init: std.process.Init, invocation: Invocation, out: *Writer) !u
             if (placed.removed > 0) try out.print(" ({d} removed first)", .{placed.removed});
             if (placed.commit.len > 0) try out.print("; checkpoint {s}", .{placed.commit[0..@min(placed.commit.len, 8)]});
             try out.writeAll("\n");
+        },
+        // `edit <rows>`: the rows checked whole, applied in order, saved once.
+        .edit => {
+            const rows = (try rows_input.readRows(init.io, arena, rest[0], out)) orelse return exit_usage;
+            const edited = ops.editEntities(arena, .{ .edits_json = rows }) catch |err| return describeOpsError(err, out);
+            defer edited.deinit();
+            if (edited.refused.len > 0) {
+                try out.print("zigame: nothing was changed: {s}\n", .{edited.refused});
+                return exit_failure;
+            }
+            try ops.saveScene(scene_path);
+            try out.print("{s} (saved {s})\n", .{ try edited.summary(arena), scene_path });
+        },
+        // `read [<id[,id...]>]`: many entities with every field, one line of
+        // JSON each.
+        .read => {
+            const ids: []const api.Entity = if (rest.len > 0) (try parseEntityList(arena, rest[0], out)) orelse return exit_usage else &.{};
+            var only: std.ArrayList([]const u8) = .empty;
+            if (invocation.components) |list| {
+                var names = std.mem.splitScalar(u8, list, ',');
+                while (names.next()) |name| {
+                    const trimmed = std.mem.trim(u8, name, " ");
+                    if (trimmed.len > 0) try only.append(arena, trimmed);
+                }
+            }
+            const read = ops.getEntities(arena, .{
+                .entities = ids,
+                .filter = invocation.filter orelse "",
+                .component = invocation.component orelse "",
+                .components = only.items,
+                .all_fields = true,
+            }) catch |err| return describeOpsError(err, out);
+            defer read.deinit();
+            for (read.rows) |row| {
+                try out.print("{d:>4}  {s}", .{ row.id, row.name });
+                if (row.parent) |parent| try out.print("  (parent {d})", .{parent});
+                try out.print("\n      {s}\n", .{row.components_json});
+            }
+            if (read.missing.len > 0) {
+                try out.writeAll("not alive:");
+                for (read.missing) |entity| try out.print(" {d}", .{entity});
+                try out.writeByte('\n');
+            }
+            try out.print("{d} of {d} entities in {s}\n", .{ read.rows.len, read.total, scene_path });
         },
     }
     return exit_ok;

@@ -216,7 +216,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `Health` | `max`, `current`, `invulnerable`, `destroy_on_death` (bool) + `reactions` — emits `hit` and `death` |
 | `Damage` | `amount`, `cooldown`, `tag_filter` (string), `knockback`, `destroy_on_hit` (bool) |
 | `Hitbox` | `size`/`offset` (vec3), `from_collider`, `enabled` (bools) — applies this entity's `Damage` to every `Health` in the box |
-| `Spawner` | `prefab` (entity), `interval`, `count` (int), `max_alive` (int), `lifetime`, `area`/`offset` (vec3), `enabled` + `reactions` — emits `spawned` |
+| `Spawner` | `prefab` (entity), `interval`, `count` (int), `max_alive` (int), `lifetime`, `area`/`offset` (vec3), `enabled`, `burst` (int), `layout` (`"box"`, `"grid"`, `"ring"`, `"line"`), `grid`/`spacing`/`to` (vec3), `radius`, `seed` (int) + `reactions`, `variations` — emits `spawned` (docs/PROJECT_FORMAT.md → "Spawners: one entity, many copies") |
 | `Projectile` | `speed`, `direction` (vec3), `lifetime`, `damage`, `radius`, `hit_tag` (string), `gravity`, `destroy_on_hit` (bools) + `reactions` |
 | `Shooter` | `projectile` (entity), `rate`, `muzzle` (vec3), `action` (string), `auto`, `enabled` (bools) + `reactions` — emits `fire` |
 | `Checkpoint` | `size`/`offset`/`respawn_offset` (vec3), `filter_tag` (string), `enabled` + `reactions` |
@@ -512,7 +512,7 @@ the data-only behaviours say without any of them knowing it exists:
 | `timer` | `Timer` | — |
 | `variable` | any write to a game variable | — |
 | `arrived` / `loop` | `Mover` | — |
-| `spawned` | `Spawner` | the new entity |
+| `spawned` | `Spawner` | the new entity (a burst: its first copy, and `value` is how many it made) |
 | `fire` | `Shooter` | the projectile |
 | `clip_end` | `SpriteAnimator` | — |
 | `landed` / `fell` | `CharacterBody` | the ground it landed on |

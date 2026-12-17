@@ -358,6 +358,10 @@ pub const AudioEngine = struct {
     last_listener: math.Vec = math.vec3_zero,
     has_last_listener: bool = false,
     sounds: std.AutoHashMapUnmanaged(Entity, SoundRecord) = .empty,
+    /// The world's `write_revision` when `update` last ran: a sound or a
+    /// music player kept for an id born after it is the old entity's
+    /// (`World.bornAfter`), dropped before the sweep reuses it.
+    synced_revision: u64 = 0,
     one_shots: std.ArrayList(OneShot) = .empty,
     /// Monotonic handle id returned by `playOneShot` (`0` means failed).
     next_handle: u32 = 1,
@@ -583,6 +587,7 @@ pub const AudioEngine = struct {
     }
 
     pub fn update(self: *AudioEngine, world: *World, dt: f32) void {
+        self.forgetReborn(world);
         const heard = self.syncListener(world, dt);
         self.syncRoom(world);
 
@@ -636,6 +641,29 @@ pub const AudioEngine = struct {
 
         self.syncMusic(world);
         self.reapOneShots();
+    }
+
+    /// Stop and drop the sound and the music player of every entity born
+    /// since the last `update`: its id was destroyed and handed out again, so
+    /// the new entity's `AudioSource` starts its own sound, never the old
+    /// one's halfway through (docs/AUDIO.md -> "Where audio runs in a
+    /// frame").
+    fn forgetReborn(self: *AudioEngine, world: *const World) void {
+        const since = self.synced_revision;
+        self.synced_revision = world.write_revision;
+        var reborn: std.ArrayList(Entity) = .empty;
+        defer reborn.deinit(self.allocator);
+        var sounds = self.sounds.keyIterator();
+        while (sounds.next()) |entity| {
+            if (world.bornAfter(entity.*, since)) reborn.append(self.allocator, entity.*) catch continue;
+        }
+        for (reborn.items) |entity| self.removeEntity(entity);
+        reborn.clearRetainingCapacity();
+        var players = self.music.keyIterator();
+        while (players.next()) |entity| {
+            if (world.bornAfter(entity.*, since)) reborn.append(self.allocator, entity.*) catch continue;
+        }
+        for (reborn.items) |entity| self.removeMusic(entity);
     }
 
     // ─── Music ──────────────────────────────────────────────────────────

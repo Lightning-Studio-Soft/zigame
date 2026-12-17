@@ -114,6 +114,12 @@ pub const State = struct {
     page: Page = .{},
     /// The version whose line the person dismissed: that one stays hidden.
     dismissed: Version = .{},
+    /// **Install updates automatically** (Settings → General → Privacy; off
+    /// unless the person turns it on): with the daily check on, a newer
+    /// version downloads in the background and goes in at the next start
+    /// (`package/update_engine.zig`). Off, nothing downloads before the
+    /// person's **Update and restart**.
+    auto_install: bool = false,
 
     /// Clear what a hand edit made unusable: a version or page this module
     /// would never have kept.

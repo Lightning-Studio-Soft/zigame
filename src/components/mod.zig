@@ -539,6 +539,7 @@ test {
     _ = @import("health_tests.zig");
     _ = @import("hitbox_tests.zig");
     _ = @import("spawner_tests.zig");
+    _ = @import("spawner_layout.zig");
     _ = @import("projectile_tests.zig");
     _ = @import("shooter_tests.zig");
     _ = @import("checkpoint_tests.zig");

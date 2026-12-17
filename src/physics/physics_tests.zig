@@ -256,6 +256,38 @@ test "sync adds, rebuilds and removes bodies as components change" {
     try std.testing.expectEqual(@as(usize, 1), simulation.bodyCount());
 }
 
+test "a reborn id, destroyed and handed out again between two syncs, gets a body of its own, at rest where it is put" {
+    for ([_]bool{ false, true }) |two_d| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        const rock = try world.createNamedEntity("Rock");
+        try world.setComponent(rock, Transform, .{ .position = math.vec3(0, 5, 0) });
+        try world.setComponent(rock, RigidBody, .{});
+        try world.setComponent(rock, Collider, .{ .shape = .sphere, .radius = 0.5 });
+
+        const simulation = try PhysicsWorld.createWith(allocator, if (two_d) .two_d else .three_d);
+        defer simulation.destroy();
+        simulation.sync(&world);
+        // Half a second of falling.
+        stepFor(simulation, &world, 30);
+        try std.testing.expect(simulation.getVelocity(rock).?[1] < -3);
+
+        // In one frame the rock goes and a crate of the same shape takes its id.
+        world.destroyEntity(rock);
+        const crate = try world.createNamedEntity("Crate");
+        try std.testing.expectEqual(rock, crate);
+        try world.setComponent(crate, Transform, .{ .position = math.vec3(4, 9, 0) });
+        try world.setComponent(crate, RigidBody, .{});
+        try world.setComponent(crate, Collider, .{ .shape = .sphere, .radius = 0.5 });
+        simulation.sync(&world);
+        try std.testing.expectApproxEqAbs(@as(f32, 0), simulation.getVelocity(crate).?[1], 1e-6);
+        stepFor(simulation, &world, 1);
+        const position = world.getComponent(crate, Transform).?.position;
+        try std.testing.expectApproxEqAbs(@as(f32, 4), position[0], 1e-3);
+        try std.testing.expect(position[1] > 8.9);
+    }
+}
+
 test "gravity_scale zero makes a body hover" {
     var world = World.init(allocator);
     defer world.deinit();

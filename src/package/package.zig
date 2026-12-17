@@ -76,6 +76,16 @@ pub const inno = @import("inno.zig");
 pub const runtimes = @import("runtimes.zig");
 pub const editor_downloads = @import("editor_downloads.zig");
 pub const engine_release = @import("engine_release.zig");
+/// zigame updating itself: the installs, staging, the signed list's checks (docs/PACKAGING.md → "zigame updates itself").
+pub const update_engine = @import("update_engine.zig");
+/// The swap, going back, and the trial after an update.
+pub const update_engine_swap = @import("update_engine_swap.zig");
+/// The release side: the key and the signed `zigame-update.json`.
+pub const update_engine_publish = @import("update_engine_publish.zig");
+/// An MSI install's update: the helper that runs Windows Installer.
+pub const update_engine_msi = @import("update_engine_msi.zig");
+/// The edges of an editor session, and `zigame update apply|rollback`.
+pub const update_engine_run = @import("update_engine_run.zig");
 pub const platform_tools = @import("platform_tools.zig");
 pub const workflow = @import("workflow.zig");
 /// `game.tar`: the web build's copy of the game, in the single-file payload's layout.
@@ -100,6 +110,12 @@ test {
     _ = @import("runtimes_tests.zig");
     _ = @import("editor_downloads_tests.zig");
     _ = @import("engine_release_tests.zig");
+    _ = @import("update_engine_tests.zig");
+    _ = @import("update_engine_safety_tests.zig");
+    _ = @import("update_engine_swap_tests.zig");
+    _ = @import("update_engine_publish_tests.zig");
+    _ = @import("update_engine_msi_tests.zig");
+    _ = @import("update_engine_run_tests.zig");
     _ = @import("platform_tools_tests.zig");
     _ = @import("workflow_tests.zig");
     _ = @import("single_file_tests.zig");

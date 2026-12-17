@@ -35,6 +35,8 @@ const api_publish = @import("api/publish.zig");
 const api_packages = @import("api/packages.zig");
 const api_asset_render = @import("api/asset_render.zig");
 const api_authoring = @import("api/authoring.zig");
+const api_entity_batch = @import("api/entity_batch.zig");
+const api_spawners = @import("api/spawners.zig");
 const tool_table = @import("api/tool_table.zig");
 
 pub const Entity = @import("../ecs/sparse_set.zig").Entity;
@@ -122,6 +124,21 @@ pub const MadeAudio = api_media.MadeAudio;
 pub const AimRequest = api_authoring.AimRequest;
 pub const Aimed = api_authoring.Aimed;
 pub const PlaceRequest = api_authoring.PlaceRequest;
+// Many entities in one call (`api/entity_batch.zig`).
+pub const GetEntitiesRequest = api_entity_batch.GetEntitiesRequest;
+pub const EntitySelector = api_entity_batch.EntitySelector;
+pub const SelectorWhy = api_entity_batch.SelectorWhy;
+pub const parseSelector = api_entity_batch.parseSelector;
+pub const isSelectorKey = api_entity_batch.isSelectorKey;
+// A Spawner's burst as ordinary entities (`api/spawners.zig`).
+pub const UnpackedSpawner = api_spawners.UnpackedSpawner;
+pub const EntityFields = api_entity_batch.EntityFields;
+pub const EntitiesRead = api_entity_batch.EntitiesRead;
+pub const EditEntitiesRequest = api_entity_batch.EditEntitiesRequest;
+pub const EditedEntities = api_entity_batch.EditedEntities;
+pub const max_edit_rows = api_entity_batch.max_edit_rows;
+pub const max_read_entities = api_entity_batch.max_read_entities;
+pub const max_read_components = api_entity_batch.max_read_components;
 pub const Placed = api_authoring.Placed;
 pub const MakeTextureRequest = api_authoring.MakeTextureRequest;
 pub const MadeTexture = api_authoring.MadeTexture;
@@ -707,6 +724,26 @@ fn aimUnsupported(ctx: *anyopaque, request: AimRequest) Error!Aimed {
     return error.NotSupported;
 }
 
+fn unpackSpawnerUnsupported(ctx: *anyopaque, entity: Entity) Error!UnpackedSpawner {
+    _ = ctx;
+    _ = entity;
+    return error.NotSupported;
+}
+
+fn getEntitiesUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: GetEntitiesRequest) Error!EntitiesRead {
+    _ = ctx;
+    _ = allocator;
+    _ = request;
+    return error.NotSupported;
+}
+
+fn editEntitiesUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: EditEntitiesRequest) Error!EditedEntities {
+    _ = ctx;
+    _ = allocator;
+    _ = request;
+    return error.NotSupported;
+}
+
 fn placeUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed {
     _ = ctx;
     _ = allocator;
@@ -769,6 +806,9 @@ pub const Ops = struct {
         /// Make a `Spawner` produce one copy right now, whatever its clock and
         /// its caps say about the next interval (docs/PROJECT_FORMAT.md).
         spawnNow: *const fn (ctx: *anyopaque, entity: Entity) Error!Entity,
+        /// A Spawner's burst made now as ordinary entities, its burst set to 0
+        /// (`spawner_ops.zig`; stopped only, else `refused`).
+        unpackSpawner: *const fn (ctx: *anyopaque, entity: Entity) Error!UnpackedSpawner = unpackSpawnerUnsupported,
         /// Set one mix bus's volume (docs/AUDIO.md -> "Buses").
         setBusVolume: *const fn (ctx: *anyopaque, request: SetBusVolumeRequest) Error!void,
         /// Every mix bus with its volume, in mixer order (caller frees).
@@ -974,6 +1014,13 @@ pub const Ops = struct {
         /// setting and what the last check found, as JSON; fetches only when
         /// the person turned the daily check on and it is due (caller frees).
         checkEngineUpdate: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]u8,
+        /// zigame updating itself (`package/update_engine.zig`): download the
+        /// newest release for this install and restart into it, as JSON
+        /// (caller frees). Only after the person's yes on the card.
+        applyEngineUpdate: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]u8,
+        /// Go back to the version the last update replaced, restarting into
+        /// it, as JSON (caller frees). Only after the person's yes on the card.
+        rollbackEngineUpdate: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]u8,
         // ─── Scene tree ──────────────────────────────────────────────────
         reparent: *const fn (ctx: *anyopaque, request: ReparentRequest) Error!void,
         /// Copy each entity with its subtree; returns the new roots (caller frees).
@@ -1119,6 +1166,11 @@ pub const Ops = struct {
         aim: *const fn (ctx: *anyopaque, request: AimRequest) Error!Aimed = aimUnsupported,
         /// A table of entities and prefab instances into a scene, one checkpoint (`place_ops.zig`).
         place: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed = placeUnsupported,
+        // ─── Many entities in one call (`entity_batch_ops.zig`) ─────────
+        /// Many entities with their components' fields (`get_entities`).
+        getEntities: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: GetEntitiesRequest) Error!EntitiesRead = getEntitiesUnsupported,
+        /// A list of edits, all or nothing (`edit_entities`).
+        editEntities: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: EditEntitiesRequest) Error!EditedEntities = editEntitiesUnsupported,
         /// A small PNG for a particle or a decal, credited as made (`texture_ops.zig`).
         makeTexture: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: MakeTextureRequest) Error!MadeTexture = makeTextureUnsupported,
         // ─── Lanes (`lane_ops.zig`) ─────────────────
@@ -1234,6 +1286,11 @@ pub const Ops = struct {
     /// Make a `Spawner` produce one copy right now. Answers the new entity.
     pub fn spawnNow(self: Ops, entity: Entity) Error!Entity {
         return self.vtable.spawnNow(self.ctx, entity);
+    }
+    /// Make a `Spawner`'s burst now as ordinary entities the scene saves, where
+    /// the editor drew them; its burst goes to 0. Stopped only (else `refused`).
+    pub fn unpackSpawner(self: Ops, entity: Entity) Error!UnpackedSpawner {
+        return self.vtable.unpackSpawner(self.ctx, entity);
     }
 
     /// Every named action with what is bound to it and what it reads now.
@@ -1724,6 +1781,18 @@ pub const Ops = struct {
     pub fn checkEngineUpdate(self: Ops, allocator: std.mem.Allocator) Error![]u8 {
         return self.vtable.checkEngineUpdate(self.ctx, allocator);
     }
+    /// **Update and restart**: download, check and stage the newest zigame
+    /// for this install, then close the editor, put it in place and start it
+    /// again (docs/PACKAGING.md → "zigame updates itself"). Answers what
+    /// started, or why this copy updates by hand. Caller frees.
+    pub fn applyEngineUpdate(self: Ops, allocator: std.mem.Allocator) Error![]u8 {
+        return self.vtable.applyEngineUpdate(self.ctx, allocator);
+    }
+    /// **Go back** to the version the last update replaced (kept on disk, no
+    /// download), restarting into it. Caller frees.
+    pub fn rollbackEngineUpdate(self: Ops, allocator: std.mem.Allocator) Error![]u8 {
+        return self.vtable.rollbackEngineUpdate(self.ctx, allocator);
+    }
     /// Move an entity under another (or to the root), optionally keeping its
     /// world transform.
     pub fn reparent(self: Ops, request: ReparentRequest) Error!void {
@@ -2052,6 +2121,16 @@ pub const Ops = struct {
     /// "Placing many at once"). Free with `deinit`.
     pub fn place(self: Ops, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed {
         return self.vtable.place(self.ctx, allocator, request);
+    }
+    /// Read many entities with their components' fields in one call
+    /// (docs/PROJECT_FORMAT.md → "Many entities in one call"). Free with `deinit`.
+    pub fn getEntities(self: Ops, allocator: std.mem.Allocator, request: GetEntitiesRequest) Error!EntitiesRead {
+        return self.vtable.getEntities(self.ctx, allocator, request);
+    }
+    /// Apply a list of entity edits all or nothing: a refused row is named in
+    /// `refused` and nothing changes. Free with `deinit`.
+    pub fn editEntities(self: Ops, allocator: std.mem.Allocator, request: EditEntitiesRequest) Error!EditedEntities {
+        return self.vtable.editEntities(self.ctx, allocator, request);
     }
     /// Make a small PNG for a particle or a decal (docs/ASSETS.md → "Made assets"). Free
     /// with `deinit`.

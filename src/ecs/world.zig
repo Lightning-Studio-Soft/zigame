@@ -138,6 +138,12 @@ pub const World = struct {
     /// `alive[id]` — dense liveness by entity id (ids are recycled, so this stays small).
     alive: std.ArrayList(bool) = .empty,
     alive_count: usize = 0,
+    /// `births[id]`: the `write_revision` the id's latest create moved the
+    /// world to (never shrunk; 0 for an id never created). A side table keyed
+    /// by entity (a physics body, a playing sound) asks `bornAfter` before it
+    /// reuses a record: an id destroyed and handed out again since its last
+    /// sync is a new entity, never the old one.
+    births: std.ArrayList(u64) = .empty,
 
     // Built-in component stores (always present)
     names: SparseSet(Name),
@@ -226,6 +232,7 @@ pub const World = struct {
         self.store_list.deinit(self.allocator);
         self.stores.deinit();
         self.alive.deinit(self.allocator);
+        self.births.deinit(self.allocator);
         self.entities.deinit();
         self.names.deinit();
         self.parents.deinit();
@@ -255,11 +262,16 @@ pub const World = struct {
 
     fn markAlive(self: *World, entity: Entity) !void {
         const index: usize = entity;
+        if (index >= self.births.items.len) {
+            try self.births.appendNTimes(self.allocator, 0, index + 1 - self.births.items.len);
+        }
         if (index >= self.alive.items.len) {
             try self.alive.appendNTimes(self.allocator, false, index + 1 - self.alive.items.len);
         }
         self.alive.items[index] = true;
         self.alive_count += 1;
+        // Every create bumps right after this: the revision it moves to.
+        self.births.items[index] = self.write_revision +% 1;
     }
 
     /// The entity is gone. Trailing dead ids are trimmed off `alive`, so its
@@ -350,6 +362,18 @@ pub const World = struct {
     pub fn isAlive(self: *const World, entity: Entity) bool {
         const index: usize = entity;
         return index < self.alive.items.len and self.alive.items[index];
+    }
+
+    /// True when `entity`'s id was handed out (created, or created again
+    /// after a destroy) after the world stood at `revision`. A side table
+    /// keyed by entity remembers the revision of its last sync and drops what
+    /// it holds for such an id before syncing: the free list hands a
+    /// destroyed id straight back, so a body or a sound kept for the old
+    /// entity would otherwise pass to the new one. A world a snapshot
+    /// restored keeps the births of the ids it had.
+    pub fn bornAfter(self: *const World, entity: Entity, revision: u64) bool {
+        const index: usize = entity;
+        return index < self.births.items.len and self.births.items[index] > revision;
     }
 
     /// Number of alive entities.

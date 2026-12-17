@@ -950,7 +950,7 @@ test "gate 10 step 17: a Spawner clones its prefab on an interval, capped by max
 
     // ...and the `spawn_now` op is the verb: one more, right now. The cap is
     // on what is ALIVE, so one has to go first — which is the cap doing its job.
-    try gate.ops().destroy(gate.session.world.getComponent(spawner, components.Spawner).?.alive[0]);
+    try gate.ops().destroy(components.spawner_mod.firstCopy(&gate.session.world, spawner).?);
     const before = try gate.variable("made");
     _ = try gate.ops().spawnNow(spawner);
     try expectEqual(before + 1, try gate.variable("made"));
@@ -1196,7 +1196,7 @@ test "gate 10 step 24: break each new behaviour and its step goes red" {
     const position = gate.session.world.getComponent(still, components.Transform).?.position;
     try expect(@abs(position[0] - 1) < 1e-4 and @abs(position[2] - 1) < 1e-4);
     try expectEqual(@as(f32, 30), gate.session.world.getComponent(player, components.Health).?.current);
-    try expectEqual(@as(u8, 0), gate.session.world.getComponent(empty, components.Spawner).?.alive_count);
+    try expectEqual(@as(u32, 0), gate.session.world.getComponent(empty, components.Spawner).?.alive_count);
     try expectEqual(before, gate.session.world.entityCount());
 }
 

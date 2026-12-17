@@ -610,7 +610,11 @@ pub fn drawTreeRow(
     if (self.rename_entity == row.entity) {
         self.drawRenameField(session, row.entity, index);
     } else {
-        dvui.labelNoFmt(@src(), if (row.name.len > 0) row.name else "(unnamed)", .{}, .{
+        // A Spawner is one row for all its copies: "Balls ×500".
+        var label_buffer: [160]u8 = undefined;
+        const shown_name = if (row.name.len > 0) row.name else "(unnamed)";
+        const label = if (row.copies > 0) std.fmt.bufPrint(&label_buffer, "{s} ×{d}", .{ shown_name, row.copies }) catch shown_name else shown_name;
+        dvui.labelNoFmt(@src(), label, .{}, .{
             .id_extra = index,
             .expand = .horizontal,
             .font = if (primary) ds.fontMedium(theme.font_size_md) else ds.font(theme.font_size_md),

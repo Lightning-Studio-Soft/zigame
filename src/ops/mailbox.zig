@@ -86,6 +86,7 @@ pub const Mailbox = struct {
         set_variable: struct { request: api.SetVariableRequest, result: api.Error!void = undefined },
         get_variables: struct { allocator: Allocator, result: api.Error![]api.VariableValue = undefined },
         spawn_now: struct { entity: api.Entity, result: api.Error!api.Entity = undefined },
+        unpack_spawner: struct { entity: api.Entity, result: api.Error!api.UnpackedSpawner = undefined },
         set_bus_volume: struct { request: api.SetBusVolumeRequest, result: api.Error!void = undefined },
         get_buses: struct { allocator: Allocator, result: api.Error![]api.BusVolume = undefined },
         show_screen: struct { request: api.ShowScreenRequest, result: api.Error!void = undefined },
@@ -147,6 +148,8 @@ pub const Mailbox = struct {
         make_music: struct { allocator: Allocator, request: api.MakeMusicRequest, result: api.Error!api.MadeAudio = undefined },
         aim: struct { request: api.AimRequest, result: api.Error!api.Aimed = undefined },
         place: struct { allocator: Allocator, request: api.PlaceRequest, result: api.Error!api.Placed = undefined },
+        get_entities: struct { allocator: Allocator, request: api.GetEntitiesRequest, result: api.Error!api.EntitiesRead = undefined },
+        edit_entities: struct { allocator: Allocator, request: api.EditEntitiesRequest, result: api.Error!api.EditedEntities = undefined },
         make_texture: struct { allocator: Allocator, request: api.MakeTextureRequest, result: api.Error!api.MadeTexture = undefined },
         lane_new: struct { allocator: Allocator, request: api.LaneNewRequest, result: api.Error!api.LaneAnswer = undefined },
         lane_ls: struct { allocator: Allocator, result: api.Error!api.LaneList = undefined },
@@ -208,6 +211,8 @@ pub const Mailbox = struct {
         set_signing: struct { json: []const u8, result: api.Error!void = undefined },
         test_signing: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         check_engine_update: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
+        apply_engine_update: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
+        rollback_engine_update: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         reparent: struct { request: api.ReparentRequest, result: api.Error!void = undefined },
         duplicate: struct { allocator: Allocator, entities: []const api.Entity, result: api.Error![]api.Entity = undefined },
         list_prefabs: struct { allocator: Allocator, result: api.Error![]api.PrefabSummary = undefined },
@@ -472,6 +477,7 @@ pub const Mailbox = struct {
             .set_variable => |*call| call.result = self.direct.setVariable(call.request),
             .get_variables => |*call| call.result = self.direct.getVariables(call.allocator),
             .spawn_now => |*call| call.result = self.direct.spawnNow(call.entity),
+            .unpack_spawner => |*call| call.result = self.direct.unpackSpawner(call.entity),
             .set_bus_volume => |*call| call.result = self.direct.setBusVolume(call.request),
             .get_buses => |*call| call.result = self.direct.getBuses(call.allocator),
             .show_screen => |*call| call.result = self.direct.showScreen(call.request),
@@ -531,6 +537,8 @@ pub const Mailbox = struct {
             .make_music => |*call| call.result = self.direct.makeMusic(call.allocator, call.request),
             .aim => |*call| call.result = self.direct.aim(call.request),
             .place => |*call| call.result = self.direct.place(call.allocator, call.request),
+            .get_entities => |*call| call.result = self.direct.getEntities(call.allocator, call.request),
+            .edit_entities => |*call| call.result = self.direct.editEntities(call.allocator, call.request),
             .make_texture => |*call| call.result = self.direct.makeTexture(call.allocator, call.request),
             .lane_new => |*call| call.result = self.direct.laneNew(call.allocator, call.request),
             .lane_ls => |*call| call.result = self.direct.laneLs(call.allocator),
@@ -591,6 +599,8 @@ pub const Mailbox = struct {
             .set_signing => |*call| call.result = self.direct.setSigning(call.json),
             .test_signing => |*call| call.result = self.direct.testSigning(call.allocator),
             .check_engine_update => |*call| call.result = self.direct.checkEngineUpdate(call.allocator),
+            .apply_engine_update => |*call| call.result = self.direct.applyEngineUpdate(call.allocator),
+            .rollback_engine_update => |*call| call.result = self.direct.rollbackEngineUpdate(call.allocator),
             .reparent => |*call| call.result = self.direct.reparent(call.request),
             .duplicate => |*call| call.result = self.direct.duplicate(call.allocator, call.entities),
             .list_prefabs => |*call| call.result = self.direct.listPrefabs(call.allocator),
@@ -670,6 +680,7 @@ pub const Mailbox = struct {
         .setVariable = proxySetVariable,
         .getVariables = proxyGetVariables,
         .spawnNow = proxySpawnNow,
+        .unpackSpawner = proxyUnpackSpawner,
         .setBusVolume = proxySetBusVolume,
         .getBuses = proxyGetBuses,
         .showScreen = proxyShowScreen,
@@ -729,6 +740,8 @@ pub const Mailbox = struct {
         .makeMusic = proxyMakeMusic,
         .aim = proxyAim,
         .place = proxyPlace,
+        .getEntities = proxyGetEntities,
+        .editEntities = proxyEditEntities,
         .makeTexture = proxyMakeTexture,
         .laneNew = proxyLaneNew,
         .laneLs = proxyLaneLs,
@@ -790,6 +803,8 @@ pub const Mailbox = struct {
         .setSigning = proxySetSigning,
         .testSigning = proxyTestSigning,
         .checkEngineUpdate = proxyCheckEngineUpdate,
+        .applyEngineUpdate = proxyApplyEngineUpdate,
+        .rollbackEngineUpdate = proxyRollbackEngineUpdate,
         .reparent = proxyReparent,
         .duplicate = proxyDuplicate,
         .listPrefabs = proxyListPrefabs,
@@ -983,6 +998,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .spawn_now = .{ .entity = entity } } };
         from(ctx).submit(&request);
         return request.call.spawn_now.result;
+    }
+
+    fn proxyUnpackSpawner(ctx: *anyopaque, entity: api.Entity) api.Error!api.UnpackedSpawner {
+        var request = Request{ .call = .{ .unpack_spawner = .{ .entity = entity } } };
+        from(ctx).submit(&request);
+        return request.call.unpack_spawner.result;
     }
 
     fn proxySetBusVolume(ctx: *anyopaque, write: api.SetBusVolumeRequest) api.Error!void {
@@ -1295,6 +1316,18 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .place = .{ .allocator = allocator, .request = place } } };
         from(ctx).submit(&request);
         return request.call.place.result;
+    }
+
+    fn proxyGetEntities(ctx: *anyopaque, allocator: Allocator, get: api.GetEntitiesRequest) api.Error!api.EntitiesRead {
+        var request = Request{ .call = .{ .get_entities = .{ .allocator = allocator, .request = get } } };
+        from(ctx).submit(&request);
+        return request.call.get_entities.result;
+    }
+
+    fn proxyEditEntities(ctx: *anyopaque, allocator: Allocator, edit: api.EditEntitiesRequest) api.Error!api.EditedEntities {
+        var request = Request{ .call = .{ .edit_entities = .{ .allocator = allocator, .request = edit } } };
+        from(ctx).submit(&request);
+        return request.call.edit_entities.result;
     }
 
     fn proxyMakeTexture(ctx: *anyopaque, allocator: Allocator, make: api.MakeTextureRequest) api.Error!api.MadeTexture {
@@ -1709,6 +1742,18 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .check_engine_update = .{ .allocator = allocator } } };
         from(ctx).submit(&request);
         return request.call.check_engine_update.result;
+    }
+
+    fn proxyApplyEngineUpdate(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
+        var request = Request{ .call = .{ .apply_engine_update = .{ .allocator = allocator } } };
+        from(ctx).submit(&request);
+        return request.call.apply_engine_update.result;
+    }
+
+    fn proxyRollbackEngineUpdate(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
+        var request = Request{ .call = .{ .rollback_engine_update = .{ .allocator = allocator } } };
+        from(ctx).submit(&request);
+        return request.call.rollback_engine_update.result;
     }
 
     fn proxyReparent(ctx: *anyopaque, move: api.ReparentRequest) api.Error!void {

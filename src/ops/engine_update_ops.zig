@@ -29,6 +29,8 @@ pub const Host = struct {
     fetcher: ?update.Fetcher = null,
     /// Unix seconds; null is the wall clock.
     now: ?i64 = null,
+    /// A test's installer; null is the editor's (`registered`), if any.
+    updater: ?Updater = null,
 };
 
 /// The answer of a host that keeps no setting (`zigame mcp`).
@@ -60,6 +62,48 @@ pub fn opCheckEngineUpdate(ctx: *anyopaque, allocator: Allocator) api.Error![]u8
     };
     const done = engine_release.refresh(session.allocator, state, fetcher, now, .daily);
     return engine_release.reportJson(allocator, state, done, version.engine);
+}
+
+// ─── zigame updating itself ──────────────────────────────────────────────────
+
+/// **The editor's installer** (`editor/update_notice.zig` → `Installer`):
+/// what `apply_engine_update` and `rollback_engine_update` ask. The Session
+/// never downloads or swaps anything itself (it is compiled for the browser
+/// too); the editor does, off the frame, and restarts.
+pub const Updater = struct {
+    context: *anyopaque,
+    vtable: *const VTable,
+
+    pub const VTable = struct {
+        /// Start **Update and restart**; answers JSON (caller frees).
+        apply: *const fn (context: *anyopaque, allocator: Allocator) error{OutOfMemory}![]u8,
+        /// Start **Go back**; answers JSON (caller frees).
+        rollback: *const fn (context: *anyopaque, allocator: Allocator) error{OutOfMemory}![]u8,
+    };
+};
+
+/// The editor's installer, registered once by the editor's first frame; null
+/// in a host without one (`zigame mcp`, a test editor). A test sets
+/// `Host.updater` instead.
+pub var registered: ?Updater = null;
+
+/// The answer of a host that cannot update zigame.
+pub const no_updater_json = "{\"started\":false,\"note\":\"updating zigame is the editor's: this host has no editor. The person can run `zigame update apply` (or `zigame update rollback`) with no editor open.\"}";
+
+fn updaterOf(session: *Session) ?Updater {
+    return session.engine_update_host.updater orelse registered;
+}
+
+/// `apply_engine_update` (the vtable entry). The tool asks the person first.
+pub fn opApplyEngineUpdate(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
+    const updater = updaterOf(from(ctx)) orelse return allocator.dupe(u8, no_updater_json) catch error.OutOfMemory;
+    return updater.vtable.apply(updater.context, allocator) catch error.OutOfMemory;
+}
+
+/// `rollback_engine_update` (the vtable entry). The tool asks the person first.
+pub fn opRollbackEngineUpdate(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
+    const updater = updaterOf(from(ctx)) orelse return allocator.dupe(u8, no_updater_json) catch error.OutOfMemory;
+    return updater.vtable.rollback(updater.context, allocator) catch error.OutOfMemory;
 }
 
 test {

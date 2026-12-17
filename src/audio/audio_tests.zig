@@ -379,6 +379,37 @@ test "play_on_start doubles as the play switch" {
     try std.testing.expect(playing[0] > 0.01);
 }
 
+test "a source on a reborn id, destroyed and handed out again in one frame, starts its own sound" {
+    var fixture = try Fixture.init(std.testing.allocator);
+    defer fixture.deinit(std.testing.allocator);
+
+    const engine = try audio.AudioEngine.create(std.testing.allocator, .{ .project_dir = fixture.root });
+    defer engine.destroy();
+
+    var world = World.init(std.testing.allocator);
+    defer world.deinit();
+    const speaker = try world.createNamedEntity("Speaker");
+    var source = AudioSource{};
+    source.setClip("assets/blip.wav");
+    try world.setComponent(speaker, AudioSource, source);
+
+    // The quarter-second blip plays to its end.
+    var played: [2]f64 = .{ 0, 0 };
+    try tickAndMeasure(engine, &world, 30, &played);
+    var after: [2]f64 = .{ 0, 0 };
+    try tickAndMeasure(engine, &world, 4, &after);
+    try std.testing.expectEqual(@as(f64, 0), after[0]);
+
+    // Between two updates the speaker goes and a new one takes its id.
+    world.destroyEntity(speaker);
+    const bell = try world.createNamedEntity("Bell");
+    try std.testing.expectEqual(speaker, bell);
+    try world.setComponent(bell, AudioSource, source);
+    var rung: [2]f64 = .{ 0, 0 };
+    try tickAndMeasure(engine, &world, 4, &rung);
+    try std.testing.expect(rung[0] > 0.01);
+}
+
 test "bus volume scales what a source on that bus mixes to" {
     var fixture = try Fixture.init(std.testing.allocator);
     defer fixture.deinit(std.testing.allocator);

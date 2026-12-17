@@ -129,6 +129,17 @@ pub const AnswerNote = struct {
 /// it when a turn starts, a successful `checkpoint` call when it lands.
 pub const CheckpointReminder = struct {
     since: std.atomic.Value(u32) = .init(0),
+    /// **A run of single entity calls**: which kind the last call was (0 none,
+    /// 1 `get_entity`, 2 a single edit) and how many of it in a row. An agent
+    /// that loops over `get_entity` or `set_component` hears of the batch tool
+    /// in the answer itself (`noteRun`).
+    run_kind: std.atomic.Value(u8) = .init(0),
+    run: std.atomic.Value(u32) = .init(0),
+    /// **A run of similar spawns**: the component names of the last `spawn`
+    /// (hashed) and how many spawns in a row had the same ones. Many similar
+    /// things are one Spawner (`noteSpawn`).
+    spawn_shape: std.atomic.Value(u64) = .init(0),
+    similar: std.atomic.Value(u32) = .init(0),
 
     /// Edits between two reminders.
     pub const every: u32 = 25;
@@ -151,11 +162,96 @@ pub const CheckpointReminder = struct {
         "set_physics_settings", "set_snap_settings", "set_metadata_settings", "set_net_settings",   "set_perf_settings",
         "set_camera_bookmark",  "set_tag_color",     "make_ragdoll",          "break_now",          "edit_planet",
         "blender_run",          "blender_export",    "save_scene",            "blender_stage",      "aim",
+        "edit_entities",        "unpack_spawner",
     };
+
+    /// The call of a run whose answer names the batch tool, and every
+    /// `run_every`th after it.
+    pub const run_first: u32 = 3;
+    pub const run_every: u32 = 10;
+    /// The words every such line starts with.
+    pub const run_marker = "next:";
+    /// The single edits `edit_entities` takes as rows.
+    const single_edits = [_][]const u8{ "set_component", "remove_component", "rename", "destroy", "spawn" };
 
     /// Start counting again (a new turn).
     pub fn reset(self: *CheckpointReminder) void {
         self.since.store(0, .monotonic);
+        self.run_kind.store(0, .monotonic);
+        self.run.store(0, .monotonic);
+        self.spawn_shape.store(0, .monotonic);
+        self.similar.store(0, .monotonic);
+    }
+
+    /// Note one finished call for the run of single entity calls: the line
+    /// naming the batch tool when this answer is the `run_first`th of a run
+    /// (or every `run_every`th after), written into `buffer`, else null. Any
+    /// other tool ends the run. A failed call (`reply` is an error) is not
+    /// one of the run's calls and does not end it either.
+    pub fn noteRun(self: *CheckpointReminder, tool_name: []const u8, reply: []const u8, buffer: []u8) ?[]const u8 {
+        if (std.mem.indexOf(u8, reply, "\"isError\":true") != null) return null;
+        const kind: u8 = kind: {
+            if (std.mem.eql(u8, tool_name, "get_entity")) break :kind 1;
+            for (single_edits) |name| {
+                if (std.mem.eql(u8, name, tool_name)) break :kind 2;
+            }
+            break :kind 0;
+        };
+        const previous = self.run_kind.swap(kind, .monotonic);
+        if (kind == 0) {
+            self.run.store(0, .monotonic);
+            return null;
+        }
+        const count: u32 = if (previous == kind) self.run.fetchAdd(1, .monotonic) + 1 else first: {
+            self.run.store(1, .monotonic);
+            break :first 1;
+        };
+        if (count < run_first or (count - run_first) % run_every != 0) return null;
+        return runText(buffer, kind == 1, count);
+    }
+
+    /// The spawn of a run of similar ones whose answer names the Spawner,
+    /// and every `run_every`th after it.
+    pub const similar_first: u32 = 5;
+
+    /// Note one finished call for the run of similar spawns (the same
+    /// component names): the line naming the Spawner when this answer is the
+    /// `similar_first`th of a run (or every `run_every`th after), written into
+    /// `buffer`, else null. Any other tool, or other components, ends the run;
+    /// a failed call (`reply` is an error) neither counts nor ends it.
+    pub fn noteSpawn(self: *CheckpointReminder, tool_name: []const u8, arguments: ?std.json.ObjectMap, reply: []const u8, buffer: []u8) ?[]const u8 {
+        if (std.mem.indexOf(u8, reply, "\"isError\":true") != null) return null;
+        const shape = spawnShape(tool_name, arguments);
+        const previous = self.spawn_shape.swap(shape, .monotonic);
+        if (shape == 0) {
+            self.similar.store(0, .monotonic);
+            return null;
+        }
+        const count: u32 = if (previous == shape) self.similar.fetchAdd(1, .monotonic) + 1 else first: {
+            self.similar.store(1, .monotonic);
+            break :first 1;
+        };
+        if (count < similar_first or (count - similar_first) % run_every != 0) return null;
+        return std.fmt.bufPrint(buffer, "{s} {d} spawns in a row with the same components. Many similar things are ONE Spawner: keep one as the template, then spawn one entity with \"Spawner\": {{\"prefab\": <template id>, \"burst\": N, \"layout\": \"grid\"}} and variations rows for what differs ({{\"field\": \"RigidBody.mass\", \"min\": [..], \"max\": [..]}}). Its copies are made at Play, never saved; edit_entities {{\"spawner\": id}} reaches them all while it plays.", .{ run_marker, count }) catch run_marker;
+    }
+
+    /// The component names of a `spawn` call, hashed (order does not
+    /// matter); 0 for any other call.
+    fn spawnShape(tool_name: []const u8, arguments: ?std.json.ObjectMap) u64 {
+        if (!std.mem.eql(u8, tool_name, "spawn")) return 0;
+        const map = arguments orelse return 1;
+        const value = map.get("components") orelse return 1;
+        if (value != .object) return 1;
+        var shape: u64 = 1;
+        var iter = value.object.iterator();
+        while (iter.next()) |entry| shape +%= std.hash.Wyhash.hash(0x5350_4157, entry.key_ptr.*) | 1;
+        return shape;
+    }
+
+    /// The line for a run of `count` reads (`get_entity`) or single edits.
+    pub fn runText(buffer: []u8, reads: bool, count: u32) []const u8 {
+        if (reads) return std.fmt.bufPrint(buffer, "{s} {d} get_entity calls in a row. get_entities reads them all in ONE call: entities: [ids], or filter / component as list_entities takes them; components: [\"Transform\"] keeps each row small.", .{ run_marker, count }) catch run_marker;
+        return std.fmt.bufPrint(buffer, "{s} {d} single entity edits in a row. edit_entities makes them all in ONE call, all or nothing: edits: [{{\"entity\": 3, \"component\": \"Transform\", \"fields\": {{...}}}}, ...], each row one call's arguments with do naming it (set_component, the default; remove_component, rename, destroy, spawn).", .{ run_marker, count }) catch run_marker;
     }
 
     /// Note one finished agent call: its tool, its arguments and the reply it
@@ -375,11 +471,13 @@ pub const max_file_bytes = 32 * 1024 * 1024;
 const ToolName = enum {
     list_entities,
     get_entity,
+    get_entities,
     spawn,
     set_component,
     remove_component,
     rename,
     destroy,
+    edit_entities,
     load_scene,
     save_scene,
     list_scenes,
@@ -393,6 +491,7 @@ const ToolName = enum {
     play_sound,
     set_variable,
     spawn_now,
+    unpack_spawner,
     set_bus_volume,
     get_buses,
     show_screen,
@@ -504,6 +603,8 @@ const ToolName = enum {
     set_signing,
     test_signing,
     check_engine_update,
+    apply_engine_update,
+    rollback_engine_update,
     reparent,
     duplicate,
     list_prefabs,
@@ -712,6 +813,12 @@ fn callCounted(
             var buffer: [512]u8 = undefined;
             answer = try withText(ctx.arena, answer, CheckpointReminder.text(&buffer, count));
         }
+        // A loop of single entity calls hears of the batch tool.
+        var run_buffer: [512]u8 = undefined;
+        if (reminder.noteRun(name, reply.written(), &run_buffer)) |line| answer = try withText(ctx.arena, answer, line);
+        // …and a loop of similar spawns, of the Spawner.
+        var spawn_buffer: [512]u8 = undefined;
+        if (reminder.noteSpawn(name, arguments, reply.written(), &spawn_buffer)) |line| answer = try withText(ctx.arena, answer, line);
     }
     if (ctx.edit_trail) |trail| answer = try withTrailNote(ctx.arena, trail, name, answer);
     // Never on a permission answer, which the CLI reads as one JSON text.
@@ -810,11 +917,13 @@ fn callTool(
     switch (tool) {
         .list_entities => try scene_tools.listEntities(ctx, args, out),
         .get_entity => try scene_tools.getEntity(ctx, args, out),
+        .get_entities => try scene_tools.getEntities(ctx, args, out),
         .spawn => try scene_tools.spawn(ctx, args, out),
         .set_component => try scene_tools.setComponent(ctx, args, out),
         .remove_component => try scene_tools.removeComponent(ctx, args, out),
         .rename => try scene_tools.rename(ctx, args, out),
         .destroy => try scene_tools.destroy(ctx, args, out),
+        .edit_entities => try scene_tools.editEntities(ctx, args, out),
         .load_scene => try scene_tools.loadScene(ctx, args, out),
         .save_scene => try scene_tools.saveScene(ctx, args, out),
         .list_scenes => try scene_tools.listScenes(ctx, out),
@@ -828,6 +937,7 @@ fn callTool(
         .play_sound => try game_tools.playSound(ctx, args, out),
         .set_variable => try game_tools.setVariable(ctx, args, out),
         .spawn_now => try game_tools.spawnNow(ctx, args, out),
+        .unpack_spawner => try game_tools.unpackSpawner(ctx, args, out),
         .set_bus_volume => try game_tools.setBusVolume(ctx, args, out),
         .get_buses => try game_tools.getBuses(ctx, out),
         .show_screen => try game_tools.showScreen(ctx, args, out),
@@ -951,6 +1061,8 @@ fn callTool(
         .set_signing => try settings_tools.setSigning(ctx, args, out),
         .test_signing => try settings_tools.testSigning(ctx, out),
         .check_engine_update => try settings_tools.checkEngineUpdate(ctx, out),
+        .apply_engine_update => try settings_tools.applyEngineUpdate(ctx, out),
+        .rollback_engine_update => try settings_tools.rollbackEngineUpdate(ctx, out),
         .reparent => try scene_tools.reparent(ctx, args, out),
         .duplicate => try scene_tools.duplicate(ctx, args, out),
         .list_prefabs => try scene_tools.listPrefabs(ctx, out),
@@ -1212,6 +1324,8 @@ test {
     // The read-only turn's gate at the engine's door (Explain).
     _ = @import("tool_gate_tests.zig");
     _ = @import("checkpoint_reminder_tests.zig");
+    _ = @import("entity_batch_tools_tests.zig");
+    _ = @import("spawner_tools_tests.zig");
     // `get_signing` on a real session; no tool sets it.
     _ = @import("signing_tool_tests.zig");
     // Project tools and packages through the door: tools/list over HTTP,

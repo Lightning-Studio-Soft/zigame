@@ -1068,7 +1068,10 @@ pub const ForwardPipeline = struct {
         if (self.spot_shadow_maps_ready) return;
         wgpu.wgpuBindGroupRelease(self.scene_bind_group);
         wgpu.wgpuTextureViewRelease(self.spot_shadow_view);
-        wgpu.wgpuTextureDestroy(self.spot_shadow_texture);
+        // Released, never destroyed: this runs inside the frame's render,
+        // after each reflection probe's group 0 was built around the
+        // placeholder, and the draws inside a probe still name it. The last
+        // of those groups frees it (`environment_land_tests.zig`).
         wgpu.wgpuTextureRelease(self.spot_shadow_texture);
         self.spot_shadow_texture = createDepthTextureArray(self.device, SPOT_SHADOW_SIZE, SPOT_SHADOW_SIZE, MAX_SPOT_SHADOWS, "spot_shadow_depth");
         self.spot_shadow_view = createLayeredView(self.spot_shadow_texture, wgpu.WGPUTextureViewDimension_2DArray, MAX_SPOT_SHADOWS, "spot_shadow_view");

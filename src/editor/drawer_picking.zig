@@ -380,7 +380,8 @@ pub fn dropToSurface(world: *const World, entity: Entity, skip: []const Entity) 
 /// measured glTF model, and a pick sphere for other meshes. Ground planes are
 /// the viewport background: clicking them clears selection, and their
 /// object-list row selects them for editing. Placement and drop rays still hit
-/// them through `rayHit`/`surfaceAlong`.
+/// them through `rayHit`/`surfaceAlong`. A Spawner's copy, and a copy it shows
+/// before Play (`pickGhost`), pick the Spawner: the copies are its one row.
 pub fn pick(world: *const World, ray: Ray) ?Entity {
     var best: ?Entity = null;
     var best_distance: f32 = std.math.inf(f32);
@@ -398,6 +399,47 @@ pub fn pick(world: *const World, ray: Ray) ?Entity {
         if (distance < best_distance) {
             best_distance = distance;
             best = entity;
+        }
+    }
+    if (pickGhost(world, ray, &best_distance)) |spawner| return spawner;
+    const hit = best orelse return null;
+    return spawnerAbove(world, hit) orelse hit;
+}
+
+/// The Spawner whose copy `entity` is, or is inside; null for anything else.
+fn spawnerAbove(world: *const World, entity: Entity) ?Entity {
+    var node: ?Entity = entity;
+    var depth: usize = 0;
+    while (node) |current| : (depth += 1) {
+        if (depth > 64) return null;
+        if (components.spawner_mod.spawnerOf(world, current)) |spawner| return spawner;
+        node = world.getParent(current);
+    }
+    return null;
+}
+
+/// **The copies a Spawner shows before Play** (`world_spawner_ghosts.zig`
+/// draws them): each where it will start, by its template's pick sphere. The
+/// Spawner of the nearest one nearer than `best_distance`, which it lowers.
+fn pickGhost(world: *const World, ray: Ray, best_distance: *f32) ?Entity {
+    var best: ?Entity = null;
+    for (world.entitiesWith(components.Spawner)) |entity| {
+        const settings = world.getComponent(entity, components.Spawner) orelse continue;
+        if (settings.started) continue;
+        const shown = components.spawner_mod.shownCopies(world, entity);
+        if (shown == 0 or !world.isAlive(settings.prefab)) continue;
+        const sphere = entitySphere(world, settings.prefab) orelse continue;
+        const here = world.getComponent(entity, Transform) orelse continue;
+        // Where the template's sphere sits from its own origin.
+        const lift = sphere.center - hierarchy.worldTransform(world, settings.prefab).position;
+        const seed = settings.seedFor(entity);
+        for (0..shown) |index| {
+            const start = components.spawner_mod.layout.startPosition(here.position, settings.layoutSettings(), seed, @intCast(index));
+            const distance = raySphere(ray, start + lift, sphere.radius) orelse continue;
+            if (distance < best_distance.*) {
+                best_distance.* = distance;
+                best = entity;
+            }
         }
     }
     return best;
