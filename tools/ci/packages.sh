@@ -22,6 +22,9 @@
 # package's hash covers its own build.zig.zon, so those fix every package below them, and CI can
 # name the asset before any package is here. A changed pin names another asset.
 #
+# pack: the package folders as Zig stores them, licences included, and the repository's
+# THIRD_PARTY_NOTICES.md beside them, since some packages (wgpu-native's builds) carry none.
+#
 # restore: reads nothing when every package is here. Otherwise it takes the asset named for these
 # pins (ZIGAME_CI_PACKAGES_FROM, a URL or a folder, says where from), and a package goes into
 # zig-pkg/ only when Zig's own hash of it is its folder's name: Zig uses a package it finds there
@@ -125,14 +128,23 @@ asset_name() {
 
 cmd_pack() {
     [ $# = 2 ] || usage
-    local pkgs="$1" out="$2" list owner=()
+    local pkgs="$1" out="$2" list owner=() notices="THIRD_PARTY_NOTICES.md"
     list="$(cmd_list "$pkgs")" || { echo "pack: not every package is in $pkgs, so $out is not written" >&2; return 1; }
+    if [ ! -f "$root/$notices" ]; then
+        echo "pack: $root/$notices is not there, so $out is not written" >&2
+        return 1
+    fi
     # No user or group name of the machine that packed it.
     tar --version 2> /dev/null | grep -q GNU && owner=(--owner=0 --group=0 --numeric-owner)
+    # The notices go last, from the root: $root is absolute, and a relative -C would count from the
+    # one before it.
     # shellcheck disable=SC2086 # one hash per word
-    tar -czf "$out.part" ${owner[@]+"${owner[@]}"} -C "$pkgs" $list || { rm -f "$out.part"; return 1; }
+    tar -czf "$out.part" ${owner[@]+"${owner[@]}"} -C "$pkgs" $list -C "$root" "$notices" || {
+        rm -f "$out.part"
+        return 1
+    }
     mv "$out.part" "$out"
-    echo "$out: $(wc -l <<< "$list" | tr -d ' ') packages, $(du -h "$out" | cut -f1)"
+    echo "$out: $(wc -l <<< "$list" | tr -d ' ') packages and $notices, $(du -h "$out" | cut -f1)"
 }
 
 # verify_one <folder> <hash>: whether the folder is the package named <hash>; prints why not.

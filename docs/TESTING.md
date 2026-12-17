@@ -2406,7 +2406,8 @@ built for its own is a cache miss on another.
 and moves a package into `zig-pkg/` only when Zig's own hash of it (`zig fetch --debug-hash`) is
 its name; with no asset for these pins it says so, and the build fetches from the network as
 before (`bash tools/ci/packages_test.sh`). After a pin changes, `tools/ci/packages.sh pack` on a
-`zig-pkg/` that Linux and Windows builds have filled writes the new asset, and `verify` checks it.
+`zig-pkg/` that Linux and Windows builds have filled writes the new asset, with
+`THIRD_PARTY_NOTICES.md` beside the package folders, and `verify` checks it.
 
 **No CI step discards a stream.** An early version piped the replay runs through
 `2>/dev/null`; a Linux-only panic then showed up as a bare `exit 1` with no message

@@ -106,6 +106,7 @@ cat > "$repo/build.zig.zon" <<EOF
 }
 EOF
 printf '.{ .name = .v, .dependencies = .{ .a = .{ .url = "x", .hash = "%s" } } }\n' "$a" > "$repo/vendor/v/build.zig.zon"
+printf 'The licences of the packages below.\n' > "$repo/THIRD_PARTY_NOTICES.md"
 script="$repo/tools/ci/packages.sh"
 
 # The release: a folder of assets, empty until a test puts one there.
@@ -143,17 +144,31 @@ if [ "$(bash "$script" name)" != "$name" ]; then pass; else fail "the name chang
 cp "$scratch/zon" "$repo/build.zig.zon"
 if [ "$(bash "$script" name)" = "$name" ]; then pass; else fail "the same manifests give the same name"; fi
 
-# pack: exactly the listed packages, licences included; it fails, writing nothing, on a missing one.
+# pack: exactly the listed packages, licences included, and the repository's THIRD_PARTY_NOTICES.md
+# beside them; it fails, writing nothing, on a missing package or without the notices.
 mkdir -p "$scratch/extra-store"
 cp -r "$store"/. "$scratch/extra-store/"
 mkdir -p "$scratch/extra-store/unused-0.0.0-ZZZZ"
 if bash "$script" pack "$scratch/extra-store" "$scratch/asset.tar.gz" > "$scratch/out" 2>&1 &&
-    [ "$(tar -tzf "$scratch/asset.tar.gz" | cut -d/ -f1 | LC_ALL=C sort -u | tr '\n' ' ')" = "$(printf '%s ' "$a" "$b" | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')" ] &&
+    [ "$(tar -tzf "$scratch/asset.tar.gz" | cut -d/ -f1 | LC_ALL=C sort -u | tr '\n' ' ')" = "$(printf '%s ' "$a" "$b" THIRD_PARTY_NOTICES.md | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')" ] &&
     tar -tzf "$scratch/asset.tar.gz" | grep -qx "$b/LICENSE" && tar -tzf "$scratch/asset.tar.gz" | grep -qx "$a/LICENSE.txt"; then
     pass
 else
     fail "pack writes exactly the listed packages, with their licences"
 fi
+if [ "$(tar -xzOf "$scratch/asset.tar.gz" THIRD_PARTY_NOTICES.md 2> /dev/null)" = "$(cat "$repo/THIRD_PARTY_NOTICES.md")" ]; then
+    pass
+else
+    fail "pack puts the repository's THIRD_PARTY_NOTICES.md at the top of the asset"
+fi
+mv "$repo/THIRD_PARTY_NOTICES.md" "$scratch/notices"
+if ! bash "$script" pack "$scratch/extra-store" "$scratch/bare.tar.gz" > "$scratch/out" 2>&1 &&
+    grep -q THIRD_PARTY_NOTICES.md "$scratch/out" && [ ! -e "$scratch/bare.tar.gz" ]; then
+    pass
+else
+    fail "pack fails without THIRD_PARTY_NOTICES.md and writes nothing"
+fi
+mv "$scratch/notices" "$repo/THIRD_PARTY_NOTICES.md"
 mkdir -p "$scratch/partial"
 cp -r "$store/$b" "$scratch/partial/"
 if ! bash "$script" pack "$scratch/partial" "$scratch/partial.tar.gz" > "$scratch/out" 2>&1 &&
@@ -166,7 +181,8 @@ fi
 rm -rf "$scratch/partial" && mkdir -p "$scratch/partial"
 cp -r "$store/$a" "$scratch/partial/"
 if bash "$script" pack "$scratch/partial" "$scratch/partial.tar.gz" > "$scratch/out" 2>&1 &&
-    grep -q "^  $b\$" "$scratch/out" && [ "$(tar -tzf "$scratch/partial.tar.gz" | cut -d/ -f1 | LC_ALL=C sort -u)" = "$a" ]; then
+    grep -q "^  $b\$" "$scratch/out" &&
+    [ "$(tar -tzf "$scratch/partial.tar.gz" | cut -d/ -f1 | grep -vx THIRD_PARTY_NOTICES.md | LC_ALL=C sort -u)" = "$a" ]; then
     pass
 else
     fail "pack leaves out a lazy package the zig-pkg lacks, and names it"
@@ -179,6 +195,18 @@ if restore 0 && diff -r "$store" "$repo/zig-pkg" > /dev/null && [ -z "$(left_ove
     pass
 else
     fail "missing packages are restored, and nothing else is left in zig-pkg or Zig's cache"
+fi
+
+# Only the folders named by a missing hash come in: the notices, and anything else in the asset, stay out.
+reset
+rm -rf "$scratch/t" && mkdir -p "$scratch/t/stray-folder"
+tar -xzf "$scratch/asset.tar.gz" -C "$scratch/t"
+echo stray > "$scratch/t/stray-folder/file" && echo stray > "$scratch/t/README.txt"
+tar -czf "$release/$name" -C "$scratch/t" .
+if restore 0 && diff -r "$store" "$repo/zig-pkg" > /dev/null && [ -z "$(left_over)" ]; then
+    pass
+else
+    fail "restore takes only folders named by a missing hash, not the notices or other entries"
 fi
 
 # Only the missing ones move: a package already here is left as it is.
