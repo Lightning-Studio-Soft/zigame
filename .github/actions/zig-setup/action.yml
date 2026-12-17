@@ -1,0 +1,103 @@
+name: Set up the pinned Zig
+description: >-
+  The pinned Zig, the packages and one kind of job's build cache, for ci.yml (docs/TESTING.md ->
+  "CI"). Runs after actions/checkout; .github/actions/zig-save saves the caches.
+inputs:
+  cache:
+    description: The build cache's name. Each kind of job keeps its own, as each builds other things.
+    required: true
+outputs:
+  flags:
+    description: The target flags every `zig build` on this runner passes
+    value: ${{ steps.tgt.outputs.flags }}
+  pkg-key:
+    description: The packages cache's key
+    value: ${{ steps.pkg.outputs.cache-primary-key }}
+  pkg-hit:
+    description: Whether the packages came from that exact key
+    value: ${{ steps.pkg.outputs.cache-hit }}
+  cache-key:
+    description: The build cache's key for this commit
+    value: ${{ steps.build-cache.outputs.cache-primary-key }}
+  fetched:
+    description: The fetch step's outcome; the caches are saved only after a fetch that finished
+    value: ${{ steps.fetch.outcome }}
+runs:
+  using: composite
+  steps:
+    # GitHub's Windows runners ship MSVC, so Zig resolves the native target to
+    # x86_64-windows-msvc, where Debug links against wgpu_native.lib fail (Zig bug, see the
+    # zig-toolchain skill). Build for the gnu ABI there, as on a developer's machine. The
+    # Windows image also puts Strawberry Perl's pkg-config.BAT on PATH, and it fails ("Can't
+    # find C:\Strawberry\perl\bin\pkg-config.BAT on PATH"): Zig's build treats a FAILING
+    # pkg-config as an error but a MISSING one as "not available" and goes on, so PKG_CONFIG
+    # names a program that does not exist.
+    - name: Target flags
+      id: tgt
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = Windows ]; then
+          echo "flags=-Dtarget=x86_64-windows-gnu" >> "$GITHUB_OUTPUT"
+          echo "PKG_CONFIG=zigame-no-pkg-config" >> "$GITHUB_ENV"
+        else
+          # Built for any x86-64 CPU, not this runner's: runners differ in CPU, and a build for one
+          # CPU is a cache miss on another (Jolt and translate-c rebuilt in every job, about 100 s).
+          echo "flags=-Dcpu=baseline" >> "$GITHUB_OUTPUT"
+        fi
+
+    # Two caches, each saved by runs on a branch (ci.yml's SAVE_CACHES) and restored by every run;
+    # a pull request reads its base branch's. Its own would be readable by that pull request alone,
+    # and its gigabytes would push main's out of the repository's 10 GB.
+    # - The packages (zig-pkg/) and Zig's global cache, keyed by the dependency manifests: a
+    #   changed manifest still restores the last one, so only the new package is fetched and a
+    #   mirror outage cannot fail a run that already had the tarball.
+    # - The build cache (.zig-cache/), keyed by the Zig pin and the kind of job: Jolt, Lua,
+    #   Box2D, miniaudio, the translated C headers and every tool and test binary whose inputs
+    #   did not change come from it instead of being compiled again.
+    - name: Restore the Zig packages
+      id: pkg
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/zig
+          ~/AppData/Local/zig
+          zig-pkg
+        key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon', 'vendor/*/build.zig.zon', '.zigversion') }}
+        restore-keys: zig-pkg-${{ runner.os }}-
+
+    - name: Restore the build cache
+      id: build-cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .zig-cache
+        key: zig-cache-${{ runner.os }}-${{ inputs.cache }}-${{ hashFiles('.zigversion') }}-${{ github.sha }}
+        restore-keys: zig-cache-${{ runner.os }}-${{ inputs.cache }}-${{ hashFiles('.zigversion') }}-
+
+    # Nothing in a cache entry is ever thrown out (a dropped output under a kept manifest
+    # would break the build), so a run that saves a build cache past 4 GB starts it again from
+    # empty: that run compiles everything, and the cache it saves holds only what is used.
+    # SAVE_CACHES is ci.yml's, from the environment.
+    - name: Size of the restored caches
+      shell: bash
+      run: |
+        du -sh zig-pkg .zig-cache ~/.cache/zig ~/AppData/Local/zig 2>/dev/null || true
+        if [ "$SAVE_CACHES" = true ] && [ -d .zig-cache ] && [ "$(du -sk .zig-cache | cut -f1)" -gt 4194304 ]; then
+          echo "the build cache is past 4 GB: starting it again"
+          rm -rf .zig-cache
+        fi
+
+    # The pin is in .zigversion, and its archives' SHA-256 in tools/zig_sums.txt.
+    - name: Set up the pinned Zig and FreeType's sources
+      shell: bash
+      run: tools/zig_bump.sh
+
+    # Every package the job's builds need, before any of them: the network's step. Listing the
+    # steps runs the build script, which fetches each package it asks for, the lazy ones too
+    # (the design system, SDL, FreeType, Lua's sources; `zig build --fetch` leaves those out).
+    # It and every build after it go through tools/ci/retry.sh, which runs a command again
+    # only when its output names a failed fetch (a dropped connection, a mirror's 502); a
+    # compile error or a failing test fails at once.
+    - name: Fetch the packages
+      id: fetch
+      shell: bash
+      run: bash tools/ci/retry.sh --hang-after 600 zig build -l ${{ steps.tgt.outputs.flags }}

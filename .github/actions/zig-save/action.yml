@@ -1,0 +1,41 @@
+name: Save the Zig caches
+description: >-
+  Saves what .github/actions/zig-setup restored, for ci.yml's runs on a branch: also after a failed
+  step, since a compiled object or a fetched package is as good after a red test as after a
+  green one. The packages only when their fetch finished, and when their key changed.
+inputs:
+  pkg-key:
+    description: zig-setup's pkg-key
+    required: true
+  pkg-hit:
+    description: zig-setup's pkg-hit
+    required: true
+  cache-key:
+    description: zig-setup's cache-key
+    required: true
+  fetched:
+    description: zig-setup's fetched
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Size of the caches
+      shell: bash
+      run: du -sh zig-pkg .zig-cache ~/.cache/zig ~/AppData/Local/zig 2>/dev/null || true
+
+    - name: Save the Zig packages
+      if: inputs.fetched == 'success' && inputs.pkg-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cache/zig
+          ~/AppData/Local/zig
+          zig-pkg
+        key: ${{ inputs.pkg-key }}
+
+    - name: Save the build cache
+      if: inputs.fetched == 'success'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: .zig-cache
+        key: ${{ inputs.cache-key }}

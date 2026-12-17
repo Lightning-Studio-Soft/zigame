@@ -41,6 +41,7 @@ Thumbs.db
 /gate13*.out
 /fuzz-*.out
 /fuzz-current.bin
+/fuzz-finding-*.bin
 
 # What a failing picture test writes beside the recorded one, which IS tracked
 # (src/gpu/reference_picture.zig).

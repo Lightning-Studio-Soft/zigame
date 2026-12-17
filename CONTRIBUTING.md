@@ -85,7 +85,11 @@ with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
 - A pull request is merged as one commit and its title is that commit's, so name it like the ones
   already here: `fix(physics): …`, `feat(editor): …`, `docs: …`.
 - Say what changed, why, and how you tested it. CI has no graphics card: it runs the core tests and
-  the templates' play tests, so run `test:all` yourself if you can.
+  the templates' play tests, so run `test:all` yourself if you can. It runs only what your change
+  can affect: a docs change runs the docs checks, a code change the tests that import what it
+  changed ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)).
+- An approved pull request goes into the merge queue, which runs everything on what the main branch
+  will be. It lands when that passes; when it fails, it leaves the queue and the run says why.
 - AI-written code is fine. You answer for it, so read it and run it first.
 
 By contributing, you agree that your work is released under the [MIT licence](LICENSE).

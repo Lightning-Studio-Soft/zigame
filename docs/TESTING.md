@@ -1904,7 +1904,10 @@ blocks (10–30 ms) and says nothing without a built binary. It is off; this in
 **The index** is in `.zig-cache/graph/index-<hash>.bin`; the hash changes with the parser code.
 Each query re-reads a file whose size or modification time changed. The binary and the libraries'
 indexes are in the main tree's `.zig-cache/graph/`, which every worktree uses, and a new worktree
-starts from the main tree's index: a file with the same bytes is not parsed again.
+starts from the main tree's index: a file with the same bytes is not parsed again. The binary is
+built for this machine's CPU; `ZIGAME_GRAPH_CPU=baseline` builds one for any x86-64 CPU, which CI
+caches, since its runners differ in CPU and a native binary stops on an instruction another lacks
+(`bash tools/ci/graph_cpu_test.sh` tests the choice).
 
 | Measured on this machine | Time |
 | --- | --- |
@@ -2019,6 +2022,10 @@ file's own tests. `test:all` needed nothing: `engine.zig` exports those subtrees
 const`s. The rule for a new file is the one that was always there, taken one step
 further: a `_tests.zig` is pulled in by its sibling's `test {}` block, and **that sibling
 must itself be reached from a root's `test {}` block**, not merely from code a test runs.
+
+CI holds every file to it, because it runs the core tier as lists of filters ("CI" below):
+`tools/graph plan` names any test file a filter cannot find, with the chain that reaches it,
+and the plan fails until `core.zig`'s test block names the file that reaches it.
 
 ## The web build's digest check
 
@@ -2177,9 +2184,12 @@ The web page's `game.tar` reader is JavaScript (`web/zigame.js`) and is not fuzz
   the request: `asked for 12884902016 more bytes holding 57742 (past the budget)`.
 - **Leaks:** every allocation made during the input must be freed when the target returns —
   error paths included.
-- **Time:** an input taking more than 2 s is a finding (`slow`); one still running after 30 s is
-  a hang, and a watchdog thread prints the case and ends the process with code 3, because a hung
-  main thread cannot report itself.
+- **Time:** an input that keeps its thread on the CPU for more than 10 s is a finding (`slow`):
+  CPU time, because a runner shared with other jobs stretches the wall clock and not the work,
+  and ten times the slowest case any target has taken on a CI runner (a garment stepped, about
+  1 s). One still running after 60 s of wall time is a hang: a watchdog thread prints the case and
+  ends the process with code 3, because a hung main thread cannot report itself (in
+  coverage-guided mode too, from its first input).
 - **Properties:** a target answers `error.FuzzOracle` when the round trip breaks, after printing
   the first difference of the two texts. Any other error is a refusal — what a parser is for.
 
@@ -2207,7 +2217,8 @@ fuzz: scene: asked for 12884902016 more bytes holding 57742 (past the budget)
 | --- | --- |
 | `ZIGAME_FUZZ_ITERATIONS` | variants per target (default 200); also lengthens the property tests (a fifth as many cases) |
 | `ZIGAME_FUZZ_SEED` | where the variants (and the property tests) start; decimal or `0x…` |
-| `ZIGAME_FUZZ_ONLY` | run one target's corpus test, skip the others |
+| `ZIGAME_FUZZ_ONLY` | run only these targets (names separated by spaces or commas), corpus and coverage-guided alike |
+| `ZIGAME_FUZZ_INPUT` | run this one file through the target `ZIGAME_FUZZ_ONLY` names, and nothing else: how a coverage-guided finding runs again |
 | `ZIGAME_FUZZ_REPRO` | make the variants up to this iteration without running them, then run only it |
 | `ZIGAME_FUZZ_CURRENT` | write every input to this path before running it — after a panic, the file holds the input that crashed; with `REPRO`, it is how a reported variant becomes a file |
 
@@ -2232,15 +2243,31 @@ a seed on purpose).
 Every target also has a `std.testing.fuzz` test (`fuzz.smithOne`): in a plain run it replays the
 seeds once; under `--fuzz` the compiler instruments the test binary and Zig's fuzzer drives it,
 with the same verdicts. On this Zig pin `--fuzz` exists only off Windows (`--fuzz not yet
-implemented for windows`) and on 64-bit hosts; `--fuzz=200K` runs a bounded amount, bare
-`--fuzz` runs until stopped and serves a web UI. Pass `-Dgpu=false` on a machine without the
+implemented for windows`) and on 64-bit hosts; `--fuzz=200K` runs that many inputs of each
+fuzz test, in one process, and bare `--fuzz` runs until stopped, one process per core, and serves
+a web UI. `ZIGAME_FUZZ_ONLY` picks the targets. Pass `-Dgpu=false` on a machine without the
 design system's dependencies: the fuzz step is core tier. The step builds with LLVM on purpose:
 the self-hosted x86_64 backend emits no coverage points and the run ends in `corrupted coverage
-file: pcs_len was zero`. Measured in Docker (ubuntu:24.04) on the finished branch: `--fuzz=50K`
-made 779,601 runs (13,492 unique) over all fifteen targets, reached 8,464 of 33,639 coverage
-points (25.2 %), and found nothing; the corpus mode at 2,000 variants passed there too (221/221).
-Coverage-guided mode mutates bytes near the seeds; the structure-aware edits are corpus mode's,
-which is why both run.
+file: pcs_len was zero`. Coverage-guided mode mutates bytes near the seeds; the structure-aware
+edits are corpus mode's, which is why both run.
+
+A finding ends the run. Zig keeps the input in `.zig-cache/f/crash` (a little-endian u32
+length, then the bytes the target was given), and a hang is named by the watchdog, as in corpus
+mode. `tools/ci/fuzz.sh` prints that input in base64 and the command that runs it again:
+
+```bash
+ZIGAME_FUZZ_ONLY=png ZIGAME_FUZZ_INPUT=fuzz-finding-png.bin tools/zig build fuzz
+```
+
+**In CI**, the nightly run: `tools/ci/fuzz.sh` builds the instrumented binary once, then runs
+the targets that share a budget in `tools/ci/fuzz_budgets.txt` together, for that many inputs
+each. A run that ends its budget passes and prints each group's runs and coverage; only a
+finding fails. The budgets are measured: on a runner three times slower than the machine they
+were measured on, the whole step (the corpus pass, the build and these runs) ends within a third
+of its time limit. A run still going at `GUIDED_MINUTES`, counted from the step's start and set
+below the step's limit (which is there for a hang), stops and passes with a warning that names
+the targets it did not finish. It is not in the merge queue: it takes far longer than a few
+minutes, and what it finds is most often in code the pull request did not touch.
 
 ### Property tests
 
@@ -2263,8 +2290,9 @@ values, not files:
 A file under `src/fuzz/targets/` exporting a `fuzz.Target` (a name, the format the mutator
 should assume, a `run` function, and optionally a budget, a dictionary of tokens, a `repair` and
 a structure-aware `mutate`), a line in `targets.zig`'s `all`, a folder of seeds under
-`tests/fuzz/` listed in `corpus.zig`, and its two tests in `fuzz_tests.zig`. Seeds should be
-small (a few KiB) and should each reach a different part of the parser.
+`tests/fuzz/` listed in `corpus.zig`, its two tests in `fuzz_tests.zig`, and its number of
+coverage-guided inputs in `tools/ci/fuzz_budgets.txt` (`bash tools/ci/fuzz_test.sh` fails without
+one). Seeds should be small (a few KiB) and should each reach a different part of the parser.
 
 ### What it does not cover
 
@@ -2296,18 +2324,81 @@ nixpkgs through `nix shell` (`tools/linux/nested_session.sh`).
 
 ## CI
 
-`.github/workflows/ci.yml` runs, on Ubuntu and Windows: `zig fmt --check`, `zig build test`
-(which includes the fuzz corpus at its defaults), then `zigame new` + **`zigame test`** for all
-four templates, a determinism check that replays the platformer twice and diffs the per-frame
-digests, and a bench step that gates the counts and the report's shape while printing three
-timed samples (above), then the same for the scale scene (`zig build fixtures --
---scale`, 10,502 entities: the entity count and `--compare`'s allocation verdict gate, the
-frame, open and load times are printed — "Targets" above). The Ubuntu job also runs **`zig
-build fuzz`** longer and from a fresh seed each run (the run number, printed so a finding
-reproduces), then the coverage-guided `--fuzz` for a fixed budget ("Fuzzing" above). The
-Linux runner has no GPU adapter, so the pixel and
-golden assertions skip there with a reason — the same behaviour a developer gets on a
-machine without one — and `CI` being set turns frame budgets into measurements.
+`.github/workflows/ci.yml` runs on every pull request, in the merge queue, on every push to
+`main` and every night. A pull request runs only what its change can affect; the merge queue
+runs everything on what `main` will be, so a pull request lands only when all of it passes.
+
+**What a change needs.** The `changes` job reads the paths a pull request changes against its
+base, and `tools/ci/changes.sh` says which checks they need. The first rule a path matches wins:
+
+| A pull request that changes | runs |
+| --- | --- |
+| `src/` | the core tier's test files that import a changed file, on both runners; on Linux the binary, the play tests, the fuzz targets that import one, the docs checks and `zig build web-check` |
+| `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, `tools/ci/`, `.github/workflows/`, `.github/actions/` | the whole core tier on both runners, and on Linux all of the above with every fuzz target |
+| `docs/*.md` | the docs checks and the whole core tier on Linux (the engine embeds these docs, and its tests read them) |
+| `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, the rest of `docs/`, `.github/*.md` | the docs checks |
+| `THIRD_PARTY_NOTICES.md`, `LICENSE`, `tools/perf_check/` | the whole core tier on Linux |
+| `web/` | `zig build web-check` and the whole core tier on Linux |
+| `tools/web/` | `zig build web-check` |
+| the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | `zig build test:tools` |
+| `CLAUDE.md`, `.claude/`, `.gitignore`, `flake.*`, `Taskfile.yml`, the rest of `.github/` | nothing |
+
+The docs checks are `zig build test:tools`, `zig build changelog -- check` and `zig build
+docs-site`. Several paths add up. A path no rule names runs everything, and `bash
+tools/ci/changes_test.sh` fails until a rule names it; run it after you change the table.
+
+**Which tests, in shards.** `tools/graph plan` lists the core tier's test files that import a
+changed file at any depth, and splits them into shards of about the same number of tests,
+each a list of `-Dtest-filter` words; `tools/ci/plan.sh` turns that into each runner's matrix
+(`bash tools/ci/plan_test.sh` tests it). Each shard is one job, `zig build test:core` with
+its words (`--summary new` prints each step it built or ran and how long that took), and one more
+job runs `zig build test:rest` (the release tools', perf-check's and the server's tests). The
+files most of the engine imports reach most of the tests, so a change to one runs most of the
+tier, in up to five shards a runner. A test that opens the
+source tree when it runs (one that names `"src"` in a string: the scans for blocking calls,
+libc's environ, shader writes) runs for every change. A file under `src/` that is not Zig
+(a shader, a fixture) is followed through the Zig files that `@embedFile` it; one nothing
+embeds (a C source build.zig compiles, a note) runs every test file. A test file no filter
+can find would be in no shard, so the plan fails on one by name ("A test file a filter
+cannot find" above).
+
+**What else runs where.** One more Linux job runs `zig fmt --check`, the docs checks, `zig
+build web-check`, `zig build test:tools` when no `rest` job ran, and for a change to `src/` or
+everything, the binary with **`zigame test`** for every template and example, the Phase 13
+gate and a determinism check that replays the platformer twice and diffs the per-frame digests
+(`tools/ci/harness.sh`). The `fuzz` job runs **`zig build fuzz`** from a fresh seed each run
+(the run number, printed so a finding reproduces): 1,000 variants of each target that imports
+a changed file (`tools/ci/fuzz.sh`). The merge queue, `main` and the nightly run add the macOS
+compile check, 5,000 variants of every target, the benches (`tools/ci/bench.sh`: the counts
+and the report's shape gate, three timed samples are printed, then the same for the scale
+scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets" above), and the Windows
+binary with its play tests, gate, determinism check and benches. The nightly run adds the
+coverage-guided fuzzer, each target for its own number of inputs ("Fuzzing" above → "In CI"):
+only a finding fails it. The runners have no GPU adapter, so the pixel and golden assertions
+skip there with a reason — the same behaviour a developer gets on a machine without one — and
+`CI` being set turns frame budgets into measurements.
+
+**The two checks `main` requires**, `ubuntu-latest` and `windows-latest`, are one job each that
+passes when every job of its runner passed or had nothing to do, and fails when `changes` did
+not finish or any of them failed. They report on every pull request and every merge-queue run.
+A new push to a pull request cancels its running CI; no other run is ever cancelled.
+
+**A compile error fails once.** Every job fetches the packages in a step of its own
+(`.github/actions/zig-setup`), and every `zig build` goes through `tools/ci/retry.sh`, which
+runs it again only when Zig's fetch printed a network failure at a `build.zig.zon` line (a
+dropped connection, a mirror's 502), with a `::warning::` that names it; a compile error or a
+failing test fails at once, even one that prints the same words, and so does a build that runs
+past its limit, after printing every process still alive (`bash tools/ci/retry_test.sh` tests
+it). No other failure in CI is ever run again. On
+Windows, Defender's real-time scanning is off for the job when it was on; a runner whose
+Defender is not running, or refuses, goes on with a warning (`bash tools/ci/defender_test.sh`,
+with pwsh). Runs on a branch (a push to `main`,
+the nightly run, a run by hand) save the caches, which every run of that branch restores, and
+every pull request into it (`.github/actions/zig-save`): the packages with Zig's global
+cache, and a build cache `.zig-cache/` per kind of job (the core shards, `rest`, the checks,
+fuzzing), started again from empty by a run that saves it past 4 GB. Linux builds for any x86-64
+CPU (`-Dcpu=baseline`, as Windows' `-Dtarget` does): the runners differ in CPU, and what one
+built for its own is a cache miss on another.
 
 **No CI step discards a stream.** An early version piped the replay runs through
 `2>/dev/null`; a Linux-only panic then showed up as a bare `exit 1` with no message
@@ -2315,8 +2406,7 @@ anywhere, and cost a whole cycle to diagnose. Every run now writes `runN.out`/`r
 prints **both** when it fails. If you add a step here, keep that: the point of CI is the
 message, not the exit code.
 
-The steps write `ci-projects/`, `runN.*`, `bench-*` and `scale-*` at the repo root.
-
+The steps write `ci-projects/`, `runN.*`, `bench-*`, `scale-*` and `fuzz-*` at the repo root.
 
 ### Running the Linux job locally (Docker)
 
@@ -2348,6 +2438,19 @@ FreeType line is CI's mirror seed: Savannah 502s for hours). The container has n
 adapter, so pixel and golden assertions skip exactly as they do on the Linux runner, and the
 `CI` variable is unset, so frame budgets are asserted: add `-e CI=1` after `docker run` to
 measure them instead, as the runner does. The last line printed is `linux job: ok`.
+
+### Traps
+
+- **On Windows, a `zig build` whose output goes through a Git Bash pipe (`| tee`, `| grep`), or
+  into Git Bash's own window, can stop with exit code 3 and no message** once a step prints
+  more than 64 KiB at once, as a failed test step's captured output does. Such a pipe is
+  asynchronous, and Zig's standard library ends a program whose write to one does not finish
+  at once ([ziglang/zig#35603](https://codeberg.org/ziglang/zig/issues/35603)). Run it from
+  `cmd`, PowerShell or Windows Terminal, or send the output to a file and read that:
+  `tools/ci/retry.sh` and `tools/verify.sh` do (`bash tools/ci/retry_test.sh` tests it).
+- **A log shown with `tail -f --pid` can miss its last lines**: the tail of Ubuntu 26.04
+  (uutils, on `ubuntu-latest`) now and then stops before it has printed them. `tools/ci/retry.sh`
+  prints the log with `cat` from an offset only it moves, and once more after the command ends.
 
 ## How to test: what to run
 

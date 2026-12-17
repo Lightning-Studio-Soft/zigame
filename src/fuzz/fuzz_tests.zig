@@ -30,8 +30,12 @@ const default_seed: u64 = 0x2160_F022;
 const Settings = struct {
     iterations: usize = default_iterations,
     seed: u64 = default_seed,
-    /// Run only this target (`ZIGAME_FUZZ_ONLY`).
+    /// Run only these targets (`ZIGAME_FUZZ_ONLY`: names separated by spaces or
+    /// commas), in both modes.
     only: ?[]const u8 = null,
+    /// `ZIGAME_FUZZ_INPUT`: corpus mode runs this one file through the target and
+    /// nothing else (how a coverage-guided finding is run again).
+    input_path: ?[]const u8 = null,
     /// `ZIGAME_FUZZ_CURRENT`: each input is written here before it runs.
     current_path: ?[]const u8 = null,
     /// `ZIGAME_FUZZ_REPRO`: run only this iteration (and write it out).
@@ -42,6 +46,17 @@ const Settings = struct {
     fn deinit(self: Settings) void {
         if (self.only) |text| allocator.free(text);
         if (self.current_path) |text| allocator.free(text);
+        if (self.input_path) |text| allocator.free(text);
+    }
+
+    /// Whether `ZIGAME_FUZZ_ONLY` leaves this target in (every target, unset).
+    fn picks(self: Settings, name: []const u8) bool {
+        const only = self.only orelse return true;
+        var names = std.mem.tokenizeAny(u8, only, " ,\t\r\n");
+        while (names.next()) |listed| {
+            if (std.mem.eql(u8, listed, name)) return true;
+        }
+        return false;
     }
 };
 
@@ -68,6 +83,7 @@ fn readSettings() Settings {
     }
     settings.only = environment("ZIGAME_FUZZ_ONLY");
     settings.current_path = environment("ZIGAME_FUZZ_CURRENT");
+    settings.input_path = environment("ZIGAME_FUZZ_INPUT");
     return settings;
 }
 
@@ -96,13 +112,16 @@ fn quietLogs() void {
 
 /// The corpus-mode test body for one target.
 fn corpusMode(comptime name: []const u8) !void {
-    quietLogs();
-    const target = targets.byName(name) orelse return error.UnknownTarget;
     const settings = readSettings();
     defer settings.deinit();
-    if (settings.only) |only| {
-        if (!std.mem.eql(u8, only, name)) return error.SkipZigTest;
-    }
+    try corpusWith(settings, name);
+}
+
+fn corpusWith(settings: Settings, comptime name: []const u8) !void {
+    quietLogs();
+    const target = targets.byName(name) orelse return error.UnknownTarget;
+    if (!settings.picks(name)) return error.SkipZigTest;
+    if (settings.input_path) |path| return replayFile(target, std.Io.Dir.cwd(), path);
     const summary = try fuzz.runCorpus(target, allocator, seedsOf(name), .{
         .iterations = settings.iterations,
         .seed = settings.seed,
@@ -111,14 +130,40 @@ fn corpusMode(comptime name: []const u8) !void {
         .repro_iteration = settings.repro_iteration,
     });
     if (settings.verbose) {
-        std.debug.print("fuzz: {s}: {d} cases ({d} accepted, {d} refused), seed 0x{x}; the most one case held {d} KiB, the slowest took {d} ms\n", .{ name, summary.cases, summary.accepted, summary.refused, settings.seed, summary.peak_bytes / 1024, summary.slowest_ms });
+        std.debug.print("fuzz: {s}: {d} cases ({d} accepted, {d} refused), seed 0x{x}; the most one case held {d} KiB, the slowest took {d} ms of CPU\n", .{ name, summary.cases, summary.accepted, summary.refused, settings.seed, summary.peak_bytes / 1024, summary.slowest_ms });
     }
+}
+
+/// `ZIGAME_FUZZ_INPUT`: one file through the target, nothing else. A finding is
+/// reported as any other; anything else prints its verdict, so a fix shows.
+fn replayFile(target: *const fuzz.Target, dir: std.Io.Dir, path: []const u8) !void {
+    const bytes = try dir.readFileAlloc(std.testing.io, path, allocator, .limited(64 * 1024 * 1024));
+    defer allocator.free(bytes);
+    const measured = fuzz.runMeasured(target, allocator, bytes, limits());
+    if (measured.verdict.failed()) {
+        fuzz.report(.{ .target = target.name, .guided = true }, measured.verdict, bytes);
+        return error.FuzzFindings;
+    }
+    const outcome = switch (measured.verdict) {
+        .refused => |err| @errorName(err),
+        else => "accepted",
+    };
+    std.debug.print("fuzz: {s}: {s} ({d} bytes) is not a finding: {s} in {d} ms\n", .{ target.name, path, bytes.len, outcome, measured.elapsed_ms });
 }
 
 /// The coverage-guided test body for one target.
 fn coverageGuided(comptime name: []const u8) !void {
+    const settings = readSettings();
+    defer settings.deinit();
+    try guidedWith(settings, name);
+}
+
+/// `ZIGAME_FUZZ_ONLY` picks the targets here too: CI fuzzes them a few at a time,
+/// each group with its own `--fuzz` budget, from one instrumented binary.
+fn guidedWith(settings: Settings, comptime name: []const u8) !void {
     quietLogs();
     const target = targets.byName(name) orelse return error.UnknownTarget;
+    if (!settings.picks(name)) return error.SkipZigTest;
     const seeds = try fuzz.smithCorpus(allocator, seedsOf(name));
     defer fuzz.freeSmithCorpus(allocator, seeds);
     try std.testing.fuzz(fuzz.SmithContext{ .target = target, .limits = limits(), .parent = std.testing.allocator }, fuzz.smithOne, .{ .corpus = seeds });
@@ -205,11 +250,17 @@ fn broken(child: std.mem.Allocator, input: []const u8) anyerror!void {
     if (input.len > 0) return error.FuzzOracle;
 }
 
+/// On the CPU for 20 ms of its thread's time (Windows counts a thread's time
+/// in steps of its timer's tick, 15.6 ms), two seconds of the wall clock at
+/// most.
 fn slow(child: std.mem.Allocator, input: []const u8) anyerror!void {
     _ = child;
     _ = input;
-    const started = std.Io.Timestamp.now(std.testing.io, .awake);
-    while (started.durationTo(std.Io.Timestamp.now(std.testing.io, .awake)).toNanoseconds() < 5 * std.time.ns_per_ms) {}
+    const started = std.Io.Timestamp.now(std.testing.io, .cpu_thread);
+    const deadline = std.Io.Timestamp.now(std.testing.io, .awake);
+    while (started.durationTo(std.Io.Timestamp.now(std.testing.io, .cpu_thread)).toNanoseconds() < 20 * std.time.ns_per_ms) {
+        if (deadline.durationTo(std.Io.Timestamp.now(std.testing.io, .awake)).toNanoseconds() > 2 * std.time.ns_per_s) break;
+    }
 }
 
 test "fuzz harness: a parser that trusts a length field is caught past the budget" {
@@ -240,6 +291,50 @@ test "fuzz harness: a broken property and a slow input are findings; a refusal i
     var tight = limits();
     tight.max_input_ms = 1;
     try std.testing.expect(fuzz.runOne(&slow_target, allocator, "", tight) == .slow);
+}
+
+/// Off the CPU for 200 ms: what a busy machine does to a parser between two of
+/// its steps.
+fn sleeper(child: std.mem.Allocator, input: []const u8) anyerror!void {
+    _ = child;
+    _ = input;
+    try std.Io.sleep(std.testing.io, .fromMilliseconds(200), .awake);
+}
+
+test "fuzz harness: time an input spends off the CPU does not make it slow" {
+    // A runner shared with other jobs stretches the wall clock, never the work:
+    // `slow` counts the CPU time of the thread that parses. The limit sits above
+    // one tick of Windows' thread clock (15.6 ms), which it may charge to a
+    // thread that was running for only a moment of it.
+    const target = fuzz.Target{ .name = "sleeper", .format = .binary, .run = sleeper };
+    var tight = limits();
+    tight.max_input_ms = 50;
+    try std.testing.expectEqual(fuzz.Verdict.accepted, fuzz.runOne(&target, allocator, "", tight));
+}
+
+test "fuzz harness: ZIGAME_FUZZ_ONLY picks the one target of a coverage-guided run" {
+    // CI fuzzes one target at a time, each with its own --fuzz budget, from one
+    // instrumented binary: every other target's guided test must step aside.
+    const only = Settings{ .only = "png" };
+    try std.testing.expectError(error.SkipZigTest, guidedWith(only, "jpeg"));
+}
+
+test "fuzz harness: ZIGAME_FUZZ_ONLY takes a list of targets, by spaces or commas" {
+    const listed = Settings{ .only = "png, jpeg  gltf" };
+    try std.testing.expect(listed.picks("png") and listed.picks("jpeg") and listed.picks("gltf"));
+    try std.testing.expect(!listed.picks("hdr") and !listed.picks("pn"));
+    try std.testing.expect((Settings{}).picks("hdr"));
+    try std.testing.expectError(error.SkipZigTest, corpusWith(listed, "hdr"));
+}
+
+test "fuzz harness: ZIGAME_FUZZ_INPUT runs one file again, and a finding in it fails" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "small.bin", .data = &.{ 16, 0, 0, 0 } });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "finding.bin", .data = &.{ 0, 0, 0, 0x80 } });
+    const target = fuzz.Target{ .name = "greedy", .format = .binary, .run = greedy, .budget = .{ .base = 1024, .per_input_byte = 0 } };
+    try replayFile(&target, tmp.dir, "small.bin");
+    try std.testing.expectError(error.FuzzFindings, replayFile(&target, tmp.dir, "finding.bin"));
 }
 
 test "fuzz harness: a corpus run with a finding fails" {

@@ -263,3 +263,18 @@ test "graph real tree: the libraries answer at the versions build.zig.zon pins" 
     try std.testing.expect(std.mem.indexOf(u8, ours, "src/").? < also);
     try std.testing.expect(std.mem.indexOf(u8, ours, "dvui/src/") == null);
 }
+
+test "graph real tree: CI's shards find every test file of the core tier" {
+    // CI runs the core tier as lists of `-Dtest-filter` words (`tools/graph
+    // plan`): a test file a filter cannot find would be in no shard.
+    var repo = try Repo.open();
+    defer repo.close();
+    const answer = try repo.ask(&.{ "plan", "--shards", "4" });
+    defer gpa.free(answer);
+    try expectHas(answer, "plan: everything (no changed file was given)");
+    try expectHas(answer, "shard 4: ");
+    if (std.mem.indexOf(u8, answer, "a filtered build cannot find") != null) {
+        std.debug.print("\n{s}\n", .{answer});
+        return error.TestExpectedEqual;
+    }
+}

@@ -1,0 +1,52 @@
+# How many inputs Zig's coverage-guided fuzzer gives each target in CI's nightly run
+# (tools/ci/fuzz.sh): "<target> <inputs>". The targets with the same number run together, in one
+# process, so a few numbers keep the runs few.
+#
+# Measured, not guessed: `ZIGAME_FUZZ_ONLY=<target> zig build fuzz --fuzz=1000` per target, less
+# what one `--fuzz=1` costs (the instrumented binary's own tests), gives a time per input. Each
+# number is chosen so that, on a runner three times slower than the machine that measured them,
+# the whole fuzz step (the corpus pass, the instrumented build and these runs) ends within a third
+# of the nightly step's limit in .github/workflows/ci.yml. Measure again when a target is added or
+# gets slower; tools/ci/fuzz_test.sh fails while a target has no line.
+
+# the quickest to run
+cube_lut 5000
+draco 5000
+gltf 5000
+hdr 5000
+import_sidecar 5000
+jpeg 5000
+material 5000
+model_picture 5000
+pe_header 5000
+png 5000
+procgen_edits 5000
+progress 5000
+project_json 5000
+replay 5000
+sound_recipe 5000
+strings 5000
+tar 5000
+tilemap 5000
+update_manifest 5000
+wfc 5000
+
+# slower: a scene, an archive, a model
+credits 2000
+ktx2 2000
+meshopt 2000
+moves 2000
+prefab_file 2000
+prefab_scene 2000
+procgen_graph 2000
+save 2000
+scene 2000
+zip 2000
+
+# the slowest: a picture decoded, a garment stepped, a crowd restored
+crowd_state 1000
+engine_release 1000
+garment 1000
+net_packet 1000
+packed_model 1000
+webp 1000
