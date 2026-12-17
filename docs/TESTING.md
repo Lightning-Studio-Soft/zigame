@@ -1904,7 +1904,9 @@ blocks (10–30 ms) and says nothing without a built binary. It is off; this in
 **The index** is in `.zig-cache/graph/index-<hash>.bin`; the hash changes with the parser code.
 Each query re-reads a file whose size or modification time changed. The binary and the libraries'
 indexes are in the main tree's `.zig-cache/graph/`, which every worktree uses, and a new worktree
-starts from the main tree's index: a file with the same bytes is not parsed again.
+starts from the main tree's index: a file with the same bytes is not parsed again. The binary is
+built for this machine's CPU; `ZIGAME_GRAPH_CPU=baseline` builds one for any x86-64 CPU, which CI
+caches, since its runners differ in CPU and a native binary stops on an instruction another lacks.
 
 | Measured on this machine | Time |
 | --- | --- |

@@ -57,8 +57,11 @@ if [ "$mode" = changed ]; then
 fi
 
 graph="${ZIGAME_CI_GRAPH:-tools/graph}"
+# A graph that dies without a word (a binary built for another CPU) still leaves its exit code.
 human="$("$graph" plan --shards "$shards" --shard-tests "$shard_tests" ${paths[@]+"${paths[@]}"} 2>&1)" || {
+    code=$?
     echo "$human" >&2
+    echo "tools/graph plan exited with $code" >&2
     echo "::error::tools/graph plan could not split the core tier (above)" >&2
     exit 1
 }
