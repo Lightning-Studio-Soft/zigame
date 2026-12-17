@@ -174,8 +174,13 @@ pub fn installed(sandbox: *const Sandbox, kind: Kind, label: []const u8) !engine
     defer allocator.free(mount);
     const local = try sandbox.join(&.{"local"});
     defer allocator.free(local);
-    if (kind == .linux_appimage) env_owned = .{ .appimage = image, .appdir = mount };
-    if (kind == .windows_msi) env_owned = .{ .local_app_data = local };
+    const home = try sandbox.join(&.{"home"});
+    defer allocator.free(home);
+    env_owned = .{ .local_app_data = local, .home = home };
+    if (kind == .linux_appimage) {
+        env_owned.appimage = image;
+        env_owned.appdir = mount;
+    }
     var found = try engine.detect(allocator, io, kind.target().os(), exe_path, env_owned);
     switch (found) {
         .install => |install| {
@@ -235,6 +240,8 @@ pub const FakeNet = struct {
     offline: bool = false,
     /// Write this many bytes of the download, then fail as a full disk does.
     fail_write_after: ?usize = null,
+    /// While it holds true, every request waits (a slow network).
+    hold: ?*std.atomic.Value(bool) = null,
     /// Every URL asked for, in order.
     asked: std.ArrayList([]u8) = .empty,
 
@@ -244,6 +251,7 @@ pub const FakeNet = struct {
 
     fn fetchImpl(context: *anyopaque, url: []const u8, sink: *std.Io.Writer) update.FetchError!void {
         const self: *FakeNet = @ptrCast(@alignCast(context));
+        if (self.hold) |flag| while (flag.load(.acquire)) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
         const copy = allocator.dupe(u8, url) catch return error.OutOfMemory;
         self.asked.append(allocator, copy) catch {
             allocator.free(copy);
@@ -288,7 +296,12 @@ pub const ListOptions = struct {
     /// Say this digest instead of the download's.
     sha256: ?[]const u8 = null,
     url: ?[]const u8 = null,
+    /// When the list stops being believed (Unix seconds).
+    expires: i64 = far_future,
 };
+
+/// 2100-01-01: a list that never expires within any test.
+pub const far_future: i64 = 4_102_444_800;
 
 /// Serve a release of `kind` holding `label`, with a list signed by
 /// `testKey(options.key_seed)`.
@@ -303,10 +316,92 @@ pub fn serveRelease(net: *FakeNet, sandbox: *const Sandbox, kind: Kind, label: [
         .url = options.url orelse url,
         .size = options.size orelse download.len,
         .sha256 = options.sha256 orelse &hex,
-    }}, try testKey(options.key_seed));
+    }}, try testKey(options.key_seed), options.expires);
     net.list = list;
     net.download = download;
     net.download_url = url;
+}
+
+/// Serve `bytes` (copied) as the release's download of `kind`, under a good
+/// signed list: a test that builds its own hostile archive.
+pub fn serveBytes(net: *FakeNet, kind: Kind, bytes: []const u8, options: ListOptions) !void {
+    var digest: [32]u8 = undefined;
+    std.crypto.hash.sha2.Sha256.hash(bytes, &digest, .{});
+    const hex = std.fmt.bytesToHex(digest, .lower);
+    const url = try std.fmt.allocPrint(allocator, "{s}/{s}", .{ base_url, kind.assetName() });
+    errdefer allocator.free(url);
+    const list = try publish.renderList(allocator, options.version, "", &.{.{
+        .kind = kind,
+        .url = url,
+        .size = bytes.len,
+        .sha256 = &hex,
+    }}, try testKey(options.key_seed), options.expires);
+    errdefer allocator.free(list);
+    net.download = try allocator.dupe(u8, bytes);
+    net.list = list;
+    net.download_url = url;
+}
+
+/// One file of `storedZip`.
+pub const ZipEntry = struct { name: []const u8, data: []const u8 };
+
+/// A zip that stores `entries` as they are (no compression), names and all:
+/// what a hostile release could attach. Caller frees.
+pub fn storedZip(entries: []const ZipEntry) ![]u8 {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    errdefer out.deinit();
+    const writer = &out.writer;
+    var offsets: std.ArrayList(u32) = .empty;
+    defer offsets.deinit(allocator);
+    for (entries) |entry| {
+        try offsets.append(allocator, @intCast(out.written().len));
+        const crc = std.hash.Crc32.hash(entry.data);
+        try writer.writeInt(u32, 0x04034b50, .little);
+        try writer.writeInt(u16, 20, .little); // version needed
+        try writer.writeInt(u16, 0, .little); // flags
+        try writer.writeInt(u16, 0, .little); // stored
+        try writer.writeInt(u16, 0, .little); // time
+        try writer.writeInt(u16, 0x21, .little); // date
+        try writer.writeInt(u32, crc, .little);
+        try writer.writeInt(u32, @intCast(entry.data.len), .little);
+        try writer.writeInt(u32, @intCast(entry.data.len), .little);
+        try writer.writeInt(u16, @intCast(entry.name.len), .little);
+        try writer.writeInt(u16, 0, .little);
+        try writer.writeAll(entry.name);
+        try writer.writeAll(entry.data);
+    }
+    const directory_start: u32 = @intCast(out.written().len);
+    for (entries, offsets.items) |entry, offset| {
+        const crc = std.hash.Crc32.hash(entry.data);
+        try writer.writeInt(u32, 0x02014b50, .little);
+        try writer.writeInt(u16, 20, .little); // made by
+        try writer.writeInt(u16, 20, .little); // needed
+        try writer.writeInt(u16, 0, .little);
+        try writer.writeInt(u16, 0, .little);
+        try writer.writeInt(u16, 0, .little);
+        try writer.writeInt(u16, 0x21, .little);
+        try writer.writeInt(u32, crc, .little);
+        try writer.writeInt(u32, @intCast(entry.data.len), .little);
+        try writer.writeInt(u32, @intCast(entry.data.len), .little);
+        try writer.writeInt(u16, @intCast(entry.name.len), .little);
+        try writer.writeInt(u16, 0, .little); // extra
+        try writer.writeInt(u16, 0, .little); // comment
+        try writer.writeInt(u16, 0, .little); // disk
+        try writer.writeInt(u16, 0, .little); // internal attributes
+        try writer.writeInt(u32, 0, .little); // external attributes
+        try writer.writeInt(u32, offset, .little);
+        try writer.writeAll(entry.name);
+    }
+    const directory_size: u32 = @intCast(out.written().len - directory_start);
+    try writer.writeInt(u32, 0x06054b50, .little);
+    try writer.writeInt(u16, 0, .little);
+    try writer.writeInt(u16, 0, .little);
+    try writer.writeInt(u16, @intCast(entries.len), .little);
+    try writer.writeInt(u16, @intCast(entries.len), .little);
+    try writer.writeInt(u32, directory_size, .little);
+    try writer.writeInt(u32, directory_start, .little);
+    try writer.writeInt(u16, 0, .little);
+    return out.toOwnedSlice();
 }
 
 /// A fake `codesign` and Gatekeeper: accepts, or refuses with `refuse`.

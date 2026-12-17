@@ -1466,6 +1466,8 @@ test "update apply and rollback take nothing; the helper takes its folder; new-k
     const helper = try parse(&.{ "update", "finish-msi", "C:\\zigame", "start" });
     try expectEqual(args.UpdateAction.@"finish-msi", helper.update_action.?);
     try expectEqualStrings("start", helper.rest()[1]);
+    const reopening = try parse(&.{ "update", "finish-msi", "C:\\zigame", "start", "C:\\games\\jumper" });
+    try expectEqualStrings("C:\\games\\jumper", reopening.rest()[2]);
     try expectError(error.MissingArgument, parse(&.{ "update", "finish-msi" }));
     try expectEqual(args.UpdateAction.@"new-key", (try parse(&.{ "update", "new-key", "/keys/zigame.secret" })).update_action.?);
     const signing = try parse(&.{ "update", "sign", "downloads", "1.2.0", "/keys/zigame.secret" });

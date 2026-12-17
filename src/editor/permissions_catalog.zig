@@ -5,7 +5,8 @@
 //! be typed (a project tool, a CLI's tool this list does not know).
 //!
 //! Never offered: the bridge itself and what always asks whatever the lists
-//! say (`permissions.never_remembered`: the plan card, the agent's questions).
+//! say (`permissions.never_remembered`: the plan card, the agent's questions;
+//! `permissions.asked_every_time`: updating zigame and going back).
 const std = @import("std");
 const ops_api = @import("../ops/api.zig");
 const agent_api = @import("../agent/api.zig");
@@ -22,6 +23,9 @@ fn engineAsks(name: []const u8) bool {
     if (std.mem.eql(u8, name, "approve")) return false;
     for (permissions.never_remembered) |never| {
         if (std.mem.eql(u8, never, name)) return false;
+    }
+    for (permissions.asked_every_time) |every_time| {
+        if (std.mem.eql(u8, every_time, name)) return false;
     }
     // The person's own doors are never an agent's call.
     for (ops_api.forbidden_tool_names) |forbidden| {

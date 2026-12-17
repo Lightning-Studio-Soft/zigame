@@ -60,24 +60,31 @@ test "the zip's folder, the tarball's folder, the MSI's folder, the app and the 
     }
 }
 
-test "an MSI install keeps its work folder in local app data, a folder install inside its folder" {
-    var sandbox = try Sandbox.init();
-    defer sandbox.deinit();
-    var msi = try testing_support.installed(&sandbox, .windows_msi, "1.1.0");
-    defer msi.deinit(allocator);
-    const local = try sandbox.join(&.{ "local", "zigame", "update" });
-    defer allocator.free(local);
-    try expectEqualStrings(local, msi.work);
-
-    var other = try Sandbox.init();
-    defer other.deinit();
-    var folder = try testing_support.installed(&other, .windows_folder, "1.1.0");
-    defer folder.deinit(allocator);
-    const inside = try other.join(&.{ "zigame", engine.work_dir_name });
-    defer allocator.free(inside);
-    try expectEqualStrings(inside, folder.work);
-    try expectEqual(@as(usize, 3), folder.names().len);
-    try expectEqualStrings("zigame.exe", folder.names()[2]);
+test "every kind keeps its work folder in the person's own data folder, and only a swap's side folder is beside the install" {
+    for (Kind.all) |kind| {
+        var sandbox = try Sandbox.init();
+        defer sandbox.deinit();
+        var install = try testing_support.installed(&sandbox, kind, "1.1.0");
+        defer install.deinit(allocator);
+        const data = switch (kind.target().os()) {
+            .windows => try sandbox.join(&.{ "local", "zigame", "update" }),
+            .macos => try sandbox.join(&.{ "home", "Library", "Application Support", "zigame", "update" }),
+            .linux => try sandbox.join(&.{ "home", ".local", "state", "zigame", "update" }),
+        };
+        defer allocator.free(data);
+        try expect(std.mem.startsWith(u8, install.work, data));
+        if (kind == .windows_msi) {
+            try expectEqualStrings(install.work, install.side);
+        } else {
+            const beside = try std.fs.path.join(allocator, &.{ install.parent, engine.work_dir_name });
+            defer allocator.free(beside);
+            try expectEqualStrings(beside, install.side);
+        }
+        if (kind == .windows_folder) {
+            try expectEqual(@as(usize, 3), install.names().len);
+            try expectEqualStrings("zigame.exe", install.names()[2]);
+        }
+    }
 }
 
 test "the app is swapped whole, under whatever name the person gave it" {
@@ -88,7 +95,9 @@ test "the app is swapped whole, under whatever name the person gave it" {
     try testing_support.writeEntries(apps, .macos_app, "zigame 2.app", "1.1.0");
     const exe = try sandbox.join(&.{ "Applications", "zigame 2.app", "Contents", "MacOS", "zigame" });
     defer allocator.free(exe);
-    var found = try engine.detect(allocator, io, .macos, exe, .{});
+    const home = try sandbox.join(&.{"home"});
+    defer allocator.free(home);
+    var found = try engine.detect(allocator, io, .macos, exe, .{ .home = home });
     defer found.deinit(allocator);
     const install = found.install;
     try expectEqualStrings(apps, install.parent);
@@ -144,7 +153,7 @@ test "codesign's team is read from its words, and an unsigned app has none" {
 
 // ─── Staging: what it accepts ────────────────────────────────────────────────
 
-test "every kind stages a newer release, checks it and leaves a marker with its program's digest" {
+test "every kind stages a newer release, checks it, and keeps it with its signed list" {
     for (Kind.all) |kind| {
         var sandbox = try Sandbox.init();
         defer sandbox.deinit();
@@ -164,18 +173,18 @@ test "every kind stages a newer release, checks it and leaves a marker with its 
         try expectEqualStrings("1.2.0", pending.value.version);
         try expectEqualStrings(@tagName(kind), pending.value.kind);
         try expect(!pending.value.back);
-        const set = try install.workPath(allocator, engine.staged_dir_name ++ "/1.2.0/set");
-        defer allocator.free(set);
-        if (kind != .windows_msi) {
-            const label = try testing_support.labelOf(&install, set);
-            defer allocator.free(label);
-            try expectEqualStrings("1.2.0", label);
-            for (install.names()) |name| {
-                const path = try std.fs.path.join(allocator, &.{ set, name });
-                defer allocator.free(path);
-                try expect(testing_support.exists(path));
-            }
+        // The download and the list it was signed in; the copy unpacked to
+        // check it is gone, and nothing was written beside the install.
+        for ([_][]const u8{ kind.assetName(), engine.kept_list_name }) |name| {
+            const path = try install.stagedPath(allocator, "1.2.0", name);
+            defer allocator.free(path);
+            try expect(testing_support.exists(path));
         }
+        const check = try install.stagedPath(allocator, "1.2.0", "check");
+        defer allocator.free(check);
+        try expect(!testing_support.exists(check));
+        if (kind != .windows_msi) try expect(!testing_support.exists(install.side));
+        try engine.verifyStaged(allocator, io, &install, "1.2.0", &(try testing_support.testPublic(7)));
         // The installed copy is untouched.
         const live = try testing_support.labelOf(&install, install.parent);
         defer allocator.free(live);
@@ -373,7 +382,7 @@ test "a download for another machine under this install's key is refused" {
         .url = net.download_url,
         .size = net.download.len,
         .sha256 = &hexOf(net.download),
-    }}, try testing_support.testKey(7));
+    }}, try testing_support.testKey(7), testing_support.far_future);
     allocator.free(net.list);
     net.list = list;
     const staged = try stageWith(&net, &install, .{});
@@ -400,7 +409,7 @@ test "a program for another system, signed as this install's download, is refuse
         .url = net.download_url,
         .size = net.download.len,
         .sha256 = &hexOf(net.download),
-    }}, try testing_support.testKey(7));
+    }}, try testing_support.testKey(7), testing_support.far_future);
     allocator.free(net.list);
     net.list = list;
     const staged = try stageWith(&net, &install, .{});

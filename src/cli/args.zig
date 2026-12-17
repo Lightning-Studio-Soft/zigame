@@ -1825,7 +1825,7 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             try checkArity(found.len - 2, switch (action) {
                 .check, .apply, .rollback => .{ .min = 0, .max = 0 },
                 // `<install folder> [start]`
-                .@"finish-msi" => .{ .min = 1, .max = 2 },
+                .@"finish-msi" => .{ .min = 1, .max = 3 },
                 // `<secret key file>`
                 .@"new-key" => .{ .min = 1, .max = 1 },
                 // `<downloads folder> <version> <secret key file>`
@@ -2541,8 +2541,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame update apply", .text = "Update this copy of zigame: download the newest release for this kind of install from GitHub (the person typing it is the consent), check it against zigame-update.json, signed with zigame's release key built into this program (size, SHA-256, the program inside; on macOS the app's signature and Gatekeeper), and put it in place when no zigame editor of this install is open, keeping the old version for rollback; with one open it goes in at the editor's next start. An MSI install is upgraded by Windows Installer once the command exits. A copy that is not a zigame download (a package manager's, a build from source) or a folder you cannot write says so and changes nothing. Projects keep their engine version. Exit 1 when nothing was updated (docs/PACKAGING.md -> \"zigame updates itself\")." },
     .{ .syntax = "zigame update rollback", .text = "Go back to the zigame version the last update replaced (kept on disk; nothing downloads), now when no editor of this install is open, else at its next start. Exit 1 when no earlier version is kept." },
     .{ .syntax = "zigame update new-key <secret-key-file>", .text = "Maintainers: make zigame's release key. Writes the secret half to <secret-key-file> (never over an existing file; readable by you alone; keep it out of every repository) and prints the public half, which goes into src/package/update_release_key.zig." },
-    .{ .syntax = "zigame update sign <downloads-dir> <version> <secret-key-file>", .text = "Maintainers: write <downloads-dir>/zigame-update.json, the release's signed list: the size, SHA-256 and release URL of each zigame download in the folder (zigame-windows-x86_64.zip and .msi, zigame-macos-aarch64.app.tar.gz, zigame-linux-x86_64.AppImage and .tar.gz), signed with the secret key. Attach it to the release with the downloads." },
-    .{ .syntax = "zigame update finish-msi <install-dir> [start]", .text = "Started by zigame itself, from a copy outside the install: waits for every editor of an MSI install to close, runs the downloaded .msi with msiexec /qn (a per-user upgrade), keeps it for rollback, and with start opens zigame again." },
+    .{ .syntax = "zigame update sign <downloads-dir> <version> <secret-key-file>", .text = "Maintainers: write <downloads-dir>/zigame-update.json, the release's signed list: the size, SHA-256 and release URL of each zigame download in the folder (zigame-windows-x86_64.zip and .msi, zigame-macos-aarch64.app.tar.gz, zigame-linux-x86_64.AppImage and .tar.gz), signed with the secret key; it expires 180 days after signing. Attach it to the release with the downloads." },
+    .{ .syntax = "zigame update finish-msi <install-dir> [start [<project-dir>]]", .text = "Started by zigame itself, from a copy outside the install: waits for every editor of an MSI install to close, checks the downloaded .msi against its signed list again, runs it with msiexec /qn (a per-user upgrade), keeps it for rollback, and with start opens zigame again (on the project that was open)." },
     .{ .syntax = "zigame planet <dir> stats [--json]", .tool = "planet_stats" },
     .{ .syntax = "zigame planet <dir> regenerate <id> [--at x,y,z] [--radius R] [--json]", .tool = "regenerate_region" },
     .{ .syntax = "zigame planet <dir> dig|fill|smooth <id> --at x,y,z [--radius R] [--json]", .tool = "edit_planet" },

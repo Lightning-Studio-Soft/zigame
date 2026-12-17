@@ -5,8 +5,9 @@
 //! `zigame update apply` installs a release only when its `zigame-update.json`
 //! verifies against this key. Empty means this build has no key: it never
 //! updates itself, and its newer-version line offers the download page only.
-//! The secret half is made once with `zigame runtimes new-key <file>`, kept
-//! off every repository, and used at release time by `zigame runtimes
-//! sign-update`. Changing this value orphans every copy built with the old
-//! one: they can no longer update themselves.
+//! The secret half is made once with `zigame update new-key <file>`, kept
+//! off every repository, and used at release time by `zigame update sign
+//! <downloads-dir> <version> <file>` (a signed list is good for 180 days:
+//! sign the release again before then). Changing this value orphans every
+//! copy built with the old one: they can no longer update themselves.
 pub const public_key: []const u8 = "";

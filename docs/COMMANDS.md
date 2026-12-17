@@ -157,9 +157,11 @@ zig-out/bin/zigame update rollback                           # go back to the ve
 zig-out/bin/zigame update new-key <secret-key-file>          # maintainers: make the release key; the secret half to the file (never over one),
                                                # the public half printed, for src/package/update_release_key.zig
 zig-out/bin/zigame update sign <downloads-dir> <version> <secret-key-file>   # maintainers: write the release's signed
-                                               # zigame-update.json beside its downloads (size, SHA-256, URL of each)
-zig-out/bin/zigame update finish-msi <install-dir> [start]   # started by zigame itself from a copy outside the install: waits for its
-                                               # editors to close, runs msiexec /qn on the downloaded .msi, keeps it for rollback
+                                               # zigame-update.json beside its downloads (size, SHA-256, URL of each); it expires
+                                               # 180 days after signing: sign a release that is still the newest again before then
+zig-out/bin/zigame update finish-msi <install-dir> [start [<project-dir>]]   # started by zigame itself from a copy outside the install:
+                                               # waits for its editors to close, checks the .msi against its signed list again,
+                                               # runs msiexec /qn on it, keeps it for rollback, and opens the project again
 zig-out/bin/zigame turbo ls | check <policy> | log [run-id]   # Turbo mode's own files, read-only: the policies and why one does not load,
                                                # what a run under one may do (exit 1 when it does not load), the run logs with
                                                # how each ended, or one run's log (per user, never in a project)

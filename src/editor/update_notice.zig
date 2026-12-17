@@ -63,6 +63,8 @@ pub const result_download_tag = "settings.update_download";
 pub const update_restart_tag = "update.line.update";
 pub const went_back_tag = "update.went_back";
 pub const went_back_dismiss_tag = "update.went_back.dismiss";
+pub const start_note_tag = "update.start_note";
+pub const start_note_dismiss_tag = "update.start_note.dismiss";
 pub const auto_tag = "settings.update_auto";
 pub const settings_update_tag = "settings.update_apply";
 pub const go_back_tag = "settings.update_go_back";
@@ -279,9 +281,9 @@ pub fn lineVersion(self: *const ChatPane) ?[]const u8 {
     return engine_release.bannerVersion(state, version.engine);
 }
 
-/// The line is up: a newer version, or the went-back line.
+/// The line is up: a newer version, the went-back line or the start's note.
 pub fn lineShown(self: *const ChatPane) bool {
-    return lineVersion(self) != null or installer.wentBack() != null;
+    return lineVersion(self) != null or installer.wentBack() != null or installer.startNote() != null;
 }
 
 /// **"zigame 1.0.1 is out"**, with Update and restart (when this copy updates
@@ -289,6 +291,7 @@ pub fn lineShown(self: *const ChatPane) bool {
 /// version on trial did not start twice, the line that says so.
 pub fn drawLine(self: *ChatPane) void {
     if (installer.wentBack()) |status| return drawWentBack(status);
+    if (installer.startNote()) |note| return drawStartNote(note);
     const newest = lineVersion(self) orelse return;
     const state = self.update_check.?;
     var line = lineBox();
@@ -316,11 +319,25 @@ fn drawWentBack(status: update_swap.Status) void {
     defer line.deinit();
     var buffer: [160]u8 = undefined;
     const words = std.fmt.bufPrint(&buffer, "zigame {s} did not start twice, so zigame {s} opened instead.", .{ status.went_back_from.slice(), status.went_back_to.slice() }) catch "zigame went back to the version before the update.";
+    // Dismiss first, packed from the right: an ellipsized label still asks
+    // for its whole text, so drawn last on a narrow chat the button was the
+    // one pushed off. Packed first it keeps its width and the words are cut.
+    if (layout.button(@src(), "Dismiss", .ghost).tag(went_back_dismiss_tag).gravityX(1).gravityY(0.5).draw()) installer.dismissWentBack();
     // Two version numbers in a short line: cut, if ever, at the end.
     var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .tag = went_back_tag });
     theme_dvui.oneLine(@src(), words, .{}, lineWords());
     cell.deinit();
-    if (layout.button(@src(), "Dismiss", .ghost).tag(went_back_dismiss_tag).gravityY(0.5).draw()) installer.dismissWentBack();
+}
+
+fn drawStartNote(note: []const u8) void {
+    var line = lineBox();
+    defer line.deinit();
+    // Dismiss first, packed from the right, as on the went-back line.
+    if (layout.button(@src(), "Dismiss", .ghost).tag(start_note_dismiss_tag).gravityX(1).gravityY(0.5).draw()) installer.start_line_done = true;
+    // One line, like the went-back line: cut, if ever, at the end.
+    var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .tag = start_note_tag });
+    theme_dvui.oneLine(@src(), note, .{}, lineWords());
+    cell.deinit();
 }
 
 fn lineBox() *dvui.BoxWidget {
@@ -632,17 +649,39 @@ pub const Installer = struct {
         return true;
     }
 
+    /// What a download's worker owns: its own copy of the install, since the
+    /// editor's window may close (and free its edge) while it runs.
+    const Job = struct {
+        installer: *Installer,
+        install: update_engine.Install,
+        /// Started by itself, not by a click: the version this install went
+        /// back from is skipped.
+        auto: bool,
+    };
+
     fn start(self: *Installer, restart_after: bool) bool {
         if (self.work.load(.acquire) != @backingInt(Work.idle)) return false;
+        const found = self.install() orelse return false;
+        const job = std.heap.page_allocator.create(Job) catch return false;
+        job.* = .{
+            .installer = self,
+            .install = found.clone(std.heap.page_allocator) catch {
+                std.heap.page_allocator.destroy(job);
+                return false;
+            },
+            .auto = !restart_after,
+        };
         self.restart_after = restart_after;
         self.say("Downloading zigame…", .{});
         self.work.store(@backingInt(Work.downloading), .release);
         if (comptime builtin.single_threaded) {
-            runDownload(self);
+            runDownload(job);
             return true;
         }
-        const thread = std.Thread.spawn(.{}, runDownload, .{self}) catch |err| {
+        const thread = std.Thread.spawn(.{}, runDownload, .{job}) catch |err| {
             log.warn("update not started: {s}", .{@errorName(err)});
+            job.install.deinit(std.heap.page_allocator);
+            std.heap.page_allocator.destroy(job);
             self.staged = .{ .outcome = .download_failed };
             self.work.store(@backingInt(Work.done), .release);
             return true;
@@ -651,13 +690,15 @@ pub const Installer = struct {
         return true;
     }
 
-    fn runDownload(self: *Installer) void {
-        self.staged = download(self);
+    fn runDownload(job: *Job) void {
+        const self = job.installer;
+        self.staged = download(self, &job.install, job.auto);
+        job.install.deinit(std.heap.page_allocator);
+        std.heap.page_allocator.destroy(job);
         self.work.store(@backingInt(Work.done), .release);
     }
 
-    fn download(self: *Installer) update_engine.Staged {
-        const found = self.install() orelse return .{ .outcome = .no_key };
+    fn download(self: *Installer, found: *const update_engine.Install, auto: bool) update_engine.Staged {
         // A worker's own `Io`: the Session's is single-caller, and the
         // request's budget races a timer. It spawns (macOS's codesign), so
         // it carries the process's environment.
@@ -665,8 +706,10 @@ pub const Installer = struct {
         defer threaded.deinit();
         blocking_io.inheritProcessEnviron(&threaded);
         const worker_io = threaded.io();
-        // The version that went back by itself is not downloaded again.
-        const skip = update_swap.readStatus(std.heap.page_allocator, worker_io, found).went_back_from;
+        // The version this install went back from (by itself, or by the
+        // person's Go back) is not downloaded again by itself; a click
+        // installs it.
+        const skip: engine_release.Version = if (auto) update_swap.readStatus(std.heap.page_allocator, worker_io, found).went_back_from else .{};
         var http: update.HttpFetcher = undefined;
         const fetcher = self.fetcher orelse if (builtin.is_test)
             return .{ .outcome = .unreachable_list }
@@ -723,8 +766,10 @@ pub const Installer = struct {
         if (self.install() == null) return false;
         const newest = state.newest.slice();
         if (newest.len == 0 or !engine_release.validVersion(newest) or !update.isNewer(newest, self.current_version)) return false;
-        // Already waiting for the next start: nothing to download again.
-        return !std.mem.eql(u8, self.readStatus().pending.slice(), newest);
+        const status = self.readStatus();
+        // Gone back from (by itself or by the person): never brought back by
+        // itself. Already waiting for the next start: nothing to download.
+        return !std.mem.eql(u8, status.went_back_from.slice(), newest) and !std.mem.eql(u8, status.pending.slice(), newest);
     }
 
     fn finishDownload(self: *Installer) void {
@@ -753,6 +798,20 @@ pub const Installer = struct {
         const status = self.readStatus();
         if (status.went_back_from.len == 0 or status.went_back_shown) return null;
         return status;
+    }
+
+    /// The start's own line, once: an update this start could not put in
+    /// place and that the person must act on (an MSI update another zigame
+    /// kept from installing; a swap that could not be put back). Null when
+    /// there is nothing to say.
+    pub fn startNote(self: *const Installer) ?[]const u8 {
+        if (self.start_line_done) return null;
+        const edge = self.edgeOf() orelse return null;
+        return switch (edge.started.outcome) {
+            .msi_gave_up => "zigame was not updated: another zigame stayed open. Close it, then Update and restart",
+            .damaged => "An update was cut short and could not be put back: reinstall zigame",
+            else => null,
+        };
     }
 
     /// The went-back line was dismissed: it stays hidden.

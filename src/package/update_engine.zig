@@ -12,16 +12,25 @@
 //!   in (`update_release_key.zig`). A build with no key never updates itself.
 //!   It is not `runtimes.json`: that file is the pin embedded in the binary,
 //!   so it cannot name the downloads the binary ships in.
-//! - **Staging** (`stage`) downloads the one file this install needs into
+//! - **The work folder** is the person's own: `<data>/zigame/update/<id>`
+//!   (`%LOCALAPPDATA%`, `~/Library/Application Support`, `$XDG_STATE_HOME` or
+//!   `~/.local/state`; `<id>` names the install), made `0700` and refused when
+//!   it is a link or another user's. It holds the markers, the locks and the
+//!   staged download with the signed list it came with. Nothing is written
+//!   beside the install until a swap starts.
+//! - **Staging** (`stage`) refuses a list past its signed `expires` time,
+//!   downloads the one file this install needs into
 //!   `<work>/staged/<version>/`, checks its size and digest against the
-//!   verified list, unpacks it, checks the program inside (its format, and on
+//!   verified list, keeps both, checks the program inside (its format, and on
 //!   macOS the app's signature with `codesign` and Gatekeeper's `spctl`) and
 //!   writes `<work>/pending.json`. Anything short of that deletes what it wrote:
 //!   the installed copy is never touched while it runs.
 //! - **The swap** (`update_engine_swap.zig`) happens only when no editor of
 //!   this install is open: at an editor's start, or right after the editor
-//!   closed for **Update and restart**. It keeps the version it replaces, so
-//!   **Go back** needs no network.
+//!   closed for **Update and restart**. It checks the kept list's signature and
+//!   the download's digest again, unpacks it afresh beside the install
+//!   (`<parent>/.zigame-update/`, on the same volume) and keeps the version it
+//!   replaces there, so **Go back** needs no network.
 //!
 //! Every path here is absolute and comes from where the running program is,
 //! never from the downloaded list.
@@ -31,6 +40,9 @@ const update = @import("update.zig");
 const runtimes = @import("runtimes.zig");
 const engine_release = @import("engine_release.zig");
 const release_key = @import("update_release_key.zig");
+const sign = @import("manifest_sign.zig");
+const archive = @import("archive.zig");
+const copy_file = @import("../util/copy_file.zig");
 const version_mod = @import("../version.zig");
 
 const Allocator = std.mem.Allocator;
@@ -43,8 +55,8 @@ pub const manifest_name = "zigame-update.json";
 pub const latest_manifest_url = runtimes.release_repository ++ "/releases/latest/download/" ++ manifest_name;
 /// The built-in public key; empty in a build without one.
 pub const public_key: []const u8 = release_key.public_key;
-/// The folder beside (or inside) an install that holds staging, the previous
-/// version and the markers.
+/// The folder beside the swapped entries (`Install.side`), made only when a
+/// swap starts: the unpacked new version, the outgoing one, the kept one.
 pub const work_dir_name = ".zigame-update";
 /// The file an MSI install carries beside the program: `{"zigame_install":1,"kind":"msi"}`.
 pub const install_marker_name = "zigame-install.json";
@@ -61,9 +73,27 @@ pub const trial_name = "trial.json";
 pub const went_back_name = "went_back.json";
 pub const stage_lock_name = "stage.lock";
 pub const in_use_lock_name = "in-use.lock";
+/// Held, exclusively and briefly, by whoever changes what holds the in-use
+/// lock or swaps: an editor's start never finds the in-use lock between two
+/// owners.
+pub const gate_lock_name = "gate.lock";
+/// Folder in the work folder: one `<random>.lock` per open editor, held by it
+/// exclusively, so another can tell it is open without touching the in-use
+/// lock.
+pub const editors_dir_name = "editors";
 /// Folders in the work folder.
 pub const staged_dir_name = "staged";
+/// The kept version (in the side folder; an MSI's `.msi` in the work folder).
 pub const previous_dir_name = "previous";
+/// The new version, unpacked afresh for the swap (in the side folder).
+pub const incoming_dir_name = "incoming";
+/// The signed list a staged download came with, kept beside it.
+pub const kept_list_name = "list.json";
+/// Set for a program a swap started: the version whose start it counted
+/// already (`update_engine_swap.countLaunch`).
+pub const launch_env = "ZIGAME_UPDATE_LAUNCH";
+/// Largest kept list read back.
+const max_list_bytes = 1024 * 1024;
 /// Format marker of every file this module writes.
 pub const format_version: u32 = 1;
 /// Largest marker read back.
@@ -155,6 +185,9 @@ pub const NotHere = enum {
     not_writable,
     /// This build carries no update key.
     no_key,
+    /// No folder of the person's own to keep the update in (no `HOME` or
+    /// `LOCALAPPDATA`).
+    no_data_folder,
 
     pub fn describe(self: NotHere) []const u8 {
         return switch (self) {
@@ -162,6 +195,7 @@ pub const NotHere = enum {
             .other_machine => "this copy of zigame is not a download for this machine",
             .not_writable => "the folder this copy of zigame is in cannot be written by you, so it updates by hand",
             .no_key => "this build of zigame has no update key, so it updates by hand",
+            .no_data_folder => "zigame found no folder of your own to keep an update in, so it updates by hand",
         };
     }
 };
@@ -178,8 +212,12 @@ pub const Install = struct {
     entry_count: u8,
     /// The `.app`'s or the AppImage's own file name (a person may rename it).
     entry_name: []u8,
-    /// Staging, the previous version and the markers.
+    /// The person's own folder for this install (`0700`): the markers, the
+    /// locks, the staged download and its signed list; an MSI's packages.
     work: []u8,
+    /// `<parent>/.zigame-update`, on the install's volume: made only when a
+    /// swap starts; the swap's incoming and outgoing entries, the kept version.
+    side: []u8,
     /// What starts this copy again.
     launch: []u8,
 
@@ -209,10 +247,45 @@ pub const Install = struct {
         return std.fs.path.join(allocator, &.{ self.work, name });
     }
 
+    /// `<side>/<name>`. Caller frees.
+    pub fn sidePath(self: *const Install, allocator: Allocator, name: []const u8) ![]u8 {
+        return std.fs.path.join(allocator, &.{ self.side, name });
+    }
+
+    /// `<work>/staged/<version>/<name>`. Caller frees.
+    pub fn stagedPath(self: *const Install, allocator: Allocator, version: []const u8, name: []const u8) ![]u8 {
+        return std.fs.path.join(allocator, &.{ self.work, staged_dir_name, version, name });
+    }
+
+    /// The work folder, made (`0700`) when missing and refused when it is not
+    /// the person's alone.
+    pub fn ensureWork(self: *const Install, io: std.Io) PrivateError!void {
+        try ensurePrivate(io, self.work);
+    }
+
+    /// A copy that owns its own paths (a worker thread's).
+    pub fn clone(self: *const Install, allocator: Allocator) !Install {
+        var copy = self.*;
+        copy.parent = try allocator.dupe(u8, self.parent);
+        errdefer allocator.free(copy.parent);
+        copy.entry_name = try allocator.dupe(u8, self.entry_name);
+        errdefer allocator.free(copy.entry_name);
+        copy.work = try allocator.dupe(u8, self.work);
+        errdefer allocator.free(copy.work);
+        copy.side = try allocator.dupe(u8, self.side);
+        errdefer allocator.free(copy.side);
+        copy.launch = try allocator.dupe(u8, self.launch);
+        for (copy.entries[0..copy.entry_count], self.entries[0..self.entry_count]) |*entry, original| {
+            if (original.ptr == self.entry_name.ptr) entry.* = copy.entry_name;
+        }
+        return copy;
+    }
+
     pub fn deinit(self: *Install, allocator: Allocator) void {
         allocator.free(self.parent);
         allocator.free(self.entry_name);
         allocator.free(self.work);
+        allocator.free(self.side);
         allocator.free(self.launch);
         self.* = undefined;
     }
@@ -237,40 +310,44 @@ pub const Env = struct {
     appimage: ?[]const u8 = null,
     /// `$APPDIR`: where it is mounted.
     appdir: ?[]const u8 = null,
-    /// `%LOCALAPPDATA%`: where an MSI install keeps its work folder.
+    /// `%LOCALAPPDATA%`: the work folder's base on Windows.
     local_app_data: ?[]const u8 = null,
+    /// `$HOME`: under it the work folder's base on macOS and Linux.
+    home: ?[]const u8 = null,
+    /// `$XDG_STATE_HOME`: Linux's base for state, when set (and absolute).
+    xdg_state_home: ?[]const u8 = null,
 
     /// This process's.
     pub fn ofProcess(map: *const std.process.Environ.Map) Env {
-        return .{ .appimage = map.get("APPIMAGE"), .appdir = map.get("APPDIR"), .local_app_data = map.get("LOCALAPPDATA") };
+        return .{
+            .appimage = map.get("APPIMAGE"),
+            .appdir = map.get("APPDIR"),
+            .local_app_data = map.get("LOCALAPPDATA"),
+            .home = map.get("HOME"),
+            .xdg_state_home = map.get("XDG_STATE_HOME"),
+        };
     }
 };
 
 /// Which install `exe_path` (absolute, the running program) belongs to, on
-/// `os`. Reads the folder around it, and makes and deletes one probe file to
-/// learn whether it may write there.
+/// `os`. Reads the folder around it and writes nothing anywhere.
 pub fn detect(allocator: Allocator, io: std.Io, os: runtimes.Os, exe_path: []const u8, env: Env) !Found {
     if (!std.fs.path.isAbsolute(exe_path)) return .{ .none = .other_layout };
-    const found = switch (os) {
-        .macos => try detectApp(allocator, exe_path),
-        .linux => (try detectAppImage(allocator, io, exe_path, env)) orelse try detectFolder(allocator, io, .linux_folder, exe_path, env),
-        .windows => try detectFolder(allocator, io, .windows_folder, exe_path, env),
+    const place: ?Place = switch (os) {
+        .macos => detectApp(exe_path),
+        .linux => detectAppImage(io, exe_path, env) orelse detectFolder(allocator, io, .linux_folder, exe_path),
+        .windows => detectFolder(allocator, io, .windows_folder, exe_path),
     };
-    var result = found;
-    switch (result) {
-        .none => return result,
-        .install => |install| {
-            if (install.kind.target().os() != os) {
-                result.deinit(allocator);
-                return .{ .none = .other_machine };
-            }
-            if (!canWrite(allocator, io, install.parent)) {
-                result.deinit(allocator);
-                return .{ .none = .not_writable };
-            }
-            return result;
-        },
+    const found = place orelse return .{ .none = .other_layout };
+    if (found.kind.target().os() != os) return .{ .none = .other_machine };
+    // A folder this person cannot write is updated by hand. On Windows the
+    // access check ignores the folder's ACL: `stage` tries a file there
+    // before it downloads anything.
+    if (builtin.os.tag != .windows and found.kind != .windows_msi) {
+        Dir.cwd().access(io, found.parent, .{ .write = true }) catch return .{ .none = .not_writable };
     }
+    const work = (try workFolder(allocator, os, env, found)) orelse return .{ .none = .no_data_folder };
+    return .{ .install = try makeInstall(allocator, found, work) };
 }
 
 /// `detect` for the running process, with its key: null `public_key` is the
@@ -294,32 +371,67 @@ pub fn detectSelf(allocator: Allocator, io: std.Io, env: Env) !Found {
     return detect(allocator, io, os, buffer[0..length], env);
 }
 
-/// Whether this process may create files in `folder`: a file made and deleted
-/// at once (a permission check alone is not enough on Windows, whose access
-/// check ignores the folder's ACL).
-fn canWrite(allocator: Allocator, io: std.Io, folder: []const u8) bool {
-    const path = std.fs.path.join(allocator, &.{ folder, ".zigame-update-probe" }) catch return false;
-    defer allocator.free(path);
-    var file = Dir.cwd().createFile(io, path, .{}) catch return false;
-    file.close(io);
-    Dir.cwd().deleteFile(io, path) catch {};
-    return true;
+/// What `detect` read from the program's path: every slice borrows it.
+const Place = struct {
+    kind: Kind,
+    parent: []const u8,
+    /// The `.app`'s or the AppImage's file name; the program's for a folder.
+    entry: []const u8,
+    launch: []const u8,
+};
+
+/// `<data>/zigame/update/<id>`: the person's own folder for this install,
+/// `<id>` the first 16 hex digits of the SHA-256 of its path. Null when the
+/// system names no such base. Caller frees.
+fn workFolder(allocator: Allocator, os: runtimes.Os, env: Env, place: Place) !?[]u8 {
+    var owned: ?[]u8 = null;
+    defer if (owned) |path| allocator.free(path);
+    const base: []const u8 = switch (os) {
+        .windows => nonEmpty(env.local_app_data) orelse return null,
+        .macos => blk: {
+            owned = try std.fs.path.join(allocator, &.{ nonEmpty(env.home) orelse return null, "Library", "Application Support" });
+            break :blk owned.?;
+        },
+        // The XDG rule: a relative `XDG_STATE_HOME` is ignored.
+        .linux => absolute(env.xdg_state_home) orelse blk: {
+            owned = try std.fs.path.join(allocator, &.{ nonEmpty(env.home) orelse return null, ".local", "state" });
+            break :blk owned.?;
+        },
+    };
+    if (!std.fs.path.isAbsolute(base)) return null;
+    var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
+    hash.update(place.parent);
+    hash.update(&.{0});
+    hash.update(place.entry);
+    const digest = hash.finalResult();
+    const id = std.fmt.bytesToHex(digest[0..8].*, .lower);
+    return try std.fs.path.join(allocator, &.{ base, "zigame", "update", &id });
+}
+
+fn nonEmpty(value: ?[]const u8) ?[]const u8 {
+    const text = value orelse return null;
+    return if (text.len == 0) null else text;
+}
+
+fn absolute(value: ?[]const u8) ?[]const u8 {
+    const text = nonEmpty(value) orelse return null;
+    return if (std.fs.path.isAbsolute(text)) text else null;
 }
 
 /// `<anything>.app/Contents/MacOS/<program>`.
-fn detectApp(allocator: Allocator, exe_path: []const u8) !Found {
-    const macos_dir = std.fs.path.dirname(exe_path) orelse return .{ .none = .other_layout };
-    if (!std.mem.eql(u8, std.fs.path.basename(macos_dir), "MacOS")) return .{ .none = .other_layout };
-    const contents = std.fs.path.dirname(macos_dir) orelse return .{ .none = .other_layout };
-    if (!std.mem.eql(u8, std.fs.path.basename(contents), "Contents")) return .{ .none = .other_layout };
-    const app = std.fs.path.dirname(contents) orelse return .{ .none = .other_layout };
-    if (!std.mem.endsWith(u8, app, ".app")) return .{ .none = .other_layout };
-    const parent = std.fs.path.dirname(app) orelse return .{ .none = .other_layout };
-    return .{ .install = try single(allocator, .macos_app, parent, std.fs.path.basename(app), exe_path) };
+fn detectApp(exe_path: []const u8) ?Place {
+    const macos_dir = std.fs.path.dirname(exe_path) orelse return null;
+    if (!std.mem.eql(u8, std.fs.path.basename(macos_dir), "MacOS")) return null;
+    const contents = std.fs.path.dirname(macos_dir) orelse return null;
+    if (!std.mem.eql(u8, std.fs.path.basename(contents), "Contents")) return null;
+    const app = std.fs.path.dirname(contents) orelse return null;
+    if (!std.mem.endsWith(u8, app, ".app")) return null;
+    const parent = std.fs.path.dirname(app) orelse return null;
+    return .{ .kind = .macos_app, .parent = parent, .entry = std.fs.path.basename(app), .launch = exe_path };
 }
 
 /// The AppImage runtime's `$APPIMAGE`, when this program runs from its mount.
-fn detectAppImage(allocator: Allocator, io: std.Io, exe_path: []const u8, env: Env) !?Found {
+fn detectAppImage(io: std.Io, exe_path: []const u8, env: Env) ?Place {
     const image = env.appimage orelse return null;
     const mount = env.appdir orelse return null;
     if (!std.fs.path.isAbsolute(image) or mount.len == 0) return null;
@@ -327,62 +439,102 @@ fn detectAppImage(allocator: Allocator, io: std.Io, exe_path: []const u8, env: E
     const stat = Dir.cwd().statFile(io, image, .{}) catch return null;
     if (stat.kind != .file) return null;
     const parent = std.fs.path.dirname(image) orelse return null;
-    return .{ .install = try single(allocator, .linux_appimage, parent, std.fs.path.basename(image), image) };
-}
-
-fn single(allocator: Allocator, kind: Kind, parent: []const u8, entry: []const u8, launch: []const u8) !Install {
-    const owned_parent = try allocator.dupe(u8, parent);
-    errdefer allocator.free(owned_parent);
-    const entry_name = try allocator.dupe(u8, entry);
-    errdefer allocator.free(entry_name);
-    const work = try std.fs.path.join(allocator, &.{ parent, work_dir_name });
-    errdefer allocator.free(work);
-    const owned_launch = try allocator.dupe(u8, launch);
-    var install: Install = .{
-        .kind = kind,
-        .parent = owned_parent,
-        .entries = undefined,
-        .entry_count = 1,
-        .entry_name = entry_name,
-        .work = work,
-        .launch = owned_launch,
-    };
-    install.entries[0] = install.entry_name;
-    return install;
+    return .{ .kind = .linux_appimage, .parent = parent, .entry = std.fs.path.basename(image), .launch = image };
 }
 
 /// `zigame[.exe]` with both licences beside it: the zip's or the tarball's
 /// folder, or the MSI's when the marker says so.
-fn detectFolder(allocator: Allocator, io: std.Io, kind: Kind, exe_path: []const u8, env: Env) !Found {
-    if (!std.mem.eql(u8, std.fs.path.basename(exe_path), kind.programName())) return .{ .none = .other_layout };
-    const folder = std.fs.path.dirname(exe_path) orelse return .{ .none = .other_layout };
+fn detectFolder(allocator: Allocator, io: std.Io, kind: Kind, exe_path: []const u8) ?Place {
+    if (!std.mem.eql(u8, std.fs.path.basename(exe_path), kind.programName())) return null;
+    const folder = std.fs.path.dirname(exe_path) orelse return null;
     for (licence_names) |licence| {
-        const path = try std.fs.path.join(allocator, &.{ folder, licence });
+        const path = std.fs.path.join(allocator, &.{ folder, licence }) catch return null;
         defer allocator.free(path);
-        Dir.cwd().access(io, path, .{}) catch return .{ .none = .other_layout };
+        Dir.cwd().access(io, path, .{}) catch return null;
     }
     const effective: Kind = if (kind == .windows_folder and isMsiFolder(allocator, io, folder)) .windows_msi else kind;
-    const parent = try allocator.dupe(u8, folder);
-    errdefer allocator.free(parent);
-    const entry_name = try allocator.dupe(u8, effective.programName());
-    errdefer allocator.free(entry_name);
-    const work = if (effective == .windows_msi)
-        if (env.local_app_data) |base| try std.fs.path.join(allocator, &.{ base, "zigame", "update" }) else try std.fs.path.join(allocator, &.{ folder, work_dir_name })
-    else
-        try std.fs.path.join(allocator, &.{ folder, work_dir_name });
+    return .{ .kind = effective, .parent = folder, .entry = effective.programName(), .launch = exe_path };
+}
+
+fn makeInstall(allocator: Allocator, place: Place, work: []u8) !Install {
     errdefer allocator.free(work);
-    const launch = try allocator.dupe(u8, exe_path);
+    const parent = try allocator.dupe(u8, place.parent);
+    errdefer allocator.free(parent);
+    const entry_name = try allocator.dupe(u8, place.entry);
+    errdefer allocator.free(entry_name);
+    // An MSI's files are Windows Installer's to replace: nothing goes beside them.
+    const side = if (place.kind == .windows_msi) try allocator.dupe(u8, work) else try std.fs.path.join(allocator, &.{ place.parent, work_dir_name });
+    errdefer allocator.free(side);
+    const launch = try allocator.dupe(u8, place.launch);
     var install: Install = .{
-        .kind = effective,
+        .kind = place.kind,
         .parent = parent,
         .entries = undefined,
-        .entry_count = 3,
+        .entry_count = 1,
         .entry_name = entry_name,
         .work = work,
+        .side = side,
         .launch = launch,
     };
-    install.entries = .{ licence_names[0], licence_names[1], install.entry_name };
-    return .{ .install = install };
+    switch (place.kind) {
+        .macos_app, .linux_appimage => install.entries[0] = install.entry_name,
+        .windows_folder, .windows_msi, .linux_folder => {
+            install.entries = .{ licence_names[0], licence_names[1], install.entry_name };
+            install.entry_count = 3;
+        },
+    }
+    return install;
+}
+
+// ─── Folders of the person's own ─────────────────────────────────────────────
+
+pub const PrivateError = error{
+    /// The folder is a link, not a folder, or another user's (POSIX: its
+    /// mode cannot be set to `0700`, or others may still use it).
+    NotPrivate,
+    /// It could not be made.
+    CannotCreate,
+};
+
+/// Make `path` (and its parents) when missing, and check that it is a real
+/// folder this user alone may use: never a link someone planted, never
+/// another user's. POSIX: `0700`, set when it was made laxer (only the user it
+/// belongs to may). Windows: not a link or junction; it lives under the person's own
+/// `%LOCALAPPDATA%` or beside an install they can write.
+pub fn ensurePrivate(io: std.Io, path: []const u8) PrivateError!void {
+    const parent = std.fs.path.dirname(path) orelse return error.CannotCreate;
+    Dir.cwd().createDirPath(io, parent) catch return error.CannotCreate;
+    const private: std.Io.File.Permissions = if (comptime std.Io.File.Permissions.has_executable_bit) .fromMode(0o700) else .default_dir;
+    Dir.cwd().createDir(io, path, private) catch |err| switch (err) {
+        error.PathAlreadyExists => {},
+        else => return error.CannotCreate,
+    };
+    const before = Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return error.NotPrivate;
+    if (before.kind != .directory) return error.NotPrivate;
+    if (comptime std.Io.File.Permissions.has_executable_bit) {
+        if (before.permissions.toMode() & 0o077 != 0) {
+            // Only its owner (or root) may change a folder's mode.
+            Dir.cwd().setFilePermissions(io, path, private, .{}) catch return error.NotPrivate;
+        }
+        const after = Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return error.NotPrivate;
+        if (after.kind != .directory or after.inode != before.inode or after.permissions.toMode() & 0o077 != 0) return error.NotPrivate;
+    }
+}
+
+/// Whether this process may create files in `folder`, tried with a fresh,
+/// unguessable name created exclusively (never following a link someone
+/// planted under a known name) and deleted at once.
+pub fn canCreateIn(allocator: Allocator, io: std.Io, folder: []const u8) bool {
+    var random: [8]u8 = undefined;
+    io.random(&random);
+    const name = std.fmt.allocPrint(allocator, ".zigame-probe-{s}", .{std.fmt.bytesToHex(random, .lower)}) catch return false;
+    defer allocator.free(name);
+    const path = std.fs.path.join(allocator, &.{ folder, name }) catch return false;
+    defer allocator.free(path);
+    var file = Dir.cwd().createFile(io, path, .{ .exclusive = true }) catch return false;
+    file.close(io);
+    Dir.cwd().deleteFile(io, path) catch {};
+    return true;
 }
 
 /// The folder holds `zigame-install.json` saying `"kind": "msi"`.
@@ -444,19 +596,33 @@ fn systemCheck(_: ?*anyopaque, allocator: Allocator, io: std.Io, staged_app: []c
         log.warn("{s}: Gatekeeper refused it: {s}", .{ staged_app, assessed.output });
         return error.GatekeeperRefused;
     }
-    const current_team = teamOf(arena, io, current_app);
-    if (current_team.len == 0) return; // the running app is unsigned (a development copy)
-    const staged_team = teamOf(arena, io, staged_app);
-    if (!std.mem.eql(u8, current_team, staged_team)) {
-        log.warn("{s}: signed by team {s}, the running app by {s}", .{ staged_app, staged_team, current_team });
-        return error.OtherTeam;
-    }
+    teamVerdict(codesignShow(arena, io, current_app), codesignShow(arena, io, staged_app)) catch |err| {
+        log.warn("{s}: its team is not the running app's ({s})", .{ staged_app, @errorName(err) });
+        return err;
+    };
 }
 
-/// `TeamIdentifier=` from `codesign -dv`, or "" for an unsigned or ad-hoc app.
-fn teamOf(arena: Allocator, io: std.Io, app: []const u8) []const u8 {
-    const shown = runTool(arena, io, &.{ codesign_path, "-dv", "--verbose=2", app }) catch return "";
-    return teamIdentifier(shown.output);
+/// What `codesign -dv` said about an app, and whether it succeeded.
+pub const ToolSaid = struct { ran: bool, output: []const u8 };
+
+/// **The team rule**: an app signed by a team takes only an app signed by
+/// the same team. The running app may be a development copy with nothing to
+/// compare (unsigned, or signed ad hoc); `codesign` failing for any other
+/// reason on it (a modified bundle) proves nothing and refuses.
+pub fn teamVerdict(current: ToolSaid, staged: ToolSaid) AppCheckError!void {
+    if (!current.ran) {
+        if (std.mem.indexOf(u8, current.output, "code object is not signed at all") != null) return;
+        return error.SignatureInvalid;
+    }
+    const current_team = teamIdentifier(current.output);
+    if (current_team.len == 0) return;
+    const staged_team = if (staged.ran) teamIdentifier(staged.output) else "";
+    if (!std.mem.eql(u8, current_team, staged_team)) return error.OtherTeam;
+}
+
+fn codesignShow(arena: Allocator, io: std.Io, app: []const u8) ToolSaid {
+    const shown = runTool(arena, io, &.{ codesign_path, "-dv", "--verbose=2", app }) catch return .{ .ran = false, .output = "" };
+    return .{ .ran = shown.ok, .output = shown.output };
 }
 
 /// The team in `codesign -dv`'s words: "" when it says "not set" or nothing.
@@ -527,12 +693,19 @@ pub const Outcome = enum {
     not_a_program,
     /// macOS: the staged app's signature or Gatekeeper refused it.
     app_refused,
+    /// The list's signed `expires` time has passed, or it names none: an old
+    /// list served again is not believed.
+    expired,
+    /// The folder the install is in cannot be written by this person.
+    not_writable,
+    /// The work folder is a link, or another user's.
+    not_private,
 
     pub fn describe(self: Outcome) []const u8 {
         return switch (self) {
             .staged => "downloaded and checked; it is installed when zigame next starts",
             .up_to_date => "this is the newest zigame",
-            .skipped => "the newest zigame is the version that did not start here, so it is not installed again",
+            .skipped => "the newest zigame is the version this install went back from, so it is not installed by itself: Update and restart installs it",
             .no_key => NotHere.no_key.describe(),
             .unreachable_list => "couldn't reach GitHub for the release's update list",
             .unsigned => "the release's update list is not signed, so nothing was downloaded",
@@ -547,6 +720,9 @@ pub const Outcome = enum {
             .digest_mismatch => "the download's SHA-256 is not the one the signed list gives, so it was deleted",
             .not_a_program => "the download does not hold zigame for this install",
             .app_refused => "the downloaded zigame.app's signature was refused, so it was deleted",
+            .expired => "the release's update list is past its expiry date, so nothing was downloaded (an old list may have been served again)",
+            .not_writable => NotHere.not_writable.describe(),
+            .not_private => "zigame's update folder is not yours alone (a link, or another user's), so nothing was downloaded",
         };
     }
 };
@@ -566,17 +742,22 @@ pub const StageOptions = struct {
     public_key: []const u8 = public_key,
     current_version: []const u8 = version_mod.engine,
     manifest_url: []const u8 = latest_manifest_url,
-    /// A version not to install: the one that went back by itself.
+    /// A version not to install: the one that went back (the automatic
+    /// download's; a click installs it).
     skip: []const u8 = "",
     /// macOS: what a staged app must pass; null is `AppCheck.system`.
     app_check: ?AppCheck = null,
+    /// Tests: the clock the list's `expires` is read against (Unix seconds);
+    /// null is the real one.
+    now_seconds: ?i64 = null,
 };
 
 /// **Download, check and stage** the newest release for this install. The
-/// list is verified against the built-in key before anything in it is read;
-/// the download is checked against the list's size and digest before it is
-/// unpacked; the program inside is checked before the marker is written.
-/// Never an error: whatever fails is an `Outcome` and leaves nothing behind.
+/// list is verified against the built-in key before anything in it is read,
+/// and refused past its signed `expires` time; the download is checked against
+/// the list's size and digest, the program inside is checked, and the download
+/// is kept with the list it came with before the marker is written. Never an
+/// error: whatever fails is an `Outcome` and leaves nothing behind.
 pub fn stage(options: StageOptions) Staged {
     const allocator = options.allocator;
     if (options.public_key.len == 0) return .{ .outcome = .no_key };
@@ -594,6 +775,11 @@ pub fn stage(options: StageOptions) Staged {
     const verified = checked.signature == .verified;
     if (verified and !isEditorList(&checked.manifest.?)) return .{ .outcome = .malformed };
     const release_version: Version = if (verified) .of(checked.version()) else .{};
+    if (verified) {
+        const now = options.now_seconds orelse std.Io.Timestamp.now(options.io, .real).toSeconds();
+        const expires = expiryOf(&checked.manifest.?) orelse return .{ .outcome = .expired, .version = release_version };
+        if (now > expires) return .{ .outcome = .expired, .version = release_version };
+    }
     const outcome: Outcome = switch (checked.outcome) {
         .available => .staged,
         .up_to_date => .up_to_date,
@@ -611,8 +797,13 @@ pub fn stage(options: StageOptions) Staged {
     // A version that is not one this module keeps is not installed.
     if (!engine_release.validVersion(checked.version())) return .{ .outcome = .malformed };
     if (options.skip.len > 0 and std.mem.eql(u8, checked.version(), options.skip)) return .{ .outcome = .skipped, .version = release_version };
+    // Windows' access check ignores a folder's ACL: a file is tried there
+    // before anything downloads. An MSI's folder is Windows Installer's.
+    if (options.install.kind != .windows_msi and !canCreateIn(allocator, options.io, options.install.parent)) {
+        return .{ .outcome = .not_writable, .version = release_version };
+    }
     const target = checked.target.?;
-    const done = stageTarget(options, target, checked.version()) catch |err| {
+    const done = stageTarget(options, &checked.manifest.?, target, checked.version()) catch |err| {
         log.warn("update {s} not staged: {s}", .{ checked.version(), @errorName(err) });
         return .{ .outcome = outcomeOf(err), .version = release_version };
     };
@@ -623,6 +814,8 @@ pub fn stage(options: StageOptions) Staged {
 /// has the same shape, and a list made for one never installs as the other.
 pub const product_member = "product";
 pub const product_name = "zigame";
+/// The signed member saying until when a list is believed (Unix seconds).
+pub const expires_member = "expires";
 
 fn isEditorList(manifest: *const update.Manifest) bool {
     const root = switch (manifest.parsed.value) {
@@ -636,6 +829,18 @@ fn isEditorList(manifest: *const update.Manifest) bool {
     };
 }
 
+/// The list's `expires`, or null when it names none.
+fn expiryOf(manifest: *const update.Manifest) ?i64 {
+    const root = switch (manifest.parsed.value) {
+        .object => |map| map,
+        else => return null,
+    };
+    return switch (root.get(expires_member) orelse return null) {
+        .integer => |seconds| seconds,
+        else => null,
+    };
+}
+
 fn outcomeOf(err: anyerror) Outcome {
     return switch (err) {
         error.Busy => .busy,
@@ -645,24 +850,25 @@ fn outcomeOf(err: anyerror) Outcome {
         error.DigestMismatch => .digest_mismatch,
         error.SignatureInvalid, error.GatekeeperRefused, error.OtherTeam, error.ToolsMissing => .app_refused,
         error.InsecureUrl => .insecure_url,
+        error.NotPrivate, error.CannotCreate => .not_private,
         else => .not_a_program,
     };
 }
 
 const StageError = error{ Busy, SizeMismatch, DigestMismatch, NotAProgram, InsecureUrl };
 
-fn stageTarget(options: StageOptions, target: update.Target, release: []const u8) !Outcome {
+fn stageTarget(options: StageOptions, manifest: *const update.Manifest, target: update.Target, release: []const u8) !Outcome {
     const allocator = options.allocator;
     const io = options.io;
     const install = options.install;
     if (target.size == 0 or target.size > update.max_artefact_bytes) return error.SizeMismatch;
     if (!update.isSecureUrl(target.url)) return error.InsecureUrl;
 
-    try Dir.cwd().createDirPath(io, install.work);
+    try install.ensureWork(io);
     var lock = (try takeLock(allocator, io, install.work, stage_lock_name, .exclusive)) orelse return error.Busy;
     defer lock.close(io);
 
-    const staged_root = try std.fs.path.join(allocator, &.{ install.work, staged_dir_name });
+    const staged_root = try install.workPath(allocator, staged_dir_name);
     defer allocator.free(staged_root);
     // One staged version at a time: an older one is out of date now.
     try Dir.cwd().deleteTree(io, staged_root);
@@ -673,7 +879,7 @@ fn stageTarget(options: StageOptions, target: update.Target, release: []const u8
     // A marker left by an older staging names what was just deleted.
     clearMarker(allocator, io, install, pending_name);
 
-    const download_path = try std.fs.path.join(allocator, &.{ version_dir, "download" });
+    const download_path = try std.fs.path.join(allocator, &.{ version_dir, install.kind.assetName() });
     defer allocator.free(download_path);
     var received: u64 = 0;
     const digest = update.downloadCounting(allocator, io, options.fetcher, target, download_path, &received) catch |err| {
@@ -691,64 +897,131 @@ fn stageTarget(options: StageOptions, target: update.Target, release: []const u8
         log.warn("{s}: sha256 {s}, the signed list says {s}", .{ target.url, digest, target.sha256 });
         return error.DigestMismatch;
     }
+    // The list, as signed, stays beside the download: the swap believes the
+    // download again only through it.
+    try writeKeptList(allocator, io, version_dir, manifest);
 
-    const set = try std.fs.path.join(allocator, &.{ version_dir, "set" });
-    defer allocator.free(set);
-    try unpack(allocator, io, install, download_path, version_dir, set);
-    Dir.cwd().deleteFile(io, download_path) catch {};
-
-    const program = try install.stagedProgram(allocator, set);
-    defer allocator.free(program);
-    try checkProgram(io, install.kind, program);
-    if (install.kind == .macos_app) {
-        const staged_app = try std.fs.path.join(allocator, &.{ set, install.entry_name });
-        defer allocator.free(staged_app);
-        const current_app = try std.fs.path.join(allocator, &.{ install.parent, install.entry_name });
-        defer allocator.free(current_app);
-        const check = options.app_check orelse AppCheck.system;
-        try check.run(check.context, allocator, io, staged_app, current_app);
+    switch (install.kind) {
+        // Their own program: checked where it is.
+        .windows_msi, .linux_appimage => try checkProgram(io, install.kind, download_path),
+        else => {
+            // A copy unpacked only to check what the download holds; the swap
+            // unpacks its own from the download, checked again.
+            const scratch = try std.fs.path.join(allocator, &.{ version_dir, "unpacked" });
+            defer allocator.free(scratch);
+            const set = try std.fs.path.join(allocator, &.{ version_dir, "check" });
+            defer allocator.free(set);
+            defer Dir.cwd().deleteTree(io, set) catch {};
+            try unpackChecked(allocator, io, install, download_path, scratch, set, options.app_check);
+        },
     }
 
-    const program_digest = try update.hashFile(allocator, io, program);
-    const program_stat = try Dir.cwd().statFile(io, program, .{});
     try writeMarker(allocator, io, install, pending_name, Pending{
         .zigame_engine_update = format_version,
         .version = release,
         .kind = @tagName(install.kind),
-        .sha256 = &program_digest,
-        .size = program_stat.size,
     });
     log.info("zigame {s} staged in {s}", .{ release, version_dir });
     return .staged;
 }
 
+/// `<work>/staged/<version>/list.json`: the signed list a download came with,
+/// as it was signed.
+pub const KeptList = struct {
+    zigame_engine_list: u32 = 0,
+    /// The bytes the signature covers (`update.Manifest.canonical`).
+    canonical: []const u8 = "",
+    signature: []const u8 = "",
+};
+
+fn writeKeptList(allocator: Allocator, io: std.Io, version_dir: []const u8, manifest: *const update.Manifest) !void {
+    const bytes = try std.json.Stringify.valueAlloc(allocator, KeptList{
+        .zigame_engine_list = format_version,
+        .canonical = manifest.canonical,
+        .signature = manifest.signature orelse "",
+    }, .{});
+    defer allocator.free(bytes);
+    const path = try std.fs.path.join(allocator, &.{ version_dir, kept_list_name });
+    defer allocator.free(path);
+    try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = bytes });
+}
+
+pub const VerifyError = error{ Refused, OutOfMemory };
+
+/// **Believe a staged download again**, as the swap and the MSI helper do:
+/// its kept list's signature against `key`, the list is zigame's and names
+/// `version`, and the download's size and SHA-256 are the ones it gives for
+/// this kind. Anything else is `error.Refused`: whoever could write the work
+/// folder after the download changes nothing that is put in place.
+pub fn verifyStaged(allocator: Allocator, io: std.Io, install: *const Install, version: []const u8, key: []const u8) VerifyError!void {
+    if (key.len == 0) return error.Refused;
+    const list_path = try install.stagedPath(allocator, version, kept_list_name);
+    defer allocator.free(list_path);
+    const bytes = Dir.cwd().readFileAlloc(io, list_path, allocator, .limited(max_list_bytes)) catch return error.Refused;
+    defer allocator.free(bytes);
+    const kept = std.json.parseFromSlice(KeptList, allocator, bytes, .{ .ignore_unknown_fields = true }) catch return error.Refused;
+    defer kept.deinit();
+    if (kept.value.zigame_engine_list != format_version) return error.Refused;
+    sign.verify(kept.value.canonical, kept.value.signature, key) catch return error.Refused;
+    var manifest = update.parseManifest(allocator, kept.value.canonical) catch return error.Refused;
+    defer manifest.deinit();
+    if (!isEditorList(&manifest) or !std.mem.eql(u8, manifest.version, version)) return error.Refused;
+    manifest.readTargets() catch return error.Refused;
+    const target = manifest.target(install.kind.targetKey()) orelse return error.Refused;
+    const download = try install.stagedPath(allocator, version, install.kind.assetName());
+    defer allocator.free(download);
+    const stat = Dir.cwd().statFile(io, download, .{}) catch return error.Refused;
+    if (stat.size != target.size) return error.Refused;
+    const digest = update.hashFile(allocator, io, download) catch return error.Refused;
+    if (!std.ascii.eqlIgnoreCase(&digest, target.sha256)) return error.Refused;
+}
+
+/// Unpack the download at `archive_path` into `set` (the entries a swap puts
+/// in place; `scratch` is used and deleted) and check the program in it: its
+/// format and, on macOS, the whole app's signature, Gatekeeper and team.
+pub fn unpackChecked(allocator: Allocator, io: std.Io, install: *const Install, archive_path: []const u8, scratch: []const u8, set: []const u8, app_check: ?AppCheck) !void {
+    try unpackSet(allocator, io, install, archive_path, scratch, set);
+    const program = try install.programIn(allocator, set);
+    defer allocator.free(program);
+    try checkProgram(io, install.kind, program);
+    if (install.kind == .macos_app) {
+        const app = try std.fs.path.join(allocator, &.{ set, install.entry_name });
+        defer allocator.free(app);
+        try checkApp(allocator, io, install, app, app_check);
+    }
+}
+
+/// macOS: `app` passes what any app swapped in must pass, against the
+/// installed one (`AppCheck`).
+pub fn checkApp(allocator: Allocator, io: std.Io, install: *const Install, app: []const u8, app_check: ?AppCheck) AppCheckError!void {
+    const current_app = try std.fs.path.join(allocator, &.{ install.parent, install.entry_name });
+    defer allocator.free(current_app);
+    const check = app_check orelse AppCheck.system;
+    try check.run(check.context, allocator, io, app, current_app);
+}
+
 /// Turn the download into the set of entries the swap exchanges, in `set`.
-fn unpack(allocator: Allocator, io: std.Io, install: *const Install, download_path: []const u8, version_dir: []const u8, set: []const u8) !void {
+fn unpackSet(allocator: Allocator, io: std.Io, install: *const Install, archive_path: []const u8, scratch: []const u8, set: []const u8) !void {
+    try Dir.cwd().deleteTree(io, scratch);
+    try Dir.cwd().deleteTree(io, set);
+    defer Dir.cwd().deleteTree(io, scratch) catch {};
     switch (install.kind) {
-        .linux_appimage, .windows_msi => {
+        .windows_msi => return error.NotAProgram,
+        .linux_appimage => {
             try Dir.cwd().createDirPath(io, set);
-            const name = if (install.kind == .windows_msi) Kind.windows_msi.assetName() else install.entry_name;
-            const into = try std.fs.path.join(allocator, &.{ set, name });
+            const into = try std.fs.path.join(allocator, &.{ set, install.entry_name });
             defer allocator.free(into);
-            try Dir.cwd().rename(download_path, Dir.cwd(), into, io);
+            const executable: std.Io.File.Permissions = if (comptime std.Io.File.Permissions.has_executable_bit) .fromMode(0o755) else .default_file;
+            try copy_file.copyFile(Dir.cwd(), archive_path, Dir.cwd(), into, io, .{ .permissions = executable });
         },
         .linux_folder, .macos_app => {
-            const unpacked = try std.fs.path.join(allocator, &.{ version_dir, "unpacked" });
-            defer allocator.free(unpacked);
-            // `unpackTarGz` tells a gzip by the name.
-            const archive_path = try std.fmt.allocPrint(allocator, "{s}.tar.gz", .{download_path});
-            defer allocator.free(archive_path);
-            try Dir.cwd().rename(download_path, Dir.cwd(), archive_path, io);
-            defer Dir.cwd().deleteFile(io, archive_path) catch {};
-            _ = try update.unpackTarGz(allocator, io, archive_path, unpacked);
-            try adoptUnpacked(allocator, io, install, unpacked, set);
+            _ = try update.unpackTarGz(allocator, io, archive_path, scratch);
+            try adoptUnpacked(allocator, io, install, scratch, set);
         },
         .windows_folder => {
-            const unpacked = try std.fs.path.join(allocator, &.{ version_dir, "unpacked" });
-            defer allocator.free(unpacked);
-            try Dir.cwd().createDirPath(io, unpacked);
-            try unzip(allocator, io, download_path, unpacked);
-            try adoptUnpacked(allocator, io, install, unpacked, set);
+            try Dir.cwd().createDirPath(io, scratch);
+            try unzip(allocator, io, archive_path, scratch);
+            try adoptUnpacked(allocator, io, install, scratch, set);
         },
     }
 }
@@ -760,7 +1033,7 @@ fn adoptUnpacked(allocator: Allocator, io: std.Io, install: *const Install, unpa
         .macos_app => {
             const app = try std.fs.path.join(allocator, &.{ unpacked, "zigame.app" });
             defer allocator.free(app);
-            const stat = Dir.cwd().statFile(io, app, .{}) catch return error.NotAProgram;
+            const stat = Dir.cwd().statFile(io, app, .{ .follow_symlinks = false }) catch return error.NotAProgram;
             if (stat.kind != .directory) return error.NotAProgram;
             try Dir.cwd().createDirPath(io, set);
             const into = try std.fs.path.join(allocator, &.{ set, install.entry_name });
@@ -773,14 +1046,16 @@ fn adoptUnpacked(allocator: Allocator, io: std.Io, install: *const Install, unpa
             for (install.names()) |name| {
                 const path = try std.fs.path.join(allocator, &.{ folder, name });
                 defer allocator.free(path);
-                Dir.cwd().access(io, path, .{}) catch return error.NotAProgram;
+                const stat = Dir.cwd().statFile(io, path, .{ .follow_symlinks = false }) catch return error.NotAProgram;
+                if (stat.kind != .file) return error.NotAProgram;
             }
             try Dir.cwd().rename(folder, Dir.cwd(), set, io);
         },
     }
-    Dir.cwd().deleteTree(io, unpacked) catch {};
 }
 
+/// Every name is checked as an archive's path must be (`archive.validatePath`:
+/// no drive, no `..`, no `:` reaching an NTFS stream) before it is written.
 fn unzip(allocator: Allocator, io: std.Io, zip_path: []const u8, destination: []const u8) !void {
     const buffer = try allocator.alloc(u8, 64 * 1024);
     defer allocator.free(buffer);
@@ -789,7 +1064,13 @@ fn unzip(allocator: Allocator, io: std.Io, zip_path: []const u8, destination: []
     var reader = file.reader(io, buffer);
     var into = try Dir.cwd().openDir(io, destination, .{});
     defer into.close(io);
-    std.zip.extract(into, &reader, .{}) catch return error.NotAProgram;
+    var entries = std.zip.Iterator.init(&reader) catch return error.NotAProgram;
+    var name_buffer: [Dir.max_path_bytes]u8 = undefined;
+    while (entries.next() catch return error.NotAProgram) |entry| {
+        const name = entry.getFilename(&reader, &name_buffer, .{}) catch return error.NotAProgram;
+        archive.validatePath(name) catch return error.NotAProgram;
+        entry.extract(&reader, .{}, &name_buffer, into) catch return error.NotAProgram;
+    }
 }
 
 /// The program is this kind's executable format (an MSI is an OLE file): a
@@ -820,24 +1101,26 @@ pub const Pending = struct {
     version: []const u8 = "",
     /// `Kind`'s tag.
     kind: []const u8 = "",
-    /// SHA-256 (hex) and size of the program inside it: the swap checks both
-    /// again, because anything could write in the work folder in between.
-    sha256: []const u8 = "",
-    size: u64 = 0,
-    /// Going back to the kept previous version (`previous/`), not forward to
-    /// `staged/<version>/set/`.
+    /// Going back to the kept previous version, not forward to the staged
+    /// download (whose kept list and digest the swap checks again).
     back: bool = false,
+    /// Going back because the version on trial did not start twice, not
+    /// because the person asked.
+    automatic: bool = false,
     /// Swaps begun with this marker: a swap that a crash interrupted twice is
     /// not tried a third time.
     attempts: u32 = 0,
+    /// MSI: hand-overs to the helper begun with this marker; after
+    /// `update_engine_swap.max_handoffs` the editor opens and says why.
+    handoffs: u32 = 0,
 };
 
-/// `<work>/previous.json`: the version `previous/` holds.
+/// `<work>/previous.json`: the version the kept folder holds, and the digest
+/// of everything in it (`treeDigest`), checked again before Go back.
 pub const Previous = struct {
     zigame_engine_previous: u32 = 0,
     version: []const u8 = "",
-    sha256: []const u8 = "",
-    size: u64 = 0,
+    tree: []const u8 = "",
 };
 
 /// `<work>/trial.json`: a version on trial after a swap, and how many starts
@@ -848,20 +1131,23 @@ pub const Trial = struct {
     starts: u32 = 0,
 };
 
-/// `<work>/went_back.json`: the version that did not start, and the one
-/// running again; the editor says so once.
+/// `<work>/went_back.json`: the version gone back from, and the one running
+/// again, by itself or by the person's Go back. The automatic download skips
+/// `from`; after failed starts the editor says once that it did not start.
 pub const WentBack = struct {
     zigame_engine_went_back: u32 = 0,
     from: []const u8 = "",
     to: []const u8 = "",
-    /// The editor said so once.
+    /// The editor said so once (or there is nothing to say: the person asked).
     shown: bool = false,
+    /// The person asked for it (Go back), not the failed starts.
+    manual: bool = false,
 };
 
 /// Write `value` as `<work>/<name>`, through a temporary file and a rename so a
 /// crash leaves the old marker or the new one, never half of one.
 pub fn writeMarker(allocator: Allocator, io: std.Io, install: *const Install, name: []const u8, value: anytype) !void {
-    try Dir.cwd().createDirPath(io, install.work);
+    try install.ensureWork(io);
     const bytes = try std.json.Stringify.valueAlloc(allocator, value, .{ .whitespace = .indent_2 });
     defer allocator.free(bytes);
     const path = try install.workPath(allocator, name);
@@ -892,20 +1178,91 @@ pub fn clearMarker(allocator: Allocator, io: std.Io, install: *const Install, na
 /// through the returned `Parsed`.
 pub fn previousVersion(allocator: Allocator, io: std.Io, install: *const Install) ?std.json.Parsed(Previous) {
     var parsed = readMarker(Previous, allocator, io, install, previous_name) orelse return null;
-    if (parsed.value.zigame_engine_previous != format_version or !engine_release.validVersion(parsed.value.version)) {
+    if (parsed.value.zigame_engine_previous != format_version or !engine_release.validVersion(parsed.value.version) or parsed.value.tree.len != 64) {
         parsed.deinit();
         return null;
     }
     return parsed;
 }
 
+/// **What a folder holds, as one digest** (hex SHA-256): every entry's path
+/// and kind; a file's size, executable bit and SHA-256; a link's target. A
+/// file changed, added or removed anywhere in it changes the digest.
+pub fn treeDigest(allocator: Allocator, io: std.Io, folder: []const u8) ![64]u8 {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var dir = try Dir.cwd().openDir(io, folder, .{ .iterate = true });
+    defer dir.close(io);
+    const Item = struct {
+        native: []const u8,
+        key: []const u8,
+        fn lessThan(_: void, left: @This(), right: @This()) bool {
+            return std.mem.lessThan(u8, left.key, right.key);
+        }
+    };
+    var items: std.ArrayList(Item) = .empty;
+    {
+        var walker = try dir.walk(allocator);
+        defer walker.deinit();
+        while (try walker.next(io)) |entry| {
+            const native = try arena.dupe(u8, entry.path);
+            const key = try arena.dupe(u8, entry.path);
+            std.mem.replaceScalar(u8, key, '\\', '/');
+            try items.append(arena, .{ .native = native, .key = key });
+        }
+    }
+    std.mem.sort(Item, items.items, {}, Item.lessThan);
+    var hash: std.crypto.hash.sha2.Sha256 = .init(.{});
+    var link_buffer: [Dir.max_path_bytes]u8 = undefined;
+    for (items.items) |item| {
+        hash.update(item.key);
+        hash.update(&.{0});
+        const stat = try dir.statFile(io, item.native, .{ .follow_symlinks = false });
+        switch (stat.kind) {
+            .directory => hash.update("d"),
+            .sym_link => {
+                const length = try dir.readLink(io, item.native, &link_buffer);
+                hash.update("l");
+                hash.update(link_buffer[0..length]);
+            },
+            .file => {
+                hash.update("f");
+                var size: [8]u8 = undefined;
+                std.mem.writeInt(u64, &size, stat.size, .little);
+                hash.update(&size);
+                const executable = if (comptime std.Io.File.Permissions.has_executable_bit) stat.permissions.toMode() & 0o111 != 0 else false;
+                hash.update(if (executable) "x" else "-");
+                const path = try std.fs.path.join(arena, &.{ folder, item.native });
+                const digest = try update.hashFile(allocator, io, path);
+                hash.update(&digest);
+            },
+            else => hash.update("o"),
+        }
+        hash.update(&.{0});
+    }
+    return std.fmt.bytesToHex(hash.finalResult(), .lower);
+}
+
 // ─── Locks ───────────────────────────────────────────────────────────────────
+
+/// `<work>/<name>` opened and locked in `mode`, waiting for whoever holds an
+/// incompatible lock. The operating system lets go when the process ends.
+pub fn waitLock(allocator: Allocator, io: std.Io, work: []const u8, name: []const u8, mode: std.Io.File.Lock) !std.Io.File {
+    try ensurePrivate(io, work);
+    const path = try std.fs.path.join(allocator, &.{ work, name });
+    defer allocator.free(path);
+    var file = try Dir.cwd().createFile(io, path, .{ .truncate = false });
+    errdefer file.close(io);
+    try file.lock(io, mode);
+    return file;
+}
 
 /// `<work>/<name>` opened and locked, or null when another process holds an
 /// incompatible lock. The operating system lets go when the process ends,
 /// however it ends.
 pub fn takeLock(allocator: Allocator, io: std.Io, work: []const u8, name: []const u8, mode: std.Io.File.Lock) !?std.Io.File {
-    try Dir.cwd().createDirPath(io, work);
+    try ensurePrivate(io, work);
     const path = try std.fs.path.join(allocator, &.{ work, name });
     defer allocator.free(path);
     var file = try Dir.cwd().createFile(io, path, .{ .truncate = false });
@@ -919,4 +1276,5 @@ pub fn takeLock(allocator: Allocator, io: std.Io, work: []const u8, name: []cons
 
 test {
     _ = @import("update_engine_tests.zig");
+    _ = @import("update_engine_safety_tests.zig");
 }

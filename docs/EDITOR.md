@@ -136,14 +136,19 @@ downloads it, checks it, closes the editor and opens the new version; **Download
 release page in your browser; **Dismiss** hides that version. Nothing downloads before you click,
 unless you turned on **Install updates automatically** in Settings → General → Privacy: then a
 newer version downloads in the background and goes in the next time zigame starts. The version
-it replaced is kept, and **Go back to <version>** in the same place returns to it. If a new
-version closes in its first seconds twice in a row, the next start goes back by itself and the
-line says so. Your projects keep the engine version they name. A copy zigame cannot update (one
+it replaced is kept, and **Go back to <version>** in the same place returns to it; the automatic
+download then leaves the version you went back from alone. If a new version (or one you went back
+to) closes in its first seconds twice in a row, the next start goes back by itself and the line
+says so. Update and restart opens the same project again, and nothing else of the command line
+that started the editor (a `--say` turn is not sent twice). When an MSI install's update could
+not go in because another zigame stayed open, the line says so. Your projects keep the engine
+version they name. A copy zigame cannot update (one
 from a package manager, a build from source, a folder you cannot write) says why and keeps
 Download. How it works: docs/PACKAGING.md → "zigame updates itself".
 
 The agent's `check_engine_update` reports the setting and the last result; its
-`apply_engine_update` and `rollback_engine_update` ask you on the approval card first.
+`apply_engine_update` and `rollback_engine_update` ask you on the approval card every time: the
+card offers no Always allow for them, and skipping every prompt skips neither.
 `zigame update apply` and `zigame update rollback` do the same from a terminal. What is sent is
 in docs/PRIVACY.md.
 

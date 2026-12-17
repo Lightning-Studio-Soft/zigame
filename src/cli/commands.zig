@@ -373,17 +373,18 @@ fn runEditor(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
 
     // zigame updating itself, at the session's edges (docs/PACKAGING.md →
     // "zigame updates itself"): a waiting update goes in before the window
-    // opens, and Update and restart starts the new program after it closed.
+    // opens, and Update and restart starts the new program after it closed,
+    // on the same project and nothing else of this command line.
     const own_args = init.minimal.args.toSlice(init.arena.allocator()) catch &.{};
     var edge = package.update_engine_run.edge(init.gpa, init.io, init.environ_map);
     defer edge.deinit();
+    edge.project_dir = if (is_project) dir else null;
     switch (edge.begin()) {
         .run => {},
-        .relaunch => {
-            const install = edge.install().?;
-            if (package.update_engine_run.startProgram(init.gpa, init.io, install.launch, own_args)) return exit_ok;
-            // The new program did not start: this one opens instead.
-        },
+        // Nothing of this command line has acted yet: the new program gets
+        // all of it.
+        .relaunch => if (edge.relaunch(own_args)) return exit_ok,
+        // The new program did not start: this one opens instead.
         .handoff => return exit_ok,
     }
     package.update_engine_run.Edge.current = &edge;
@@ -406,7 +407,7 @@ fn runEditor(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .skip_permissions = invocation.dangerously_skip_permissions,
         .turbo = invocation.turbo,
     });
-    _ = edge.end(own_args);
+    _ = edge.end();
     return exit_ok;
 }
 

@@ -161,11 +161,12 @@ test "a project edit runs without a card, for Claude Code and for Codex" {
 /// (outside the project), code the agent wrote or the project ships, and
 /// what no checkpoint brings back.
 const still_asks = [_][]const u8{
-    "fetch_asset",        "tripo_generate",          "tripo_download",    "add_package",
-    "update_package",     "publish",                 "build_native",      "set_signing",
-    "allow_game_network", "blender_run",             "call_project_tool", "run_lua",
-    "bench",              "restart_from_checkpoint", "load_snapshot",     "reset_progress",
-    "save_version",       "fork",                    "load_game",
+    "fetch_asset",            "tripo_generate",          "tripo_download",    "add_package",
+    "update_package",         "publish",                 "build_native",      "set_signing",
+    "allow_game_network",     "blender_run",             "call_project_tool", "run_lua",
+    "bench",                  "restart_from_checkpoint", "load_snapshot",     "reset_progress",
+    "save_version",           "fork",                    "load_game",         "apply_engine_update",
+    "rollback_engine_update",
 };
 
 test "a shell command, the web, a download and what no checkpoint brings back still ask" {

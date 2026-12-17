@@ -2,29 +2,44 @@
 //! of the installed one (docs/PACKAGING.md → "zigame updates itself").
 //!
 //! It runs only when no editor of this install is open: every editor holds a
-//! shared lock on `<work>/in-use.lock`, and the swap needs it exclusively.
-//! Each entry of the install (the program, the two licences; or the whole
-//! `.app`, or the AppImage) moves in two renames on one volume:
+//! shared lock on `<work>/in-use.lock`, and the swap needs it exclusively,
+//! under `<work>/gate.lock` (`takeSwapLocks`). Before anything moves it
+//! believes again only what was signed: the kept list's signature and the
+//! download's digest (`engine.verifyStaged`), unpacked afresh into
+//! `<side>/incoming` and checked (on macOS the whole app, with `codesign`);
+//! going back, the digest of everything in `<side>/previous`
+//! (`engine.treeDigest`) and, on macOS, the app's signature again.
 //!
-//! 1. `<parent>/<entry>` to `<work>/outgoing/<entry>`;
-//! 2. `<source>/<entry>` to `<parent>/<entry>`.
+//! Each entry of the install (the program, the two licences; or the whole
+//! `.app`, or the AppImage) moves on one volume, one of two ways:
+//!
+//! - **replace** (a file the system lets a rename replace): copy it to
+//!   `<side>/outgoing/`, then rename the new one over it. Something is at the
+//!   install path at every moment.
+//! - **two renames** (the `.app`, a folder; Windows' running program): to
+//!   `<side>/outgoing/`, then the new one in, the next call.
 //!
 //! Which of the three paths exist says, for every entry, how far it got, so a
-//! swap a crash cut short is put back at the next start from the file system
-//! itself and `<work>/swap.json` (the journal). Once every entry moved, the
-//! journal says "committing", and the rest (the outgoing version becomes
-//! `previous/`, the markers) is finished rather than undone.
+//! swap that failed, or that a crash cut short, is put back from the file
+//! system itself and `<work>/swap.json` (the journal); when putting back fails
+//! too (a file held open), the outgoing entries and the journal stay for the
+//! next start, never deleted. Once every entry moved, the journal says
+//! "committing", and the rest (the outgoing version becomes `previous/`, the
+//! markers) is finished rather than undone.
 //!
-//! The version swapped in starts on trial (`trial.json`): a start that does
-//! not last `trial_seconds` counts against it, and after `max_failed_starts`
-//! the next start goes back to the previous version by itself and says so
-//! (`went_back.json`).
+//! The version swapped in starts on trial (`trial.json`) — a version gone
+//! back to by the person's choice too: a start that does not last
+//! `trial_seconds` counts against it, and after `max_failed_starts` the next
+//! start goes back to the previous version by itself and says so
+//! (`went_back.json`). A program a swap starts has its start counted before
+//! it runs (`countLaunch`).
 const std = @import("std");
 const builtin = @import("builtin");
 const engine = @import("update_engine.zig");
 const update = @import("update.zig");
 const engine_release = @import("engine_release.zig");
 const rename_running = @import("rename_running.zig");
+const copy_file = @import("../util/copy_file.zig");
 const version_mod = @import("../version.zig");
 
 const Allocator = std.mem.Allocator;
@@ -41,6 +56,9 @@ pub const max_failed_starts: u32 = 2;
 pub const trial_seconds: i64 = 15;
 /// Swaps a crash may interrupt before the staged version is dropped.
 pub const max_attempts: u32 = 2;
+/// MSI: hand-overs to the helper (each restarts zigame) before the editor
+/// opens anyway and says another zigame stayed open.
+pub const max_handoffs: u32 = 2;
 
 /// What `applyPending` did.
 pub const Outcome = enum {
@@ -53,15 +71,19 @@ pub const Outcome = enum {
     /// An editor of this install is open, or another zigame is staging: the
     /// swap waits for the next start.
     in_use,
-    /// What waited no longer matches its marker (changed on disk): deleted.
+    /// What waited is no longer what was signed (or kept): deleted.
     refused,
-    /// A step failed; every entry is back where it was.
+    /// A step failed; every entry is back where it was (or is put back at the
+    /// next start).
     failed,
     /// The install is the MSI's: Windows Installer applies it
     /// (`update_engine_msi.zig`); nothing here changed.
     msi_handoff,
     /// A swap a crash cut short could not be put back: an entry is missing.
     damaged,
+    /// MSI: handed over `max_handoffs` times and another zigame stayed open
+    /// every time: the update is dropped and the editor opens.
+    msi_gave_up,
 
     pub fn describe(self: Outcome) []const u8 {
         return switch (self) {
@@ -69,10 +91,11 @@ pub const Outcome = enum {
             .swapped => "the new version is in place",
             .went_back => "the previous version is in place again",
             .in_use => "another zigame window of this install is open, so the update waits for the next start",
-            .refused => "the waiting update changed on disk, so it was deleted",
+            .refused => "the waiting update is no longer the one that was signed and checked, so it was deleted",
             .failed => "the update could not be put in place, so this version stays",
             .msi_handoff => "Windows Installer installs the update",
             .damaged => "an update was interrupted and zigame could not put it back: reinstall zigame",
+            .msi_gave_up => "the update waited for every zigame of this install to close, and one stayed open (another window, or `zigame mcp` serving an agent), so it was not installed: close them, then use Update and restart",
         };
     }
 };
@@ -93,20 +116,30 @@ pub const Options = struct {
     install: *const Install,
     /// The version installed now (the one running the swap).
     current_version: []const u8 = version_mod.engine,
-    /// The caller already holds `in-use.lock` exclusively.
+    /// The caller holds what `takeSwapLocks` takes.
     lock_held: bool = false,
+    /// The key the kept list must be signed with.
+    public_key: []const u8 = engine.public_key,
+    /// macOS: what an app must pass before it is swapped in; null is
+    /// `engine.AppCheck.system`.
+    app_check: ?engine.AppCheck = null,
     /// Tests: stop at step N as a crash would, putting nothing back.
     crash_at: ?usize = null,
     /// Tests: fail step N as a locked file would.
     fail_at: ?usize = null,
+    /// Tests: and fail putting it back too.
+    fail_undo: bool = false,
 };
 
 /// The journal: what a swap in progress is doing.
 pub const Journal = struct {
     zigame_engine_swap: u32 = 0,
-    /// "moving" (undone after a crash) or "committing" (finished after one).
+    /// "moving" (put back after a failure or a crash) or "committing"
+    /// (finished after one).
     phase: []const u8 = "",
     back: bool = false,
+    /// Going back because of failed starts (`Pending.automatic`).
+    automatic: bool = false,
     version_in: []const u8 = "",
     version_out: []const u8 = "",
 };
@@ -122,17 +155,42 @@ const Steps = struct {
     }
 };
 
+/// What a swap holds: the gate and the in-use lock, both exclusively.
+pub const SwapLocks = struct {
+    gate: std.Io.File,
+    in_use: std.Io.File,
+
+    pub fn release(self: *SwapLocks, io: std.Io) void {
+        self.in_use.close(io);
+        self.gate.close(io);
+        self.* = undefined;
+    }
+};
+
+/// Wait for the gate (held only for a moment, or for a swap), then take the
+/// in-use lock when no editor of this install holds it. Null when one does.
+pub fn takeSwapLocks(allocator: Allocator, io: std.Io, install: *const Install) !?SwapLocks {
+    var gate = try engine.waitLock(allocator, io, install.work, engine.gate_lock_name, .exclusive);
+    errdefer gate.close(io);
+    const in_use = (try engine.takeLock(allocator, io, install.work, engine.in_use_lock_name, .exclusive)) orelse {
+        gate.close(io);
+        return null;
+    };
+    return .{ .gate = gate, .in_use = in_use };
+}
+
 /// **Apply what waits**: recover a swap a crash cut short, then put the
 /// pending version (or the previous one, going back) in place. Never an
-/// error: anything that fails leaves the installed version as it was.
+/// error: anything that fails leaves the installed version as it was (or as
+/// the next start puts it back).
 pub fn applyPending(options: Options) Result {
     const allocator = options.allocator;
     const io = options.io;
     const install = options.install;
-    var in_use: ?std.Io.File = null;
-    defer if (in_use) |*file| file.close(io);
+    var locks: ?SwapLocks = null;
+    defer if (locks) |*held| held.release(io);
     if (!options.lock_held) {
-        in_use = (engine.takeLock(allocator, io, install.work, engine.in_use_lock_name, .exclusive) catch return .{ .outcome = .failed }) orelse
+        locks = (takeSwapLocks(allocator, io, install) catch return .{ .outcome = .failed }) orelse
             return .{ .outcome = .in_use };
     }
     var stage_lock = (engine.takeLock(allocator, io, install.work, engine.stage_lock_name, .exclusive) catch return .{ .outcome = .failed }) orelse
@@ -141,7 +199,6 @@ pub fn applyPending(options: Options) Result {
 
     var steps: Steps = .{ .options = &options };
     const recovered = recover(options, &steps) catch |err| switch (err) {
-        error.SimulatedCrash => return .{ .outcome = .failed },
         error.Damaged => return .{ .outcome = .damaged },
         else => return .{ .outcome = .failed },
     };
@@ -158,28 +215,51 @@ pub fn applyPending(options: Options) Result {
         return .{ .outcome = .refused, .recovered = recovered };
     }
     const version_in: Version = .of(pending.version);
-    if (install.kind == .windows_msi) return .{ .outcome = .msi_handoff, .version = version_in, .recovered = recovered };
+    if (install.kind == .windows_msi) {
+        if (pending.handoffs >= max_handoffs) {
+            log.warn("zigame {s}: handed to Windows Installer {d} times, and another zigame stayed open every time", .{ pending.version, pending.handoffs });
+            dropPending(allocator, io, install, pending.back);
+            return .{ .outcome = .msi_gave_up, .version = version_in, .recovered = recovered };
+        }
+        var handed = pending;
+        handed.handoffs += 1;
+        engine.writeMarker(allocator, io, install, engine.pending_name, handed) catch return .{ .outcome = .failed };
+        return .{ .outcome = .msi_handoff, .version = version_in, .recovered = recovered };
+    }
     if (pending.attempts >= max_attempts) {
         log.warn("zigame {s}: a swap was cut short {d} times, so it is not tried again", .{ pending.version, pending.attempts });
         dropPending(allocator, io, install, pending.back);
         return .{ .outcome = .failed, .version = version_in, .recovered = recovered };
     }
 
-    const source = sourceOf(allocator, install, pending.back, pending.version) catch return .{ .outcome = .failed };
+    const source = prepare(options, pending) catch |err| switch (err) {
+        error.Refused, error.KeptChanged => {
+            log.warn("zigame {s}: what waits is no longer what was signed or kept, so it is not put in place", .{pending.version});
+            dropPending(allocator, io, install, pending.back);
+            // A kept version someone changed is no version to go back to.
+            if (err == error.KeptChanged) dropPrevious(allocator, io, install);
+            return .{ .outcome = .refused, .version = version_in, .recovered = recovered };
+        },
+        else => {
+            log.warn("zigame {s} not unpacked for the swap: {s}", .{ pending.version, @errorName(err) });
+            return .{ .outcome = .failed, .version = version_in, .recovered = recovered };
+        },
+    };
     defer allocator.free(source);
-    if (!matchesMarker(allocator, io, install, source, pending.sha256, pending.size)) {
-        log.warn("zigame {s}: what waits in {s} no longer matches its marker", .{ pending.version, source });
-        dropPending(allocator, io, install, pending.back);
-        if (pending.back) dropPrevious(allocator, io, install);
-        return .{ .outcome = .refused, .version = version_in, .recovered = recovered };
-    }
 
     var counted = pending;
     counted.attempts += 1;
     engine.writeMarker(allocator, io, install, engine.pending_name, counted) catch return .{ .outcome = .failed };
 
     const from: Version = .of(options.current_version);
-    swap(options, &steps, source, pending.back, pending.version) catch |err| switch (err) {
+    swap(options, &steps, source, .{
+        .zigame_engine_swap = engine.format_version,
+        .phase = "moving",
+        .back = pending.back,
+        .automatic = pending.back and pending.automatic,
+        .version_in = pending.version,
+        .version_out = options.current_version,
+    }) catch |err| switch (err) {
         error.SimulatedCrash => return .{ .outcome = .failed, .version = version_in, .from = from },
         error.InUse => return .{ .outcome = .in_use, .version = version_in, .recovered = recovered },
         else => {
@@ -196,10 +276,10 @@ pub fn applyPending(options: Options) Result {
 pub fn recoverInterrupted(options: Options) Result {
     const allocator = options.allocator;
     const io = options.io;
-    var in_use: ?std.Io.File = null;
-    defer if (in_use) |*file| file.close(io);
+    var locks: ?SwapLocks = null;
+    defer if (locks) |*held| held.release(io);
     if (!options.lock_held) {
-        in_use = (engine.takeLock(allocator, io, options.install.work, engine.in_use_lock_name, .exclusive) catch return .{ .outcome = .failed }) orelse
+        locks = (takeSwapLocks(allocator, io, options.install) catch return .{ .outcome = .failed }) orelse
             return .{ .outcome = .in_use };
     }
     var steps: Steps = .{ .options = &options };
@@ -210,20 +290,51 @@ pub fn recoverInterrupted(options: Options) Result {
     return .{ .outcome = .nothing, .recovered = recovered };
 }
 
-/// `<work>/previous` going back, else `<work>/staged/<version>/set`.
-fn sourceOf(allocator: Allocator, install: *const Install, back: bool, version: []const u8) ![]u8 {
-    if (back) return std.fs.path.join(allocator, &.{ install.work, engine.previous_dir_name });
-    return std.fs.path.join(allocator, &.{ install.work, engine.staged_dir_name, version, "set" });
+/// `<side>/previous` going back, else `<side>/incoming`.
+fn sourceOf(allocator: Allocator, install: *const Install, back: bool) ![]u8 {
+    return install.sidePath(allocator, if (back) engine.previous_dir_name else engine.incoming_dir_name);
 }
 
-/// The program in `source` has the marker's size and SHA-256.
-fn matchesMarker(allocator: Allocator, io: std.Io, install: *const Install, source: []const u8, sha256: []const u8, size: u64) bool {
-    const program = install.stagedProgram(allocator, source) catch return false;
-    defer allocator.free(program);
-    const stat = Dir.cwd().statFile(io, program, .{}) catch return false;
-    if (stat.size != size) return false;
-    const digest = update.hashFile(allocator, io, program) catch return false;
-    return std.ascii.eqlIgnoreCase(&digest, sha256);
+/// Believe what waits again, and make the folder the swap takes it from.
+/// Forward: the kept list and download (`engine.verifyStaged`), newer than
+/// what runs, unpacked afresh beside the install and checked. Back: the kept
+/// version's digest (`error.KeptChanged`), and on macOS its signature.
+/// `error.Refused` for anything else that is not what was signed. Caller
+/// frees.
+fn prepare(options: Options, pending: engine.Pending) ![]u8 {
+    const allocator = options.allocator;
+    const io = options.io;
+    const install = options.install;
+    engine.ensurePrivate(io, install.side) catch |err| switch (err) {
+        error.NotPrivate => return error.Refused,
+        error.CannotCreate => return error.CannotCreate,
+    };
+    const source = try sourceOf(allocator, install, pending.back);
+    errdefer allocator.free(source);
+    if (pending.back) {
+        var kept = engine.previousVersion(allocator, io, install) orelse return error.KeptChanged;
+        defer kept.deinit();
+        if (!std.mem.eql(u8, kept.value.version, pending.version)) return error.KeptChanged;
+        const tree = engine.treeDigest(allocator, io, source) catch return error.KeptChanged;
+        if (!std.ascii.eqlIgnoreCase(&tree, kept.value.tree)) return error.KeptChanged;
+        if (install.kind == .macos_app) {
+            const app = try std.fs.path.join(allocator, &.{ source, install.entry_name });
+            defer allocator.free(app);
+            engine.checkApp(allocator, io, install, app, options.app_check) catch return error.Refused;
+        }
+        return source;
+    }
+    try engine.verifyStaged(allocator, io, install, pending.version, options.public_key);
+    if (!update.isNewer(pending.version, options.current_version)) return error.Refused;
+    const download = try install.stagedPath(allocator, pending.version, install.kind.assetName());
+    defer allocator.free(download);
+    const scratch = try install.sidePath(allocator, "unpacked");
+    defer allocator.free(scratch);
+    engine.unpackChecked(allocator, io, install, download, scratch, source, options.app_check) catch |err| switch (err) {
+        error.OutOfMemory, error.NoSpaceLeft, error.DiskQuota, error.AccessDenied, error.PermissionDenied => return err,
+        else => return error.Refused,
+    };
+    return source;
 }
 
 fn dropPending(allocator: Allocator, io: std.Io, install: *const Install, back: bool) void {
@@ -232,24 +343,39 @@ fn dropPending(allocator: Allocator, io: std.Io, install: *const Install, back: 
     const staged = install.workPath(allocator, engine.staged_dir_name) catch return;
     defer allocator.free(staged);
     Dir.cwd().deleteTree(io, staged) catch {};
+    if (install.kind == .windows_msi) return;
+    const incoming = install.sidePath(allocator, engine.incoming_dir_name) catch return;
+    defer allocator.free(incoming);
+    Dir.cwd().deleteTree(io, incoming) catch {};
 }
 
 fn dropPrevious(allocator: Allocator, io: std.Io, install: *const Install) void {
     engine.clearMarker(allocator, io, install, engine.previous_name);
-    const previous = install.workPath(allocator, engine.previous_dir_name) catch return;
+    const previous = install.sidePath(allocator, engine.previous_dir_name) catch return;
     defer allocator.free(previous);
     Dir.cwd().deleteTree(io, previous) catch {};
 }
 
-const SwapError = error{ SimulatedCrash, SimulatedFailure, InUse, Missing, OutOfMemory } || rename_running.Error || std.Io.Dir.DeleteTreeError || std.Io.Dir.CreateDirPathError;
+/// How an entry moves.
+const Method = enum { replace, two_renames };
 
-fn swap(options: Options, steps: *Steps, source: []const u8, back: bool, version_in: []const u8) !void {
+fn methodOf(install: *const Install, name: []const u8) Method {
+    return switch (install.kind) {
+        // A folder: nothing renames over one.
+        .macos_app, .windows_msi => .two_renames,
+        .linux_folder, .linux_appimage => .replace,
+        // Windows renames a running program aside, never over.
+        .windows_folder => if (std.mem.eql(u8, name, install.kind.programName())) .two_renames else .replace,
+    };
+}
+
+fn swap(options: Options, steps: *Steps, source: []const u8, journal: Journal) !void {
     const allocator = options.allocator;
     const io = options.io;
     const install = options.install;
-    const outgoing = try install.workPath(allocator, outgoing_dir_name);
+    const outgoing = try install.sidePath(allocator, outgoing_dir_name);
     defer allocator.free(outgoing);
-    const previous = try install.workPath(allocator, engine.previous_dir_name);
+    const previous = try install.sidePath(allocator, engine.previous_dir_name);
     defer allocator.free(previous);
 
     // Every entry is where it should be before anything moves.
@@ -259,77 +385,108 @@ fn swap(options: Options, steps: *Steps, source: []const u8, back: bool, version
     }
     // Going forward, the version kept before is dropped first: when a program
     // of it still runs (Windows will not delete it), nothing has moved yet.
-    if (!back) {
+    if (!journal.back) {
         Dir.cwd().deleteTree(io, previous) catch return error.InUse;
         engine.clearMarker(allocator, io, install, engine.previous_name);
     }
     Dir.cwd().deleteTree(io, outgoing) catch return error.InUse;
     try Dir.cwd().createDirPath(io, outgoing);
 
-    try writeJournal(options, "moving", back, version_in, options.current_version);
-    var moved: usize = 0;
-    moveAll(options, steps, source, outgoing, &moved) catch |err| {
+    try engine.writeMarker(allocator, io, install, journal_name, journal);
+    moveAll(options, steps, source, outgoing, journal) catch |err| {
         // A failure while moving puts every entry back; a crash (simulated in
         // tests) leaves them for `recover`.
-        if (err != error.SimulatedCrash) {
-            undoMoves(options, source, outgoing, moved) catch |undo_err| log.err("putting back a failed swap: {s}", .{@errorName(undo_err)});
+        if (err == error.SimulatedCrash) return err;
+        if (putBack(options, source, outgoing)) |_| {
             Dir.cwd().deleteTree(io, outgoing) catch {};
             engine.clearMarker(allocator, io, install, journal_name);
+        } else |undo_err| {
+            // The outgoing entries may be the only copy of the version that
+            // ran: they stay, with the journal, for the next start.
+            log.err("putting back a failed swap: {s}; the next start puts it back", .{@errorName(undo_err)});
         }
         return err;
     };
     // From here the swap is finished, never undone.
-    try commit(options, steps, back, version_in, options.current_version);
+    try commit(options, steps, journal);
 }
 
-/// Move every entry out of the install and the source's in, counting the
-/// renames done in `moved`; then mark the journal "committing".
-fn moveAll(options: Options, steps: *Steps, source: []const u8, outgoing: []const u8, moved: *usize) !void {
+/// Move every entry out of the install and the source's in; then mark the
+/// journal "committing".
+fn moveAll(options: Options, steps: *Steps, source: []const u8, outgoing: []const u8, journal: Journal) !void {
     const allocator = options.allocator;
     const io = options.io;
     const install = options.install;
-    var parsed = engine.readMarker(Journal, allocator, io, install, journal_name) orelse return error.Missing;
-    defer parsed.deinit();
     for (install.names()) |name| {
         try steps.next();
-        try move(allocator, io, install.parent, outgoing, name);
-        moved.* += 1;
+        switch (methodOf(install, name)) {
+            .two_renames => try move(allocator, io, install.parent, outgoing, name),
+            .replace => try keepCopy(allocator, io, install.parent, outgoing, name),
+        }
         try steps.next();
         try move(allocator, io, source, install.parent, name);
-        moved.* += 1;
     }
     try steps.next();
-    var journal = parsed.value;
-    journal.phase = "committing";
-    try engine.writeMarker(allocator, io, install, journal_name, journal);
+    var committing = journal;
+    committing.phase = "committing";
+    try engine.writeMarker(allocator, io, install, journal_name, committing);
 }
 
-/// Put back the first `moved` renames of a swap that failed in this process.
-fn undoMoves(options: Options, source: []const u8, outgoing: []const u8, moved: usize) !void {
-    const allocator = options.allocator;
-    const io = options.io;
-    const install = options.install;
-    var index = moved;
+/// Put every entry back as it was before the swap, from where each one is:
+/// `restoreEntry` for each, last first.
+fn putBack(options: Options, source: []const u8, outgoing: []const u8) !void {
+    if (options.fail_undo) return error.SimulatedFailure;
+    const names = options.install.names();
+    var index = names.len;
     while (index > 0) {
         index -= 1;
-        const name = install.names()[index / 2];
-        if (index % 2 == 1) {
-            try move(allocator, options.io, install.parent, source, name);
-        } else {
-            try move(allocator, io, outgoing, install.parent, name);
-        }
+        try restoreEntry(options, source, outgoing, names[index]);
     }
+}
+
+/// One entry back where it was before the swap, told by which of the three
+/// places hold it (live: the install; out: `<side>/outgoing`; waiting: the
+/// source).
+fn restoreEntry(options: Options, source: []const u8, outgoing: []const u8, name: []const u8) !void {
+    const allocator = options.allocator;
+    const io = options.io;
+    const parent = options.install.parent;
+    const live = try existsIn(allocator, io, parent, name);
+    const out = try existsIn(allocator, io, outgoing, name);
+    const waiting = try existsIn(allocator, io, source, name);
+    switch (methodOf(options.install, name)) {
+        .two_renames => {
+            if (live and !out and waiting) return; // never moved
+            if (!live and out and waiting) return move(allocator, io, outgoing, parent, name);
+            if (live and out and !waiting) {
+                try move(allocator, io, parent, source, name);
+                return move(allocator, io, outgoing, parent, name);
+            }
+        },
+        .replace => {
+            if (live and waiting) {
+                // Never replaced: the copy (whole or not) goes.
+                if (out) try deleteIn(allocator, io, outgoing, name);
+                return;
+            }
+            // Replaced: the copy goes back over the new one.
+            if (out) return move(allocator, io, outgoing, parent, name);
+            if (live) return; // put back already
+        },
+    }
+    log.err("after a cut-short swap, {s} is in none of the places it can be", .{name});
+    return error.Damaged;
 }
 
 /// The swap's last phase, safe to run again: the outgoing version becomes
 /// `previous/`, and the markers say what is where.
-fn commit(options: Options, steps: *Steps, back: bool, version_in: []const u8, version_out: []const u8) !void {
+fn commit(options: Options, steps: *Steps, journal: Journal) !void {
     const allocator = options.allocator;
     const io = options.io;
     const install = options.install;
-    const outgoing = try install.workPath(allocator, outgoing_dir_name);
+    const outgoing = try install.sidePath(allocator, outgoing_dir_name);
     defer allocator.free(outgoing);
-    const previous = try install.workPath(allocator, engine.previous_dir_name);
+    const previous = try install.sidePath(allocator, engine.previous_dir_name);
     defer allocator.free(previous);
 
     if (Dir.cwd().access(io, outgoing, .{})) |_| {
@@ -338,47 +495,50 @@ fn commit(options: Options, steps: *Steps, back: bool, version_in: []const u8, v
         try steps.next();
         try rename_running.rename(allocator, io, outgoing, previous);
     } else |_| {}
-    const kept_program = try install.programIn(allocator, previous);
-    defer allocator.free(kept_program);
-    const digest = try update.hashFile(allocator, io, kept_program);
-    const stat = try Dir.cwd().statFile(io, kept_program, .{});
+    const tree = try engine.treeDigest(allocator, io, previous);
     try steps.next();
     try engine.writeMarker(allocator, io, install, engine.previous_name, engine.Previous{
         .zigame_engine_previous = engine.format_version,
-        .version = version_out,
-        .sha256 = &digest,
-        .size = stat.size,
+        .version = journal.version_out,
+        .tree = &tree,
     });
     engine.clearMarker(allocator, io, install, engine.pending_name);
-    if (back) {
-        engine.clearMarker(allocator, io, install, engine.trial_name);
+    const incoming = try install.sidePath(allocator, engine.incoming_dir_name);
+    defer allocator.free(incoming);
+    Dir.cwd().deleteTree(io, incoming) catch {};
+    if (journal.back) {
+        // A Go back the person chose is remembered too: the automatic
+        // download does not bring that version back by itself.
+        try engine.writeMarker(allocator, io, install, engine.went_back_name, engine.WentBack{
+            .zigame_engine_went_back = engine.format_version,
+            .from = journal.version_out,
+            .to = journal.version_in,
+            .shown = !journal.automatic,
+            .manual = !journal.automatic,
+        });
     } else {
         const staged = try install.workPath(allocator, engine.staged_dir_name);
         defer allocator.free(staged);
         Dir.cwd().deleteTree(io, staged) catch {};
+        // A newer version is in: the one gone back from is history.
+        engine.clearMarker(allocator, io, install, engine.went_back_name);
+    }
+    if (journal.back and journal.automatic) {
+        // Back to the version that ran before: no trial, or two versions that
+        // both fail would trade places at every start.
+        engine.clearMarker(allocator, io, install, engine.trial_name);
+    } else {
         try engine.writeMarker(allocator, io, install, engine.trial_name, engine.Trial{
             .zigame_engine_trial = engine.format_version,
-            .version = version_in,
+            .version = journal.version_in,
         });
-        // A newer version is in: the one that went back is history.
-        engine.clearMarker(allocator, io, install, engine.went_back_name);
     }
     try steps.next();
     engine.clearMarker(allocator, io, install, journal_name);
 }
 
-fn writeJournal(options: Options, phase: []const u8, back: bool, version_in: []const u8, version_out: []const u8) !void {
-    try engine.writeMarker(options.allocator, options.io, options.install, journal_name, Journal{
-        .zigame_engine_swap = engine.format_version,
-        .phase = phase,
-        .back = back,
-        .version_in = version_in,
-        .version_out = version_out,
-    });
-}
-
-/// A swap a crash cut short: put it back ("moving") or finish it
-/// ("committing"). True when there was one.
+/// A swap a failure or a crash cut short: put it back ("moving") or finish
+/// it ("committing"). True when there was one.
 fn recover(options: Options, steps: *Steps) !bool {
     const allocator = options.allocator;
     const io = options.io;
@@ -394,32 +554,18 @@ fn recover(options: Options, steps: *Steps) !bool {
     }
     if (std.mem.eql(u8, journal.phase, "committing")) {
         log.warn("finishing the swap to zigame {s} a crash cut short", .{journal.version_in});
-        try commit(options, steps, journal.back, journal.version_in, journal.version_out);
+        try commit(options, steps, journal);
         return true;
     }
-    log.warn("putting back the swap to zigame {s} a crash cut short", .{journal.version_in});
-    const source = try sourceOf(allocator, install, journal.back, journal.version_in);
+    log.warn("putting back the swap to zigame {s} that did not finish", .{journal.version_in});
+    const source = try sourceOf(allocator, install, journal.back);
     defer allocator.free(source);
-    const outgoing = try install.workPath(allocator, outgoing_dir_name);
+    const outgoing = try install.sidePath(allocator, outgoing_dir_name);
     defer allocator.free(outgoing);
     var index = install.names().len;
     while (index > 0) {
         index -= 1;
-        const name = install.names()[index];
-        const live = try existsIn(allocator, io, install.parent, name);
-        const out = try existsIn(allocator, io, outgoing, name);
-        const waiting = try existsIn(allocator, io, source, name);
-        if (live and out and !waiting) {
-            try move(allocator, io, install.parent, source, name);
-            try move(allocator, io, outgoing, install.parent, name);
-        } else if (!live and out and waiting) {
-            try move(allocator, io, outgoing, install.parent, name);
-        } else if (live and waiting and !out) {
-            // Never moved.
-        } else {
-            log.err("after a cut-short swap, {s} is in none of the places it can be", .{name});
-            return error.Damaged;
-        }
+        try restoreEntry(options, source, outgoing, install.names()[index]);
     }
     Dir.cwd().deleteTree(io, outgoing) catch {};
     engine.clearMarker(allocator, io, install, journal_name);
@@ -441,10 +587,34 @@ fn move(allocator: Allocator, io: std.Io, from_dir: []const u8, to_dir: []const 
     try rename_running.rename(allocator, io, from, to);
 }
 
+/// A copy of `<from_dir>/<name>` in `<to_dir>`, the entry itself staying: a
+/// second name for the same file where the system has them, else a copy.
+fn keepCopy(allocator: Allocator, io: std.Io, from_dir: []const u8, to_dir: []const u8, name: []const u8) !void {
+    const from = try std.fs.path.join(allocator, &.{ from_dir, name });
+    defer allocator.free(from);
+    const to = try std.fs.path.join(allocator, &.{ to_dir, name });
+    defer allocator.free(to);
+    if (builtin.os.tag != .windows) {
+        if (Dir.cwd().hardLink(from, Dir.cwd(), to, io, .{})) |_| return else |_| {}
+    }
+    try copy_file.copyFile(Dir.cwd(), from, Dir.cwd(), to, io, .{});
+}
+
+fn deleteIn(allocator: Allocator, io: std.Io, folder: []const u8, name: []const u8) !void {
+    const path = try std.fs.path.join(allocator, &.{ folder, name });
+    defer allocator.free(path);
+    try Dir.cwd().deleteFile(io, path);
+}
+
 // ─── Going back ──────────────────────────────────────────────────────────────
 
-/// Ask for the previous version at the next swap. Null when none is kept.
+/// Ask for the previous version at the next swap: the person's **Go back**.
+/// Null when none is kept.
 pub fn requestGoBack(allocator: Allocator, io: std.Io, install: *const Install) !?Version {
+    return requestBack(allocator, io, install, false);
+}
+
+fn requestBack(allocator: Allocator, io: std.Io, install: *const Install, automatic: bool) !?Version {
     var parsed = engine.previousVersion(allocator, io, install) orelse return null;
     defer parsed.deinit();
     const previous = parsed.value;
@@ -452,9 +622,8 @@ pub fn requestGoBack(allocator: Allocator, io: std.Io, install: *const Install) 
         .zigame_engine_update = engine.format_version,
         .version = previous.version,
         .kind = @tagName(install.kind),
-        .sha256 = previous.sha256,
-        .size = previous.size,
         .back = true,
+        .automatic = automatic,
     });
     return Version.of(previous.version);
 }
@@ -472,7 +641,9 @@ pub const StartVerdict = enum {
 
 /// Count this start against a version on trial. Call once per editor start,
 /// with the in-use lock held exclusively (no other editor of this install).
-pub fn noteStart(allocator: Allocator, io: std.Io, install: *const Install, current_version: []const u8) StartVerdict {
+/// `counted`: the swap that started this program counted it already
+/// (`countLaunch`).
+pub fn noteStart(allocator: Allocator, io: std.Io, install: *const Install, current_version: []const u8, counted: bool) StartVerdict {
     var parsed = engine.readMarker(engine.Trial, allocator, io, install, engine.trial_name) orelse return .normal;
     defer parsed.deinit();
     var trial = parsed.value;
@@ -480,10 +651,24 @@ pub fn noteStart(allocator: Allocator, io: std.Io, install: *const Install, curr
         engine.clearMarker(allocator, io, install, engine.trial_name);
         return .normal;
     }
+    if (counted) return if (trial.starts > max_failed_starts) .go_back else .on_trial;
     if (trial.starts >= max_failed_starts) return .go_back;
     trial.starts += 1;
     engine.writeMarker(allocator, io, install, engine.trial_name, trial) catch return .on_trial;
     return .on_trial;
+}
+
+/// **Count a start before the program runs**: the process that put
+/// `version` in place counts the start it is about to make, so a new program
+/// that dies before its editor opens still counts against its trial. It
+/// passes `engine.launch_env` so that start is not counted twice.
+pub fn countLaunch(allocator: Allocator, io: std.Io, install: *const Install, version: []const u8) void {
+    var parsed = engine.readMarker(engine.Trial, allocator, io, install, engine.trial_name) orelse return;
+    defer parsed.deinit();
+    var trial = parsed.value;
+    if (trial.zigame_engine_trial != engine.format_version or !std.mem.eql(u8, trial.version, version)) return;
+    trial.starts += 1;
+    engine.writeMarker(allocator, io, install, engine.trial_name, trial) catch {};
 }
 
 /// This start lasted (or the editor closed normally): the version on trial is
@@ -495,7 +680,7 @@ pub fn confirmStart(allocator: Allocator, io: std.Io, install: *const Install, c
 }
 
 /// **Go back by itself**: the version on trial did not start twice. Puts the
-/// previous version in place (the caller holds the in-use lock) and leaves
+/// previous version in place (the caller holds the swap's locks) and leaves
 /// `went_back.json` for it to say so. Without a previous version the trial
 /// ends, so a start is never stuck on this.
 pub fn goBackAfterFailedStarts(options: Options) Result {
@@ -503,21 +688,14 @@ pub fn goBackAfterFailedStarts(options: Options) Result {
     const io = options.io;
     const install = options.install;
     engine.clearMarker(allocator, io, install, engine.trial_name);
-    const to = (requestGoBack(allocator, io, install) catch null) orelse {
+    const to = (requestBack(allocator, io, install, true) catch null) orelse {
         log.err("zigame {s} did not start twice, and no previous version is kept", .{options.current_version});
         return .{ .outcome = .nothing };
     };
+    log.warn("zigame {s} did not start twice: going back to {s}", .{ options.current_version, to.slice() });
     var locked = options;
     locked.lock_held = true;
-    const result = applyPending(locked);
-    if (result.outcome == .went_back or result.outcome == .msi_handoff) {
-        engine.writeMarker(allocator, io, install, engine.went_back_name, engine.WentBack{
-            .zigame_engine_went_back = engine.format_version,
-            .from = options.current_version,
-            .to = to.slice(),
-        }) catch {};
-    }
-    return result;
+    return applyPending(locked);
 }
 
 // ─── What the editor shows ───────────────────────────────────────────────────
@@ -530,10 +708,11 @@ pub const Status = struct {
     pending_back: bool = false,
     /// The version kept for Go back ("" when none).
     previous: Version = .{},
-    /// The version that went back by itself, and the one it went back to.
+    /// The version gone back from (by itself, or by the person's Go back),
+    /// and the one gone back to: the automatic download skips `from`.
     went_back_from: Version = .{},
     went_back_to: Version = .{},
-    /// The person has seen the went-back line.
+    /// Nothing to say about it: the person has seen the line, or chose it.
     went_back_shown: bool = false,
 };
 

@@ -68,25 +68,24 @@ fn stagedMsi(sandbox: *Sandbox, from: []const u8, to: []const u8) !engine.Instal
     return install;
 }
 
-fn finishWith(install: *const engine.Install, fake: *FakeMsiexec, current: []const u8) msi.Outcome {
+fn finishWith(install: *const engine.Install, fake: *FakeMsiexec, current: []const u8) !msi.Outcome {
+    const public = try testing_support.testPublic(7);
     return msi.finish(.{
         .allocator = allocator,
         .io = io,
         .install = install,
         .current_version = current,
-        .system_root = "C:\\Windows",
         .runner = fake.runner(),
+        .public_key = &public,
         .wait_ms = 0,
     });
 }
 
-test "msiexec is found by its absolute path under the system root" {
-    const path = try msi.msiexecPath(allocator, "D:\\Win\\");
+test "msiexec is found by its absolute path in the system's own folder" {
+    const path = try msi.msiexecPath(allocator);
     defer allocator.free(path);
-    try expectEqualStrings("D:\\Win\\System32\\msiexec.exe", path);
-    const fallback = try msi.msiexecPath(allocator, null);
-    defer allocator.free(fallback);
-    try expectEqualStrings("C:\\Windows\\System32\\msiexec.exe", fallback);
+    try expect(std.ascii.endsWithIgnoreCase(path, "\\System32\\msiexec.exe"));
+    try expect(std.fs.path.isAbsoluteWindows(path));
 }
 
 test "the helper installs the staged .msi quietly, without a restart, and keeps it" {
@@ -95,7 +94,7 @@ test "the helper installs the staged .msi quietly, without a restart, and keeps 
     var install = try stagedMsi(&sandbox, "1.1.0", "1.2.0");
     defer install.deinit(allocator);
     var fake: FakeMsiexec = .{};
-    try expectEqual(msi.Outcome.installed, finishWith(&install, &fake, "1.1.0"));
+    try expectEqual(msi.Outcome.installed, try finishWith(&install, &fake, "1.1.0"));
     try expectEqual(@as(usize, 1), fake.calls);
     try expectEqual(@as(usize, 7), fake.argc);
     try expectEqualStrings("/qn", fake.flag(0));
@@ -121,7 +120,7 @@ test "after a second update, Go back reinstalls the kept older .msi" {
     var install = try stagedMsi(&sandbox, "1.1.0", "1.2.0");
     defer install.deinit(allocator);
     var fake: FakeMsiexec = .{};
-    try expectEqual(msi.Outcome.installed, finishWith(&install, &fake, "1.1.0"));
+    try expectEqual(msi.Outcome.installed, try finishWith(&install, &fake, "1.1.0"));
     // 1.3.0 arrives while 1.2.0 runs.
     var net: FakeNet = .{};
     defer net.deinit();
@@ -136,10 +135,10 @@ test "after a second update, Go back reinstalls the kept older .msi" {
         .current_version = "1.2.0",
         .manifest_url = testing_support.list_url,
     }).outcome);
-    try expectEqual(msi.Outcome.installed, finishWith(&install, &fake, "1.2.0"));
+    try expectEqual(msi.Outcome.installed, try finishWith(&install, &fake, "1.2.0"));
     const back = (try swap.requestGoBack(allocator, io, &install)).?;
     try expectEqualStrings("1.2.0", back.slice());
-    try expectEqual(msi.Outcome.installed, finishWith(&install, &fake, "1.3.0"));
+    try expectEqual(msi.Outcome.installed, try finishWith(&install, &fake, "1.3.0"));
     try expect(std.mem.indexOf(u8, fake.msi[0..fake.msi_len], engine.previous_dir_name) != null);
     // Now 1.3.0's package is the one kept.
     try expectEqualStrings("1.3.0", swap.readStatus(allocator, io, &install).previous.slice());
@@ -151,7 +150,7 @@ test "msiexec failing leaves the installed version, drops the update and says so
     var install = try stagedMsi(&sandbox, "1.1.0", "1.2.0");
     defer install.deinit(allocator);
     var fake: FakeMsiexec = .{ .code = 1603 };
-    try expectEqual(msi.Outcome.failed, finishWith(&install, &fake, "1.1.0"));
+    try expectEqual(msi.Outcome.failed, try finishWith(&install, &fake, "1.1.0"));
     var result = engine.readMarker(msi.ResultFile, allocator, io, &install, msi.result_name).?;
     defer result.deinit();
     try expectEqualStrings("failed", result.value.outcome);
@@ -166,7 +165,7 @@ test "a restart Windows still owes counts as installed" {
     var install = try stagedMsi(&sandbox, "1.1.0", "1.2.0");
     defer install.deinit(allocator);
     var fake: FakeMsiexec = .{ .code = 3010 };
-    try expectEqual(msi.Outcome.installed, finishWith(&install, &fake, "1.1.0"));
+    try expectEqual(msi.Outcome.installed, try finishWith(&install, &fake, "1.1.0"));
 }
 
 test "an editor still open past the wait installs nothing" {
@@ -177,7 +176,7 @@ test "an editor still open past the wait installs nothing" {
     var editor = (try engine.takeLock(allocator, io, install.work, engine.in_use_lock_name, .shared)).?;
     defer editor.close(io);
     var fake: FakeMsiexec = .{};
-    try expectEqual(msi.Outcome.still_open, finishWith(&install, &fake, "1.1.0"));
+    try expectEqual(msi.Outcome.still_open, try finishWith(&install, &fake, "1.1.0"));
     try expectEqual(@as(usize, 0), fake.calls);
 }
 
@@ -186,11 +185,11 @@ test "a staged .msi changed after staging is never installed" {
     defer sandbox.deinit();
     var install = try stagedMsi(&sandbox, "1.1.0", "1.2.0");
     defer install.deinit(allocator);
-    const staged = try install.workPath(allocator, engine.staged_dir_name ++ "/1.2.0/set/zigame-windows-x86_64.msi");
+    const staged = try install.stagedPath(allocator, "1.2.0", "zigame-windows-x86_64.msi");
     defer allocator.free(staged);
     try testing_support.writeFile(staged, "not the signed package");
     var fake: FakeMsiexec = .{};
-    try expectEqual(msi.Outcome.refused, finishWith(&install, &fake, "1.1.0"));
+    try expectEqual(msi.Outcome.refused, try finishWith(&install, &fake, "1.1.0"));
     try expectEqual(@as(usize, 0), fake.calls);
 }
 

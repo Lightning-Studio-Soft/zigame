@@ -10,17 +10,21 @@
 //! Windows Installer cannot replace a program that is running, so the editor
 //! hands over to a helper: a copy of itself in the work folder, started with
 //! `zigame update finish-msi <install folder>`, which waits until every
-//! editor of the install has closed (the in-use lock), runs
-//! `%SystemRoot%\System32\msiexec.exe /i <msi> /qn /norestart /l*v <log>`,
-//! keeps the `.msi` it installed for **Go back**, and starts zigame again.
-//! Going back installs the kept older `.msi` the same way (the package allows
-//! downgrades). A test never runs msiexec: it hands in a `Runner`.
+//! editor of the install has closed (the in-use lock, under the gate),
+//! believes the `.msi` again (its kept list's signature and digest, or the
+//! kept folder's digest going back), runs `<system folder>\msiexec.exe /i <msi>
+//! /qn /norestart /l*v <log>` (the folder Windows names, never a variable's),
+//! keeps the `.msi` it installed for **Go back**, and starts zigame again on
+//! the project that was open. Going back installs the kept older `.msi` the
+//! same way (the package allows downgrades). A test never runs msiexec: it
+//! hands in a `Runner`.
 const std = @import("std");
 const builtin = @import("builtin");
 const engine = @import("update_engine.zig");
 const update = @import("update.zig");
 const engine_release = @import("engine_release.zig");
 const copy_file = @import("../util/copy_file.zig");
+const swap_locks = @import("update_engine_swap.zig");
 const version_mod = @import("../version.zig");
 
 const Allocator = std.mem.Allocator;
@@ -70,12 +74,22 @@ fn runSystem(_: ?*anyopaque, allocator: Allocator, io: std.Io, argv: []const []c
     };
 }
 
-/// `%SystemRoot%\System32\msiexec.exe`, by its absolute path (never a bare
-/// program name). Caller frees.
-pub fn msiexecPath(allocator: Allocator, system_root: ?[]const u8) ![]u8 {
-    const root = system_root orelse "C:\\Windows";
-    return std.fmt.allocPrint(allocator, "{s}\\System32\\msiexec.exe", .{std.mem.trimEnd(u8, root, "\\")});
+/// `<system folder>\msiexec.exe`, by its absolute path (never a bare program
+/// name), the folder from `GetSystemDirectoryW`: not `%SystemRoot%`, which
+/// whoever starts the process may set. Caller frees.
+pub fn msiexecPath(allocator: Allocator) ![]u8 {
+    if (builtin.os.tag != .windows) return allocator.dupe(u8, "C:\\Windows\\System32\\msiexec.exe");
+    var wide: [260]u16 = undefined;
+    const length = win32.GetSystemDirectoryW(&wide, wide.len);
+    if (length == 0 or length >= wide.len) return error.NoSystemFolder;
+    const folder = try std.unicode.wtf16LeToWtf8Alloc(allocator, wide[0..length]);
+    defer allocator.free(folder);
+    return std.fmt.allocPrint(allocator, "{s}\\msiexec.exe", .{std.mem.trimEnd(u8, folder, "\\")});
 }
+
+const win32 = struct {
+    extern "kernel32" fn GetSystemDirectoryW(buffer: [*]u16, size: u32) callconv(.winapi) u32;
+};
 
 /// The quiet per-user install of `msi`: no window, no restart, a verbose log.
 /// Every string is borrowed.
@@ -112,9 +126,9 @@ pub const FinishOptions = struct {
     install: *const Install,
     /// The version installed now (the helper is a copy of its program).
     current_version: []const u8 = version_mod.engine,
-    /// `%SystemRoot%`.
-    system_root: ?[]const u8 = null,
     runner: Runner = Runner.system,
+    /// The key the kept list must be signed with.
+    public_key: []const u8 = engine.public_key,
     /// Tests: give up waiting at once.
     wait_ms: u64 = wait_ms,
 };
@@ -126,8 +140,8 @@ pub fn finish(options: FinishOptions) Outcome {
     const allocator = options.allocator;
     const io = options.io;
     const install = options.install;
-    var lock = waitForEditors(options) orelse return record(options, .still_open, "", 0);
-    defer lock.close(io);
+    var locks = waitForEditors(options) orelse return record(options, .still_open, "", 0);
+    defer locks.release(io);
 
     var parsed = engine.readMarker(engine.Pending, allocator, io, install, engine.pending_name) orelse return .nothing;
     defer parsed.deinit();
@@ -135,19 +149,19 @@ pub fn finish(options: FinishOptions) Outcome {
     const folder = (if (pending.back)
         install.workPath(allocator, engine.previous_dir_name)
     else
-        std.fs.path.join(allocator, &.{ install.work, engine.staged_dir_name, pending.version, "set" })) catch return .failed;
+        std.fs.path.join(allocator, &.{ install.work, engine.staged_dir_name, pending.version })) catch return .failed;
     defer allocator.free(folder);
     const msi = install.stagedProgram(allocator, folder) catch return .failed;
     defer allocator.free(msi);
     if (pending.zigame_engine_update != engine.format_version or !engine_release.validVersion(pending.version) or
-        !std.mem.eql(u8, pending.kind, @tagName(Kind.windows_msi)) or !matches(allocator, io, msi, pending.sha256, pending.size))
+        !std.mem.eql(u8, pending.kind, @tagName(Kind.windows_msi)) or !believed(options, pending, folder))
     {
-        log.warn("the waiting .msi no longer matches its marker", .{});
+        log.warn("the waiting .msi is no longer the one that was signed or kept", .{});
         engine.clearMarker(allocator, io, install, engine.pending_name);
         return record(options, .refused, pending.version, 0);
     }
 
-    const msiexec = msiexecPath(allocator, options.system_root) catch return .failed;
+    const msiexec = msiexecPath(allocator) catch return .failed;
     defer allocator.free(msiexec);
     const log_path = install.workPath(allocator, log_name) catch return .failed;
     defer allocator.free(log_path);
@@ -168,11 +182,20 @@ pub fn finish(options: FinishOptions) Outcome {
 
 const Kind = engine.Kind;
 
-fn matches(allocator: Allocator, io: std.Io, path: []const u8, sha256: []const u8, size: u64) bool {
-    const stat = Dir.cwd().statFile(io, path, .{}) catch return false;
-    if (stat.size != size) return false;
-    const digest = update.hashFile(allocator, io, path) catch return false;
-    return std.ascii.eqlIgnoreCase(&digest, sha256);
+/// The `.msi` is what was signed (forward: the kept list and the download's
+/// digest) or what was kept (back: the kept folder's digest).
+fn believed(options: FinishOptions, pending: engine.Pending, folder: []const u8) bool {
+    const allocator = options.allocator;
+    const io = options.io;
+    if (!pending.back) {
+        engine.verifyStaged(allocator, io, options.install, pending.version, options.public_key) catch return false;
+        return true;
+    }
+    var kept = engine.previousVersion(allocator, io, options.install) orelse return false;
+    defer kept.deinit();
+    if (!std.mem.eql(u8, kept.value.version, pending.version)) return false;
+    const tree = engine.treeDigest(allocator, io, folder) catch return false;
+    return std.ascii.eqlIgnoreCase(&tree, kept.value.tree);
 }
 
 /// The installed program opens for writing: Windows refuses a running image
@@ -187,14 +210,16 @@ fn programFree(options: FinishOptions) bool {
     return true;
 }
 
-/// The in-use lock, exclusively, once every editor of the install closed and
-/// no process runs the installed program; null after `wait_ms`.
-fn waitForEditors(options: FinishOptions) ?std.Io.File {
+/// The swap's locks (the gate and the in-use lock), once every editor of the
+/// install closed and no process runs the installed program; null after
+/// `wait_ms`.
+fn waitForEditors(options: FinishOptions) ?swap_locks.SwapLocks {
     var waited: u64 = 0;
     while (true) {
-        if (engine.takeLock(options.allocator, options.io, options.install.work, engine.in_use_lock_name, .exclusive) catch null) |file| {
-            if (programFree(options)) return file;
-            file.close(options.io);
+        if (swap_locks.takeSwapLocks(options.allocator, options.io, options.install) catch null) |taken| {
+            var locks = taken;
+            if (programFree(options)) return locks;
+            locks.release(options.io);
         }
         if (waited >= options.wait_ms) return null;
         options.io.sleep(.fromMilliseconds(@intCast(poll_ms)), .awake) catch return null;
@@ -223,7 +248,7 @@ fn keepPackages(options: FinishOptions, pending: engine.Pending) !void {
         try Dir.cwd().rename(previous, Dir.cwd(), installed, io);
         if (had_installed) try Dir.cwd().rename(outgoing, Dir.cwd(), previous, io);
     } else {
-        const set = try std.fs.path.join(allocator, &.{ install.work, engine.staged_dir_name, pending.version, "set" });
+        const set = try std.fs.path.join(allocator, &.{ install.work, engine.staged_dir_name, pending.version });
         defer allocator.free(set);
         try Dir.cwd().deleteTree(io, previous);
         if (had_installed) try Dir.cwd().rename(installed, Dir.cwd(), previous, io);
@@ -239,25 +264,34 @@ fn keepPackages(options: FinishOptions, pending: engine.Pending) !void {
     const kept = try install.stagedProgram(allocator, previous);
     defer allocator.free(kept);
     if (had_installed and exists(io, kept)) {
-        const digest = try update.hashFile(allocator, io, kept);
-        const stat = try Dir.cwd().statFile(io, kept, .{});
+        const tree = try engine.treeDigest(allocator, io, previous);
         try engine.writeMarker(allocator, io, install, engine.previous_name, engine.Previous{
             .zigame_engine_previous = engine.format_version,
             .version = options.current_version,
-            .sha256 = &digest,
-            .size = stat.size,
+            .tree = &tree,
         });
     } else {
         engine.clearMarker(allocator, io, install, engine.previous_name);
     }
     if (pending.back) {
+        // A Go back the person chose is remembered too (`update_engine_swap.commit`).
+        try engine.writeMarker(allocator, io, install, engine.went_back_name, engine.WentBack{
+            .zigame_engine_went_back = engine.format_version,
+            .from = options.current_version,
+            .to = pending.version,
+            .shown = !pending.automatic,
+            .manual = !pending.automatic,
+        });
+    } else {
+        engine.clearMarker(allocator, io, install, engine.went_back_name);
+    }
+    if (pending.back and pending.automatic) {
         engine.clearMarker(allocator, io, install, engine.trial_name);
     } else {
         try engine.writeMarker(allocator, io, install, engine.trial_name, engine.Trial{
             .zigame_engine_trial = engine.format_version,
             .version = pending.version,
         });
-        engine.clearMarker(allocator, io, install, engine.went_back_name);
     }
 }
 
@@ -279,7 +313,7 @@ fn record(options: FinishOptions, outcome: Outcome, version: []const u8, code: u
 /// Copy the running program to `<work>/zigame-update-helper.exe`, the copy
 /// that runs msiexec while the installed one is replaced. Caller frees.
 pub fn placeHelper(allocator: Allocator, io: std.Io, install: *const Install, running_program: []const u8) ![]u8 {
-    try Dir.cwd().createDirPath(io, install.work);
+    try install.ensureWork(io);
     const helper = try install.workPath(allocator, helper_name);
     errdefer allocator.free(helper);
     try copy_file.copyFile(Dir.cwd(), running_program, Dir.cwd(), helper, io, .{});
@@ -290,10 +324,12 @@ pub fn placeHelper(allocator: Allocator, io: std.Io, install: *const Install, ru
 pub const start_word = "start";
 
 /// The helper's command line: `<helper> update finish-msi <install folder>
-/// [start]` (`start` when an editor handed over and wants zigame back).
-pub fn helperArgv(buffer: *[5][]const u8, helper: []const u8, install: *const Install, start_after: bool) []const []const u8 {
-    buffer.* = .{ helper, "update", "finish-msi", install.parent, start_word };
-    return if (start_after) buffer[0..5] else buffer[0..4];
+/// [start [<project>]]` (`start` when an editor handed over and wants zigame
+/// back, on the project it had open; nothing else of its command line).
+pub fn helperArgv(buffer: *[6][]const u8, helper: []const u8, install: *const Install, start_after: bool, project_dir: ?[]const u8) []const []const u8 {
+    buffer.* = .{ helper, "update", "finish-msi", install.parent, start_word, project_dir orelse "" };
+    if (!start_after) return buffer[0..4];
+    return if (project_dir != null) buffer[0..6] else buffer[0..5];
 }
 
 test {

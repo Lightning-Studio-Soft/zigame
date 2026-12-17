@@ -38,7 +38,14 @@ pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         },
         .@"finish-msi" => {
             const start_after = rest.len > 1 and std.mem.eql(u8, rest[1], msi.start_word);
-            const outcome = run_mod.finishMsi(init.gpa, init.io, rest[0], start_after, init.environ_map);
+            const outcome = run_mod.finishMsi(.{
+                .allocator = init.gpa,
+                .io = init.io,
+                .folder = rest[0],
+                .start_after = start_after,
+                .project_dir = if (start_after and rest.len > 2) rest[2] else null,
+                .environ = init.environ_map,
+            });
             try out.print("zigame update: {s}\n", .{@tagName(outcome)});
             return if (outcome == .installed or outcome == .nothing) exit_ok else exit_failure;
         },

@@ -25,7 +25,7 @@ test "the list verifies with the key's public half, names zigame and every downl
     const bytes = try publish.renderList(allocator, "1.2.0", "Fixes.", &.{
         .{ .kind = .windows_folder, .url = "https://example.invalid/a.zip", .size = 10, .sha256 = &hex_a },
         .{ .kind = .macos_app, .url = "https://example.invalid/b.app.tar.gz", .size = 20, .sha256 = &hex_b },
-    }, key);
+    }, key, testing_support.far_future);
     defer allocator.free(bytes);
     var manifest = try update.parseManifest(allocator, bytes);
     defer manifest.deinit();
@@ -47,8 +47,8 @@ test "a list is refused for a version zigame would not keep, or with no download
     const key = try testing_support.testKey(3);
     try expectError(error.InvalidVersion, publish.renderList(allocator, "v1.2", "", &.{
         .{ .kind = .windows_folder, .url = "https://example.invalid/a.zip", .size = 1, .sha256 = &hex_a },
-    }, key));
-    try expectError(error.NoAssets, publish.renderList(allocator, "1.2.0", "", &.{}, key));
+    }, key, testing_support.far_future));
+    try expectError(error.NoAssets, publish.renderList(allocator, "1.2.0", "", &.{}, key, testing_support.far_future));
 }
 
 test "signing a release's folder lists the downloads it holds, with their sizes and digests" {

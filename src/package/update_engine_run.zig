@@ -4,15 +4,21 @@
 //! `zigame`'s editor command calls `Edge.begin` before the window opens and
 //! `Edge.end` after it closed. Between the two the editor holds a shared lock
 //! on the install's `in-use.lock`, so a swap never happens while any editor of
-//! the install runs:
+//! the install runs. Whoever changes who holds it takes `gate.lock` first, so
+//! an editor's start never finds it between two owners and never runs
+//! without it:
 //!
 //! - **begin**: alone (the lock taken exclusively), finish or put back a swap a
 //!   crash cut short, put a waiting update in place and start the new program
-//!   instead (`relaunch`), or hand an MSI install's update to the helper. A
-//!   version on trial counts this start; the third start of one that never
-//!   lasted goes back by itself. Then it keeps the lock shared.
+//!   instead (`relaunch`, which counts that start first), or hand an MSI
+//!   install's update to the helper. A version on trial counts this start; the
+//!   third start of one that never lasted goes back by itself. Then it keeps
+//!   the lock shared, and marks itself open in `editors/` (`othersOpen`
+//!   reads the marks and never lets go of the lock to look).
 //! - **end**: a clean close ends the trial; **Update and restart** (`restart`)
-//!   lets go of the lock, puts the update in place and starts the program again.
+//!   lets go of the lock, puts the update in place and starts the program
+//!   again on the same project, and nothing else from the first command line
+//!   (a `--say` turn is never sent twice).
 //!
 //! The editor reads `Edge.current` to offer the update; a test editor has none.
 const std = @import("std");
@@ -64,16 +70,33 @@ pub const Edge = struct {
     found: engine.Found,
     /// The shared in-use lock held while the editor runs.
     lock: ?std.Io.File = null,
+    /// This editor's mark in `editors/`, held exclusively while it runs.
+    mark: ?std.Io.File = null,
+    mark_name: [mark_name_len]u8 = undefined,
     /// What the editor says once at start: an update put in place, or a
     /// version that went back by itself.
     started: swap.Result = .{ .outcome = .nothing },
-    /// `%SystemRoot%`, for an MSI install's helper.
-    system_root: ?[]const u8 = null,
     /// When the window opened (monotonic seconds); a start that lasts
     /// `swap.trial_seconds` ends the version's trial (`confirmIfLasted`).
     opened_at: ?i64 = null,
     /// The trial was ended in this run.
     confirmed: bool = false,
+    /// The version this program is.
+    current_version: []const u8 = version_mod.engine,
+    /// The key a staged list must be signed with.
+    public_key: []const u8 = engine.public_key,
+    /// macOS: what an app must pass before it is swapped in; null is the real
+    /// `codesign` and Gatekeeper.
+    app_check: ?engine.AppCheck = null,
+    /// The swap that started this program counted this start already
+    /// (`engine.launch_env`).
+    launch_counted: bool = false,
+    /// The project the editor has open: what **Update and restart** opens
+    /// again (nothing else of the command line).
+    project_dir: ?[]const u8 = null,
+    /// The process's environment, which a program started again inherits;
+    /// null in a test.
+    environ: ?*const std.process.Environ.Map = null,
 
     /// The editor's copy, while it runs; null in a test editor.
     pub var current: ?*Edge = null;
@@ -90,36 +113,86 @@ pub const Edge = struct {
         const install_ptr = self.install() orelse return .run;
         const io = self.io;
         const allocator = self.allocator;
-        var exclusive = engine.takeLock(allocator, io, install_ptr.work, engine.in_use_lock_name, .exclusive) catch null;
-        if (exclusive) |*held| {
-            defer held.close(io);
-            const options: swap.Options = .{ .allocator = allocator, .io = io, .install = install_ptr, .lock_held = true };
-            const applied = swap.applyPending(options);
-            self.started = applied;
-            switch (applied.outcome) {
-                .swapped, .went_back => return .relaunch,
-                // The helper waits for this lock, let go when this process exits.
-                .msi_handoff => return if (handOverMsi(allocator, io, install_ptr, true)) .handoff else .run,
-                else => {},
-            }
-            switch (swap.noteStart(allocator, io, install_ptr, version_mod.engine)) {
-                .normal, .on_trial => {},
-                .go_back => {
-                    const back = swap.goBackAfterFailedStarts(options);
-                    self.started = back;
-                    switch (back.outcome) {
-                        .went_back => return .relaunch,
-                        .msi_handoff => return if (handOverMsi(allocator, io, install_ptr, true)) .handoff else .run,
-                        else => {},
-                    }
-                },
-            }
-        }
-        // The exclusive lock is let go above; from here every editor of the
-        // install shares it.
-        self.lock = engine.takeLock(allocator, io, install_ptr.work, engine.in_use_lock_name, .shared) catch null;
+        // A swap under way holds the gate: wait for it rather than open
+        // without the in-use lock.
+        var gate = engine.waitLock(allocator, io, install_ptr.work, engine.gate_lock_name, .exclusive) catch |err| {
+            log.warn("the update's work folder is not usable ({s}): this start does not update", .{@errorName(err)});
+            self.opened_at = monotonicSeconds(io);
+            return .run;
+        };
+        defer gate.close(io);
+        if (self.alone(install_ptr)) |before| return before;
+        // Under the gate no one holds the lock exclusively: from here every
+        // editor of the install shares it.
+        self.lock = engine.waitLock(allocator, io, install_ptr.work, engine.in_use_lock_name, .shared) catch null;
+        if (self.lock != null) self.markOpen(install_ptr);
         self.opened_at = monotonicSeconds(io);
         return .run;
+    }
+
+    /// Under the gate: drop the marks of editors that ended without
+    /// removing theirs, and add this one's.
+    fn markOpen(self: *Edge, install_ptr: *const Install) void {
+        const io = self.io;
+        const allocator = self.allocator;
+        const folder = install_ptr.workPath(allocator, engine.editors_dir_name) catch return;
+        defer allocator.free(folder);
+        engine.ensurePrivate(io, folder) catch return;
+        if (std.Io.Dir.cwd().openDir(io, folder, .{ .iterate = true })) |opened| {
+            var dir = opened;
+            defer dir.close(io);
+            var entries = dir.iterate();
+            while (entries.next(io) catch null) |entry| {
+                if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, mark_suffix)) continue;
+                var stale = (engine.takeLock(allocator, io, folder, entry.name, .exclusive) catch continue) orelse continue;
+                stale.close(io);
+                dir.deleteFile(io, entry.name) catch {};
+            }
+        } else |_| {}
+        var random: [mark_random_bytes]u8 = undefined;
+        io.random(&random);
+        _ = std.fmt.bufPrint(&self.mark_name, "{s}" ++ mark_suffix, .{std.fmt.bytesToHex(random, .lower)}) catch return;
+        self.mark = engine.waitLock(allocator, io, folder, &self.mark_name, .exclusive) catch null;
+    }
+
+    /// `begin`'s part with the in-use lock exclusively, when no other editor
+    /// holds it: what waits, and the trial. Non-null: start another program
+    /// instead of opening the window.
+    fn alone(self: *Edge, install_ptr: *const Install) ?Before {
+        const io = self.io;
+        const allocator = self.allocator;
+        var exclusive = (engine.takeLock(allocator, io, install_ptr.work, engine.in_use_lock_name, .exclusive) catch null) orelse return null;
+        defer exclusive.close(io);
+        const options: swap.Options = .{
+            .allocator = allocator,
+            .io = io,
+            .install = install_ptr,
+            .current_version = self.current_version,
+            .lock_held = true,
+            .public_key = self.public_key,
+            .app_check = self.app_check,
+        };
+        const applied = swap.applyPending(options);
+        self.started = applied;
+        switch (applied.outcome) {
+            .swapped, .went_back => return .relaunch,
+            // The helper waits for this lock, let go when this process exits.
+            .msi_handoff => if (handOverMsi(allocator, io, install_ptr, true, self.project_dir)) return .handoff,
+            else => {},
+        }
+        switch (swap.noteStart(allocator, io, install_ptr, self.current_version, self.launch_counted)) {
+            .normal, .on_trial => {},
+            .go_back => {
+                const back = swap.goBackAfterFailedStarts(options);
+                self.started = back;
+                switch (back.outcome) {
+                    .went_back => return .relaunch,
+                    .msi_handoff => if (handOverMsi(allocator, io, install_ptr, true, self.project_dir)) return .handoff,
+                    else => {},
+                }
+            },
+        }
+        return null;
     }
 
     /// Once a frame: a start that lasted `swap.trial_seconds` ends the
@@ -130,49 +203,118 @@ pub const Edge = struct {
         if (monotonicSeconds(self.io) - opened < swap.trial_seconds) return;
         self.confirmed = true;
         const install_ptr = self.install() orelse return;
-        swap.confirmStart(self.allocator, self.io, install_ptr, version_mod.engine);
+        swap.confirmStart(self.allocator, self.io, install_ptr, self.current_version);
     }
 
-    /// Another editor of this install is open (the swap would wait for it).
+    /// Another editor of this install is open (the swap would wait for it):
+    /// another editor's mark in `editors/` is held. This editor's own in-use
+    /// lock is never let go to look.
     pub fn othersOpen(self: *Edge) bool {
         const install_ptr = self.install() orelse return false;
-        if (self.lock) |*held| held.close(self.io);
-        self.lock = null;
-        defer self.lock = engine.takeLock(self.allocator, self.io, install_ptr.work, engine.in_use_lock_name, .shared) catch null;
-        var probe = (engine.takeLock(self.allocator, self.io, install_ptr.work, engine.in_use_lock_name, .exclusive) catch return true) orelse return true;
-        probe.close(self.io);
+        const io = self.io;
+        const allocator = self.allocator;
+        const folder = install_ptr.workPath(allocator, engine.editors_dir_name) catch return true;
+        defer allocator.free(folder);
+        var dir = std.Io.Dir.cwd().openDir(io, folder, .{ .iterate = true }) catch return false;
+        defer dir.close(io);
+        var entries = dir.iterate();
+        while (entries.next(io) catch return true) |entry| {
+            if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, mark_suffix)) continue;
+            if (self.mark != null and std.mem.eql(u8, entry.name, &self.mark_name)) continue;
+            var probe = (engine.takeLock(allocator, io, folder, entry.name, .exclusive) catch return true) orelse return true;
+            probe.close(io);
+        }
         return false;
     }
 
-    /// After the window closed: end the trial, and on **Update and restart**
-    /// put the update in place and start again. Returns true when a new
-    /// program was started (or a helper took over).
-    pub fn end(self: *Edge, argv: []const []const u8) bool {
-        const install_ptr = self.install() orelse return false;
-        swap.confirmStart(self.allocator, self.io, install_ptr, version_mod.engine);
-        if (!restart.isRequested()) return false;
+    /// Let go of the in-use lock and remove this editor's mark.
+    pub fn close(self: *Edge) void {
         if (self.lock) |*held| held.close(self.io);
         self.lock = null;
-        const applied = swap.applyPending(.{ .allocator = self.allocator, .io = self.io, .install = install_ptr });
+        const mark = if (self.mark) |*held| held else return;
+        mark.close(self.io);
+        self.mark = null;
+        const install_ptr = self.install() orelse return;
+        const folder = install_ptr.workPath(self.allocator, engine.editors_dir_name) catch return;
+        defer self.allocator.free(folder);
+        var dir = std.Io.Dir.cwd().openDir(self.io, folder, .{}) catch return;
+        defer dir.close(self.io);
+        dir.deleteFile(self.io, &self.mark_name) catch {};
+    }
+
+    /// After the window closed: end the trial, and on **Update and restart**
+    /// put the update in place and start again, on the project that was open
+    /// and nothing else. Returns true when a new program was started (or a
+    /// helper took over).
+    pub fn end(self: *Edge) bool {
+        const install_ptr = self.install() orelse return false;
+        swap.confirmStart(self.allocator, self.io, install_ptr, self.current_version);
+        if (!restart.isRequested()) return false;
+        self.close();
+        const applied = swap.applyPending(.{
+            .allocator = self.allocator,
+            .io = self.io,
+            .install = install_ptr,
+            .current_version = self.current_version,
+            .public_key = self.public_key,
+            .app_check = self.app_check,
+        });
         log.info("Update and restart: {s}", .{applied.outcome.describe()});
-        if (applied.outcome == .msi_handoff) return handOverMsi(self.allocator, self.io, install_ptr, true);
+        if (applied.outcome == .msi_handoff) return handOverMsi(self.allocator, self.io, install_ptr, true, self.project_dir);
         // Whatever happened, the person asked for zigame back.
-        return startProgram(self.allocator, self.io, install_ptr.launch, argv);
+        const in_place = switch (applied.outcome) {
+            .swapped, .went_back => applied.version.slice(),
+            else => "",
+        };
+        var argv_buffer: [2][]const u8 = .{ install_ptr.launch, self.project_dir orelse "" };
+        const argv = if (self.project_dir != null) argv_buffer[0..2] else argv_buffer[0..1];
+        return self.startCounted(install_ptr, argv, in_place);
+    }
+
+    /// Start the program `begin` put in place (or back) instead of opening
+    /// the window, with this command line: nothing in it has acted yet.
+    pub fn relaunch(self: *Edge, own_args: []const []const u8) bool {
+        const install_ptr = self.install() orelse return false;
+        return self.startCounted(install_ptr, own_args, self.started.version.slice());
+    }
+
+    /// Count the start of `version` (when one is on trial) and start it.
+    fn startCounted(self: *Edge, install_ptr: *const Install, argv: []const []const u8, version: []const u8) bool {
+        if (version.len > 0) swap.countLaunch(self.allocator, self.io, install_ptr, version);
+        return startProgram(.{
+            .allocator = self.allocator,
+            .io = self.io,
+            .program = install_ptr.launch,
+            .argv = argv,
+            .launch_version = version,
+            .environ = self.environ,
+        });
     }
 
     pub fn deinit(self: *Edge) void {
-        if (self.lock) |*held| held.close(self.io);
+        self.close();
         self.found.deinit(self.allocator);
         if (current == self) current = null;
         self.* = undefined;
     }
 };
 
+const mark_suffix = ".lock";
+const mark_random_bytes = 8;
+const mark_name_len = mark_random_bytes * 2 + mark_suffix.len;
+
 /// The editor command's edge: detect this copy (from the running program and
 /// the environment).
 pub fn edge(allocator: Allocator, io: std.Io, environ: *const std.process.Environ.Map) Edge {
     const found = engine.detectSelf(allocator, io, .ofProcess(environ)) catch Found{ .none = .other_layout };
-    return .{ .allocator = allocator, .io = io, .found = found, .system_root = environ.get("SystemRoot") };
+    const counted = environ.get(engine.launch_env) orelse "";
+    return .{
+        .allocator = allocator,
+        .io = io,
+        .found = found,
+        .environ = environ,
+        .launch_counted = std.mem.eql(u8, counted, version_mod.engine),
+    };
 }
 
 const Found = engine.Found;
@@ -183,7 +325,7 @@ fn monotonicSeconds(io: std.Io) i64 {
 
 /// Copy this program to the helper's place and start it on the install
 /// (`update finish-msi`); it waits for this process to exit.
-fn handOverMsi(allocator: Allocator, io: std.Io, install: *const Install, start_after: bool) bool {
+fn handOverMsi(allocator: Allocator, io: std.Io, install: *const Install, start_after: bool, project_dir: ?[]const u8) bool {
     if (builtin.is_test) return false; // a test never starts a program
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const length = std.process.executablePath(io, &buffer) catch return false;
@@ -192,28 +334,98 @@ fn handOverMsi(allocator: Allocator, io: std.Io, install: *const Install, start_
         return false;
     };
     defer allocator.free(helper);
-    var argv: [5][]const u8 = undefined;
-    return spawnDetached(io, msi.helperArgv(&argv, helper, install, start_after));
+    var argv: [6][]const u8 = undefined;
+    return spawnDetached(.{ .allocator = allocator, .io = io, .program = helper, .argv = msi.helperArgv(&argv, helper, install, start_after, project_dir) });
 }
 
-/// Start `program` with the rest of `argv` (this process's arguments past the
-/// program), not waiting for it.
-pub fn startProgram(allocator: Allocator, io: std.Io, program: []const u8, argv: []const []const u8) bool {
-    if (!std.fs.path.isAbsolute(program)) return false;
-    const all = allocator.alloc([]const u8, @max(argv.len, 1)) catch return false;
-    defer allocator.free(all);
-    all[0] = program;
-    if (argv.len > 1) @memcpy(all[1..], argv[1..]);
-    return spawnDetached(io, all);
+/// What `startProgram` starts.
+pub const Start = struct {
+    allocator: Allocator,
+    io: std.Io,
+    /// Absolute.
+    program: []const u8,
+    /// The command line: its first item stands for the program.
+    argv: []const []const u8,
+    /// The version whose start the caller counted (`swap.countLaunch`); ""
+    /// for none.
+    launch_version: []const u8 = "",
+    /// The environment the program inherits; null is this process's own.
+    environ: ?*const std.process.Environ.Map = null,
+};
+
+/// Start `program` with the rest of `argv` (past its first item), not
+/// waiting for it.
+pub fn startProgram(start: Start) bool {
+    if (!std.fs.path.isAbsolute(start.program)) return false;
+    const all = start.allocator.alloc([]const u8, @max(start.argv.len, 1)) catch return false;
+    defer start.allocator.free(all);
+    all[0] = start.program;
+    if (start.argv.len > 1) @memcpy(all[1..], start.argv[1..]);
+    var spawn = start;
+    spawn.argv = all;
+    return spawnDetached(spawn);
 }
 
-fn spawnDetached(io: std.Io, argv: []const []const u8) bool {
-    if (builtin.is_test) return false; // a test never starts a program
-    _ = std.process.spawn(io, .{
-        .argv = argv,
+/// A test's record of the programs it would have started.
+pub const Recorder = struct {
+    count: usize = 0,
+    text: [2048]u8 = undefined,
+    len: usize = 0,
+    version: [32]u8 = undefined,
+    version_len: usize = 0,
+
+    /// The last command line, one item a line.
+    pub fn argv(self: *const Recorder) []const u8 {
+        return self.text[0..self.len];
+    }
+
+    /// The version the last start counted already ("" for none).
+    pub fn launchVersion(self: *const Recorder) []const u8 {
+        return self.version[0..self.version_len];
+    }
+
+    fn record(self: *Recorder, all: []const []const u8, launch_version: []const u8) void {
+        self.count += 1;
+        var writer: std.Io.Writer = .fixed(&self.text);
+        for (all, 0..) |arg, index| {
+            if (index > 0) writer.writeByte('\n') catch {};
+            writer.writeAll(arg) catch {};
+        }
+        self.len = writer.end;
+        const length = @min(launch_version.len, self.version.len);
+        @memcpy(self.version[0..length], launch_version[0..length]);
+        self.version_len = length;
+    }
+};
+
+/// A test's recorder; a test never starts a program.
+pub var recorder: ?*Recorder = null;
+
+fn spawnDetached(start: Start) bool {
+    if (builtin.is_test) {
+        if (recorder) |into| into.record(start.argv, start.launch_version);
+        return false;
+    }
+    // The program started says whether its start is counted already, and
+    // never passes on what this process was told.
+    var environ: ?std.process.Environ.Map = null;
+    defer if (environ) |*map| map.deinit();
+    if (start.environ) |inherited| {
+        environ = inherited.clone(start.allocator) catch null;
+        if (environ) |*map| {
+            if (start.launch_version.len > 0) {
+                map.put(engine.launch_env, start.launch_version) catch {};
+            } else {
+                _ = map.swapRemove(engine.launch_env);
+            }
+        }
+    }
+    _ = std.process.spawn(start.io, .{
+        .argv = start.argv,
+        .environ_map = if (environ) |*map| map else null,
         .create_no_window = builtin.os.tag == .windows,
     }) catch |err| {
-        log.err("{s} could not be started: {s}", .{ argv[0], @errorName(err) });
+        log.err("{s} could not be started: {s}", .{ start.argv[0], @errorName(err) });
         return false;
     };
     return true;
@@ -248,7 +460,7 @@ pub fn applyCommand(options: CommandOptions, out: *std.Io.Writer) !bool {
         },
     };
     const fetcher = options.fetcher orelse return error.NoNetwork;
-    const status = swap.readStatus(options.allocator, options.io, install);
+    // The person asked: even the version gone back from is installed.
     const staged = engine.stage(.{
         .allocator = options.allocator,
         .io = options.io,
@@ -257,7 +469,6 @@ pub fn applyCommand(options: CommandOptions, out: *std.Io.Writer) !bool {
         .public_key = options.public_key,
         .current_version = options.current_version,
         .manifest_url = options.manifest_url,
-        .skip = status.went_back_from.slice(),
         .app_check = options.app_check,
     });
     switch (staged.outcome) {
@@ -295,19 +506,21 @@ pub fn rollbackCommand(options: CommandOptions, out: *std.Io.Writer) !bool {
 
 /// The swap, now, when no editor of the install is open.
 fn putInPlace(options: CommandOptions, install: *const Install, out: *std.Io.Writer) !bool {
-    var lock = (engine.takeLock(options.allocator, options.io, install.work, engine.in_use_lock_name, .exclusive) catch null) orelse {
+    var locks = (swap.takeSwapLocks(options.allocator, options.io, install) catch null) orelse {
         try out.writeAll("A zigame editor of this install is open: it goes in when the editor starts next (or use Update and restart in it).\n");
         return true;
     };
-    // An MSI install's helper waits for this lock: let go before it starts.
+    // An MSI install's helper waits for these locks: let go before it starts.
     var held = true;
-    defer if (held) lock.close(options.io);
+    defer if (held) locks.release(options.io);
     const applied = swap.applyPending(.{
         .allocator = options.allocator,
         .io = options.io,
         .install = install,
         .current_version = options.current_version,
         .lock_held = true,
+        .public_key = options.public_key,
+        .app_check = options.app_check,
     });
     switch (applied.outcome) {
         .swapped, .went_back => {
@@ -315,9 +528,9 @@ fn putInPlace(options: CommandOptions, install: *const Install, out: *std.Io.Wri
             return true;
         },
         .msi_handoff => {
-            lock.close(options.io);
+            locks.release(options.io);
             held = false;
-            if (!handOverMsi(options.allocator, options.io, install, false)) {
+            if (!handOverMsi(options.allocator, options.io, install, false, null)) {
                 try out.writeAll("Windows Installer could not be started for the update; it is tried again at the editor's next start.\n");
                 return false;
             }
@@ -337,19 +550,66 @@ pub fn httpFetcher(http: *update.HttpFetcher, allocator: Allocator, io: std.Io) 
     return http.fetcher();
 }
 
-/// `zigame update finish-msi <folder> [start]`: the helper's whole run.
-pub fn finishMsi(allocator: Allocator, io: std.Io, folder: []const u8, start_after: bool, environ: *const std.process.Environ.Map) msi.Outcome {
-    const program = std.fs.path.join(allocator, &.{ folder, "zigame.exe" }) catch return .failed;
+/// What `zigame update finish-msi` was given.
+pub const FinishCommand = struct {
+    allocator: Allocator,
+    io: std.Io,
+    /// The install folder.
+    folder: []const u8,
+    /// Start zigame again once done (an editor handed over).
+    start_after: bool,
+    /// The project that editor had open, opened again.
+    project_dir: ?[]const u8 = null,
+    environ: *const std.process.Environ.Map,
+    /// Tests: a fake msiexec.
+    runner: msi.Runner = msi.Runner.system,
+    /// The key the kept list must be signed with.
+    public_key: []const u8 = engine.public_key,
+    /// Tests: give up waiting for the editors at once.
+    wait_ms: u64 = msi.wait_ms,
+};
+
+/// `zigame update finish-msi <folder> [start [<project>]]`: the helper's
+/// whole run.
+pub fn finishMsi(command: FinishCommand) msi.Outcome {
+    const allocator = command.allocator;
+    const io = command.io;
+    const program = std.fs.path.join(allocator, &.{ command.folder, "zigame.exe" }) catch return .failed;
     defer allocator.free(program);
-    var found = engine.detect(allocator, io, .windows, program, .ofProcess(environ)) catch return .failed;
+    var found = engine.detect(allocator, io, .windows, program, .ofProcess(command.environ)) catch return .failed;
     defer found.deinit(allocator);
     const install_ptr = switch (found) {
         .install => |*found_install| found_install,
         .none => return .nothing,
     };
     if (install_ptr.kind != .windows_msi) return .nothing;
-    const outcome = msi.finish(.{ .allocator = allocator, .io = io, .install = install_ptr, .system_root = environ.get("SystemRoot") });
-    if (start_after) _ = startProgram(allocator, io, install_ptr.launch, &.{install_ptr.launch});
+    const outcome = msi.finish(.{
+        .allocator = allocator,
+        .io = io,
+        .install = install_ptr,
+        .runner = command.runner,
+        .public_key = command.public_key,
+        .wait_ms = command.wait_ms,
+    });
+    if (command.start_after) {
+        // The version just installed is on trial: its start is counted here.
+        var on_trial: engine_release.Version = .{};
+        if (outcome == .installed) if (engine.readMarker(engine.Trial, allocator, io, install_ptr, engine.trial_name)) |trial| {
+            defer trial.deinit();
+            if (engine_release.validVersion(trial.value.version)) on_trial = .of(trial.value.version);
+        };
+        if (on_trial.slice().len > 0) swap.countLaunch(allocator, io, install_ptr, on_trial.slice());
+        var argv_buffer: [2][]const u8 = .{ install_ptr.launch, command.project_dir orelse "" };
+        const argv = if (command.project_dir != null) argv_buffer[0..2] else argv_buffer[0..1];
+        _ = startProgram(.{
+            .allocator = allocator,
+            .io = io,
+            .program = install_ptr.launch,
+            .argv = argv,
+            .launch_version = on_trial.slice(),
+            .environ = command.environ,
+        });
+    }
     return outcome;
 }
 

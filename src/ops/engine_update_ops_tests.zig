@@ -161,3 +161,14 @@ test "the agent's update and go-back tools ask the person on the approval card f
         try expect(found);
     }
 }
+
+test "the agent's update and go-back tools ask every time: the card offers no Always allow, and skipping prompts skips none" {
+    const permissions = @import("../project/permissions.zig");
+    for ([_][]const u8{ "apply_engine_update", "rollback_engine_update", "mcp__zigame__apply_engine_update", "zigame__rollback_engine_update" }) |name| {
+        const key = permissions.toolKey(name);
+        try expect(!permissions.isRememberable(.{ .tool = key }));
+        try expect(!permissions.skippable(name));
+        // The person may still deny them for good.
+        try expect(permissions.isDeniable(name));
+    }
+}

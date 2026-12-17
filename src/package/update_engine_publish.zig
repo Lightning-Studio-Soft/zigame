@@ -32,7 +32,7 @@ pub const RenderError = error{ OutOfMemory, InvalidVersion, NoAssets } || sign.E
 /// the version, the notes and every asset's URL, size and SHA-256 under its
 /// kind's key, then `signature` over the canonical form of all of it (the
 /// games' rule, `update.canonicalize`).
-pub fn renderList(allocator: Allocator, version: []const u8, notes: []const u8, assets: []const Asset, key: sign.Ed25519.KeyPair) RenderError![]u8 {
+pub fn renderList(allocator: Allocator, version: []const u8, notes: []const u8, assets: []const Asset, key: sign.Ed25519.KeyPair, expires: i64) RenderError![]u8 {
     if (!engine_release.validVersion(version)) return error.InvalidVersion;
     if (assets.len == 0) return error.NoAssets;
     const Entry = struct { url: []const u8, size: u64, sha256: []const u8 };
@@ -44,6 +44,7 @@ pub fn renderList(allocator: Allocator, version: []const u8, notes: []const u8, 
     const Body = struct {
         zigame_update: u32,
         product: []const u8,
+        expires: i64,
         version: []const u8,
         notes: []const u8,
         targets: Targets,
@@ -51,6 +52,7 @@ pub fn renderList(allocator: Allocator, version: []const u8, notes: []const u8, 
     const body: Body = .{
         .zigame_update = update.format_version,
         .product = engine.product_name,
+        .expires = expires,
         .version = version,
         .notes = notes,
         .targets = targets,
@@ -66,6 +68,7 @@ pub fn renderList(allocator: Allocator, version: []const u8, notes: []const u8, 
     const SignedBody = struct {
         zigame_update: u32,
         product: []const u8,
+        expires: i64,
         version: []const u8,
         notes: []const u8,
         targets: Targets,
@@ -76,6 +79,7 @@ pub fn renderList(allocator: Allocator, version: []const u8, notes: []const u8, 
     std.json.Stringify.value(SignedBody{
         .zigame_update = body.zigame_update,
         .product = body.product,
+        .expires = body.expires,
         .version = body.version,
         .notes = body.notes,
         .targets = body.targets,
@@ -112,7 +116,16 @@ pub const SignOptions = struct {
     /// Where the release's assets are served from; null is GitHub's
     /// `releases/download/v<version>/`.
     base_url: ?[]const u8 = null,
+    /// How long the list is believed after it is signed: an older list served
+    /// again (to hold installs on a version with a known flaw) stops working.
+    valid_days: u32 = default_valid_days,
+    /// Tests: the clock (Unix seconds); null is the real one.
+    now_seconds: ?i64 = null,
 };
+
+/// A list is believed this long after it is signed: a release older than
+/// that is signed again (`zigame update sign`) to stay installable.
+pub const default_valid_days: u32 = 180;
 
 /// **Sign a release's downloads**: hash every download the folder holds and
 /// write the signed `zigame-update.json` beside them. Kinds whose download is
@@ -147,7 +160,8 @@ pub fn signDownloads(options: SignOptions) !Signed {
         try assets.append(arena, .{ .kind = kind, .url = url, .size = stat.size, .sha256 = try arena.dupe(u8, &digest) });
         kinds.insert(kind);
     }
-    const bytes = try renderList(allocator, options.version, options.notes, assets.items, key);
+    const now = options.now_seconds orelse std.Io.Timestamp.now(io, .real).toSeconds();
+    const bytes = try renderList(allocator, options.version, options.notes, assets.items, key, now + @as(i64, options.valid_days) * std.time.s_per_day);
     defer allocator.free(bytes);
     const out = try std.fs.path.join(allocator, &.{ options.folder, engine.manifest_name });
     errdefer allocator.free(out);

@@ -142,10 +142,10 @@ test "update apply with an editor of the install open stages it, and that editor
 
     // The next editor start: alone, it swaps and asks to be started again.
     // (The edge borrows the world's install: no `edge.deinit`.)
-    var edge: run.Edge = .{ .allocator = allocator, .io = io, .found = world.found };
+    var edge: run.Edge = .{ .allocator = allocator, .io = io, .found = world.found, .current_version = "1.1.0", .public_key = &world.public };
     try expectEqual(run.Before.relaunch, edge.begin());
     try world.expectLive("1.2.0");
-    if (edge.lock) |*held| held.close(io);
+    edge.close();
 }
 
 test "update apply refuses a list another key signed, and changes nothing" {
@@ -193,8 +193,7 @@ test "an editor start with nothing waiting opens, and a second editor of the ins
     try expect(try world.apply());
     try world.expectLive("1.1.0");
 
-    if (second.lock) |*held| held.close(io);
-    second.lock = null;
+    second.close();
     try expect(!first.othersOpen());
-    if (first.lock) |*held| held.close(io);
+    first.close();
 }

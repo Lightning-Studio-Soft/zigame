@@ -439,12 +439,11 @@ const SelfUpdate = struct {
     closes: usize = 0,
 
     fn init(world: *SelfUpdate) !void {
-        world.* = .{ .sandbox = try update_testing.Sandbox.init(), .edge = undefined };
+        world.* = .{ .sandbox = try update_testing.Sandbox.init(), .edge = undefined, .public = try update_testing.testPublic(7) };
         errdefer world.sandbox.deinit();
         const found: update_engine.Found = .{ .install = try update_testing.installed(&world.sandbox, .windows_folder, "1.1.0") };
-        world.edge = .{ .allocator = allocator, .io = io, .found = found };
+        world.edge = .{ .allocator = allocator, .io = io, .found = found, .current_version = "1.1.0", .public_key = &world.public };
         try update_testing.serveRelease(&world.net, &world.sandbox, .windows_folder, "1.2.0", .{});
-        world.public = try update_testing.testPublic(7);
         update_run.restart.clear();
         update_notice.installer = .{
             .edge = &world.edge,
@@ -508,7 +507,7 @@ test "Update and restart on the line downloads and checks the update, closes the
     try expect(update_run.restart.isRequested());
     try expect(world.has(update_engine.pending_name));
     // The editor closed: its edge puts 1.2.0 in place (and would start it).
-    _ = world.edge.end(&.{"zigame"});
+    _ = world.edge.end();
     const label = try world.live();
     defer allocator.free(label);
     try expectEqualStrings("1.2.0", label);
@@ -563,6 +562,7 @@ test "Go back in Settings asks for the kept version and closes the editor into i
         .current_version = "1.1.0",
     }, &words.writer));
     update_notice.installer.current_version = "1.2.0";
+    world.edge.current_version = "1.2.0";
     var harness = try harness_mod.openShared(allocator, 560, 720);
     defer harness.deinit();
     var rows: SettingsRows = .{ .state = .{ .choice = .on } };
@@ -572,7 +572,7 @@ test "Go back in Settings asks for the kept version and closes the editor into i
     try clickIn(&rows, &harness, update_notice.go_back_tag);
     try expectEqual(@as(usize, 1), world.closes);
     try expect(update_run.restart.isRequested());
-    _ = world.edge.end(&.{"zigame"});
+    _ = world.edge.end();
     const label = try world.live();
     defer allocator.free(label);
     try expectEqualStrings("1.1.0", label);
@@ -591,7 +591,8 @@ test "a version that did not start twice is gone back from by itself, and the li
         .to = "1.1.0",
         .shown = false,
     });
-    var harness = try harness_mod.openShared(allocator, 560, 720);
+    // A narrow chat: the words are cut, never the Dismiss button.
+    var harness = try harness_mod.openShared(allocator, 400, 720);
     defer harness.deinit();
     var fixture: Fixture = undefined;
     try fixture.init(.{ .choice = .off });
@@ -604,6 +605,27 @@ test "a version that did not start twice is gone back from by itself, and the li
     update_notice.installer.start_line_done = false;
     update_notice.installer.status = null;
     try expect(update_notice.installer.wentBack() == null);
+}
+
+test "an MSI update another zigame kept from installing is dropped, and the line says why once" {
+    defer update_notice.shared = .{};
+    resetChecker(null, null, start);
+    var world: SelfUpdate = undefined;
+    try world.init();
+    defer world.deinit();
+    // What the edge's start found: handed over twice, another zigame open.
+    world.edge.started = .{ .outcome = .msi_gave_up };
+    var harness = try harness_mod.openShared(allocator, 560, 720);
+    defer harness.deinit();
+    var fixture: Fixture = undefined;
+    try fixture.init(.{ .choice = .off });
+    defer fixture.deinit();
+    try harness.settle(&fixture, 4);
+    try expect(shown(&harness, update_notice.start_note_tag));
+    try expect(std.mem.indexOf(u8, update_notice.installer.startNote().?, "stayed open") != null);
+    try fixture.click(&harness, update_notice.start_note_dismiss_tag);
+    try expect(!shown(&harness, update_notice.start_note_tag));
+    try expect(update_notice.installer.startNote() == null);
 }
 
 test "a copy that updates by hand says why and offers Download only" {
@@ -659,9 +681,14 @@ test "the update rows lint clean at 1.0 and 1.75" {
         var rows: SettingsRows = .{ .state = .{ .choice = .on, .auto_install = true } };
         try expect(update_notice.shared.checkNow());
         try finish(&rows.state);
-        inline for (.{ "self-line", "self-settings" }) |name| {
-            const body = if (comptime std.mem.eql(u8, name, "self-line")) &line else &rows;
+        inline for (.{ "self-line", "self-settings", "self-note" }) |name| {
+            const body = if (comptime std.mem.eql(u8, name, "self-settings")) &rows else &line;
+            // The start's own line: an MSI update another zigame held off.
+            const note = comptime std.mem.eql(u8, name, "self-note");
+            if (note) world.edge.started = .{ .outcome = .msi_gave_up };
+            defer world.edge.started = .{ .outcome = .nothing };
             try harness.settle(body, 4);
+            if (note) try expect(shown(&harness, update_notice.start_note_tag));
             var lint = try harness.lintUi(body, allocator);
             defer lint.findings.deinit();
             defer lint.dump.deinit();
@@ -676,4 +703,29 @@ test "the update rows lint clean at 1.0 and 1.75" {
             try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, path);
         }
     }
+}
+
+test "a download under way finishes on its own copy of the install after the editor's window closed" {
+    var world: SelfUpdate = undefined;
+    try world.init();
+    var hold: std.atomic.Value(bool) = .init(true);
+    world.net.hold = &hold;
+    const pending = try world.edge.install().?.workPath(allocator, update_engine.pending_name);
+    defer allocator.free(pending);
+    try expect(update_notice.installer.updateAndRestart());
+    // The window closed while the download waits on the network: the editor
+    // frees its edge (`Edge.deinit`) and stops polling.
+    world.edge.deinit();
+    hold.store(false, .release);
+    var waited: usize = 0;
+    while (update_notice.installer.downloading()) : (waited += 1) {
+        if (waited > 5000) return error.DownloadNeverFinished;
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    }
+    try expectEqual(update_engine.Outcome.staged, update_notice.installer.staged.outcome);
+    try expect(update_testing.exists(pending));
+    update_notice.installer = .{};
+    update_run.restart.clear();
+    world.net.deinit();
+    world.sandbox.deinit();
 }
