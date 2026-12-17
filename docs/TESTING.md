@@ -2533,13 +2533,17 @@ driver, the pane tests skip; the two window-icon tests skip under it, since it h
 icons. Each job writes every test's time (`-Dtest-times`), prints `tools/ci/test_times.sh`'s
 summary even after a time-out (each shard finished or the test it stopped in, then the slowest),
 and uploads the files as `gpu-test-times-<os>-<job>`. The pictures are held to the same
-tolerance as on a GPU ("Pictures"); there is no set of pictures per adapter. A run by hand with `gpu_only` runs this
-tier alone on any branch: `gh workflow run ci.yml --ref <branch> -f gpu_only=true`. The same
-run on a Linux machine, beside its own GPU or without one:
+tolerance as on a GPU ("Pictures"); there is no set of pictures per adapter. lavapipe runs with
+`GALLIVM_PERF=no_aos_sampling`: by default it filters an 8-bit texture in 8-bit fixed point, so a
+few of the comparisons FXAA's edge search makes close to its threshold (within 2 %) go the
+other way, and gate 22's toon bands land a few pixels off; filtering in float, as a GPU does, it
+draws the recorded pictures. A run by hand with `gpu_only` runs this tier alone on any branch:
+`gh workflow run ci.yml --ref <branch> -f gpu_only=true`. The same run on a Linux machine,
+beside its own GPU or without one:
 
 ```bash
 ZIGAME_ADAPTER=software ZIGAME_BACKEND=vulkan SDL_VIDEO_DRIVER=offscreen \
-  tools/zig build test:all -Dtest-filter=headless_tests
+  GALLIVM_PERF=no_aos_sampling tools/zig build test:all -Dtest-filter=headless_tests
 ```
 
 It needs Mesa's Vulkan drivers (`mesa-vulkan-drivers` on Debian and Ubuntu). On Windows,

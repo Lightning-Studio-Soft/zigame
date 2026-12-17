@@ -287,6 +287,10 @@ jobs:
       ZIGAME_ADAPTER: software
       ZIGAME_BACKEND: vulkan
       SDL_VIDEO_DRIVER: offscreen
+      # lavapipe filters an 8-bit texture in 8-bit fixed point by default, and FXAA's edge search
+      # and gate 22's toon bands then land a few pixels differently from a GPU's: filtering in
+      # float, as a GPU does, draws the recorded pictures (docs/TESTING.md -> "CI").
+      GALLIVM_PERF: no_aos_sampling
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
