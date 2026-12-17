@@ -90,6 +90,11 @@ with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
   changed ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)).
 - An approved pull request goes into the merge queue, which runs everything on what the main branch
   will be. It lands when that passes; when it fails, it leaves the queue and the run says why.
+- **A change to what a person sees shows it.** Put screenshots in the description, before and after.
+  Take them from a scratch home with the example projects (`zigame screenshot`, or the pictures the UI
+  tests write), so nothing of yours is in them. Look at each picture before you post it, and blur or
+  crop out anything personal that is still there: a name, email, account, home folder, machine name,
+  a project of your own, a token.
 - AI-written code is fine. You answer for it, so read it and run it first.
 
 By contributing, you agree that your work is released under the [MIT licence](LICENSE).
