@@ -2184,9 +2184,12 @@ The web page's `game.tar` reader is JavaScript (`web/zigame.js`) and is not fuzz
   the request: `asked for 12884902016 more bytes holding 57742 (past the budget)`.
 - **Leaks:** every allocation made during the input must be freed when the target returns —
   error paths included.
-- **Time:** an input taking more than 2 s is a finding (`slow`); one still running after 30 s is
-  a hang, and a watchdog thread prints the case and ends the process with code 3, because a hung
-  main thread cannot report itself.
+- **Time:** an input that keeps its thread on the CPU for more than 10 s is a finding (`slow`):
+  CPU time, because a runner shared with other jobs stretches the wall clock and not the work,
+  and ten times the slowest case any target has taken on a CI runner (a garment stepped, about
+  1 s). One still running after 60 s of wall time is a hang: a watchdog thread prints the case and
+  ends the process with code 3, because a hung main thread cannot report itself (in
+  coverage-guided mode too, from its first input).
 - **Properties:** a target answers `error.FuzzOracle` when the round trip breaks, after printing
   the first difference of the two texts. Any other error is a refusal — what a parser is for.
 
@@ -2214,7 +2217,8 @@ fuzz: scene: asked for 12884902016 more bytes holding 57742 (past the budget)
 | --- | --- |
 | `ZIGAME_FUZZ_ITERATIONS` | variants per target (default 200); also lengthens the property tests (a fifth as many cases) |
 | `ZIGAME_FUZZ_SEED` | where the variants (and the property tests) start; decimal or `0x…` |
-| `ZIGAME_FUZZ_ONLY` | run one target's corpus test, skip the others |
+| `ZIGAME_FUZZ_ONLY` | run only these targets (names separated by spaces or commas), corpus and coverage-guided alike |
+| `ZIGAME_FUZZ_INPUT` | run this one file through the target `ZIGAME_FUZZ_ONLY` names, and nothing else: how a coverage-guided finding runs again |
 | `ZIGAME_FUZZ_REPRO` | make the variants up to this iteration without running them, then run only it |
 | `ZIGAME_FUZZ_CURRENT` | write every input to this path before running it — after a panic, the file holds the input that crashed; with `REPRO`, it is how a reported variant becomes a file |
 

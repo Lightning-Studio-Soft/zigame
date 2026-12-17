@@ -20,13 +20,14 @@
 //!   (this Zig pin has no `--fuzz` on Windows).
 //!
 //! Every input runs under a `BoundedAllocator` (the budget is `Budget.bytesFor`
-//! the input's length), against the clock (`Limits.max_input_ms`, measured), and
-//! in corpus mode under a `Watchdog` thread that ends the process with the input
-//! on stderr if one case outlives `Limits.hang_ms` — a hang cannot report
+//! the input's length), against its thread's CPU time (`Limits.max_input_ms`),
+//! and under a `Watchdog` thread that ends the process with the input on stderr
+//! if one case outlives `Limits.hang_ms` of wall time — a hang cannot report
 //! itself. What a target returns decides the rest: success or any error is a
 //! verdict the parser was allowed to reach; `error.FuzzOracle` is a broken
 //! property (a file the engine wrote that it cannot read back).
 const std = @import("std");
+const builtin = @import("builtin");
 
 pub const bounded_allocator = @import("bounded_allocator.zig");
 pub const mutator = @import("mutator.zig");
@@ -78,12 +79,15 @@ pub const Target = struct {
 /// The clock and the ceilings one run is held to.
 pub const Limits = struct {
     io: std.Io,
-    /// One input taking longer than this fails as `slow` (measured; a real
-    /// file of this size parses in well under a millisecond).
-    max_input_ms: u64 = 2000,
-    /// One input taking longer than this ends the process (the watchdog):
-    /// a hang cannot return to report itself.
-    hang_ms: u64 = 30_000,
+    /// One input that keeps its thread on the CPU longer than this fails as
+    /// `slow`. CPU time, not the wall clock: a machine busy with other work
+    /// stretches the wall clock, never the work. Ten times the slowest case any
+    /// target has taken on a CI runner (a garment of tens of thousands of
+    /// particles stepped, about 1 s); a real file parses in milliseconds.
+    max_input_ms: u64 = 10_000,
+    /// One input running longer than this, by the wall clock, ends the process
+    /// (the watchdog): a hang cannot return to report itself.
+    hang_ms: u64 = 60_000,
 };
 
 /// What one input did.
@@ -115,6 +119,7 @@ pub const Measured = struct {
     verdict: Verdict,
     /// The most memory the parser held at once.
     peak_bytes: usize,
+    /// The CPU time its thread spent on it.
     elapsed_ms: u64,
 };
 
@@ -126,9 +131,9 @@ pub fn runOne(target: *const Target, parent: Allocator, input: []const u8, limit
 /// `runOne`, with the peak memory and the time it took.
 pub fn runMeasured(target: *const Target, parent: Allocator, input: []const u8, limits: Limits) Measured {
     var bounded = BoundedAllocator.init(parent, target.budget.bytesFor(input.len));
-    const started = std.Io.Timestamp.now(limits.io, .awake);
+    const started = std.Io.Timestamp.now(limits.io, .cpu_thread);
     const outcome = target.run(bounded.allocator(), input);
-    const elapsed_ns = started.durationTo(std.Io.Timestamp.now(limits.io, .awake)).toNanoseconds();
+    const elapsed_ns = started.durationTo(std.Io.Timestamp.now(limits.io, .cpu_thread)).toNanoseconds();
     const elapsed_ms: u64 = @intCast(@max(0, @divFloor(elapsed_ns, std.time.ns_per_ms)));
     return .{ .verdict = judge(outcome, &bounded, elapsed_ms, limits), .peak_bytes = bounded.peak, .elapsed_ms = elapsed_ms };
 }
@@ -327,8 +332,11 @@ pub const Watchdog = struct {
     iteration: usize = 0,
     seed_name: ?[]const u8 = null,
     input: []const u8 = &.{},
+    /// Watching the coverage-guided fuzzer's inputs (no seed or iteration).
+    guided: bool = false,
 
     fn begin(self: *Watchdog, case: Case, input: []const u8) void {
+        self.target = case.target;
         self.iteration = case.iteration;
         self.seed_name = case.seed_name;
         self.input = input;
@@ -351,7 +359,7 @@ pub const Watchdog = struct {
             if (started == 0) continue;
             const elapsed_ms = @divFloor(self.now() - started, std.time.ns_per_ms);
             if (elapsed_ms < self.limits.hang_ms) continue;
-            const case = Case{ .target = self.target, .seed_name = self.seed_name, .seed = self.seed, .iteration = self.iteration };
+            const case = Case{ .target = self.target, .seed_name = self.seed_name, .seed = self.seed, .iteration = self.iteration, .guided = self.guided };
             report(case, .{ .slow = @intCast(elapsed_ms) }, self.input);
             std.debug.print("fuzz: {s}: the case above is still running after {d} ms: a hang. Ending the process.\n", .{ self.target, elapsed_ms });
             std.process.exit(3);
@@ -398,13 +406,44 @@ pub const SmithContext = struct {
 
 var smith_buffer: [max_smith_input]u8 = undefined;
 
+/// The coverage-guided run's watchdog, in a fuzzing build only: started with the
+/// first input and alive until the process ends. A hang is then a finding with
+/// its input, as in corpus mode (the process ends with code 3 and Zig's fuzzer
+/// keeps the input), not a run that only stops when its CI step runs out of time.
+var guided_watchdog: Watchdog = undefined;
+var guided_watchdog_state: enum { idle, watching, unavailable } = .idle;
+/// The watchdog's own `Io`: the test runner makes its own again for every test.
+var guided_watchdog_io: std.Io.Threaded = .init_single_threaded;
+
+fn guidedWatchdog(context: SmithContext) ?*Watchdog {
+    if (!builtin.fuzz) return null;
+    switch (guided_watchdog_state) {
+        .watching => return &guided_watchdog,
+        .unavailable => return null,
+        .idle => {},
+    }
+    var limits = context.limits;
+    limits.io = guided_watchdog_io.io();
+    guided_watchdog = .{ .limits = limits, .target = context.target.name, .seed = 0, .guided = true };
+    const thread = std.Thread.spawn(.{}, Watchdog.watch, .{&guided_watchdog}) catch {
+        guided_watchdog_state = .unavailable;
+        return null;
+    };
+    thread.detach();
+    guided_watchdog_state = .watching;
+    return &guided_watchdog;
+}
+
 /// One coverage-guided input: the bytes the fuzzer chose, run through the
 /// same verdict as corpus mode. A finding is an error, which the fuzzer
 /// records as a crash with its input.
 pub fn smithOne(context: SmithContext, smith: *std.testing.Smith) anyerror!void {
     const len = smith.slice(&smith_buffer);
     const input = smith_buffer[0..len];
+    const watchdog = guidedWatchdog(context);
+    if (watchdog) |watching| watching.begin(.{ .target = context.target.name, .guided = true }, input);
     const verdict = runOne(context.target, context.parent, input, context.limits);
+    if (watchdog) |watching| watching.end();
     if (verdict.failed()) {
         report(.{ .target = context.target.name, .guided = true }, verdict, input);
         return error.FuzzFinding;
