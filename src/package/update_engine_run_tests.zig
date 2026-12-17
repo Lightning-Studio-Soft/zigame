@@ -88,9 +88,14 @@ const World = struct {
     }
 
     /// The program in place can be started: its executable bit came through
-    /// the download, the unpacking and the swap (POSIX; Windows has none).
+    /// the download, the unpacking and the swap (POSIX; Windows has none, and
+    /// a Windows install's zip carries none, so a POSIX run of its case skips).
     fn expectRunnable(self: *World) !void {
         if (!std.Io.File.Permissions.has_executable_bit) return;
+        switch (self.install().kind) {
+            .windows_folder, .windows_msi => return,
+            else => {},
+        }
         const program = try self.install().programIn(allocator, self.install().parent);
         defer allocator.free(program);
         const stat = try std.Io.Dir.cwd().statFile(io, program, .{});
