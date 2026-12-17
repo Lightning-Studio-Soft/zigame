@@ -172,6 +172,8 @@ pub fn listKept(arena: Allocator, io: std.Io, root: []const u8) Error![]Kept {
     var runner: git_mod.Runner = .{ .io = io, .root = root };
     const settings = try runner.configMatching(arena, "^branch\\.fork/");
     var kept: std.ArrayList(Kept) = .empty;
+    // Every fork's tip, read in one `git` the first time a mark needs one.
+    var tips: ?[]const u8 = null;
     var lines = std.mem.splitScalar(u8, settings, '\n');
     while (lines.next()) |raw| {
         const line = std.mem.trimEnd(u8, raw, " \r");
@@ -183,8 +185,9 @@ pub fn listKept(arena: Allocator, io: std.Io, root: []const u8) Error![]Kept {
         if (!std.mem.startsWith(u8, branch, "fork/")) continue;
         const lane_name = line[space + 1 ..];
         const marked_tip = valueOf(settings, branch, key_tip) orelse continue;
+        if (tips == null) tips = try runner.output(arena, &.{ "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads/fork/" });
         const ref = try std.fmt.allocPrint(arena, "refs/heads/{s}", .{branch});
-        const tip = (try runner.probe(arena, &.{ "rev-parse", "--verify", "--quiet", ref })) orelse continue;
+        const tip = tipOf(tips.?, ref) orelse continue;
         if (!std.mem.eql(u8, tip, marked_tip)) continue;
         try kept.append(arena, .{
             .branch = try arena.dupe(u8, branch),
@@ -208,6 +211,18 @@ pub fn listKept(arena: Allocator, io: std.Io, root: []const u8) Error![]Kept {
     }
     std.mem.sort(Kept, kept.items, {}, olderFirst);
     return kept.toOwnedSlice(arena);
+}
+
+/// The sha `ref` points at in `for-each-ref --format='%(objectname) %(refname)'`
+/// output; null when the ref is not there.
+fn tipOf(listing: []const u8, ref: []const u8) ?[]const u8 {
+    var lines = std.mem.splitScalar(u8, listing, '\n');
+    while (lines.next()) |raw| {
+        const line = std.mem.trimEnd(u8, raw, " \r");
+        const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
+        if (std.mem.eql(u8, line[space + 1 ..], ref)) return line[0..space];
+    }
+    return null;
 }
 
 fn olderFirst(_: void, left: Kept, right: Kept) bool {
