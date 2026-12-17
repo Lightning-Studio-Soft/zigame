@@ -1002,6 +1002,14 @@ test "ui dump, lint and shots take the action first, then the project" {
     try expectError(error.InvalidOptionValue, parse(&.{ "ui", "dump", ".", "--ui-scale", "3" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "ui", "dump", ".", "--ui-scale", "0.5" }));
     try expectError(error.InvalidOptionValue, parse(&.{ "ui", "dump", ".", "--theme", "neon" }));
+
+    // `--live`: the preview draws the scene, as the running editor does,
+    // instead of "preparing preview…" — what a screenshot of anything over
+    // the game's picture needs.
+    const live = try parse(&.{ "ui", "shots", ".", "--pane", "preview", "--live" });
+    try expect(live.ui_live);
+    try expectEqual(args.UiPane.preview, live.pane.?);
+    try expect(!dumped.ui_live);
 }
 
 test "window settings have a CLI read and partial JSON write" {

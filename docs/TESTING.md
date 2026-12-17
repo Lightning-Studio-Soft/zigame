@@ -1330,9 +1330,9 @@ The rule for anyone working on editor UI: **dump and lint before and after, and 
 only for the things a number cannot show** (colour, glow, a font's weight).
 
 ```bash
-zigame ui dump <project> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--format tree|json]
-zigame ui lint <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--state …] [--baseline <file>] [--json]
-zigame ui shots <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--out dir]  # a PNG per pane
+zigame ui dump <project> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--format tree|json]
+zigame ui lint <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--state …] [--live] [--baseline <file>] [--json]
+zigame ui shots <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--out dir]  # a PNG per pane
 ```
 
 **`--ui-scale`** is the person's interface size on top of the display (Settings → General →
@@ -1378,12 +1378,20 @@ display (`ui_dump.sized_runs`: 1.0 × 1.5 and 1.75 × 1.25), keyed `<pane>@<scal
 zigame ui lint . --baseline tests/ui/lint-baseline.json   # exit 0 when only the DS is left
 ```
 
-**A fixture with a live picture.** Every fixture but one draws the chrome over
-"preparing preview…", because nothing in the harness renders the 3-D scene — which is fine
-for measuring a layout and useless for judging a surface that sits OVER something.
-`ui_dump.Scene.live_preview` turns on the render `Shell.renderPreview` does between the
-settle and the visible pass, and `tests/ui/drawer_live@1.75.png` is the one fixture that
-uses it: the glass drawer over the sandbox scene, with the tool bar's row above it and the
+**The game's picture in a fixture or a screenshot.** The harness draws the preview as
+"preparing preview…" unless asked for the scene: fine for measuring a layout, useless for a
+surface that sits OVER the picture or for a screenshot of something that happens in it (a
+popover over it, a camera that moved). Asked, it renders the scene every frame through
+`PreviewPane.renderScene`, the call the running editor makes (`Shell.renderPreview`), on the
+run's fixed clock with one `Session.advance` a frame, so two runs on one machine draw the same
+picture. A test that draws a `ui_dump.Scene` sets `scene.live_preview = true` and settles past
+the preview's 0.12 s resize debounce (`Run.settle_frames` is enough) before reading pixels; a
+`ui_dump.Run` takes `.live_preview = true` in its options; a screenshot from the terminal is
+`zigame ui shots <project> --pane shell --scale 1 --live --out <dir>`. `ui_shots_tests.zig`
+checks both halves (the sandbox's sky and ground in the picture's rect with it, the dark
+placeholder without) and writes them to `.zig-cache/ui-review/preview-live@1.00.png` and
+`preview-placeholder@1.00.png`. `tests/ui/drawer_live@1.75.png` is the one recorded fixture
+that uses it: the glass drawer over the sandbox scene, with the tool bar's row above it and the
 game's own `Sandbox` HUD label in the picture's top-left corner where the bar used to be.
 **`live_preview_2d`** is the same render from the GAME's camera, which is what a 2-D
 project is about — `chrome_tests.zig` renders the top-down template through it and counts

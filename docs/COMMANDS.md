@@ -341,7 +341,7 @@ zig-out/bin/zigame music <dir> [mood] [--key Am] [--tempo N] [--bars N] [--intro
 ## Screens, input and the project's settings
 
 ```bash
-zig-out/bin/zigame ui dump|lint|shots <dir> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--baseline <file>] [--format tree|json]
+zig-out/bin/zigame ui dump|lint|shots <dir> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--baseline <file>] [--format tree|json]
                                                # the EDITOR's own layout, measured headless: every widget with its
                                                # source line and rects, the ten layout rules over it, or a PNG per
                                                # pane. Working on editor UI? dump and lint BEFORE and AFTER, not
@@ -349,6 +349,9 @@ zig-out/bin/zigame ui dump|lint|shots <dir> [--pane shell|chat|preview|drawer|we
                                                # is the same thing in the live editor at the real display scale.
                                                # --ui-scale is the person's interface size (a SMALLER logical window
                                                # on the same physical one); --baseline runs 1.0x1.5 and 1.75x1.25 too
+                                               # --live draws the game's picture in the preview (the editor's own
+                                               # render) instead of "preparing preview…": for a screenshot of
+                                               # anything over the picture
 zig-out/bin/zigame screen <dir> ls [--json]    # every screen this game has: its file, whether it comes up on start, whether it pauses and captures
 zig-out/bin/zigame screen <dir> layout [name] [--size WxH] [--json]
                                                # a screen measured for a window: every widget's rectangle and what it

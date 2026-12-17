@@ -224,3 +224,76 @@ fn blessAndLint(run: *ui_dump.Run, key: []const u8) !void {
     defer image.deinit(allocator);
     try reference_picture.expect(.ui, key, image.picture());
 }
+
+// **The game's picture in a screenshot.** Every fixture above but the live one
+// draws the preview as "preparing preview…", which is right for measuring a
+// layout and useless for a picture of anything that happens IN the game's
+// picture: a popover over it, a camera that moved. A run asked for
+// `live_preview` (`zigame ui shots --live`) renders the scene into the
+// preview from its first frame, the way the running editor does, and still on
+// the run's fixed clock.
+test "ui_shots: a run asked for the live picture shows the scene in the preview, and one not asked shows the placeholder" {
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &path_buffer);
+    const root = try std.fs.path.join(allocator, &.{ path_buffer[0..length], "proj" });
+    defer allocator.free(root);
+    var project = try Project.createWithOptions(allocator, root, "sandbox3d", "UiShots", .{ .git = false });
+    project.deinit();
+    const session = try Session.open(allocator, blocking_io.io(), root);
+    defer session.deinit();
+    try session.loadDefaultScene();
+
+    for ([_]bool{ false, true }) |live| {
+        var run = try ui_dump.Run.openWith(allocator, session, .shell, .{ .scale = 1, .live_preview = live });
+        defer run.deinit();
+        var shot = try run.shot(allocator);
+        defer shot.deinit(allocator);
+        // For a person to look at (`.zig-cache/ui-review/`): the pair a pull
+        // request shows.
+        try ui_dump.writeShot(allocator, shot, if (live) ".zig-cache/ui-review/preview-live@1.00.png" else ".zig-cache/ui-review/preview-placeholder@1.00.png");
+
+        // The sandbox from the editor's camera: sky across the top of the
+        // picture, the ground plane across its bottom. The placeholder is the
+        // pane's dark background with one line of text in its middle.
+        const picture = run.scene.preview.content_rect.?;
+        const sky = bandMean(shot, picture, 0.05, 0.15);
+        const ground = bandMean(shot, picture, 0.85, 0.95);
+        if (live) {
+            try std.testing.expect(luminance(sky) > 0.35);
+            try std.testing.expect(sky[2] > sky[0]);
+            try std.testing.expect(luminance(ground) > 0.35);
+        } else {
+            try std.testing.expect(luminance(sky) < 0.15);
+            try std.testing.expect(luminance(ground) < 0.15);
+        }
+    }
+}
+
+/// The mean colour, 0 to 1 per channel, of a band of the picture's rows
+/// (`from` to `to` as fractions of its height), a twentieth of its width in
+/// from each side so no edge or corner of the pane is counted.
+fn bandMean(shot: ui_dump.Shot, picture: anytype, from: f32, to: f32) [3]f32 {
+    const left: usize = @intFromFloat(@ceil(picture.x + picture.w * 0.05));
+    const right: usize = @intFromFloat(@floor(picture.x + picture.w * 0.95));
+    const top: usize = @intFromFloat(@ceil(picture.y + picture.h * from));
+    const bottom: usize = @intFromFloat(@floor(picture.y + picture.h * to));
+    var sum: [3]f64 = .{ 0, 0, 0 };
+    var count: f64 = 0;
+    for (top..bottom) |row| {
+        for (left..right) |column| {
+            const at = (row * shot.width + column) * 4;
+            for (0..3) |channel| sum[channel] += @floatFromInt(shot.pixels[at + channel]);
+            count += 1;
+        }
+    }
+    var mean: [3]f32 = undefined;
+    for (0..3) |channel| mean[channel] = @floatCast(sum[channel] / @max(count, 1) / 255);
+    return mean;
+}
+
+/// How light a colour looks (Rec. 709 weights).
+fn luminance(colour: [3]f32) f32 {
+    return 0.2126 * colour[0] + 0.7152 * colour[1] + 0.0722 * colour[2];
+}
