@@ -17,6 +17,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const welcome = @import("welcome.zig");
 const welcome_recent = @import("welcome_recent.zig");
+const welcome_pages = @import("welcome_pages.zig");
 const recent = @import("recent.zig");
 const ui_dump = @import("ui_dump.zig");
 const harness_mod = @import("pane_test_harness.zig");
@@ -657,6 +658,97 @@ test "New project and Examples are pages under the actions, and Esc goes back" {
         };
         _ = try onScreen(&wide.harness, &wide.scene, welcome.tags.open_folder);
     }
+}
+
+/// The line under New project's fields that says where Create puts the
+/// project: one label on one line, its words no wider than the room it is
+/// given (so nothing is cut off its end), ending in `end`; `whole`, when
+/// given, is the line exactly.
+fn expectCreatesLine(harness: *harness_mod.Harness, scene: anytype, end: []const u8, whole: ?[]const u8) !void {
+    var dump = try ui_dump.captureUi(testing.allocator, harness, scene, .{ .pane = .welcome, .scale = harness.scale });
+    defer dump.deinit();
+    var lines: usize = 0;
+    for (dump.frame.widgets) |widget| {
+        if (!widget.visible or !std.mem.startsWith(u8, widget.text, "Creates ")) continue;
+        lines += 1;
+        try harness.open();
+        const natural = ds.font(ds.tokens.current.font_size_md).textSize(widget.text);
+        scene.draw();
+        try harness.close();
+        if (!std.mem.endsWith(u8, widget.text, end) or widget.content.w < natural.w - 0.001 or widget.content.h > natural.h + 0.5) {
+            std.debug.print("the Creates line \"{s}\" needs {d:.2} x {d:.2} and is given {d:.2} x {d:.2}\n", .{ widget.text, natural.w, natural.h, widget.content.w, widget.content.h });
+            return error.CreatesLineCut;
+        }
+        if (whole) |expected| try testing.expectEqualStrings(expected, widget.text);
+    }
+    try testing.expectEqual(@as(usize, 1), lines);
+}
+
+test "the Creates line stays one line ending in the new folder's name however long the home or the location, and the cards under it stay put" {
+    // A home or a location far longer than the line: a test runner's own home,
+    // a projects folder deep in a shared drive. The line wrapped onto a second
+    // line and pushed the cards down, or was cut at its end, which is the very
+    // folder it names.
+    const long_home = "/home/a-long-folder-name-the-home-sits-under/a-second-long-folder-under-it/a-third-long-folder-under-that/player";
+    const long_location = "/srv/projects-kept-on-a-shared-drive/a-team-folder-inside-it/one-more-for-this-year/and-one-for-this-month/games";
+    for ([_]Size{ sizes[2], sizes[0] }) |size| {
+        for ([_][]const u8{ "~/zigame", long_location }) |location| {
+            var made = try fixtureSheet(4, 0, .{});
+            made.home_dir = long_home;
+            welcome.setBuffer(&made.location_buffer, location);
+            const fit = try Fit.open(size, made);
+            defer fit.close();
+            try click(&fit.harness, &fit.scene, welcome.tags.new_project);
+            try fit.settle(14);
+            const before = ((try tagNow(&fit.harness, &fit.scene, welcome.template_tags[0])) orelse return error.NoTemplateCard).rect;
+            welcome.setBuffer(&fit.scene.sheet.name_buffer, "Pong");
+            try fit.settle(6);
+            const after = ((try tagNow(&fit.harness, &fit.scene, welcome.template_tags[0])) orelse return error.NoTemplateCard).rect;
+            // Under the home it is written from `~`, whatever the home is: the
+            // line, and the dump that reads it, are the same on every machine.
+            const sep = std.fs.path.sep_str;
+            const whole: ?[]const u8 = if (location.len < long_location.len) "Creates ~" ++ sep ++ "zigame" ++ sep ++ "Pong" else null;
+            expectCreatesLine(&fit.harness, &fit.scene, "Pong", whole) catch |err| {
+                std.debug.print("at {s}, location {s}\n", .{ size.name, location });
+                return err;
+            };
+            if (before.y != after.y) {
+                std.debug.print("at {s}, location {s}: the first template card moved from y {d:.2} to {d:.2} when a name was typed\n", .{ size.name, location, before.y, after.y });
+                return error.CardsMoved;
+            }
+        }
+    }
+}
+
+/// One unit of width a character, for `elideMiddle` without a font.
+const CharWidth = struct {
+    pub fn of(_: CharWidth, text: []const u8) f32 {
+        return @floatFromInt(std.unicode.utf8CountCodepoints(text) catch text.len);
+    }
+};
+
+test "a line too long for its room loses its middle: where the path starts and the folder it ends in stay" {
+    const elide = welcome_pages.elideMiddle;
+    var buffer: [128]u8 = undefined;
+    const line = "Creates /srv/projects/games/kept/Pong";
+    const keep = "Creates ".len + welcome_pages.rootLength("/srv/projects/games/kept/Pong");
+    // It fits: as it is.
+    try testing.expectEqualStrings(line, elide(&buffer, line, keep, 100, CharWidth{}));
+    // Too long: the head and as much of the end as fits.
+    try testing.expectEqualStrings("Creates /…games/kept/Pong", elide(&buffer, line, keep, 25, CharWidth{}));
+    // Not even the head fits: the end alone.
+    try testing.expectEqualStrings("…pt/Pong", elide(&buffer, line, keep, 8, CharWidth{}));
+    // Nothing fits: the folder, for the label to cut.
+    try testing.expectEqualStrings("…Pong", elide(&buffer, line, keep, 0.5, CharWidth{}));
+    // A cut never splits a character.
+    try testing.expectEqualStrings("Creates /…é/Pong", elide(&buffer, "Creates /srv/jeux-été/Pong", keep, 16, CharWidth{}));
+    // A buffer too small for the cut gives the line back.
+    try testing.expectEqualStrings(line, elide(buffer[0..8], line, keep, 25, CharWidth{}));
+    // Where a path is rooted.
+    try testing.expectEqual(@as(usize, 2), welcome_pages.rootLength("~/zigame"));
+    try testing.expectEqual(@as(usize, 3), welcome_pages.rootLength("D:\\Games"));
+    try testing.expectEqual(@as(usize, 1), welcome_pages.rootLength("/srv"));
+    try testing.expectEqual(@as(usize, 0), welcome_pages.rootLength("games/pong"));
 }
 
 test "Tab reaches Open folder…, a recent row and its remove button, and Enter on the row opens it" {

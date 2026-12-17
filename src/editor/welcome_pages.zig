@@ -159,23 +159,32 @@ pub fn drawNewProject(sheet: *Welcome, column_width: f32) void {
             }
         }
         {
-            // Where Create puts it, under the fields that say it: a path, so
-            // it may be cut at the end of a narrow window. Always one line,
-            // so typing a name moves nothing under it.
+            // Where Create puts it, under the fields that say it. Always one
+            // line, so typing a name moves nothing under it; a path longer
+            // than the line (a deep home, a projects folder on a shared
+            // drive) loses its middle (`elideMiddle`), so the line keeps where
+            // the path starts and ends in the folder Create makes. It may
+            // still be cut at the end in a window too narrow for even that.
             var hint_buffer: [path_capacity + 64]u8 = undefined;
             var short_buffer: [path_capacity]u8 = undefined;
+            var shown_buffer: [hint_buffer.len + ellipsis.len]u8 = undefined;
             const planned = sheet.plannedPath(sheet.allocator);
             defer if (planned) |path| sheet.allocator.free(path);
             const location_text = sheet.locationText();
-            const hint = if (planned) |path|
-                std.fmt.bufPrint(&hint_buffer, "Creates {s}", .{recent.shortPath(&short_buffer, path, sheet.home_dir)}) catch path
-            else if (location_text.len > 0)
-                std.fmt.bufPrint(&hint_buffer, "Creates a new folder in {s}", .{location_text}) catch "Creates a new folder there"
-            else
-                "Pick a location for the new folder";
+            var keep: usize = 0;
+            const hint = if (planned) |path| hint: {
+                const short = recent.shortPath(&short_buffer, path, sheet.home_dir);
+                keep = "Creates ".len + rootLength(short);
+                break :hint std.fmt.bufPrint(&hint_buffer, "Creates {s}", .{short}) catch path;
+            } else if (location_text.len > 0) hint: {
+                keep = "Creates a new folder in ".len + rootLength(location_text);
+                break :hint std.fmt.bufPrint(&hint_buffer, "Creates a new folder in {s}", .{location_text}) catch "Creates a new folder there";
+            } else "Pick a location for the new folder";
             const hint_width = layout.snapDown(@max(0, form.data().contentRect().w));
-            theme_dvui.oneLine(@src(), hint, .{}, .{
-                .font = ds.font(theme.font_size_md),
+            const font = ds.font(theme.font_size_md);
+            const shown = elideMiddle(&shown_buffer, hint, keep, hint_width, TextWidth{ .font = font });
+            theme_dvui.oneLine(@src(), shown, .{}, .{
+                .font = font,
                 .color_text = .{ .color = theme.text_muted },
                 .min_size_content = .{ .w = hint_width, .h = 0 },
                 .max_size_content = .{ .w = hint_width, .h = dvui.max_float_safe },
@@ -421,3 +430,67 @@ pub fn templateCardWidth(row_width: f32, count: usize) f32 {
 fn cardKey(index: usize) dvui.Id {
     return @fromBackingInt(@intCast(std.hash.Wyhash.hash(0x63617264, std.mem.asBytes(&index))));
 }
+
+/// What stands for the cut middle of a line (`elideMiddle`).
+pub const ellipsis = "…";
+
+/// **`text` on one line no wider than `width`**: itself when it fits, else
+/// with its middle cut to "…". The first `keep` bytes stay (where a path is
+/// rooted) and as much of the end as fits (the folder it names); when not even
+/// they fit, the end alone after "…"; when nothing does, "…" and the last
+/// part of the path. `measure.of(text)` is a text's width (`TextWidth` in a
+/// frame). Written into `buffer` (`text.len + ellipsis.len` bytes; a smaller
+/// one gives `text` back).
+pub fn elideMiddle(buffer: []u8, text: []const u8, keep: usize, width: f32, measure: anytype) []const u8 {
+    if (measure.of(text) <= width) return text;
+    if (buffer.len < text.len + ellipsis.len) return text;
+    const head = text[0..@min(keep, text.len)];
+    if (fitEnd(buffer, text, head, width, measure)) |fitted| return fitted;
+    if (fitEnd(buffer, text, "", width, measure)) |fitted| return fitted;
+    const last = if (std.mem.lastIndexOfAny(u8, text, "/\\")) |separator| text.len - separator - 1 else text.len;
+    return joinEnd(buffer, "", text, last);
+}
+
+/// `head`, "…" and the most of `text`'s end that fits `width` after them;
+/// null when not even one byte of the end does.
+fn fitEnd(buffer: []u8, text: []const u8, head: []const u8, width: f32, measure: anytype) ?[]const u8 {
+    // The most bytes of the end known to fit is `low` (0: none known); the
+    // width only grows with the count, so halve the rest.
+    var low: usize = 0;
+    var high: usize = text.len - head.len;
+    while (low < high) {
+        const middle = low + (high - low + 1) / 2;
+        if (measure.of(joinEnd(buffer, head, text, middle)) <= width) low = middle else high = middle - 1;
+    }
+    if (low == 0) return null;
+    return joinEnd(buffer, head, text, low);
+}
+
+/// `head`, "…" and the last `count` bytes of `text`, started on a whole
+/// character.
+fn joinEnd(buffer: []u8, head: []const u8, text: []const u8, count: usize) []const u8 {
+    var start = text.len - @min(count, text.len);
+    while (start < text.len and (text[start] & 0xC0) == 0x80) start += 1;
+    const end = text[start..];
+    @memcpy(buffer[0..head.len], head);
+    @memcpy(buffer[head.len..][0..ellipsis.len], ellipsis);
+    @memcpy(buffer[head.len + ellipsis.len ..][0..end.len], end);
+    return buffer[0 .. head.len + ellipsis.len + end.len];
+}
+
+/// How much of `path`'s start says where it is rooted ("~/", "D:\", "/"),
+/// kept when the middle of a line is cut; 0 when it starts with a name.
+pub fn rootLength(path: []const u8) usize {
+    const separator = std.mem.indexOfAny(u8, path, "/\\") orelse return 0;
+    return if (separator <= 2) separator + 1 else 0;
+}
+
+/// A text's width in `font`, logical pixels, as dvui's label measures it
+/// before it cuts one (`elideMiddle`'s `measure`).
+const TextWidth = struct {
+    font: dvui.Font,
+
+    fn of(self: TextWidth, text: []const u8) f32 {
+        return self.font.textSize(text).w;
+    }
+};

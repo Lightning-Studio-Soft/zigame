@@ -28,8 +28,10 @@ your version, in your browser).
   you pick the folder it moved to; ✕ and **Remove all** take them off the list. Removing a project
   from the list never touches its folder.
 - **New project** takes the game's name, where it goes (**Browse…**) and a template, and makes it
-  with `git init` and a first commit. **Examples** opens a copy of a finished example game in that
-  same folder; the example itself never changes. Esc goes back to the recent list.
+  with `git init` and a first commit. One line under the fields says the folder it will make; a
+  path too long for that line loses its middle ("Creates /srv/…/games/Pong"), so the line stays
+  one line and still ends in the new folder. **Examples** opens a copy of a finished example game
+  in that same folder; the example itself never changes. Esc goes back to the recent list.
 - With nothing opened yet, it starts on New project with the keyboard in Name.
 
 A row that is removed or filtered out eases away, the rows below slide up, and the folded group
