@@ -783,9 +783,10 @@ test "Codex 0.178's sub-agents are cards as Claude Code's are: two at once, each
     try expect(std.mem.startsWith(u8, first.summary, "done · SUBAGENT-A: count the cubes in the scene."));
     try expect(std.mem.startsWith(u8, second.summary, "done · SUBAGENT-B: count the lights in the scene."));
     // The first card's log, in order: its task, its own call, its words, the
-    // main agent's wait, the follow-up, its new words, its end.
+    // main agent's wait and follow-up, the agent taking it up (its own turn
+    // begins), its new words, its end.
     var at: usize = 0;
-    for ([_][]const u8{ "SUBAGENT-A: count the cubes", "list_entities", "Two cubes.", "wait_agent", "— follow-up —", "send_input", "And one light.", "— done —" }) |part| {
+    for ([_][]const u8{ "SUBAGENT-A: count the cubes", "list_entities", "Two cubes.", "wait_agent", "send_input", "— follow-up —", "And one light.", "— done —" }) |part| {
         const found = std.mem.indexOfPos(u8, first.details, at, part) orelse {
             std.debug.print("not found after {d}: {s}\nlog:\n{s}\n", .{ at, part, first.details });
             return error.TestExpectedEqual;

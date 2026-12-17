@@ -619,6 +619,167 @@ test "0.178 app-server: a wait that answers before a follow-up began does not en
     try expectEqualStrings("completed: Two cubes.", resultOf(&parsed, "call_wait_again/" ++ app_first_agent).?.content);
 }
 
+/// app-server lines, made up in the shapes of the 0.178 capture: a main
+/// thread `main-1` spawns `agent-a` and `agent-b`, and each does its task.
+const two_agents_done =
+    \\{"id":2,"result":{"thread":{"id":"main-1"},"model":"m"}}
+    \\{"id":3,"result":{"turn":{"id":"m1","status":"inProgress"}}}
+    \\{"method":"item/completed","params":{"threadId":"main-1","item":{"type":"collabAgentToolCall","id":"call_spawn_a","tool":"spawnAgent","status":"completed","receiverThreadIds":["agent-a"],"prompt":"count the cubes","agentsStates":{}}}}
+    \\{"method":"item/completed","params":{"threadId":"main-1","item":{"type":"collabAgentToolCall","id":"call_spawn_b","tool":"spawnAgent","status":"completed","receiverThreadIds":["agent-b"],"prompt":"count the lights","agentsStates":{}}}}
+    \\{"method":"turn/started","params":{"threadId":"agent-a","turn":{"id":"a1"}}}
+    \\{"method":"turn/completed","params":{"threadId":"agent-a","turn":{"id":"a1","status":"completed"}}}
+    \\{"method":"turn/started","params":{"threadId":"agent-b","turn":{"id":"b1"}}}
+    \\{"method":"turn/completed","params":{"threadId":"agent-b","turn":{"id":"b1","status":"completed"}}}
+    \\
+;
+
+test "0.178 app-server: a follow-up Codex refuses, or a resume no turn follows, leaves the card done" {
+    // A follow-up woke the card when the call began and kept it waiting for
+    // a turn of its own: refused, no turn came, the wait's "completed" was
+    // taken for old news, and the turn's end told an agent that had finished
+    // "stopped: the turn ended before it finished".
+    var parsed = try Parsed.run(two_agents_done ++
+        \\{"method":"item/started","params":{"threadId":"main-1","item":{"type":"collabAgentToolCall","id":"call_send","tool":"sendInput","status":"inProgress","receiverThreadIds":["agent-a"],"prompt":"and the lights?","agentsStates":{}}}}
+        \\{"method":"item/completed","params":{"threadId":"main-1","item":{"type":"collabAgentToolCall","id":"call_send","tool":"sendInput","status":"failed","receiverThreadIds":["agent-a"],"prompt":"and the lights?","agentsStates":{}}}}
+        \\{"method":"item/started","params":{"threadId":"main-1","item":{"type":"collabAgentToolCall","id":"call_resume","tool":"resumeAgent","status":"inProgress","receiverThreadIds":["agent-b"],"prompt":null,"agentsStates":{}}}}
+        \\{"method":"item/completed","params":{"threadId":"main-1","item":{"type":"collabAgentToolCall","id":"call_resume","tool":"resumeAgent","status":"completed","receiverThreadIds":["agent-b"],"prompt":null,"agentsStates":{"agent-b":{"status":"completed","message":null}}}}}
+        \\{"method":"item/completed","params":{"threadId":"main-1","item":{"type":"collabAgentToolCall","id":"call_wait","tool":"wait","status":"completed","receiverThreadIds":["agent-a","agent-b"],"prompt":null,"agentsStates":{"agent-a":{"status":"completed","message":"Two cubes."},"agent-b":{"status":"completed","message":"One light."}}}}}
+        \\{"method":"turn/completed","params":{"threadId":"main-1","turn":{"id":"m1","status":"completed"}}}
+    );
+    defer parsed.deinit();
+    for ([_][]const u8{ "call_spawn_a", "call_spawn_b" }) |card| {
+        var buffer: [16]api.Subagent = undefined;
+        const news = newsOf(&parsed, card, &buffer);
+        try expectEqual(@as(usize, 2), news.len);
+        try expectEqual(api.SubagentWhat.started, news[0].what);
+        try expectEqual(api.SubagentWhat.done, news[1].what);
+    }
+    // The refused follow-up is a failed step of the card it named.
+    try expect(resultOf(&parsed, "call_send/agent-a").?.is_error);
+    try expect(!resultOf(&parsed, "call_resume/agent-b").?.is_error);
+
+    // A follow-up that Codex takes works the card again when its turn
+    // begins, and its turn's end ends the card again.
+    var taken = try Parsed.run(two_agents_done ++
+        \\{"method":"item/started","params":{"threadId":"main-1","item":{"type":"collabAgentToolCall","id":"call_send","tool":"sendInput","status":"inProgress","receiverThreadIds":["agent-a"],"prompt":"and the lights?","agentsStates":{}}}}
+        \\{"method":"item/completed","params":{"threadId":"main-1","item":{"type":"collabAgentToolCall","id":"call_send","tool":"sendInput","status":"completed","receiverThreadIds":["agent-a"],"prompt":"and the lights?","agentsStates":{"agent-a":{"status":"completed","message":"Two cubes."}}}}}
+        \\{"method":"turn/started","params":{"threadId":"agent-a","turn":{"id":"a2"}}}
+        \\{"method":"turn/completed","params":{"threadId":"agent-a","turn":{"id":"a2","status":"completed"}}}
+        \\{"method":"turn/completed","params":{"threadId":"main-1","turn":{"id":"m1","status":"completed"}}}
+    );
+    defer taken.deinit();
+    var buffer: [16]api.Subagent = undefined;
+    const news = newsOf(&taken, "call_spawn_a", &buffer);
+    const expected = [_]api.SubagentWhat{ .started, .done, .resumed, .done };
+    try expectEqual(expected.len, news.len);
+    for (expected, news) |want, got| try expectEqual(want, got.what);
+}
+
+test "0.178 app-server: tokens Codex counts again unchanged are counted once" {
+    // Codex sends the thread's count again when only its rate limits
+    // changed, `last` the same: added every time, the turn's usage doubled.
+    const first_call =
+        \\{"method":"thread/tokenUsage/updated","params":{"threadId":"main-1","turnId":"m1","tokenUsage":{"total":{"totalTokens":110,"inputTokens":100,"cachedInputTokens":40,"outputTokens":10,"reasoningOutputTokens":3},"last":{"totalTokens":110,"inputTokens":100,"cachedInputTokens":40,"outputTokens":10,"reasoningOutputTokens":3},"modelContextWindow":258400}}}
+        \\
+    ;
+    const second_call =
+        \\{"method":"thread/tokenUsage/updated","params":{"threadId":"main-1","turnId":"m1","tokenUsage":{"total":{"totalTokens":330,"inputTokens":300,"cachedInputTokens":120,"outputTokens":30,"reasoningOutputTokens":9},"last":{"totalTokens":220,"inputTokens":200,"cachedInputTokens":80,"outputTokens":20,"reasoningOutputTokens":6},"modelContextWindow":258400}}}
+        \\
+    ;
+    var parsed = try Parsed.run(
+        \\{"id":2,"result":{"thread":{"id":"main-1"},"model":"m"}}
+        \\
+    ++ first_call ++ first_call ++ second_call ++ second_call ++ second_call ++
+        \\{"method":"turn/completed","params":{"threadId":"main-1","turn":{"id":"m1","status":"completed"}}}
+    );
+    defer parsed.deinit();
+    const usage = parsed.first(.result).?.result.usage.?;
+    try expectEqual(@as(u64, 300), usage.input_tokens);
+    try expectEqual(@as(u64, 120), usage.cached_input_tokens);
+    try expectEqual(@as(u64, 30), usage.output_tokens);
+}
+
+test "0.178 app-server: the thread becomes the session's only once Codex takes the turn" {
+    // The thread's id was the session's as soon as it opened: a Stop or a
+    // refused `turn/start` before the turn began left a thread without the
+    // editor's instructions, which the next turn resumed without them.
+    const opened =
+        \\{"id":1,"result":{"userAgent":"zigame/0.178.0"}}
+        \\{"id":2,"result":{"thread":{"id":"thread-new"},"model":"gpt-6.3-astra"}}
+        \\
+    ;
+    var parsed = try Parsed.run(opened);
+    defer parsed.deinit();
+    try expect(parsed.progress.thread_ready);
+    try expectEqualStrings("thread-new", parsed.progress.main_thread.?);
+    try expectEqual(@as(usize, 0), parsed.count(.init));
+    try codex.parseLine(testing.allocator, "{\"id\":3,\"result\":{\"turn\":{\"id\":\"u1\",\"status\":\"inProgress\"}}}", &parsed.progress, testing.allocator, 0, "", &parsed.list);
+    const init = parsed.first(.init).?.init;
+    try expectEqualStrings("thread-new", init.session_id);
+    try expectEqualStrings("gpt-6.3-astra", init.model);
+
+    var refused = try Parsed.run(opened ++
+        \\{"id":3,"error":{"code":-32600,"message":"the turn could not start"}}
+    );
+    defer refused.deinit();
+    try expectEqual(@as(usize, 0), refused.count(.init));
+    try expect(!refused.first(.result).?.result.ok);
+
+    // Through the host: Stop before Codex answered `turn/start` leaves no
+    // thread to resume, so the next turn opens one with the instructions.
+    const host = try codex.CodexHost.create(testing.allocator, .{});
+    defer host.destroy();
+    var line_iterator = std.mem.splitScalar(u8, opened, '\n');
+    while (line_iterator.next()) |line| if (line.len > 0) try host.injectStdoutLine(line);
+    const events = try host.host().poll(testing.allocator);
+    codex.freeEvents(testing.allocator, events);
+    try expect(host.sessionId() == null);
+}
+
+test "0.178 app-server: the thread's answer reaches the frame without the thread's history" {
+    // Codex answers `thread/resume` with every turn of the thread and its
+    // items; the frame's thread parsed it whole, and it grows with the thread.
+    const filler: [2048]u8 = @splat('x');
+    var line: std.Io.Writer.Allocating = .init(testing.allocator);
+    defer line.deinit();
+    try line.writer.writeAll("{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-old\",\"preview\":\"count the cubes\",\"turns\":[");
+    for (0..200) |index| {
+        if (index > 0) try line.writer.writeByte(',');
+        try line.writer.print("{{\"id\":\"turn-{d}\",\"items\":[{{\"type\":\"userMessage\",\"text\":\"{s}\"}},{{\"type\":\"agentMessage\",\"text\":\"Two cubes.\"}}]}}", .{ index, &filler });
+    }
+    try line.writer.writeAll("]},\"model\":\"gpt-6.3-astra\",\"cwd\":\"/projects/cubes\",\"approvalPolicy\":\"on-request\"}}");
+    const small = try codex.compactThreadAnswer(testing.allocator, line.written()) orelse {
+        std.debug.print("the thread's answer went to the frame whole: {d} bytes\n", .{line.written().len});
+        return error.TestExpectedSmallAnswer;
+    };
+    defer testing.allocator.free(small);
+    try expect(small.len < 128);
+    var parsed = try Parsed.run(small);
+    defer parsed.deinit();
+    try expectEqualStrings("thread-old", parsed.progress.main_thread.?);
+    try expectEqualStrings("gpt-6.3-astra", parsed.progress.thread_model.?);
+
+    // Every other line goes on as it is.
+    for ([_][]const u8{
+        "{\"id\":1,\"result\":{\"userAgent\":\"zigame/0.178.0\"}}",
+        "{\"id\":3,\"result\":{\"turn\":{\"id\":\"u1\",\"status\":\"inProgress\"}}}",
+        "{\"id\":2,\"error\":{\"code\":-32600,\"message\":\"no such thread\"}}",
+        "{\"id\":2,\"result\":{\"thread\":\"not an object\"}}",
+        "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thread-old\",\"turn\":{\"id\":\"u1\"}}}",
+    }) |other| try expect(try codex.compactThreadAnswer(testing.allocator, other) == null);
+}
+
+test "0.178 app-server: a turn Codex refuses at every request still ends once" {
+    var parsed = try Parsed.run(
+        \\{"id":1,"error":{"code":-32603,"message":"not initialized"}}
+        \\{"id":2,"error":{"code":-32603,"message":"not initialized"}}
+        \\{"id":3,"error":{"code":-32603,"message":"not initialized"}}
+    );
+    defer parsed.deinit();
+    try expectEqual(@as(usize, 1), parsed.count(.result));
+    try expect(std.mem.indexOf(u8, parsed.first(.result).?.result.text, "not initialized") != null);
+}
+
 test "0.178 exec: sub-agents are the same cards, with what exec says of them" {
     // exec prints no sub-agent's own steps or words: its card has the
     // main agent's calls and each agent's last message.
@@ -1326,6 +1487,219 @@ test "a turn Stop killed ends with a result that says so, once, so the chat stop
     try expectEqualStrings(codex.interrupted_text, events.items[0].result.text);
     try host.settleTurnEnd(testing.allocator, &events, .none);
     try expectEqual(@as(usize, 1), events.items.len);
+}
+
+// ─── A turn's process: stand-ins for codex app-server ─────────────────────
+
+const is_windows = @import("builtin").os.tag == .windows;
+
+/// What the stand-ins answer, in the app-server's shapes.
+const answer_initialize = "{\"id\":1,\"result\":{}}";
+const answer_thread = "{\"id\":2,\"result\":{\"thread\":{\"id\":\"thread-1\"},\"model\":\"m\"}}";
+const answer_turn = "{\"id\":3,\"result\":{\"turn\":{\"id\":\"t1\",\"status\":\"inProgress\"}}}";
+const turn_done = "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thread-1\",\"turn\":{\"id\":\"t1\",\"status\":\"completed\"}}}";
+
+fn shSay(comptime line: []const u8) []const u8 {
+    return "echo '" ++ line ++ "'\n";
+}
+
+fn psSay(comptime line: []const u8) []const u8 {
+    return "[Console]::Out.WriteLine('" ++ line ++ "'); [Console]::Out.Flush()\r\n";
+}
+
+const ps_read = "$null = [Console]::In.ReadLine()\r\n";
+
+/// Reads the opening (`initialize`, `initialized`, `thread/start`), answers
+/// it, reads `turn/start` and answers that.
+const sh_opening = "#!/bin/sh\nread initialize\nread initialized\nread thread\n" ++ shSay(answer_initialize) ++ shSay(answer_thread) ++ "read turn\n" ++ shSay(answer_turn);
+const ps_opening = ps_read ++ ps_read ++ ps_read ++ psSay(answer_initialize) ++ psSay(answer_thread) ++ ps_read ++ psSay(answer_turn);
+
+/// A process the stand-in starts, which holds its pipes and, unless it is
+/// killed first, writes `survived` into the turn's folder `seconds` later.
+fn shOutlive(comptime seconds: []const u8) []const u8 {
+    return "(sleep " ++ seconds ++ "; echo > survived) &\nwait\n";
+}
+
+fn psOutlive(comptime seconds: []const u8) []const u8 {
+    return "Start-Sleep -Seconds " ++ seconds ++ "\r\nSet-Content -Path survived -Value x\r\n";
+}
+
+/// Whether what the stand-in started outlived the kill (`shOutlive`).
+fn survived(tmp: *testing.TmpDir) bool {
+    tmp.dir.access(testing.io, "survived", .{}) catch return false;
+    return true;
+}
+
+/// Writes a stand-in `codex` and returns its absolute path: `posix` is a
+/// `sh` script whose `sleep` is a process of its own; on Windows `windows`
+/// is PowerShell run by a `.cmd`, as npm's `codex.cmd` runs node. Either
+/// way the process the host starts is not the only one holding its pipes.
+fn writeCodexStandIn(tmp: *testing.TmpDir, comptime name: []const u8, posix: []const u8, windows: []const u8) ![]u8 {
+    const file = if (is_windows) name ++ ".cmd" else name;
+    if (is_windows) {
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = name ++ ".ps1", .data = windows });
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = file, .data = "@powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0" ++ name ++ ".ps1\"\r\n" });
+    } else {
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = file, .data = posix });
+        try tmp.dir.setFilePermissions(testing.io, file, @fromBackingInt(@intCast(0o755)), .{});
+    }
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const len = try tmp.dir.realPathFile(testing.io, file, &buffer);
+    return testing.allocator.dupe(u8, buffer[0..len]);
+}
+
+/// One turn of a session on a stand-in, in a scratch folder.
+const StandInTurn = struct {
+    tmp: testing.TmpDir,
+    executable: []u8,
+    host: *codex.CodexHost,
+
+    fn start(comptime name: []const u8, posix: []const u8, windows: []const u8, options: codex.Options) !StandInTurn {
+        var tmp = testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        const executable = try writeCodexStandIn(&tmp, name, posix, windows);
+        errdefer testing.allocator.free(executable);
+        var cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const cwd_len = try tmp.dir.realPath(testing.io, &cwd_buffer);
+        const host = try codex.CodexHost.create(testing.allocator, options);
+        errdefer host.destroy();
+        try host.spawn(.{
+            .provider = .codex,
+            .executable = executable,
+            .cwd = cwd_buffer[0..cwd_len],
+            .mcp_url = "http://127.0.0.1:1/mcp",
+            .approvals_via_mcp = false,
+        });
+        try host.send(.{ .text = "count the cubes" });
+        return .{ .tmp = tmp, .executable = executable, .host = host };
+    }
+
+    fn deinit(self: *StandInTurn) void {
+        self.host.destroy();
+        testing.allocator.free(self.executable);
+        self.tmp.cleanup();
+    }
+};
+
+/// How a turn ended, as the frame loop saw it.
+const Ending = struct {
+    ok: bool = false,
+    text_buffer: [256]u8 = undefined,
+    text_len: usize = 0,
+    results: usize = 0,
+    /// The longest one `poll` took: what the frame waited.
+    slowest_poll_ms: i64 = 0,
+
+    fn text(self: *const Ending) []const u8 {
+        return self.text_buffer[0..self.text_len];
+    }
+};
+
+fn nowMs() i64 {
+    return std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
+}
+
+/// Polls as the frame loop does until a `result` comes, or `limit_ms` passed.
+fn pollToEnd(host: *codex.CodexHost, ending: *Ending, limit_ms: i64) !void {
+    const started = nowMs();
+    while (nowMs() - started < limit_ms) {
+        const before = nowMs();
+        const events = try host.host().poll(testing.allocator);
+        defer codex.freeEvents(testing.allocator, events);
+        ending.slowest_poll_ms = @max(ending.slowest_poll_ms, nowMs() - before);
+        for (events) |event| if (event == .result) {
+            ending.results += 1;
+            ending.ok = event.result.ok;
+            ending.text_len = @min(event.result.text.len, ending.text_buffer.len);
+            @memcpy(ending.text_buffer[0..ending.text_len], event.result.text[0..ending.text_len]);
+        };
+        if (ending.results > 0) return;
+        try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
+    }
+}
+
+test "an app-server that outlives its turn is killed with what it started, and no poll waits for it" {
+    // Its turn over and its input closed, the process stays, and a process it
+    // started holds its output (npm's `codex.cmd` is cmd.exe running node
+    // running codex.exe). The kill ended only the process the host started,
+    // so the rest ran on; on POSIX it then waited for the pipes the rest held,
+    // on the frame's thread (closing a pipe does not end a read there), and
+    // the editor froze until they exited by themselves.
+    var turn = try StandInTurn.start("lingering-codex", comptime sh_opening ++ shSay(turn_done) ++ shOutlive("3"), comptime ps_opening ++ psSay(turn_done) ++ psOutlive("3"), .{ .stop_grace_ms = 300 });
+    defer turn.deinit();
+    var ending: Ending = .{};
+    const started = nowMs();
+    try pollToEnd(turn.host, &ending, 20_000);
+    try expectEqual(@as(usize, 1), ending.results);
+    try expect(ending.ok);
+    try expect(ending.slowest_poll_ms < 1_000);
+    try expect(nowMs() - started < 6_000);
+    // Nothing it started lives on.
+    try std.Io.sleep(testing.io, .fromMilliseconds(4_000), .awake);
+    try expect(!survived(&turn.tmp));
+    // The next turn can start.
+    try turn.host.send(.{ .text = "and the lights?" });
+}
+
+test "Stop ends a turn with everything it started, at once" {
+    var turn = try StandInTurn.start("busy-codex", comptime sh_opening ++ shOutlive("2"), comptime ps_opening ++ psOutlive("2"), .{});
+    defer turn.deinit();
+    // Wait until the turn is under way: Codex took it.
+    const started = nowMs();
+    while (turn.host.sessionId() == null and nowMs() - started < 20_000) {
+        const events = try turn.host.host().poll(testing.allocator);
+        codex.freeEvents(testing.allocator, events);
+        try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
+    }
+    try expectEqualStrings("thread-1", turn.host.sessionId().?);
+
+    const before = nowMs();
+    try turn.host.interrupt();
+    try expect(nowMs() - before < 2_000);
+    var ending: Ending = .{};
+    try pollToEnd(turn.host, &ending, 2_000);
+    try expectEqual(@as(usize, 1), ending.results);
+    try expectEqualStrings(codex.interrupted_text, ending.text());
+    // Nothing it started lives on.
+    try std.Io.sleep(testing.io, .fromMilliseconds(3_000), .awake);
+    try expect(!survived(&turn.tmp));
+}
+
+test "a process the kill cannot reach is left to a thread of its own, and the turn still ends at once" {
+    // `kill_whole_tree = false` kills only the process the host started, as
+    // a kill would that something the turn started had escaped.
+    var turn = try StandInTurn.start("escaping-codex", sh_opening ++ "sleep 3\n", ps_opening ++ "Start-Sleep -Seconds 3\r\n", .{ .kill_whole_tree = false });
+    defer turn.deinit();
+    const started = nowMs();
+    while (turn.host.sessionId() == null and nowMs() - started < 20_000) {
+        const events = try turn.host.host().poll(testing.allocator);
+        codex.freeEvents(testing.allocator, events);
+        try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
+    }
+    const before = nowMs();
+    try turn.host.interrupt();
+    try expect(nowMs() - before < 2_000);
+    var ending: Ending = .{};
+    try pollToEnd(turn.host, &ending, 2_000);
+    try expectEqual(@as(usize, 1), ending.results);
+    try expectEqualStrings(codex.interrupted_text, ending.text());
+    // A next turn starts while the old one's process still runs; nothing of
+    // the old one reaches it.
+    try turn.host.send(.{ .text = "and the lights?" });
+    try turn.host.interrupt();
+    // `destroy` never waits for them: the last of the escaped processes to
+    // end frees the host. Waiting here lets the test allocator see it freed.
+    try expect(turn.host.awaitOrphans(10_000));
+}
+
+test "an app-server that never answers ends its turn with a failure that says so" {
+    var turn = try StandInTurn.start("silent-codex", "#!/bin/sh\ncat >/dev/null\n", "$null = [Console]::In.ReadToEnd()\r\n", .{ .answer_timeout_ms = 500 });
+    defer turn.deinit();
+    var ending: Ending = .{};
+    try pollToEnd(turn.host, &ending, 15_000);
+    try expectEqual(@as(usize, 1), ending.results);
+    try expect(!ending.ok);
+    try expect(std.mem.indexOf(u8, ending.text(), "did not answer") != null);
 }
 
 /// A `result` event as the parser makes one, freed with `codex.freeEvent`.

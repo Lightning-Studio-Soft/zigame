@@ -12,7 +12,11 @@
 //!   (or `thread/resume` once a thread id is known), then `turn/start` with
 //!   the prompt when the thread's answer comes; when the main thread's
 //!   `turn/completed` arrives, stdin is closed and the server exits (or is
-//!   killed `stop_grace_ms` later). The app-server sends the reply and the
+//!   killed `stop_grace_ms` later). The thread becomes the session's (`init`,
+//!   resumed next turn) only once Codex takes the turn: one opened for a turn
+//!   that never began has no instructions in it. An app-server that does not
+//!   answer its opening in `answer_timeout_ms` ends the turn as failed, and a
+//!   turn it refuses at several requests still ends once. The app-server sends the reply and the
 //!   reasoning summary in pieces as the model writes them (`text_delta`);
 //!   `codex exec --json` sends each only whole, so a long reply looked hung
 //!   until it all appeared (checked with 0.166 and 0.178, 2026-12-16).
@@ -36,6 +40,16 @@
 //!   answer from it — and reports it as an interrupted `result`. The session
 //!   lives on.
 //! - `stop` kills any running turn and emits `exited`.
+//! - **A kill ends the turn's whole process tree and never holds the frame**
+//!   (`ProcessTree`, `CodexHost.endTurn`): npm's `codex.cmd` is cmd.exe
+//!   running node running codex.exe, and a kill of cmd.exe alone left the
+//!   other two running. On POSIX a process left holding the pipes held the
+//!   editor too: closing a pipe does not end a read there, so the reader
+//!   threads, and the frame joining them, waited for it. The turn leads
+//!   a process group of its own (POSIX) or runs in a job object (Windows).
+//!   Pipes still open `kill_drain_ms` after the kill (a process that left the
+//!   tree holds them), the turn is left to a thread of its own, which closes
+//!   them once its readers end; the host takes the next turn at once.
 //!
 //! **Approvals go through Codex's PermissionRequest hook** (`codex_hook`,
 //! verified against 0.155.0-alpha.9.2 with a scripted model, 2026-09-26, and
@@ -73,6 +87,7 @@ const codex_hook = @import("codex_hook.zig");
 const codex_trust = @import("codex_trust.zig");
 
 const Allocator = std.mem.Allocator;
+const is_windows = builtin.os.tag == .windows;
 const log = @import("../util/log.zig").scoped(.agent);
 
 /// The MCP server name the CLI sees; Codex names its tools `<server>__<tool>`.
@@ -220,8 +235,15 @@ pub fn userConfigPath(allocator: Allocator, environ: *const std.process.Environ.
     return try std.fs.path.join(allocator, &.{ home, ".codex", "config.toml" });
 }
 
-/// How long `stop` / `interrupt` wait for a killed turn's pipes to close.
+/// How long a turn's process may run on once its input is closed
+/// (`Options.stop_grace_ms`).
 pub const stop_grace_ms: i64 = 5000;
+/// How long the app-server may take to answer its opening
+/// (`Options.answer_timeout_ms`): `thread/resume` reads the thread's history.
+pub const answer_timeout_ms: i64 = 60_000;
+/// How long a killed turn's pipes may stay open before the host gives up
+/// on them (`CodexHost.orphanTurn`): the most a Stop holds the frame.
+pub const kill_drain_ms: i64 = 300;
 /// `result.text` of a turn the user interrupted.
 pub const interrupted_text = "interrupted";
 
@@ -284,6 +306,17 @@ pub const Options = struct {
     /// How a turn talks to Codex (`Transport`). A folder the person has not
     /// trusted runs `exec` whatever this says (`turnTransport`).
     transport: Transport = .app_server,
+    /// How long a turn's process may run on once its input is closed (the
+    /// app-server once its turn is over; any turn at `stop`) before it is
+    /// killed with everything it started.
+    stop_grace_ms: i64 = stop_grace_ms,
+    /// How long the app-server may take to answer `initialize` and the
+    /// thread's request before the turn ends as failed.
+    answer_timeout_ms: i64 = answer_timeout_ms,
+    /// A kill ends the turn with everything it started (its process group;
+    /// on Windows its job object). False ends only the process the host
+    /// started: a test's stand-in for a process that left the tree.
+    kill_whole_tree: bool = true,
 };
 
 /// **How a turn talks to Codex.** Both run one process per turn, under the
@@ -405,9 +438,24 @@ pub const CodexHost = struct {
     /// is open (`serviceAppServer`); owned with `allocator`.
     pending_prompt: ?[]u8 = null,
     /// When an app-server turn's stdin was closed after its end, plus
-    /// `stop_grace_ms`: a process still running then is killed, so the held
-    /// `result` goes out. 0 when not set.
+    /// `Options.stop_grace_ms`: a process still running then is killed, so
+    /// the held `result` goes out (`lingering`). 0 when not set.
     linger_deadline_ms: i64 = 0,
+    /// When the lingering app-server was killed, plus `kill_drain_ms`: its
+    /// pipes still open then, the host gives up on it (`orphanTurn`). 0
+    /// when not killed.
+    kill_deadline_ms: i64 = 0,
+    /// The running turn's whole process tree (`ProcessTree`).
+    tree: ProcessTree = .{},
+    /// Counts the turns the host gave up on (`orphanTurn`): a reader thread
+    /// queues a line only while this is still the count it started with
+    /// (under `mutex`).
+    reader_generation: u32 = 0,
+    /// The host's hold on itself (until `destroy`) and one for each turn
+    /// given up on whose thread (`Orphan.reap`) still runs: their readers use
+    /// the host's mutex and `Io`. The last to let go frees it (`letGo`), so
+    /// `destroy` never waits for a process.
+    holds: std.atomic.Value(u32) = .init(1),
 
     /// The Codex thread id (`thread.started`), which `exec resume` takes.
     session_id: ?[]u8 = null,
@@ -474,7 +522,9 @@ pub const CodexHost = struct {
         return self;
     }
 
-    /// Stops the session if running and frees everything.
+    /// Stops the session if running and frees everything. A turn it gave up
+    /// on (`orphanTurn`) that still runs keeps the host's own struct until
+    /// it ends (`holds`); nothing else of it.
     pub fn destroy(self: *CodexHost) void {
         self.stop();
         self.finishTrustLookup();
@@ -487,7 +537,12 @@ pub const CodexHost = struct {
         self.dropPendingPrompt();
         if (self.session_id) |session_id| self.allocator.free(session_id);
         if (self.config) |config| config.deinit(self.allocator);
-        self.allocator.destroy(self);
+        self.letGo();
+    }
+
+    /// Lets go of one of the host's `holds`; the last frees it.
+    fn letGo(self: *CodexHost) void {
+        if (self.holds.fetchSub(1, .acq_rel) == 1) self.allocator.destroy(self);
     }
 
     // ─── The hook's trust (codex_trust) ─────────────────────────────────────
@@ -1132,6 +1187,9 @@ pub const CodexHost = struct {
             .stdout = .pipe,
             .stderr = .pipe,
             .create_no_window = true,
+            // The whole tree, for a kill (`ProcessTree`).
+            .pgid = if (is_windows) null else 0,
+            .start_suspended = is_windows,
         }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.FileNotFound, error.InvalidExe, error.AccessDenied, error.PermissionDenied, error.NotDir, error.IsDir => {
@@ -1143,11 +1201,13 @@ pub const CodexHost = struct {
                 return error.SpawnFailed;
             },
         };
+        self.tree = ProcessTree.adopt(&child);
 
         self.mutex.lockUncancelable(self.io);
         self.stdout_eof = false;
         self.stderr_eof = false;
         self.turn_interrupted = false;
+        const generation = self.reader_generation;
         self.mutex.unlock(self.io);
         self.dropHeldResult();
         self.dropPendingPrompt();
@@ -1155,21 +1215,23 @@ pub const CodexHost = struct {
         self.text_progress.clear(self.allocator);
         self.turn_transport = transport;
         self.linger_deadline_ms = 0;
+        self.kill_deadline_ms = 0;
 
-        self.stdout_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stdout.?, StreamKind.stdout }) catch {
-            child.kill(self.io);
-            return error.SpawnFailed;
-        };
-        self.stderr_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stderr.?, StreamKind.stderr }) catch {
-            child.kill(self.io);
-            self.mutex.lockUncancelable(self.io);
-            self.stdout_eof = true;
-            self.mutex.unlock(self.io);
-            self.stdout_thread.?.join();
-            self.stdout_thread = null;
+        self.stdout_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stdout.?, StreamKind.stdout, generation }) catch {
+            // No reader yet: nothing reads the pipes `wait` closes.
+            self.tree.kill(&child, true);
+            _ = child.wait(self.io) catch {};
+            self.tree.release();
             return error.SpawnFailed;
         };
         self.child = child;
+        self.stderr_thread = std.Thread.spawn(.{}, readLines, .{ self, child.stderr.?, StreamKind.stderr, generation }) catch {
+            self.mutex.lockUncancelable(self.io);
+            self.stderr_eof = true;
+            self.mutex.unlock(self.io);
+            self.endTurn(true);
+            return error.SpawnFailed;
+        };
 
         switch (transport) {
             // The prompt is the child's whole stdin; closing it is what starts the turn.
@@ -1237,15 +1299,48 @@ pub const CodexHost = struct {
         }
         if (progress.turn_over and child.stdin != null) {
             self.closeStdin();
-            self.linger_deadline_ms = std.Io.Timestamp.now(self.io, .awake).toMilliseconds() + stop_grace_ms;
+            self.linger_deadline_ms = std.Io.Timestamp.now(self.io, .awake).toMilliseconds() + self.options.stop_grace_ms;
         }
     }
 
-    /// An app-server whose stdin was closed `stop_grace_ms` ago and that
-    /// still runs: the turn's `result` is held until it is gone.
-    fn lingeredPastGrace(self: *const CodexHost) bool {
-        if (self.child == null or self.linger_deadline_ms == 0) return false;
-        return std.Io.Timestamp.now(self.io, .awake).toMilliseconds() >= self.linger_deadline_ms;
+    /// **An app-server that outlives its turn** (stdin closed
+    /// `Options.stop_grace_ms` ago, its pipes still open; the turn's
+    /// `result` is held until it is gone) is killed with everything it
+    /// started, and the poll goes on: a later one reaps it when its pipes
+    /// close, or gives up on it `kill_drain_ms` after the kill
+    /// (`orphanTurn`). Never waits.
+    fn lingering(self: *CodexHost) TurnState {
+        if (self.linger_deadline_ms == 0) return .running;
+        const now = std.Io.Timestamp.now(self.io, .awake).toMilliseconds();
+        if (now < self.linger_deadline_ms) return .running;
+        if (self.kill_deadline_ms == 0) {
+            log.warn("codex app-server still ran {d} ms after its turn ended; killed with what it started", .{self.options.stop_grace_ms});
+            self.killTree();
+            self.kill_deadline_ms = now + kill_drain_ms;
+            return .running;
+        }
+        if (now < self.kill_deadline_ms) return .running;
+        self.orphanTurn();
+        return .{ .exited = -1 };
+    }
+
+    /// **An app-server that does not answer its opening** (`initialize`,
+    /// the thread's request) within `Options.answer_timeout_ms` ends the
+    /// turn as failed; it is then closed, and killed if it lingers, as any
+    /// turn that is over.
+    fn checkAnswered(self: *CodexHost, allocator: Allocator, events: *std.ArrayList(api.Event)) api.Error!void {
+        const progress = &self.text_progress;
+        if (self.child == null or self.turn_transport != .app_server) return;
+        if (progress.main_thread != null or progress.turn_over) return;
+        const limit_ms: u64 = @intCast(@max(0, self.options.answer_timeout_ms));
+        const waited_ms = self.turnDurationMs();
+        if (waited_ms < limit_ms) return;
+        progress.turn_over = true;
+        var buffer: [96]u8 = undefined;
+        const text = std.fmt.bufPrint(&buffer, "codex app-server did not answer within {d} s", .{@max(1, (limit_ms + 999) / 1000)}) catch "codex app-server did not answer";
+        log.warn("{s}; the turn ends", .{text});
+        // Its one error is running out of memory.
+        appendResultOf(allocator, false, text, waited_ms, self.session_id orelse "", null, events) catch return error.OutOfMemory;
     }
 
     fn opInterrupt(ctx: *anyopaque) api.Error!void {
@@ -1332,17 +1427,17 @@ pub const CodexHost = struct {
                 return err;
             };
         }
+        try self.checkAnswered(allocator, &events);
         self.serviceAppServer();
         // A finished turn is reaped here, not as a session exit: the session
-        // stays open for the next `send`.
+        // stays open for the next `send`. Its pipes closed, the reap is the
+        // join of readers that are done and the wait for a process that is.
         const turn: TurnState = if (self.child == null)
             .none
         else if (both_eof)
             .{ .exited = self.reapTurn() }
-        else if (self.lingeredPastGrace())
-            .{ .exited = self.killTurn() }
         else
-            .running;
+            self.lingering();
         try self.settleTurnEnd(allocator, &events, turn);
         return events.toOwnedSlice(allocator);
     }
@@ -1529,51 +1624,105 @@ pub const CodexHost = struct {
         self.push(.{ .exited = 0 }) catch {};
     }
 
-    /// Ends the running turn.
+    /// Ends the running turn and forgets its process.
     ///
-    /// `force` kills the process at once (`interrupt`). Otherwise the grace
-    /// period lets a turn that has already printed its last line exit by itself,
-    /// which is the normal `stop` path — a turn is usually over before `stop`
-    /// is called, and killing it then is both rude and wrong.
+    /// `force` kills it at once (`interrupt`). Otherwise the grace period
+    /// (`Options.stop_grace_ms`) lets a turn that has already printed its
+    /// last line exit by itself, which is the normal `stop` path — a turn is
+    /// usually over before `stop` is called, and killing it then is both
+    /// rude and wrong.
     ///
-    /// ⚠ `std.process.Child.kill` **terminates AND reaps**: it clears `id`, and
-    /// `wait` asserts `id != null`. Calling `kill` and then `wait` is a
-    /// guaranteed panic (found by the real probe, 2026-09-03), so the two paths
-    /// below are exclusive and `reapTurn` guards the field as well.
+    /// **The kill ends the whole tree** (`ProcessTree`: npm's `codex.cmd` is
+    /// cmd.exe running node running codex.exe, and a kill of the first alone
+    /// left the others running; on POSIX, the frame waiting on the pipes they
+    /// held) and
+    /// waits at most `kill_drain_ms` for the pipes to close; still open, the
+    /// turn is left to a thread of its own (`orphanTurn`). A pipe is closed
+    /// only once its reader is joined.
+    ///
+    /// ⚠ `std.process.Child.kill` is never used: it **terminates, waits AND
+    /// closes the pipes** under the reader threads, and only the process it
+    /// was handed.
     fn endTurn(self: *CodexHost, force: bool) void {
         if (self.child == null) return;
         self.closeStdin();
-        if (!force) {
-            const deadline = (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(stop_grace_ms), .clock = .awake } }).toDeadline(self.io);
-            self.mutex.lockUncancelable(self.io);
-            while (!(self.stdout_eof and self.stderr_eof)) {
-                self.changed.waitTimeout(self.io, &self.mutex, deadline) catch break;
-            }
-            self.mutex.unlock(self.io);
+        if (!force) _ = self.waitForPipes(self.options.stop_grace_ms);
+        if (!self.pipesClosed()) {
+            self.killTree();
+            _ = self.waitForPipes(kill_drain_ms);
         }
-        self.mutex.lockUncancelable(self.io);
-        const finished = self.stdout_eof and self.stderr_eof;
-        self.mutex.unlock(self.io);
-        if (finished) {
+        if (self.pipesClosed()) {
             _ = self.reapTurn();
             return;
         }
-        if (self.child) |*child| child.kill(self.io);
-        self.joinReaders();
-        self.closeStdin();
-        self.child = null;
+        self.orphanTurn();
     }
 
-    /// Kills the running turn's process (`kill` reaps it too) and joins its
-    /// readers; returns the code of a turn that did not end by itself.
-    fn killTurn(self: *CodexHost) i32 {
-        log.warn("codex app-server still ran {d} ms after its turn ended; killed", .{stop_grace_ms});
-        if (self.child) |*child| child.kill(self.io);
-        self.joinReaders();
-        self.closeStdin();
+    /// Kills the running turn's tree (`Options.kill_whole_tree`), waiting
+    /// for none of it.
+    fn killTree(self: *CodexHost) void {
+        if (self.child) |*child| self.tree.kill(child, self.options.kill_whole_tree);
+    }
+
+    /// Waits at most `limit_ms` for both pipes to reach their end; true when
+    /// they have.
+    fn waitForPipes(self: *CodexHost, limit_ms: i64) bool {
+        const deadline = (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(limit_ms), .clock = .awake } }).toDeadline(self.io);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (!(self.stdout_eof and self.stderr_eof)) {
+            self.changed.waitTimeout(self.io, &self.mutex, deadline) catch break;
+        }
+        return self.stdout_eof and self.stderr_eof;
+    }
+
+    fn pipesClosed(self: *CodexHost) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return self.stdout_eof and self.stderr_eof;
+    }
+
+    /// **Gives up on a killed turn whose pipes stay open**: something it
+    /// started left the tree and holds them. A thread of its own
+    /// (`Orphan.reap`) joins the readers when the pipes close, then closes
+    /// them and reaps the process; the readers' late lines are dropped
+    /// (`reader_generation`). The host forgets the turn at once, so the
+    /// next one can start.
+    fn orphanTurn(self: *CodexHost) void {
+        const child = self.child orelse return;
+        log.warn("a killed codex turn's pipes stay open (something it started holds them); a thread of its own waits for them", .{});
+        self.mutex.lockUncancelable(self.io);
+        self.reader_generation +%= 1;
+        self.stdout_eof = true;
+        self.stderr_eof = true;
+        self.mutex.unlock(self.io);
+        const orphan: Orphan = .{ .host = self, .child = child, .stdout_thread = self.stdout_thread, .stderr_thread = self.stderr_thread, .tree = self.tree };
         self.child = null;
+        self.stdout_thread = null;
+        self.stderr_thread = null;
+        self.tree = .{};
         self.linger_deadline_ms = 0;
-        return -1;
+        self.kill_deadline_ms = 0;
+        const owned = self.allocator.create(Orphan) catch return orphan.abandon();
+        owned.* = orphan;
+        _ = self.holds.fetchAdd(1, .acq_rel);
+        const thread = std.Thread.spawn(.{}, Orphan.reap, .{owned}) catch {
+            _ = self.holds.fetchSub(1, .acq_rel);
+            self.allocator.destroy(owned);
+            return orphan.abandon();
+        };
+        thread.detach();
+    }
+
+    /// Whether every turn given up on has ended, waiting at most `limit_ms`
+    /// (a test's, before `destroy`, so its allocator sees nothing left).
+    pub fn awaitOrphans(self: *CodexHost, limit_ms: i64) bool {
+        const started = std.Io.Timestamp.now(self.io, .awake).toMilliseconds();
+        while (self.holds.load(.acquire) > 1) {
+            if (std.Io.Timestamp.now(self.io, .awake).toMilliseconds() - started >= limit_ms) return false;
+            std.Io.sleep(self.io, .fromMilliseconds(10), .awake) catch return false;
+        }
+        return true;
     }
 
     fn closeStdin(self: *CodexHost) void {
@@ -1589,8 +1738,7 @@ pub const CodexHost = struct {
         self.joinReaders();
         self.closeStdin();
         var code: i32 = -1;
-        // `kill` already reaped and cleared `id`; waiting again trips an assert
-        // inside std.
+        // A reaped process has no `id`; waiting again trips an assert inside std.
         if (self.child) |*child| if (child.id != null) {
             const term = child.wait(self.io) catch |err| blk: {
                 log.warn("waiting for codex failed: {s}", .{@errorName(err)});
@@ -1603,6 +1751,9 @@ pub const CodexHost = struct {
             log.debug("codex turn finished ({f})", .{term});
         };
         self.child = null;
+        self.tree.release();
+        self.linger_deadline_ms = 0;
+        self.kill_deadline_ms = 0;
         return code;
     }
 
@@ -1621,7 +1772,10 @@ pub const CodexHost = struct {
 
     const StreamKind = enum { stdout, stderr };
 
-    fn readLines(self: *CodexHost, file: std.Io.File, kind: StreamKind) void {
+    /// A reader thread: queues each line of `file` until its end. `generation`
+    /// is `reader_generation` when the turn started: once the host has given
+    /// the turn up (`orphanTurn`), its lines and its end are dropped.
+    fn readLines(self: *CodexHost, file: std.Io.File, kind: StreamKind, generation: u32) void {
         var buffer: [64 * 1024]u8 = undefined;
         var reader = file.readerStreaming(self.io, &buffer);
         var line: std.Io.Writer.Allocating = .init(self.allocator);
@@ -1636,29 +1790,52 @@ pub const CodexHost = struct {
             if (at_delimiter) reader.interface.toss(1);
             if (!at_delimiter and streamed == 0) break;
             const text = std.mem.trimEnd(u8, line.written(), "\r");
-            if (kind == .stdout) {
+            if (kind == .stdout and self.isCurrent(generation)) {
                 if (self.options.capture) |capture| {
                     capture.writeStreamingAll(self.io, text) catch {};
                     capture.writeStreamingAll(self.io, "\n") catch {};
                 }
             }
-            const copy = self.allocator.dupe(u8, text) catch break;
+            // The thread's answer can carry its whole history: only what the
+            // parser reads of it goes to the frame (`compactThreadAnswer`).
+            const small = if (kind == .stdout) compactThreadAnswer(self.allocator, text) catch null else null;
+            const copy = small orelse self.allocator.dupe(u8, text) catch break;
             const item: Incoming = switch (kind) {
                 .stdout => .{ .stdout_line = copy },
                 .stderr => .{ .stderr_line = copy },
             };
-            self.push(item) catch {
+            self.pushFrom(generation, item) catch {
                 self.allocator.free(copy);
                 break;
             };
         }
         self.mutex.lockUncancelable(self.io);
-        switch (kind) {
+        if (generation == self.reader_generation) switch (kind) {
             .stdout => self.stdout_eof = true,
             .stderr => self.stderr_eof = true,
-        }
+        };
         self.changed.broadcast(self.io);
         self.mutex.unlock(self.io);
+    }
+
+    /// Whether the reader of the turn `generation` still reads the host's
+    /// turn (`orphanTurn` has not given it up).
+    fn isCurrent(self: *CodexHost, generation: u32) bool {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        return generation == self.reader_generation;
+    }
+
+    /// `push` for a reader thread of the turn `generation`: a line of a turn
+    /// the host gave up on is freed instead.
+    fn pushFrom(self: *CodexHost, generation: u32, item: Incoming) Allocator.Error!void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (generation != self.reader_generation) {
+            self.freeIncoming(item);
+            return;
+        }
+        try self.incoming.append(self.allocator, item);
     }
 
     fn push(self: *CodexHost, item: Incoming) Allocator.Error!void {
@@ -1682,6 +1859,120 @@ pub const CodexHost = struct {
             },
             .exited => {},
         }
+    }
+};
+
+// ─── A turn's processes ─────────────────────────────────────────────────────
+
+/// **A turn's whole process tree**, so that a kill reaches what the turn
+/// started too: npm's `codex.cmd` is cmd.exe running node running
+/// codex.exe, which hold the turn's pipes as long as any of them runs. On
+/// POSIX the turn leads a process group of its own (`SpawnOptions.pgid`);
+/// on Windows it starts suspended, goes into a job object, then runs.
+const ProcessTree = struct {
+    job: if (is_windows) ?std.os.windows.HANDLE else void = if (is_windows) null else {},
+
+    /// Right after `spawn`: on Windows, the job object, and the process let
+    /// run (it starts suspended, so nothing it starts escapes the job).
+    fn adopt(child: *const std.process.Child) ProcessTree {
+        if (!is_windows) return .{};
+        defer _ = std.os.windows.ntdll.NtResumeThread(child.thread_handle, null);
+        const process = child.id orelse return .{};
+        const job = job_object.CreateJobObjectW(null, null) orelse {
+            log.warn("no job object for the codex turn: a kill ends only its first process", .{});
+            return .{};
+        };
+        // A process that asks to leave the job may: the job is for the
+        // kill, and Codex may run tools that ask.
+        var limits = std.mem.zeroes(job_object.BasicLimits);
+        limits.limit_flags = job_object.limit_breakaway_ok;
+        _ = job_object.SetInformationJobObject(job, job_object.basic_limit_information, &limits, @sizeOf(job_object.BasicLimits));
+        if (job_object.AssignProcessToJobObject(job, process) == 0) {
+            std.os.windows.CloseHandle(job);
+            log.warn("the codex turn is not in its job object: a kill ends only its first process", .{});
+            return .{};
+        }
+        return .{ .job = job };
+    }
+
+    /// Kills every process of the tree — or, `whole` false, only the first
+    /// — and waits for none: the pipes closing says they are gone.
+    fn kill(self: *const ProcessTree, child: *const std.process.Child, whole: bool) void {
+        const id = child.id orelse return;
+        if (is_windows) {
+            if (whole) if (self.job) |job| {
+                if (job_object.TerminateJobObject(job, 1) != 0) return;
+            };
+            _ = std.os.windows.ntdll.NtTerminateProcess(id, @fromBackingInt(1));
+        } else {
+            if (whole) std.posix.kill(-id, .KILL) catch |err| log.debug("codex's process group was gone: {s}", .{@errorName(err)});
+            std.posix.kill(id, .KILL) catch |err| log.debug("codex was gone: {s}", .{@errorName(err)});
+        }
+    }
+
+    /// Closes the job object (Windows), once the turn is reaped.
+    fn release(self: *ProcessTree) void {
+        if (is_windows) if (self.job) |job| std.os.windows.CloseHandle(job);
+        self.* = .{};
+    }
+};
+
+/// The Win32 job-object calls `ProcessTree` needs, which std does not declare.
+const job_object = struct {
+    const HANDLE = std.os.windows.HANDLE;
+    /// `JOBOBJECT_BASIC_LIMIT_INFORMATION`.
+    const BasicLimits = extern struct {
+        per_process_user_time_limit: i64,
+        per_job_user_time_limit: i64,
+        limit_flags: u32,
+        minimum_working_set_size: usize,
+        maximum_working_set_size: usize,
+        active_process_limit: u32,
+        affinity: usize,
+        priority_class: u32,
+        scheduling_class: u32,
+    };
+    /// `JobObjectBasicLimitInformation`.
+    const basic_limit_information: c_int = 2;
+    /// `JOB_OBJECT_LIMIT_BREAKAWAY_OK`.
+    const limit_breakaway_ok: u32 = 0x800;
+    extern "kernel32" fn CreateJobObjectW(attributes: ?*anyopaque, name: ?[*:0]const u16) callconv(.winapi) ?HANDLE;
+    extern "kernel32" fn SetInformationJobObject(job: HANDLE, class: c_int, info: *const anyopaque, length: u32) callconv(.winapi) c_int;
+    extern "kernel32" fn AssignProcessToJobObject(job: HANDLE, process: HANDLE) callconv(.winapi) c_int;
+    extern "kernel32" fn TerminateJobObject(job: HANDLE, exit_code: c_uint) callconv(.winapi) c_int;
+};
+
+/// **A killed turn the host gave up on** (`CodexHost.orphanTurn`): its
+/// process, its reader threads and its tree, until what holds its pipes ends.
+const Orphan = struct {
+    host: *CodexHost,
+    child: std.process.Child,
+    stdout_thread: ?std.Thread,
+    stderr_thread: ?std.Thread,
+    tree: ProcessTree,
+
+    /// Its own thread: joins the readers (they end when the pipes close),
+    /// then closes the pipes and reaps the process. The last thing it does
+    /// is let go of the host (`CodexHost.letGo`): after `destroy`, that frees it.
+    fn reap(self: *Orphan) void {
+        const host = self.host;
+        if (self.stdout_thread) |thread| thread.join();
+        if (self.stderr_thread) |thread| thread.join();
+        if (self.child.stdin) |stdin| {
+            stdin.close(host.io);
+            self.child.stdin = null;
+        }
+        if (self.child.id != null) _ = self.child.wait(host.io) catch |err| log.debug("waiting for a codex turn given up on failed: {s}", .{@errorName(err)});
+        self.tree.release();
+        host.allocator.destroy(self);
+        host.letGo();
+    }
+
+    /// No thread for it: its readers run on, and the host is never freed.
+    fn abandon(self: Orphan) void {
+        if (self.stdout_thread) |thread| thread.detach();
+        if (self.stderr_thread) |thread| thread.detach();
+        _ = self.host.holds.fetchAdd(1, .acq_rel);
     }
 };
 
@@ -1709,9 +2000,15 @@ pub const TextProgress = struct {
     /// The app-server's main thread (`thread/start` / `thread/resume`'s
     /// answer). Every other thread is a sub-agent's.
     main_thread: ?[]u8 = null,
+    /// The model the main thread's answer named, for the `init` that
+    /// adopts the thread once Codex takes the turn (`turn/start`'s answer).
+    thread_model: ?[]u8 = null,
     /// The main thread's tokens this turn: the sum of every model call's
     /// (`thread/tokenUsage/updated`'s `last`).
     usage: ?api.Usage = null,
+    /// The thread's `total` the last count carried: one that comes again
+    /// unchanged is no new call.
+    usage_total: ?api.Usage = null,
     /// The main thread is open: the host sends `turn/start`, then clears it.
     thread_ready: bool = false,
     /// The turn is over (its `turn/completed`, or a request it failed): the
@@ -1730,8 +2027,9 @@ pub const TextProgress = struct {
     /// folds under, whether its end was told, and its last words. A
     /// sub-agent's own sub-agent (`nested`) works under the same card and
     /// tells it nothing of its own: the card is the first one's.
-    /// `busy`: the app-server shows its own turn open, or a follow-up to it
-    /// is on its way; a wait that answers "completed" meanwhile is old news.
+    /// `busy`: the app-server shows its own turn open (`turn/started` until
+    /// `turn/completed`); a wait that answers "completed" meanwhile is old
+    /// news, and the turn's end tells the agent's.
     pub const Agent = struct { thread: []u8, call: []u8, ended: bool = false, said: []u8 = &.{}, nested: bool = false, busy: bool = false };
 
     pub fn deinit(self: *TextProgress, allocator: Allocator) void {
@@ -1766,7 +2064,10 @@ pub const TextProgress = struct {
         self.replies.clearRetainingCapacity();
         if (self.main_thread) |thread| allocator.free(thread);
         self.main_thread = null;
+        if (self.thread_model) |model| allocator.free(model);
+        self.thread_model = null;
         self.usage = null;
+        self.usage_total = null;
         self.thread_ready = false;
         self.turn_over = false;
         self.turn_serial +%= 1;
@@ -2207,7 +2508,8 @@ fn parseRpc(
         return appendAppItem(allocator, arena, item, std.mem.eql(u8, method, "item/completed"), thread, progress, owner, out);
     }
     if (std.mem.eql(u8, method, "turn/started")) {
-        // A sub-agent that had ended took up a follow-up.
+        // A sub-agent's turn: its task, or a follow-up it took up, which
+        // works its ended card again.
         if (main) return;
         const woken = progress.agentOn(thread.?) orelse return;
         woken.busy = true;
@@ -2240,6 +2542,12 @@ fn parseRpc(
         const tokens = getObject(params, "tokenUsage") orelse return;
         const last = getObject(tokens, "last") orelse return;
         const call = turn_usage.readUsage(last, app_server_usage_fields) orelse return;
+        // Codex sends the count again when only the rate limits changed:
+        // the thread's `total` is the same, and its `last` no new call.
+        if (getObject(tokens, "total")) |total_object| if (turn_usage.readUsage(total_object, app_server_usage_fields)) |total| {
+            if (progress.usage_total) |seen| if (std.meta.eql(seen, total)) return;
+            progress.usage_total = total;
+        };
         var sum = progress.usage orelse api.Usage{};
         sum.input_tokens +|= call.input_tokens;
         sum.cached_input_tokens +|= call.cached_input_tokens;
@@ -2270,6 +2578,40 @@ fn parseRpc(
     log.debug("ignored codex app-server notification {s}", .{method});
 }
 
+/// **The thread's answer, made small off the frame's thread.** Codex answers
+/// `thread/resume` with the thread's whole history (every turn and its
+/// items: 34 KB for six short turns with 0.178, and it grows with the
+/// thread), and the frame's thread parses every line whole. A reader thread
+/// keeps only what `appendResponse` reads: the thread's id and the model.
+/// Null when the line is not that answer, or does not parse: it then goes
+/// on as it is. Caller frees.
+pub fn compactThreadAnswer(allocator: Allocator, line: []const u8) Allocator.Error!?[]u8 {
+    if (!std.mem.startsWith(u8, line, "{\"id\":2,\"result\":")) return null;
+    const Answer = struct {
+        id: i64,
+        result: struct {
+            thread: struct { id: []const u8 },
+            model: ?[]const u8 = null,
+        },
+    };
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const answer = std.json.parseFromSliceLeaky(Answer, arena_state.allocator(), line, .{ .ignore_unknown_fields = true }) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        else => return null,
+    };
+    if (answer.id != rpc_thread_id) return null;
+    const Small = struct {
+        id: i64,
+        result: struct {
+            thread: struct { id: []const u8 },
+            model: ?[]const u8,
+        },
+    };
+    const small: Small = .{ .id = answer.id, .result = .{ .thread = .{ .id = answer.result.thread.id }, .model = answer.result.model } };
+    return try std.fmt.allocPrint(allocator, "{f}", .{std.json.fmt(small, .{ .emit_null_optional_fields = false })});
+}
+
 /// The answer to one of the turn's own requests (`rpc_*_id`).
 fn appendResponse(
     allocator: Allocator,
@@ -2284,21 +2626,33 @@ fn appendResponse(
     const id: i64 = if (id_value == .integer) id_value.integer else return;
     if (getObject(object, "error")) |failure| {
         if (id < rpc_initialize_id or id > rpc_turn_id) return;
-        // The turn cannot start: say what Codex said, and end it.
+        // The turn cannot start: say what Codex said, and end it, once
+        // (each request of the opening can be refused).
+        if (progress.turn_over) return;
         progress.turn_over = true;
         var buffer: [512]u8 = undefined;
         const text = std.fmt.bufPrint(&buffer, "codex app-server refused the turn: {s}", .{getString(failure, "message") orelse "no reason given"}) catch "codex app-server refused the turn";
         return appendResultOf(allocator, false, text, duration_ms, session_id, null, out);
     }
+    if (id == rpc_turn_id) {
+        // Codex took the turn: from now on its thread is the session's. A
+        // thread opened for a turn that never began (a Stop, a refusal) has
+        // no instructions in it, and is never resumed.
+        const thread_id = progress.main_thread orelse return;
+        return appendInitOf(allocator, thread_id, progress.thread_model orelse "codex", true, out);
+    }
     if (id != rpc_thread_id) return;
     const result = getObject(object, "result") orelse return;
     const thread = getObject(result, "thread") orelse return;
     const thread_id = getString(thread, "id") orelse return;
+    const thread_copy = try owner.dupe(u8, thread_id);
+    errdefer owner.free(thread_copy);
+    const model_copy = if (getString(result, "model")) |model| try owner.dupe(u8, model) else null;
     if (progress.main_thread) |old| owner.free(old);
-    progress.main_thread = null;
-    progress.main_thread = try owner.dupe(u8, thread_id);
+    if (progress.thread_model) |old| owner.free(old);
+    progress.main_thread = thread_copy;
+    progress.thread_model = model_copy;
     progress.thread_ready = true;
-    return appendInitOf(allocator, thread_id, getString(result, "model") orelse "codex", true, out);
 }
 
 /// **A request of the server's own** gets a "no" (`replies`): approvals go
@@ -2501,10 +2855,13 @@ fn standing(status: []const u8) enum { working, done, failed } {
 ///   a `subagent` `started` (with the task) per spawned agent, and a
 ///   `tool_result` that leaves the card working (`async_launched`).
 /// - every other call on an agent this turn spawned is a step of THAT agent's
-///   card, one per agent it names (`<call>/<thread>`). One that wakes an
-///   agent (`send_input`, `resume_agent`, …) is logged when it starts and
-///   makes an ended card work again (`resumed`); the agent's state it reports
-///   is from before the input. One that waits on or closes an agent
+///   card, one per agent it names (`<call>/<thread>`). A follow-up
+///   (`send_input`, …) or a `resume_agent` is logged when it starts; an
+///   ended card works again (`resumed`) only when the agent takes the
+///   follow-up up: its own turn begins (app-server), or the call went
+///   through (exec). A refused follow-up, or a resume with none, leaves the
+///   card as it was; the state such a call reports is from before it. One
+///   that waits on or closes an agent
 ///   (`wait_agent`, `close_agent`, …) is logged when it ends, for each agent it
 ///   says something of, and their states tell each one's end (`done` /
 ///   `failed`, once): logged at its start, a wait would be the last step of
@@ -2542,8 +2899,9 @@ fn appendCollab(
         return appendToolResultFull(allocator, out, card, "started", false, own_parent, agent == null);
     }
 
-    const wakes = std.mem.eql(u8, call.tool, "send_input") or std.mem.eql(u8, call.tool, "resume_agent") or
+    const follow_up = std.mem.eql(u8, call.tool, "send_input") or
         std.mem.eql(u8, call.tool, "send_message") or std.mem.eql(u8, call.tool, "followup_task");
+    const wakes = follow_up or std.mem.eql(u8, call.tool, "resume_agent");
     const input = if (call.prompt.len > 0) try std.json.Stringify.valueAlloc(arena, .{ .message = call.prompt }, .{}) else "{}";
     var named: usize = 0;
     for (call.receivers) |thread| {
@@ -2551,12 +2909,7 @@ fn appendCollab(
         named += 1;
         const step = try std.fmt.allocPrint(arena, "{s}/{s}", .{ card, thread });
         if (!completed) {
-            if (!wakes) continue;
-            // The app-server shows the follow-up's own turn, which ends it;
-            // exec shows only what the waits say.
-            if (progress.main_thread != null) target.busy = true;
-            try wake(allocator, out, target, "follow-up");
-            _ = try startStepOnce(allocator, progress, owner, out, step, call.tool, input, target.call);
+            if (wakes) _ = try startStepOnce(allocator, progress, owner, out, step, call.tool, input, target.call);
             continue;
         }
         const state = if (call.states) |states| (if (states.get(thread)) |value| (if (value == .object) value.object else null) else null) else null;
@@ -2569,11 +2922,20 @@ fn appendCollab(
         else
             status;
         try finishStep(allocator, progress, owner, out, step, call.tool, input, target.call, line, call.failed);
-        if (wakes or status.len == 0) continue;
+        if (wakes) {
+            // exec shows no sub-agent's turn: a follow-up that went through
+            // is the agent working again. The app-server shows it begin
+            // (`turn/started`), which is when the card works again.
+            if (follow_up and !call.failed and progress.main_thread == null) try wake(allocator, out, target, "follow-up");
+            continue;
+        }
+        if (status.len == 0) continue;
         switch (standing(status)) {
             .working => {},
-            // Old news while its own turn runs (Codex 0.166 can answer a
-            // wait with the state from before a follow-up).
+            // While its own turn runs, that turn's end tells it (Codex 0.166
+            // can answer a wait with the state from before a follow-up).
+            // Only the app-server shows that turn: through exec (a folder not
+            // trusted), such a wait still ends the card early.
             .done => if (!target.busy) try tellEnd(allocator, out, target, .done, message),
             .failed => try tellEnd(allocator, out, target, .failed, if (message.len > 0) message else statusWords(status)),
         }

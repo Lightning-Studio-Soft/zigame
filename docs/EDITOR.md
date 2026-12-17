@@ -19,7 +19,8 @@ project's files, plays the game, looks at screenshots and runs the tests through
   file change, a script, a search. Each helper agent it starts (a Claude Code subagent, a Codex
   sub-agent) is a folded card with its task, whether it is working, done or failed, and its last
   step; open the card for its log. A message the agent sends a helper, or a wait for one, goes on
-  that helper's card.
+  that helper's card. (In a project you have not trusted, Codex 0.166 can show a helper done while it
+  still works on a message the agent sent it.)
 - **Approval cards** ask before anything that needs your yes, and show the whole request. *Always
   allow* remembers your answer on this computer, and Settings → General → Permissions… lists them.
 - **`/`** opens every command zigame has, so a small change doesn't need the agent: `/place`, `/undo`,
