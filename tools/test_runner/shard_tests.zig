@@ -84,3 +84,30 @@ test "a weights file names a test it does not know without harm, keeps a name's 
     try expectError(error.InvalidWeights, Weights.parse(testing.allocator, "x\ta\n"));
     try expectError(error.InvalidWeights, Weights.parse(testing.allocator, "4\t\n"));
 }
+
+test "the checked-in weights parse, and split the tests they name evenly" {
+    var weights = try Weights.parse(testing.allocator, @embedFile("slow-tests.tsv"));
+    defer weights.deinit(testing.allocator);
+    try testing.expect(weights.map.count() > 0);
+
+    // Its own names, alone, dealt to four shards: no shard carries more than
+    // the longest test over an even share.
+    var names: std.ArrayList([]const u8) = .empty;
+    defer names.deinit(testing.allocator);
+    var total: u64 = 0;
+    var longest: u64 = 0;
+    var entries = weights.map.iterator();
+    while (entries.next()) |entry| {
+        try names.append(testing.allocator, entry.key_ptr.*);
+        total += entry.value_ptr.*;
+        longest = @max(longest, entry.value_ptr.*);
+    }
+    const count = 4;
+    for (1..count + 1) |number| {
+        const picked = try shard.select(testing.allocator, names.items, .{ .number = @intCast(number), .count = count }, &weights);
+        defer testing.allocator.free(picked);
+        var load: u64 = 0;
+        for (picked) |index| load += weights.map.get(names.items[index]).?;
+        try testing.expect(load <= total / count + longest);
+    }
+}
