@@ -7,8 +7,10 @@
 //! ASSERTED only where the clock is a budget (`bench.clockVerdict`: not on CI,
 //! not with `ZIGAME_BUSY`), and printed everywhere. What is asserted
 //! everywhere is what a clock cannot fake: the reload happens by itself, once
-//! per save, and within two seconds — the old rule's worst case was half a
-//! second, a whole interval to see the save plus a whole one to see it hold.
+//! per save. Its ceiling follows the clock too: two seconds where the clock is
+//! a budget (the old rule's worst case was half a second, a whole interval to
+//! see the save plus a whole one to see it hold), thirty where the machine is
+//! busy with other work and can hold the watcher's thread back.
 const std = @import("std");
 const ops_mod = @import("ops.zig");
 const harness = @import("../harness/harness.zig");
@@ -45,6 +47,8 @@ test "a scene saved on disk is in the live world within 100 ms, by the watcher a
     const needle = "\"position\": [0, 0.5, 0]";
     try std.testing.expect(std.mem.indexOf(u8, original, needle) != null);
 
+    const verdict = harness.bench.clockVerdict();
+    const ceiling_s: u64 = if (verdict.trusted) 2 else 30;
     var latencies: [samples]f64 = undefined;
     const io = std.testing.io;
     for (&latencies, 0..) |*latency, index| {
@@ -73,7 +77,10 @@ test "a scene saved on disk is in the live world within 100 ms, by the watcher a
                 landed = position[1] == height;
             }
             const elapsed_ns = started.durationTo(.now(io, .awake)).toNanoseconds();
-            if (elapsed_ns > 2 * std.time.ns_per_s) return error.ReloadTookOverTwoSeconds;
+            if (elapsed_ns > ceiling_s * std.time.ns_per_s) {
+                std.debug.print("hot reload: save {d} not in the world after {d} s{s}{s}\n", .{ index + 1, ceiling_s, if (verdict.trusted) "" else ", the ceiling where the clock is busy: ", verdict.reason });
+                return error.ReloadTookTooLong;
+            }
             if (!landed) try std.Io.sleep(io, .fromMicroseconds(500), .awake);
         }
         latency.* = @as(f64, @floatFromInt(started.durationTo(.now(io, .awake)).toNanoseconds())) / std.time.ns_per_ms;
@@ -85,7 +92,6 @@ test "a scene saved on disk is in the live world within 100 ms, by the watcher a
     var sorted = latencies;
     std.mem.sort(f64, &sorted, {}, std.sort.asc(f64));
     const median = sorted[samples / 2];
-    const verdict = harness.bench.clockVerdict();
     std.debug.print("hot reload: min {d:.1} / median {d:.1} / max {d:.1} ms over {d} saves (target {d:.0} ms{s}{s})\n", .{
         sorted[0],
         median,
