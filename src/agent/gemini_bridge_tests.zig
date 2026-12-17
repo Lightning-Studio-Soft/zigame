@@ -18,6 +18,8 @@ pub const Door = struct {
     reply: []const u8,
     raw: bool = false,
     status: []const u8 = "200 OK",
+    /// Closes every connection as soon as it is accepted, before a byte is read.
+    hang_up: bool = false,
     /// Held until set: a person who has not answered yet.
     gate: ?*std.Io.Event = null,
     closing: std.atomic.Value(bool) = .init(false),
@@ -31,8 +33,20 @@ pub const Door = struct {
 
     /// Starts serving; `self` must stay where it is.
     pub fn open(self: *Door, reply: []const u8) !void {
+        try self.start(reply, false);
+    }
+
+    /// Starts a door that hangs up on every caller: a question asked there
+    /// fails at once on every system. A port nobody listens on fails as fast
+    /// on Linux and macOS, but Windows takes about two seconds to report each
+    /// refused connection.
+    pub fn openHangingUp(self: *Door) !void {
+        try self.start("", true);
+    }
+
+    fn start(self: *Door, reply: []const u8, hang_up: bool) !void {
         const address = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
-        self.* = .{ .listener = address.listen(io, .{}) catch return error.SkipZigTest, .reply = reply };
+        self.* = .{ .listener = address.listen(io, .{}) catch return error.SkipZigTest, .reply = reply, .hang_up = hang_up };
         self.thread = try std.Thread.spawn(.{}, serve, .{self});
     }
 
@@ -60,6 +74,7 @@ pub const Door = struct {
             const stream = self.listener.accept(io) catch return;
             defer stream.close(io);
             if (self.closing.load(.acquire)) return;
+            if (self.hang_up) continue;
             self.answer(stream) catch {};
         }
     }
@@ -116,13 +131,16 @@ fn askOnce(url: []const u8) !bridge.Answer {
 }
 
 test "once settled, nothing of a question is left for its thread to free" {
+    // It hangs up, so the answer is a quick no on every system.
+    var door: Door = undefined;
+    try door.openHangingUp();
+    defer door.close();
     for (0..100) |_| {
         // A locked allocator of its own: the asking thread and the Io's use it
         // at once, and a plain count of their calls loses one now and then.
         var checked: std.heap.DebugAllocator(.{}) = .init;
         const mailbox = try bridge.Mailbox.create(checked.allocator());
-        // Nobody listens there, so the answer is a quick no.
-        try mailbox.ask("http://127.0.0.1:1/mcp", "7", call);
+        try mailbox.ask(door.url(), "7", call);
         try expect(mailbox.settle(20_000));
         mailbox.release();
         try testing.expectEqual(std.heap.Check.ok, checked.deinit());

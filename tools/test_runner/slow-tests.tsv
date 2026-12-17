@@ -2,7 +2,6 @@
 # deal them out first (docs/TESTING.md -> "Shards"). Each line: nanoseconds,
 # a tab, the test's name. Remake it from a run with -Dtest-times=<dir>:
 #   sort -rn <dir>/*.tsv | awk -F'\t' '!seen[$2]++' | head -n 400
-212088095300	agent.gemini_bridge_tests.test.once settled, nothing of a question is left for its thread to free
 147441970800	project.art_styles_tests.test.a style applied after another restores the first exactly, for every pair
 125179601300	blender.made_art_tests.test.the props from their descriptions: a rock, a floating island, a tree and a pine, a bush, crystals and a lantern, each checked green, exported and rendered
 66870967500	net.gate26_tests.test.gate 26: Knockabout's four players at 150 ms / 20 ms jitter / 2 % loss: no correction over 10 cm, every replay bit-identical
