@@ -199,7 +199,7 @@ pub const rows = [_]RowsDescriptor{ reactions.rows_descriptor, layout.rows_descr
 pub const meta = component_meta.describeWithRows(Spawner, .{
     .name = "Spawner",
     .category = "Behaviour",
-    .description = "Many similar things (balls, coins, enemies) are one Spawner: it makes copies of a template, a burst at once when the game starts (in a box, grid, ring or line, each varied from a seed) and more on a clock.",
+    .description = "Many similar things (balls, coins, crates) are one Spawner: it makes copies of a template, a burst at once when the game starts (in a box, grid, ring or line, each varied from a seed) and more on a clock.",
 }, &fields, &rows);
 
 /// Copies the clocks of a world may make in one tick. A clock makes at most
