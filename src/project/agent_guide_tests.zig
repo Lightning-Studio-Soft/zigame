@@ -462,8 +462,7 @@ test "the guide sends many similar things to one spawner, never a spawn each" {
     defer project.deinit();
     const guide = try readGuide(&project, "AGENTS.md");
     defer allocator.free(guide);
-    try expect(std.mem.indexOf(u8, guide, "many similar things (balls, coins, enemies) are ONE `Spawner`") != null);
-    try expect(std.mem.indexOf(u8, guide, "a selector row edits every match") != null);
+    try expect(std.mem.indexOf(u8, guide, "many similar things are ONE `Spawner`**,\n   never a `spawn` each") != null);
 }
 
 test "the guide says a saved script's on_start does not run again, and where its setup goes instead" {

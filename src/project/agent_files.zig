@@ -653,11 +653,10 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\1. Read before you write: `list_entities` / `get_entities` for the current state,
         \\   `how_to` for what does the job, `get_schema` for field names. Never guess a name.
         \\2. Make the change with the tools: `spawn` / `set_component` / `remove_component` for one
-        \\   or two, **`edit_entities` for many edits** (a selector row edits every match),
-        \\   **`place` to add many** (props, widgets, prefabs) in one call and one checkpoint, and
-        \\   **many similar things (balls, coins, enemies) are ONE `Spawner`** with a `burst` and
-        \\   `variations`, never a `spawn` each; `aim` points a camera or a light. Never write
-        \\   `scenes/*.json` or `ui/*.json` with a script; hand-edit a file only where no tool reaches.
+        \\   or two, **`edit_entities` for many edits**, **`place` to add many** (props, widgets,
+        \\   prefabs) in one call and one checkpoint, and **many similar things are ONE `Spawner`**,
+        \\   never a `spawn` each; `aim` points a camera or a light. Never write `scenes/*.json` or
+        \\   `ui/*.json` with a script; hand-edit a file only where no tool reaches.
         \\3. **After every visual change, call `screenshot` and look at the image** with your
         \\   image-capable file reader. Verify what is actually there, not what should be there.
         \\   Adjust and screenshot again until it is right.
@@ -665,8 +664,8 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\   validates the project, its scenes and assets, script errors from the last play, **and
         \\   runs the play tests in `tests/`**). Anything that moves or reacts is verified first by
         \\   playing it: `inject_input` -> `step` -> `events` (see "Verify your work").
-        \\5. **Commit with `checkpoint`** and a one-line summary once a step works (it saves the
-        \\   open scene first); the user's Undo reverts checkpoints, so keep them small and frequent.
+        \\5. **Commit with `checkpoint`** and a one-line summary once a step works; the user's
+        \\   Undo reverts checkpoints, so keep them small and frequent.
         \\
         \\## How changes persist
         \\
@@ -675,6 +674,8 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\- While the game plays, your `set_component`, `remove_component` and `rename` also
         \\  reach the scene Stop restores, so they stay after Stop:
         \\  never stop the game to make a change stick (the turn's context says if it plays).
+        \\- End a piece of work with `checkpoint` (saves the open scene, then commits);
+        \\  `save_scene` alone only writes the file.
         \\- Never hand-edit a scene file and mutate it through the tools in the same step: the
         \\  engine hot-reloads the file and one of the two edits is lost. Pick one per step.
         \\
