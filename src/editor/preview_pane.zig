@@ -1246,14 +1246,19 @@ pub const PreviewPane = struct {
             if (theme_dvui.backdropCapture()) scene_plan = scene_plan.rect(viewport);
             const scene = scene_plan.begin();
 
-            // ⚠ **The capture starts opaque.** The frame's own fill is drawn
-            // before the bracket opens, so it is not in the capture: with no
-            // picture yet ("preparing preview…"), or where the picture leaves
-            // a pixel transparent, the capture holds only what is drawn over
-            // nothing, and the blur spreads those words and the hairline into
-            // an even light grey under the scrim and every glass panel. The
-            // frame's own colour, so on the screen nothing changes.
-            rect.fill(.{}, .{ .color = .{ .color = theme.surface_0 } });
+            // ⚠ **With no picture yet, the capture starts opaque.** The frame's
+            // own fill is drawn before the bracket opens, so it is not in the
+            // capture: while the preview says "preparing preview…" the capture
+            // holds only those words and the hairline over nothing, and the
+            // blur spreads them into an even light grey under the scrim and
+            // every glass panel. The frame's own colour, so on the screen
+            // nothing changes.
+            // ⚠ **Never under the picture.** The capture taken on the frame the
+            // picture arrives can come back without the picture in it; with
+            // this fill under it, that capture is a flat wash and every glass
+            // panel hides the scene until something else moves
+            // (`chrome_tests`: the inspect drawer blurs the picture).
+            if (self.texture == null) rect.fill(.{}, .{ .color = .{ .color = theme.surface_0 } });
             if (self.texture) |texture| {
                 _ = dvui.image(@src(), .{ .source = .{ .texture = texture } }, .{
                     .expand = .both,
@@ -1754,6 +1759,12 @@ pub const PreviewPane = struct {
         hash.update(std.mem.asBytes(&cover));
         const dragging: u64 = if (self.gizmo.isDragging()) @as(u64, @intFromFloat(@max(0, self.now * 1000))) else 0;
         hash.update(std.mem.asBytes(&dragging));
+        // ⚠ **The picture's own target.** "Preparing preview…" until the
+        // target exists, then a new one once a resize settles: nothing above
+        // moves either time, and a glass panel must not keep the capture of
+        // the opaque frame taken before the picture was there.
+        const target_size: [2]u32 = if (self.scene.target) |target| .{ target.width, target.height } else .{ 0, 0 };
+        hash.update(std.mem.asBytes(&target_size));
         return hash.final();
     }
 
