@@ -10,6 +10,8 @@ const merge = @import("merge.zig");
 const history = @import("history.zig");
 const serialization = @import("../scene/serialization.zig");
 const components = @import("../components/mod.zig");
+const git_process = @import("../util/git_process.zig");
+const repo_template = @import("../util/repo_template.zig");
 
 const testing = std.testing;
 const expect = testing.expect;
@@ -56,6 +58,14 @@ const Repo = struct {
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const length = try self.tmp.dir.realPath(testing.io, &buffer);
         self.root = try std.fs.path.join(self.arena(), &.{ buffer[0..length], "proj" });
+        try template.layOrMake(testing.io, self.root, self, make);
+    }
+
+    /// The repository `init` makes, made once per test binary and laid down
+    /// again after (`util/repo_template.zig`): five `git` processes saved a test.
+    var template: repo_template.Template = .{};
+
+    fn make(self: *Repo) anyerror!void {
         try std.Io.Dir.cwd().createDirPath(testing.io, self.root);
         try self.write("project.json",
             \\{"name":"proj","engine_version":"0.1.0","default_scene":"scenes/main.json"}
@@ -86,7 +96,7 @@ const Repo = struct {
         var argv: std.ArrayList([]const u8) = .empty;
         try argv.appendSlice(self.arena(), &.{ "git", "-c", "user.name=zigame", "-c", "user.email=zigame@localhost" });
         try argv.appendSlice(self.arena(), args);
-        const result = try std.process.run(self.arena(), testing.io, .{ .argv = argv.items, .cwd = .{ .path = self.root } });
+        const result = try git_process.run(self.arena(), testing.io, self.root, argv.items);
         if (!result.term.success()) {
             std.debug.print("git {s} failed: {s}\n", .{ args[0], result.stderr });
             return error.GitFailed;
@@ -124,6 +134,11 @@ const Repo = struct {
     /// Go to a branch to make its commits; `onMain` comes back.
     fn on(self: *Repo, name: []const u8) !void {
         _ = try self.git(&.{ "switch", "-q", try std.fmt.allocPrint(self.arena(), "lane/{s}", .{name}) });
+    }
+
+    /// `lane` then `on`, in one `git`: make `lane/<name>` at HEAD and go to it.
+    fn onNewLane(self: *Repo, name: []const u8) !void {
+        _ = try self.git(&.{ "switch", "-q", "-c", try std.fmt.allocPrint(self.arena(), "lane/{s}", .{name}) });
     }
 
     fn onMain(self: *Repo) !void {
@@ -174,12 +189,24 @@ const PlanOptions = struct {
     entities: []const []const u8 = &.{},
 };
 
+test "these tests' repository starts no git after the first: it is laid down again, clean, on master" {
+    var first: Repo = undefined;
+    try first.init();
+    defer first.deinit();
+    const before = git_process.spawnCount();
+    var again: Repo = undefined;
+    try again.init();
+    defer again.deinit();
+    try expectEqual(before, git_process.spawnCount());
+    try expectEqualStrings("master", try again.git(&.{ "symbolic-ref", "--short", "HEAD" }));
+    try again.expectClean();
+}
+
 test "merge: with the main line unmoved, the main copy's tree becomes the lane's, as one linear commit" {
     var repo: Repo = undefined;
     try repo.init();
     defer repo.deinit();
-    try repo.lane("l1");
-    try repo.on("l1");
+    try repo.onNewLane("l1");
     try repo.write(scene_path, scene(camera ++ "," ++ cube("[1,0,0]")));
     try repo.write("scripts/a.lua", "-- ONE\n-- two\n-- three\n-- four\n-- five\n");
     try repo.write("assets/new.bin", "\x00new");
@@ -198,12 +225,17 @@ test "merge: with the main line unmoved, the main copy's tree becomes the lane's
 
     const applied = try repo.apply(&merge_plan);
     try expectEqual(@as(u32, 4), applied.files);
-    try expectEqualStrings(try repo.git(&.{ "rev-parse", "lane/l1^{tree}" }), try repo.git(&.{ "rev-parse", "HEAD^{tree}" }));
-    try expectEqualStrings("merge: l1: moved the cube", try repo.git(&.{ "log", "-1", "--format=%s" }));
-    try expectEqualStrings("l1", try repo.git(&.{ "log", "-1", "--format=%(trailers:key=Lane,valueonly)" }));
-    try expectEqualStrings(merge_plan.tip, try repo.git(&.{ "log", "-1", "--format=%(trailers:key=Lane-Tip,valueonly)" }));
+    // Read once: the lane's tree, the main line's tree and HEAD's one parent.
+    var revisions = std.mem.tokenizeAny(u8, try repo.git(&.{ "rev-parse", "lane/l1^{tree}", "HEAD^{tree}", "HEAD^" }), "\r\n");
+    try expectEqualStrings(revisions.next().?, revisions.next().?);
     // Linear: one parent, the main line's HEAD before.
-    try expectEqualStrings(before, try repo.git(&.{ "rev-parse", "HEAD^" }));
+    try expectEqualStrings(before, revisions.next().?);
+    // And the commit's subject and trailers, in one `log`.
+    var said = std.mem.splitScalar(u8, try repo.git(&.{ "log", "-1", "--format=%s%x00%(trailers:key=Lane,valueonly)%x00%(trailers:key=Lane-Tip,valueonly)" }), 0);
+    try expectEqualStrings("merge: l1: moved the cube", said.next().?);
+    try expectEqualStrings("l1", std.mem.trim(u8, said.next().?, " \r\n"));
+    try expectEqualStrings(merge_plan.tip, std.mem.trim(u8, said.next().?, " \r\n"));
+    try expect(said.next() == null);
     try expectEqualStrings("", try repo.git(&.{ "rev-list", "--min-parents=2", "HEAD" }));
     try repo.expectClean();
     // The lane stays until removed.
@@ -214,8 +246,7 @@ test "merge: disjoint scene edits are both kept, and an id both sides added is r
     var repo: Repo = undefined;
     try repo.init();
     defer repo.deinit();
-    try repo.lane("l1");
-    try repo.on("l1");
+    try repo.onNewLane("l1");
     try repo.write(scene_path, scene(camera ++ "," ++ cube("[0,0,0]") ++ "," ++ named("2", "Enemy")));
     try repo.commit("agent: added an enemy");
     try repo.onMain();
@@ -245,8 +276,7 @@ test "merge: a field both sides changed is a conflict that changes nothing, then
     var repo: Repo = undefined;
     try repo.init();
     defer repo.deinit();
-    try repo.lane("l1");
-    try repo.on("l1");
+    try repo.onNewLane("l1");
     try repo.write(scene_path, scene(camera ++ "," ++ cube("[1,0,0]")));
     try repo.write("scripts/a.lua", "-- ONE\n-- two\n-- three\n-- four\n-- five\n");
     try repo.commit("agent: cube right");
@@ -295,8 +325,7 @@ test "merge: a text file both changed goes through git's three-way merge; the sa
     var repo: Repo = undefined;
     try repo.init();
     defer repo.deinit();
-    try repo.lane("l1");
-    try repo.on("l1");
+    try repo.onNewLane("l1");
     try repo.write("scripts/a.lua", "-- ONE\n-- two\n-- three (lane)\n-- four\n-- five\n");
     try repo.commit("agent: script");
     try repo.onMain();
@@ -334,8 +363,7 @@ test "merge: a text file both changed goes through git's three-way merge; the sa
 
     // Changes to different lines merge with no question.
     _ = try repo.git(&.{ "reset", "-q", "--hard", before });
-    try repo.lane("l2");
-    try repo.on("l2");
+    try repo.onNewLane("l2");
     try repo.write("scripts/a.lua", "-- one\n-- two (l2)\n-- three (main)\n-- four\n-- FIVE\n");
     try repo.commit("agent: line two");
     try repo.onMain();
@@ -353,8 +381,7 @@ test "merge: a binary file is taken whole, and one both changed is a conflict a 
     var repo: Repo = undefined;
     try repo.init();
     defer repo.deinit();
-    try repo.lane("l1");
-    try repo.on("l1");
+    try repo.onNewLane("l1");
     try repo.write("assets/x.bin", "\x00\x01\x02 bin from the lane");
     try repo.commit("agent: new texture");
     try repo.onMain();
@@ -401,8 +428,7 @@ test "merge: a plan writes nothing, even with text merges and conflicts to work 
     var repo: Repo = undefined;
     try repo.init();
     defer repo.deinit();
-    try repo.lane("l1");
-    try repo.on("l1");
+    try repo.onNewLane("l1");
     try repo.write(scene_path, scene(camera ++ "," ++ cube("[1,0,0]") ++ "," ++ named("2", "Enemy")));
     try repo.write("scripts/a.lua", "-- ONE\n-- two\n-- three\n-- four\n-- five\n");
     try repo.write("assets/new.bin", "\x00new");
@@ -427,8 +453,7 @@ test "merge: the main copy's unsaved changes to a lane's path are named, and sav
     var repo: Repo = undefined;
     try repo.init();
     defer repo.deinit();
-    try repo.lane("l1");
-    try repo.on("l1");
+    try repo.onNewLane("l1");
     try repo.write("scripts/a.lua", "-- ONE\n-- two\n-- three\n-- four\n-- five\n");
     try repo.commit("agent: line one");
     try repo.onMain();
@@ -486,8 +511,7 @@ test "merge: only the files or entities asked for are taken, and the commit says
     var repo: Repo = undefined;
     try repo.init();
     defer repo.deinit();
-    try repo.lane("l1");
-    try repo.on("l1");
+    try repo.onNewLane("l1");
     try repo.write(scene_path, scene(camera ++ "," ++ cube("[1,0,0]") ++ "," ++ named("2", "Enemy") ++ "," ++ named("3", "Coin")));
     try repo.write("scripts/a.lua", "-- ONE\n-- two\n-- three\n-- four\n-- five\n");
     try repo.commit("agent: an enemy, a coin, a script");
@@ -529,8 +553,7 @@ test "merge: a file one side removed while the other changed it is a conflict" {
     var repo: Repo = undefined;
     try repo.init();
     defer repo.deinit();
-    try repo.lane("l1");
-    try repo.on("l1");
+    try repo.onNewLane("l1");
     _ = try repo.git(&.{ "rm", "-q", "scripts/old.lua" });
     try repo.commit("agent: removed the old script");
     try repo.onMain();
@@ -579,8 +602,7 @@ test "merge: a plan's own files follow no link a project came with" {
         var repo: Repo = undefined;
         try repo.init();
         defer repo.deinit();
-        try repo.lane("l1");
-        try repo.on("l1");
+        try repo.onNewLane("l1");
         try repo.write("scripts/a.lua", "-- ONE\n-- two\n-- three\n-- four\n-- five\n");
         try repo.commit("agent: one");
         try repo.onMain();

@@ -7,6 +7,8 @@ const std = @import("std");
 
 const history = @import("history.zig");
 const ops_session = @import("../ops/ops.zig");
+const git_process = @import("../util/git_process.zig");
+const repo_template = @import("../util/repo_template.zig");
 
 const History = history.History;
 const expect = std.testing.expect;
@@ -43,7 +45,23 @@ const Repo = struct {
         branch: []const u8 = "master",
     };
 
+    /// The repository on `master`, made once per test binary and laid down
+    /// again after (`util/repo_template.zig`): five `git` processes saved a test.
+    var master_template: repo_template.Template = .{};
+
     fn init(options: Options) !Repo {
+        var repo = try empty();
+        errdefer repo.deinit();
+        if (std.mem.eql(u8, options.branch, "master")) {
+            try master_template.layOrMake(std.testing.io, repo.root, &repo, makeMaster);
+        } else {
+            try repo.make(options.branch);
+        }
+        return repo;
+    }
+
+    /// An empty `proj` folder in a fresh temporary directory.
+    fn empty() !Repo {
         const allocator = std.testing.allocator;
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
@@ -52,22 +70,29 @@ const Repo = struct {
         const root = try std.fs.path.join(allocator, &.{ buffer[0..length], "proj" });
         errdefer allocator.free(root);
         try std.Io.Dir.cwd().createDirPath(std.testing.io, root);
+        return .{ .tmp = tmp, .root = root };
+    }
 
-        var repo: Repo = .{ .tmp = tmp, .root = root };
-        try repo.write("project.json",
+    fn makeMaster(self: *Repo) anyerror!void {
+        try self.make("master");
+    }
+
+    /// The project, `git init` on `branch`, and its first commit.
+    fn make(self: *Repo, branch: []const u8) !void {
+        const allocator = std.testing.allocator;
+        try self.write("project.json",
             \\{"name":"proj","engine_version":"0.1.0","default_scene":"scenes/main.json"}
         );
-        try repo.write("scenes/main.json", scene_one);
-        try repo.write(".gitignore", ".zigame/\n");
-        _ = try repo.git(&.{ "init", "-q" });
-        const head_ref = try std.fmt.allocPrint(allocator, "refs/heads/{s}", .{options.branch});
+        try self.write("scenes/main.json", scene_one);
+        try self.write(".gitignore", ".zigame/\n");
+        allocator.free(try self.git(&.{ "init", "-q" }));
+        const head_ref = try std.fmt.allocPrint(allocator, "refs/heads/{s}", .{branch});
         defer allocator.free(head_ref);
-        _ = try repo.git(&.{ "symbolic-ref", "HEAD", head_ref });
+        allocator.free(try self.git(&.{ "symbolic-ref", "HEAD", head_ref }));
         // Engine-made repositories pin this off so the tests can compare bytes
         // on Windows exactly as they do on Linux.
-        _ = try repo.git(&.{ "config", "core.autocrlf", "false" });
-        try repo.commit("zigame: new project from template empty");
-        return repo;
+        allocator.free(try self.git(&.{ "config", "core.autocrlf", "false" }));
+        try self.commit("zigame: new project from template empty");
     }
 
     fn deinit(self: *Repo) void {
@@ -83,7 +108,7 @@ const Repo = struct {
         defer argv.deinit(allocator);
         try argv.appendSlice(allocator, &.{ "git", "-c", "user.name=zigame", "-c", "user.email=zigame@localhost" });
         try argv.appendSlice(allocator, args);
-        const result = try std.process.run(allocator, std.testing.io, .{ .argv = argv.items, .cwd = .{ .path = self.root } });
+        const result = try git_process.run(allocator, std.testing.io, self.root, argv.items);
         defer allocator.free(result.stderr);
         errdefer allocator.free(result.stdout);
         if (!result.term.success()) return error.GitFailed;
@@ -142,16 +167,13 @@ const Repo = struct {
     }
 };
 
-/// Skip the test when this machine has no usable `git`.
+/// Skip the test when this machine has no `git` on `PATH`: looked up once per
+/// test binary (`git_process.gitExecutable`), no process started.
 fn requireGit() !void {
-    const allocator = std.testing.allocator;
-    const result = std.process.run(allocator, std.testing.io, .{ .argv = &.{ "git", "--version" } }) catch {
+    _ = git_process.gitExecutable(std.testing.io) catch {
         std.debug.print("git not available in this environment; skipping\n", .{});
         return error.SkipZigTest;
     };
-    defer allocator.free(result.stdout);
-    defer allocator.free(result.stderr);
-    if (!result.term.success()) return error.SkipZigTest;
 }
 
 /// The four-checkpoint project the rollback tests share: a script arrives in
@@ -178,15 +200,41 @@ fn renameRetrying(from: []const u8, to: []const u8) !void {
 }
 
 fn seeded() !Repo {
-    var repo = try Repo.init(.{});
+    var repo = try Repo.empty();
     errdefer repo.deinit();
+    try seeded_template.layOrMake(std.testing.io, repo.root, &repo, seed);
+    return repo;
+}
+
+/// `seeded`'s repository, made once per test binary and laid down again after
+/// (`util/repo_template.zig`): eleven `git` processes saved a test.
+var seeded_template: repo_template.Template = .{};
+
+fn seed(repo: *Repo) anyerror!void {
+    try repo.make("master");
     try repo.write("scripts/a.lua", "print('a')\n");
     try repo.commit("agent: add a script");
     try repo.write("scenes/main.json", scene_two);
     try repo.commit("agent: move the cube and add a lamp");
     try repo.write("scenes/main.json", scene_two ++ "\n");
     try repo.commit("edit: nudge the cube");
-    return repo;
+}
+
+test "these tests' repositories start no git after the first: each is laid down again, the same commits" {
+    try requireGit();
+    var first = try seeded();
+    defer first.deinit();
+    var plain = try Repo.init(.{});
+    defer plain.deinit();
+    const before = git_process.spawnCount();
+    var again = try seeded();
+    defer again.deinit();
+    var plain_again = try Repo.init(.{});
+    defer plain_again.deinit();
+    try expectEqual(before, git_process.spawnCount());
+    try expectEqual(@as(u32, 4), try again.commitCount());
+    try expectEqual(@as(u32, 1), try plain_again.commitCount());
+    try expect(try again.isClean());
 }
 
 test "list classifies checkpoints by their subject prefix and captions them" {
@@ -1036,8 +1084,6 @@ test "openHere uses the engine's shared blocking Io" {
 }
 
 // ─── What a refresh costs (docs/HISTORY.md) ─────────────────────────────────
-
-const git_process = @import("../util/git_process.zig");
 
 test "a HEAD file names its branch, and anything else is a question for git" {
     try expectEqualStrings("master", history.branchFromHeadFile("ref: refs/heads/master\n").?);
