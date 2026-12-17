@@ -124,6 +124,69 @@ test "edit trail: a file that changes while the agent acts is the agent's; one s
     try expect(!contains(note, "fox"));
 }
 
+test "edit trail: a change waits out the slack, so a tool's window opened a little after its file landed still covers it" {
+    const trail = try newTrail();
+    defer testing.allocator.destroy(trail);
+    const slack = EditTrail.window_slack_ms;
+    // The agent's Bash wrote a file at 1000; the editor read its call at 1300.
+    trail.noteFile(1000, "scripts/made_by_bash.lua", .created);
+    trail.settle(1000 + slack - 1);
+    try expectEqual(@as(usize, 1), trail.waitingCount());
+    const bash = trail.agentBegin(0, 1300);
+    trail.agentEnd(bash, 1400);
+    trail.settle(1000 + slack);
+    try expectEqual(@as(usize, 0), trail.waitingCount());
+    // The person's save well after it is on the trail once its slack passed.
+    trail.noteFile(3000, "scripts/coin.lua", .modified);
+    trail.settle(3000 + slack);
+    try expectEqual(@as(usize, 1), trail.len);
+    try expectEqualStrings("scripts/coin.lua", trail.ring[0].path.get());
+}
+
+test "edit trail: a Write's window covers its own file only, and takes that file's change seen before its call was read" {
+    const trail = try newTrail();
+    defer testing.allocator.destroy(trail);
+    // The file landed at 1000 and waits; the Write's call is read at 5000,
+    // past the slack (a long frame): the waiting change is still its own.
+    trail.noteFile(1000, "scripts/agent.lua", .created);
+    const write = trail.agentBeginFile(0, 5000, "scripts/agent.lua");
+    try expectEqual(@as(usize, 0), trail.waitingCount());
+    // While it waits for its answer, the person saves another file.
+    trail.noteFile(5200, "scripts/notes.lua", .created);
+    trail.settle(6000);
+    try expectEqual(@as(usize, 1), trail.len);
+    try expectEqualStrings("scripts/notes.lua", trail.ring[0].path.get());
+    // Its own file, written again, is its own; inside its slack too.
+    try expect(!trail.recordFile(5900, "scripts/./agent.lua", .modified));
+    trail.agentEnd(write, 7000);
+    try expect(!trail.recordFile(7000 + EditTrail.window_slack_ms, "scripts/agent.lua", .modified));
+    try expect(trail.recordFile(7100, "scripts/hud.lua", .created));
+    // Asked about any file, the agent was acting.
+    try expect(trail.isAgentActing(6000));
+}
+
+test "edit trail: a window naming a path too long to keep covers every file, and a full queue judges its oldest at once" {
+    const trail = try newTrail();
+    defer testing.allocator.destroy(trail);
+    var long: [220]u8 = @splat('x');
+    @memcpy(long[0..7], "assets/");
+    _ = trail.agentBeginFile(0, 1000, &long);
+    try expect(!trail.recordFile(1100, "scripts/any.lua", .created));
+    trail.agentEndAll(1200);
+    // 64 changes wait; the 65th judges the oldest now, outside any window.
+    for (0..65) |index| {
+        var buffer: [32]u8 = undefined;
+        trail.noteFile(10_000 + @as(i64, @intCast(index)), try std.fmt.bufPrint(&buffer, "scripts/f{d}.lua", .{index}), .created);
+    }
+    try expectEqual(@as(usize, 1), trail.len);
+    try expectEqualStrings("scripts/f0.lua", trail.ring[0].path.get());
+    try expectEqual(@as(usize, 64), trail.waitingCount());
+    // Closing judges what still waits.
+    trail.settle(std.math.maxInt(i64));
+    try expectEqual(@as(usize, 0), trail.waitingCount());
+    try expectEqual(@as(usize, 65), trail.len);
+}
+
 test "edit trail: it is bounded — the oldest entries are dropped and counted — and the answer pages forward from since" {
     const trail = try newTrail();
     defer testing.allocator.destroy(trail);

@@ -1192,7 +1192,9 @@ pub const Session = struct {
     /// and the session itself.
     pub fn deinit(self: *Session) void {
         const allocator = self.allocator;
-        // What the person changed since the last write of the trail's file.
+        // What the person changed since the last write of the trail's file,
+        // the watcher's changes still waiting judged now.
+        self.edit_trail.settle(std.math.maxInt(i64));
         edit_trail_ops.save(self);
         // A Blender call still waiting is failed (a host that never closed
         // the mailbox), its Blender left to finish on its own.
@@ -1290,6 +1292,10 @@ pub const Session = struct {
         merge_background.step(self, true);
         tests_background.step(self, true);
         lane_background.step(self, true);
+        // The watcher's changes from earlier frames first: by now the agent's
+        // lines of the frame each was seen in are folded (docs/HISTORY.md →
+        // "The edit trail").
+        edit_trail_ops.settle(self);
         const ran = self.mailbox.pump();
         self.applyFileChanges();
         edit_trail_ops.saveIfDue(self);
@@ -1305,6 +1311,7 @@ pub const Session = struct {
         merge_background.step(self, false);
         tests_background.step(self, false);
         lane_background.step(self, false);
+        edit_trail_ops.settle(self);
         self.applyFileChanges();
         edit_trail_ops.saveIfDue(self);
         procgen_ops.update(self);

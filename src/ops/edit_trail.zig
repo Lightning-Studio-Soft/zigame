@@ -7,7 +7,10 @@
 //! the editor's edit paths are the only writers of `recordPerson`, and a file
 //! the watcher sees changing while the agent was acting (one of its zigame
 //! calls, or one of its own CLI tools) is the agent's (`agentBegin` /
-//! `agentEnd`, `isAgentActing`).
+//! `agentEnd`, `isAgentActing`). A tool that writes only the file it names
+//! covers that file alone (`agentBeginFile`), and a change waits until the
+//! slack has passed before it is judged (`noteFile`, `settle`), so a window
+//! the editor opens a little after the file landed still covers it.
 //!
 //! **One trail per copy.** It lives on `ops.Session`, so the main copy's editor
 //! and a lane's worker each keep their own with this same code,
@@ -24,6 +27,7 @@
 //! **Threads.** The owner thread records; the MCP server's connections take
 //! notes and open and close the agent's windows. Every method locks.
 const std = @import("std");
+const samePath = @import("../project/watcher.zig").samePath;
 
 const Allocator = std.mem.Allocator;
 
@@ -70,6 +74,11 @@ fn Text(comptime size: usize) type {
     };
 }
 
+/// The longest project-relative path kept whole: an entry cuts a longer one,
+/// and a window of the agent's that names one covers every file instead.
+const path_bytes: usize = 160;
+const Path = Text(path_bytes);
+
 /// `text` cut to at most `limit` bytes, never inside a UTF-8 sequence.
 fn cut(text: []const u8, limit: usize) []const u8 {
     if (text.len <= limit) return text;
@@ -105,7 +114,7 @@ pub const Entry = struct {
     old: Text(80) = .{},
     new: Text(80) = .{},
     /// A file's project-relative path, and how it changed.
-    path: Text(160) = .{},
+    path: Path = .{},
     change: Change = .modified,
 };
 
@@ -168,10 +177,19 @@ pub const EditTrail = struct {
     closed_len: usize = 0,
     next_window: u64 = 1,
 
+    /// The watcher's changes not judged yet, oldest first (`noteFile`).
+    waiting: [max_waiting]Waiting = undefined,
+    waiting_len: usize = 0,
+
     const max_open: usize = 32;
     const max_closed: usize = 64;
-    const OpenWindow = struct { key: u64, start_ms: i64 };
-    const Window = struct { start_ms: i64, end_ms: i64 };
+    const max_waiting: usize = 64;
+    /// A window's `file` is the one file it covers; empty, every file.
+    const OpenWindow = struct { key: u64, start_ms: i64, file: Path };
+    const Window = struct { start_ms: i64, end_ms: i64, file: Path };
+    /// `whole`: the path was short enough to keep (a cut one is matched by
+    /// time alone, as before windows named files).
+    const Waiting = struct { at_ms: i64, path: Path, whole: bool, change: Change };
 
     /// A spin lock, not an `Io` one: the owner thread and the MCP server's
     /// connections run on different `Io`s, and every hold is a few
@@ -258,13 +276,71 @@ pub const EditTrail = struct {
     }
 
     /// **A file the watcher saw change** (owner thread), at `at_ms` (its
-    /// modification time; the time it was seen for a deletion). The agent's
-    /// own writes are left out here: inside one of its windows it is its own.
-    /// Answers whether it was recorded.
+    /// modification time; the time it was seen for a deletion), waiting to be
+    /// judged until `window_slack_ms` after `at_ms` (`settle`): the editor
+    /// opens a window of the CLI's own tools when it reads the tool's line,
+    /// which can come in the same frame as the file it wrote, or just after.
+    /// A full queue judges its oldest now.
+    pub fn noteFile(self: *EditTrail, at_ms: i64, path: []const u8, change: Change) void {
+        self.lock();
+        defer self.unlock();
+        if (self.waiting_len == max_waiting) {
+            const oldest = self.waiting[0];
+            self.dropWaiting(0);
+            _ = self.recordFileLocked(oldest.at_ms, if (oldest.whole) oldest.path.get() else null, oldest.path.get(), oldest.change);
+        }
+        const waiting = &self.waiting[self.waiting_len];
+        waiting.* = .{ .at_ms = at_ms, .path = .{}, .whole = path.len <= path_bytes, .change = change };
+        waiting.path.set(path);
+        self.waiting_len += 1;
+    }
+
+    /// **Judge the waiting changes written `window_slack_ms` or more before
+    /// `now_ms`**, oldest first: by then every window that covers one has
+    /// opened. `Session.pump` calls it as a frame begins, before the watcher's
+    /// new changes, so a change waits at least for the agent's lines of the
+    /// frame it was seen in. `maxInt(i64)` judges them all (closing).
+    pub fn settle(self: *EditTrail, now_ms: i64) void {
+        self.lock();
+        defer self.unlock();
+        var index: usize = 0;
+        while (index < self.waiting_len) {
+            const waiting = self.waiting[index];
+            if (waiting.at_ms +| window_slack_ms > now_ms) {
+                index += 1;
+                continue;
+            }
+            self.dropWaiting(index);
+            _ = self.recordFileLocked(waiting.at_ms, if (waiting.whole) waiting.path.get() else null, waiting.path.get(), waiting.change);
+        }
+    }
+
+    /// How many of the watcher's changes wait to be judged.
+    pub fn waitingCount(self: *EditTrail) usize {
+        self.lock();
+        defer self.unlock();
+        return self.waiting_len;
+    }
+
+    fn dropWaiting(self: *EditTrail, index: usize) void {
+        std.mem.copyForwards(Waiting, self.waiting[index .. self.waiting_len - 1], self.waiting[index + 1 .. self.waiting_len]);
+        self.waiting_len -= 1;
+    }
+
+    /// **A file judged now** (owner thread): on the trail unless one of the
+    /// agent's windows covers it (`at_ms` inside it, give or take the slack,
+    /// and the file one it names, if it names one). Answers whether it was
+    /// recorded. The watcher's changes go through `noteFile`.
     pub fn recordFile(self: *EditTrail, at_ms: i64, path: []const u8, change: Change) bool {
         self.lock();
         defer self.unlock();
-        if (self.actingLocked(at_ms)) return false;
+        return self.recordFileLocked(at_ms, if (path.len <= path_bytes) path else null, path, change);
+    }
+
+    /// `named`: the path a window naming one file is matched with; null when
+    /// it was too long to keep, so any window covering `at_ms` takes it.
+    fn recordFileLocked(self: *EditTrail, at_ms: i64, named: ?[]const u8, path: []const u8, change: Change) bool {
+        if (self.actingLocked(at_ms, named)) return false;
         self.dirty = true;
         if (self.newest()) |last| {
             if (last.seq > self.told and last.kind == .file and std.mem.eql(u8, last.path.get(), cut(path, last.path.bytes.len))) {
@@ -291,6 +367,29 @@ pub const EditTrail = struct {
     pub fn agentBegin(self: *EditTrail, key: u64, now_ms: i64) u64 {
         self.lock();
         defer self.unlock();
+        return self.openLocked(key, now_ms, "");
+    }
+
+    /// The agent started one of its CLI's tools that writes only the file
+    /// `path` names (project-relative): its window covers that file alone, so
+    /// the person's save of another one meanwhile is still the person's. It
+    /// also takes a change to that file that waits to be judged, whenever it
+    /// was written: the CLI prints the call before it writes, but the editor
+    /// may read the line after the watcher saw the file. A path too long to
+    /// keep, or none, covers every file (`agentBegin`).
+    pub fn agentBeginFile(self: *EditTrail, key: u64, now_ms: i64, path: []const u8) u64 {
+        self.lock();
+        defer self.unlock();
+        if (path.len == 0 or path.len > path_bytes) return self.openLocked(key, now_ms, "");
+        var index: usize = 0;
+        while (index < self.waiting_len) {
+            const waiting = &self.waiting[index];
+            if (waiting.whole and samePath(waiting.path.get(), path)) self.dropWaiting(index) else index += 1;
+        }
+        return self.openLocked(key, now_ms, path);
+    }
+
+    fn openLocked(self: *EditTrail, key: u64, now_ms: i64, file: []const u8) u64 {
         const chosen = if (key != 0) key else blk: {
             self.next_window += 1;
             break :blk self.next_window | (1 << 63);
@@ -300,7 +399,9 @@ pub const EditTrail = struct {
             // the oldest is taken as ended now.
             self.closeLocked(0, now_ms);
         }
-        self.open[self.open_len] = .{ .key = chosen, .start_ms = now_ms };
+        const window = &self.open[self.open_len];
+        window.* = .{ .key = chosen, .start_ms = now_ms, .file = .{} };
+        window.file.set(file);
         self.open_len += 1;
         return chosen;
     }
@@ -326,28 +427,36 @@ pub const EditTrail = struct {
         std.mem.copyForwards(OpenWindow, self.open[index .. self.open_len - 1], self.open[index + 1 .. self.open_len]);
         self.open_len -= 1;
         const slot = (self.closed_head + self.closed_len) % max_closed;
-        self.closed[slot] = .{ .start_ms = window.start_ms, .end_ms = now_ms };
+        self.closed[slot] = .{ .start_ms = window.start_ms, .end_ms = now_ms, .file = window.file };
         if (self.closed_len == max_closed) {
             self.closed_head = (self.closed_head + 1) % max_closed;
         } else self.closed_len += 1;
     }
 
-    /// Whether the agent was acting at `at_ms`, give or take `window_slack_ms`.
+    /// Whether the agent was acting at `at_ms`, give or take `window_slack_ms`,
+    /// on any file.
     pub fn isAgentActing(self: *EditTrail, at_ms: i64) bool {
         self.lock();
         defer self.unlock();
-        return self.actingLocked(at_ms);
+        return self.actingLocked(at_ms, null);
     }
 
-    fn actingLocked(self: *EditTrail, at_ms: i64) bool {
-        for (self.open[0..self.open_len]) |window| {
-            if (at_ms >= window.start_ms - window_slack_ms) return true;
+    /// Whether a window covers a change at `at_ms` to `path`; a window naming
+    /// one file covers only that one, and a null `path` any.
+    fn actingLocked(self: *EditTrail, at_ms: i64, path: ?[]const u8) bool {
+        for (self.open[0..self.open_len]) |*window| {
+            if (at_ms >= window.start_ms - window_slack_ms and covers(&window.file, path)) return true;
         }
         for (0..self.closed_len) |index| {
-            const window = self.closed[(self.closed_head + index) % max_closed];
-            if (at_ms >= window.start_ms - window_slack_ms and at_ms <= window.end_ms + window_slack_ms) return true;
+            const window = &self.closed[(self.closed_head + index) % max_closed];
+            if (at_ms >= window.start_ms - window_slack_ms and at_ms <= window.end_ms + window_slack_ms and covers(&window.file, path)) return true;
         }
         return false;
+    }
+
+    fn covers(file: *const Path, path: ?[]const u8) bool {
+        const named = path orelse return true;
+        return file.len == 0 or samePath(file.get(), named);
     }
 
     // ─── Telling the agent ─────────────────────────────────────────────────

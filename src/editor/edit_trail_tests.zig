@@ -27,6 +27,7 @@ const mcp = @import("../mcp/server.zig");
 const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
 const edit_trail = @import("../ops/edit_trail.zig");
+const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 
 const Session = ops_mod.Session;
@@ -333,4 +334,134 @@ test "edit trail: the person moves the agent's crate and saves a file while the 
     try expect(std.mem.indexOf(u8, trail_answer, "agent.lua") == null);
     try expect(std.mem.indexOf(u8, trail_answer, edit_trail.EditTrail.marker) == null);
     std.debug.print("edit trail: the agent's next answer carried {d} bytes of note\n", .{next_answer.len - (std.mem.indexOf(u8, next_answer, edit_trail.EditTrail.marker) orelse 0)});
+}
+
+// ─── The agent's lines and the watcher, frame by frame ─────────────────────
+
+/// A project with a chat and no CLI behind it: a test folds the agent's lines
+/// where a frame folds them (`ChatPane.foldEventForTest`, after
+/// `Session.pump`) and says when the watcher has seen a file, so what lands in
+/// which frame is the test's choice, never the machine's speed.
+const Frames = struct {
+    tmp: std.testing.TmpDir,
+    root: []u8,
+    session: *Session,
+    agent: *AgentSession,
+    pane: ChatPane,
+
+    fn open(self: *Frames) !void {
+        self.tmp = std.testing.tmpDir(.{});
+        errdefer self.tmp.cleanup();
+        var buffer: [Dir.max_path_bytes]u8 = undefined;
+        const length = try self.tmp.dir.realPath(io, &buffer);
+        self.root = try std.fs.path.join(allocator, &.{ buffer[0..length], "fox" });
+        errdefer allocator.free(self.root);
+        var project = try Project.createWithOptions(allocator, self.root, "empty", "Fox", .{ .git = false });
+        project.deinit();
+        self.session = try Session.open(allocator, io, self.root);
+        errdefer self.session.deinit();
+        self.agent = try AgentSession.createWith(allocator, &self.session.project, .{ .provider = .claude }, .{
+            .provider = .claude,
+            .executable = try allocator.dupe(u8, "C:/fake/zigame-edit-trail-test.exe"),
+            .version = null,
+            .install_hint = agent_mod.discover.installHint(.claude),
+        });
+        self.pane = .initLive(allocator, self.session, self.agent);
+    }
+
+    fn close(self: *Frames) void {
+        self.pane.deinit();
+        self.agent.destroy();
+        self.session.deinit();
+        allocator.free(self.root);
+        self.tmp.cleanup();
+    }
+
+    /// A file lands on disk and the watcher sees it settle: the next frame
+    /// takes the change.
+    fn lands(self: *Frames, rel: []const u8) !void {
+        try self.session.project.writeFile(rel, "return {}\n");
+        const watcher = self.session.watcher.?;
+        watcher.scanOnce();
+        watcher.scanOnce();
+    }
+
+    /// The agent's Write is called, naming its file as Claude Code does: by
+    /// its absolute path.
+    fn writeCalled(self: *Frames, id: []const u8, rel: []const u8) !void {
+        const path = try std.fs.path.join(allocator, &.{ self.root, rel });
+        defer allocator.free(path);
+        const input = try std.json.Stringify.valueAlloc(allocator, .{ .file_path = path, .content = "return {}\n" }, .{});
+        defer allocator.free(input);
+        try self.pane.foldEventForTest(.{ .tool_use = .{ .id = id, .name = "Write", .input_json = input } });
+    }
+
+    /// The agent's Write answers.
+    fn writeAnswered(self: *Frames, id: []const u8) !void {
+        try self.pane.foldEventForTest(.{ .tool_result = .{ .tool_use_id = id, .content = "File created successfully", .is_error = false } });
+    }
+
+    /// Frames until the slack after every file written so far has passed,
+    /// then one more: every change the watcher reported is judged by then.
+    fn settle(self: *Frames) !void {
+        const due = edit_trail_ops.nowMs(io) + edit_trail.EditTrail.window_slack_ms;
+        while (edit_trail_ops.nowMs(io) <= due) {
+            _ = self.session.pump();
+            try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+        }
+        _ = self.session.pump();
+    }
+
+    /// The trail as `edit_trail` answers it (the caller frees it).
+    fn trail(self: *Frames) ![]u8 {
+        return self.session.ops().editTrail(allocator, .{});
+    }
+};
+
+fn expectAbsent(haystack: []const u8, needle: []const u8) !void {
+    if (std.mem.indexOf(u8, haystack, needle) == null) return;
+    std.debug.print("expected no \"{s}\" in:\n{s}\n", .{ needle, haystack });
+    return error.TestUnexpectedContains;
+}
+
+test "edit trail: the agent's file and its Write's call, read in one long frame, are the agent's; the person's save right after is the person's" {
+    var frames: Frames = undefined;
+    try frames.open();
+    defer frames.close();
+    if (frames.session.watcher == null) return error.SkipZigTest;
+    // Claude Code prints the Write's call, then writes its file. The next
+    // frame comes late, past the slack: in it the watcher's change is taken
+    // first, then the CLI's line.
+    try frames.lands("scripts/agent.lua");
+    try std.Io.sleep(io, .fromMilliseconds(edit_trail.EditTrail.window_slack_ms + 100), .awake);
+    _ = frames.session.pump();
+    try frames.writeCalled("toolu_w1", "scripts/agent.lua");
+    try frames.writeAnswered("toolu_w1");
+    // The person saves another file the moment the Write has answered.
+    try frames.lands("scripts/notes.lua");
+    try frames.settle();
+
+    const answer = try frames.trail();
+    defer allocator.free(answer);
+    try expectAbsent(answer, "agent.lua");
+    try expectContains(answer, "created scripts/notes.lua on disk");
+}
+
+test "edit trail: the person's save of another file while the agent's Write waits for its answer is the person's" {
+    var frames: Frames = undefined;
+    try frames.open();
+    defer frames.close();
+    if (frames.session.watcher == null) return error.SkipZigTest;
+    // The Write's call is read, and its answer comes late: a busy machine,
+    // or the person still deciding on its approval card.
+    try frames.writeCalled("toolu_w2", "scripts/agent.lua");
+    try frames.lands("scripts/agent.lua");
+    try frames.lands("scripts/notes.lua");
+    try frames.settle();
+
+    const answer = try frames.trail();
+    defer allocator.free(answer);
+    try expectContains(answer, "created scripts/notes.lua on disk");
+    try expectAbsent(answer, "agent.lua");
+    try frames.writeAnswered("toolu_w2");
 }

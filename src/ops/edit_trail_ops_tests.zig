@@ -46,12 +46,17 @@ const Fixture = struct {
         try self.session.project.writeFile(rel, data);
     }
 
-    /// Two watcher scans (seen, then stable) and the frame's `pump`.
-    fn sync(self: *Fixture) void {
+    /// Two watcher scans (seen, then stable), then frames until the change
+    /// is judged: once the slack after it has passed (`EditTrail.settle`).
+    fn sync(self: *Fixture) !void {
         const watcher = self.session.watcher orelse return;
         watcher.scanOnce();
         watcher.scanOnce();
         _ = self.session.pump();
+        while (self.session.edit_trail.waitingCount() > 0) {
+            try std.Io.sleep(io, .fromMilliseconds(10), .awake);
+            _ = self.session.pump();
+        }
     }
 
     fn trailJson(self: *Fixture) ![]u8 {
@@ -65,12 +70,12 @@ test "edit trail ops: a script saved on disk is on the trail; one written while 
     if (fixture.session.watcher == null) return error.SkipZigTest;
 
     try fixture.write("scripts/coin.lua", "return {}\n");
-    fixture.sync();
+    try fixture.sync();
     // The agent's call is running while it writes its own file.
     const trail = &fixture.session.edit_trail;
     const call = trail.agentBegin(0, edit_trail_ops.nowMs(io));
     try fixture.write("scripts/fox.lua", "return {}\n");
-    fixture.sync();
+    try fixture.sync();
     trail.agentEnd(call, edit_trail_ops.nowMs(io));
 
     const answer = try fixture.trailJson();
