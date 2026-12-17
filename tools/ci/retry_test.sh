@@ -41,14 +41,32 @@ expect() {
 }
 
 flaky="$scratch/flaky.sh"
+# Zig's fetch names the dependency's line in the manifest that asked for it.
+zon="/runner/work/zigame/build.zig.zon:41:20: error:"
 expect "a command that passes runs once" 0 1 bash "$flaky" 0 "" 0
 expect "a compile error fails at once" 1 1 bash "$flaky" 9 "src/ops/mailbox_tests.zig:728:34: error: missing struct field: checkEngineUpdate" 1
 expect "a failing test fails at once, with its own exit code" 3 1 bash "$flaky" 9 "error: 'test' failed: 1 of 900 tests failed" 3
-expect "a 502 from a mirror is tried again" 0 2 bash "$flaky" 1 "error: bad HTTP response code: '502 Bad Gateway'" 1
-expect "a dropped git connection is tried again" 0 3 bash "$flaky" 2 "error: unable to discover remote git server capabilities: ConnectionResetByPeer" 1
-expect "a failed connection is tried again" 0 2 bash "$flaky" 1 "error: server connection failed: ConnectionTimedOut" 1
-expect "a cut-off download is tried again" 0 2 bash "$flaky" 1 "error: unable to decompress tarball: EndOfStream" 1
-expect "a fetch that fails every time stops after three runs" 1 3 bash "$flaky" 9 "error: HTTP request failed: ConnectionRefused" 1
+expect "a 502 from a mirror is tried again" 0 2 bash "$flaky" 1 "$zon bad HTTP response code: '502 Bad Gateway'" 1
+expect "a dropped git connection is tried again" 0 3 bash "$flaky" 2 "$zon unable to discover remote git server capabilities: ConnectionResetByPeer" 1
+expect "a failed connection is tried again" 0 2 bash "$flaky" 1 "$zon server connection failed: ConnectionTimedOut" 1
+expect "a cut-off download is tried again" 0 2 bash "$flaky" 1 "$zon unable to decompress tarball: EndOfStream" 1
+expect "a fetch that fails every time stops after three runs" 1 3 bash "$flaky" 9 "$zon HTTP request failed: ConnectionRefused" 1
+expect "a coloured fetch failure is tried again" 0 2 bash "$flaky" 1 $'\e[1m/runner/work/zigame/build.zig.zon:41:20: \e[31merror: \e[0m\e[1munable to list refs: EndOfStream\e[0m' 1
+# A test of the engine's own updater or downloader may print the same words: that is a test
+# failing, never a fetch, so it is not run again.
+expect "a failing test that prints a fetch's words fails at once" 1 1 bash "$flaky" 9 "update_tests.zig:88: error: HTTP request failed: ConnectionRefused" 1
+expect "a fetch's words in a test's log line are not a fetch" 1 1 bash "$flaky" 9 "warning(update): server connection failed: ConnectionTimedOut" 1
+
+# A run again says so, with the reason, as a warning on the job's page.
+export COUNT="$scratch/count-warning"
+bash tools/ci/retry.sh bash "$flaky" 1 "$zon bad HTTP response code: '502 Bad Gateway'" 1 > "$scratch/out" 2>&1
+if grep -q "^::warning::.*a package fetch failed (bad HTTP response code); running it again" "$scratch/out"; then
+    passed=$((passed + 1))
+else
+    echo "FAIL a run again prints a warning that names the failed fetch"
+    sed 's/^/  | /' "$scratch/out" | tail -8
+    failed=$((failed + 1))
+fi
 
 if command -v timeout > /dev/null || [ -x /usr/bin/timeout ]; then
     cat > "$scratch/hang.sh" <<'EOF'

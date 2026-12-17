@@ -2364,9 +2364,11 @@ A new push to a pull request cancels its running CI; no other run is ever cancel
 
 **A compile error fails once.** Every job fetches the packages in a step of its own
 (`.github/actions/zig-setup`), and every `zig build` goes through `tools/ci/retry.sh`, which
-runs it again only when its output names a failed fetch (a dropped connection, a mirror's
-502); a compile error or a failing test fails at once, and so does a build that runs past its
-limit, after printing every process still alive (`bash tools/ci/retry_test.sh` tests it). On
+runs it again only when Zig's fetch printed a network failure at a `build.zig.zon` line (a
+dropped connection, a mirror's 502), with a `::warning::` that names it; a compile error or a
+failing test fails at once, even one that prints the same words, and so does a build that runs
+past its limit, after printing every process still alive (`bash tools/ci/retry_test.sh` tests
+it). No other failure in CI is ever run again. On
 Windows, Defender's real-time scanning is off for the job. Runs on a branch (a push to `main`,
 the nightly run, a run by hand) save the caches, which every run of that branch restores, and
 every pull request into it (`.github/actions/zig-save`): the packages with Zig's global

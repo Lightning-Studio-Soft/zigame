@@ -4,10 +4,11 @@
 #   tools/ci/retry.sh [--hang-after SECONDS] <command> [args...]
 #
 # Package fetches go over https and git+https to GitHub, Codeberg and tarball mirrors, and now and
-# then one drops or a mirror answers 502. When the output names one of the failures Zig's fetch
-# prints, the command waits 20 s, then 90 s, and runs again: three runs in all. Anything else, a
-# compile error or a failing test, fails at once with the command's own exit code: running it
-# again would spend the same minutes on the same error.
+# then one drops or a mirror answers 502. When the output has a line where Zig's fetch names one of
+# those failures at a build.zig.zon, the command waits 20 s, then 90 s, and runs again (three runs
+# in all), and a warning says which failure it was. Anything else, a compile error, a failing test
+# (even one that prints the same words), fails at once with the command's own exit code: running
+# it again would spend the same minutes on the same error, or hide a test that fails now and then.
 #
 # With --hang-after, a run that goes past it (`zig build test` went silent twice on a Windows
 # runner, and never locally) has every zig, build-runner and test process still alive printed with
@@ -25,8 +26,11 @@ if [ $# = 0 ]; then
     exit 2
 fi
 
-# The messages of lib/compiler/Maker/Fetch.zig that mean the network, not the code.
+# The messages of lib/compiler/Maker/Fetch.zig that mean the network, not the code. Zig prints
+# each at the line of the build.zig.zon that names the package, and only a line that starts so
+# counts: a test of the engine's own updater may print the same words, and that is a test failing.
 network='HTTP request failed|HTTP response read failure|invalid HTTP response|bad HTTP response code|server connection failed|unable to create fetch stream|unable to discover remote git server capabilities|unable to list refs|unable to decompress tarball|unable to unpack (tarball|git files)'
+fetch_failed="^.*build\.zig\.zon:[0-9]+:[0-9]+: error: ($network)"
 
 timeout_cmd=""
 if [ -n "$hang_after" ]; then
@@ -67,8 +71,11 @@ for wait in ${ZIGAME_CI_RETRY_WAITS:-20 90} last; do
         echo "::error::$*: it did not finish in ${hang_after}s; still running:"
         show_and_stop
         exit 124
-    elif grep -qE "$network" "$log"; then
-        why="a package fetch failed ($(grep -m1 -oE "$network" "$log"))"
+    fi
+    # A coloured log has escape codes inside the line Zig printed.
+    fetch="$(sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -m1 -E "$fetch_failed")"
+    if [ -n "$fetch" ]; then
+        why="a package fetch failed ($(grep -oE "$network" <<< "$fetch" | head -1))"
     else
         echo "$*: exit $code, not a network failure, so it is not run again"
         exit "$code"
