@@ -18,6 +18,8 @@ const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const conversation = @import("conversation.zig");
 const chat_motion = @import("chat_motion.zig");
+// Not `motion`: `syncMotion` keeps a local by that name.
+const editor_motion = @import("motion.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const Context = @import("context.zig").Context;
 const ChatPane = @import("chat_pane.zig").ChatPane;
@@ -32,11 +34,12 @@ const waiting_lookback = 24;
 /// One sweep of the bar across the composer, seconds.
 const bar_period: f64 = 1.6;
 
-/// Whether the chat moves at all: not under the pane's own switch or dvui's,
+/// Whether the chat moves at all: not under Reduced motion (the editor's
+/// setting, or a pane test that leaves `harness.motion` off: `motion.zig`),
 /// nor on a clock that has not moved since the chat opened
 /// (`chat_motion.Motion.timeless`).
 pub fn reduced(self: *const ChatPane) bool {
-    return self.motion.reduce_motion or dvui.reduce_motion or self.motion.timeless();
+    return editor_motion.reduced() or self.motion.timeless();
 }
 
 /// **The frame's motion**, once per pass before the transcript is drawn:

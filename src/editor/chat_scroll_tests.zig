@@ -4,7 +4,9 @@
 //! back and forth. Each test drives a live Codex pane through real dvui
 //! passes the way the editor's loop does (the agent pumped once a frame, then
 //! a settle pass and a visible pass), records the offset every pass
-//! (`chat_motion.Scroll`) and holds the record to `expectStill`.
+//! (`chat_motion.Scroll`) and holds the record to `expectStill`. Every test
+//! sets `harness.motion`: a pane test runs still unless it asks, and the
+//! glide, the fades and the reveal are what these hold still.
 const std = @import("std");
 const dvui = @import("dvui");
 const agent_mod = @import("../agent/agent.zig");
@@ -233,6 +235,7 @@ test "answering the agent's question card leaves the transcript still at its end
     for ([_]f32{ 1, 1.25, 1.5, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -276,6 +279,7 @@ test "calls arriving frame after frame once a question is answered move the tran
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -346,6 +350,7 @@ test "a second question card arriving after the first was answered leaves the tr
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -386,6 +391,7 @@ test "the person's own words on a question card, answered, leave the transcript 
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -426,6 +432,7 @@ test "a reply streaming in word by word keeps the transcript at its end, never j
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -451,6 +458,7 @@ test "a burst of fifty events in one frame leaves the transcript still at its en
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -477,6 +485,7 @@ test "a picture arriving in a tool's answer leaves the transcript still at its e
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -494,6 +503,7 @@ test "a person scrolled up to read is never pulled down by new entries" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -528,6 +538,7 @@ test "a person scrolled up to read is never pulled down by new entries" {
 test "the pane resized and the interface scale changed mid-stream leave the transcript at its end" {
     var harness = try harness_mod.openShared(allocator, 900, 1100);
     defer harness.deinit();
+    harness.motion = true;
     harness.scale = 1.75;
     const fixture = try Fixture.init();
     defer fixture.deinit();
@@ -557,6 +568,7 @@ test "opening and closing a thinking card leaves a following transcript at its e
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -581,6 +593,7 @@ test "opening and closing a thinking card leaves a following transcript at its e
 test "a maximised transcript and an empty chat hold still" {
     var harness = try harness_mod.openShared(allocator, 2560, 1600);
     defer harness.deinit();
+    harness.motion = true;
     harness.scale = 1.75;
     const fixture = try Fixture.init();
     defer fixture.deinit();
@@ -598,6 +611,7 @@ test "a turn ending, and a long draft growing the composer, leave the transcript
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -674,6 +688,7 @@ test "the follow glides to a new end over several frames instead of jumping" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -701,6 +716,7 @@ test "a person reading above new entries is offered a jump to them, which glides
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 640, 1000);
         defer harness.deinit();
+        harness.motion = true;
         harness.scale = scale;
         const fixture = try Fixture.init();
         defer fixture.deinit();
@@ -735,6 +751,7 @@ test "a person reading above new entries is offered a jump to them, which glides
 test "a turn says what it is doing from send to its end: thinking, running a tool, waiting, then nothing" {
     var harness = try harness_mod.openShared(allocator, 640, 1000);
     defer harness.deinit();
+    harness.motion = true;
     harness.scale = 1.75;
     const fixture = try Fixture.init();
     defer fixture.deinit();
@@ -781,6 +798,7 @@ test "a turn says what it is doing from send to its end: thinking, running a too
 test "five hundred calls to one tool in a row are one card that grows in place, and a different tool starts another" {
     var harness = try harness_mod.openShared(allocator, 640, 1000);
     defer harness.deinit();
+    harness.motion = true;
     harness.scale = 1.75;
     const fixture = try Fixture.init();
     defer fixture.deinit();

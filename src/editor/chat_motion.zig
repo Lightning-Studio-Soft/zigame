@@ -401,9 +401,6 @@ pub const Presence = struct {
 pub const Motion = struct {
     /// The last pass's scroll (`Scroll`).
     scroll: Scroll = .{},
-    /// **Reduced motion**: every animation at its end at once (with dvui's
-    /// own `reduce_motion`). The editor's setting sets it.
-    reduce_motion: bool = false,
     /// The clock of this frame and of the frame before (`Context.now`).
     now: f64 = 0,
     before: f64 = 0,

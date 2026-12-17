@@ -193,7 +193,8 @@ fades in and the inspect drawer slides over 200 ms, on the same eased curve. A p
 half way goes back from where it is. A closing panel takes no clicks, so a click behind it lands on
 the frame it happens. Nothing asks for a frame once everything is still. The log drawer, the lane grid
 and photo mode change on one frame: they re-lay out the live picture, which would otherwise resize
-the game's render target every frame.
+the game's render target every frame. The chat's own motion (its glide, fades, reveal and bar) is
+under "The chat" above.
 
 **Reduced motion** (Settings → General → Appearance, `reduced_motion` in `editor.json`) makes every
 animation still: each change shows its last state on the frame it is asked for. It is the design
