@@ -543,14 +543,7 @@ fn toolsOverride(argv: []const []const u8) ?[]const u8 {
 
 /// Whether the tools override pre-approves exactly the tool `name`.
 fn preApproves(override: []const u8, name: []const u8) bool {
-    var buffer: [128]u8 = undefined;
-    const entry = std.fmt.bufPrint(&buffer, "{s} = {{approval_mode = \"approve\"}}", .{name}) catch return false;
-    var index: usize = 0;
-    while (std.mem.indexOfPos(u8, override, index, entry)) |at| : (index = at + 1) {
-        // A whole key: preceded by `{` or `, `, never the tail of a longer name.
-        if (at > 0 and (override[at - 1] == '{' or override[at - 1] == ' ')) return true;
-    }
-    return false;
+    return codex.toolsOverrideApproves(override, name);
 }
 
 test "the argv pre-approves, per tool, exactly the engine tools the Claude allowlist does" {
@@ -623,6 +616,75 @@ test "a Codex turn's command line fits cmd.exe's 8,191 characters through npm's 
         const length = cmdLineLength(argv);
         if (length > cmd_line_limit) std.debug.print("{s}: a {d}-character line, over cmd.exe's {d}\n", .{ @tagName(mode), length, cmd_line_limit });
         try expect(length <= cmd_line_limit);
+    }
+}
+
+/// Engine tools still to come that a turn's command line keeps room for,
+/// each named as long as the longest today.
+const tools_to_come = blk: {
+    var names: [20][]const u8 = undefined;
+    for (&names, 0..) |*name, index| name.* = std.fmt.comptimePrint("a_tool_still_to_come_{d:0>2}", .{index});
+    break :blk names;
+};
+
+/// A turn's settings on Windows with npm's Codex under a long user name and a
+/// long project folder: the paths a line's length grows with.
+fn npmCodexConfig(mode: api.PermissionMode) api.SpawnConfig {
+    return .{
+        .provider = .codex,
+        .executable = "C:\\Users\\a-rather-long-user-name\\AppData\\Roaming\\npm\\codex.cmd",
+        .cwd = "C:\\Users\\a-rather-long-user-name\\Documents\\zigame projects\\A Game With Quite A Long Name",
+        .mcp_url = "http://127.0.0.1:51800/mcp",
+        .permission_mode = mode,
+        .model = "gpt-5.5-codex",
+        .effort = "high",
+    };
+}
+
+test "a Codex turn's command line keeps room under cmd.exe's 8,191 characters for 20 more approved tools" {
+    // Every mode but bypass runs with the PermissionRequest hook, and with it
+    // the default mode's line was 8,486 characters: Codex did not start
+    // through npm's codex.cmd. Each approved tool must cost little enough
+    // that the list can grow.
+    const grown_all = comptime codex.toolsOverrideFrom(&(api.every_asking_engine_tool_name ++ tools_to_come));
+    const grown = comptime codex.toolsOverrideFrom(&(api.engine_tool_names ++ tools_to_come));
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var over = false;
+    for ([_]api.PermissionMode{ .default, .accept_edits, .plan, .dont_ask, .bypass }) |mode| {
+        const trust_arg: ?[]const u8 = if (mode == .bypass) null else real_trust_arg;
+        const argv = try codex.CodexHost.buildTurnArgv(arena, npmCodexConfig(mode), .workspace_write, "01a0673e-8f54-7671-bd63-6632328bce4a", &.{}, trust_arg, 300_000);
+        const override = toolsOverride(argv) orelse return error.TestExpectedToolsOverride;
+        const with_more = if (mode == .bypass) grown_all else grown;
+        const length = cmdLineLength(argv) - override.len - std.mem.count(u8, override, "\"") +
+            with_more.len + std.mem.count(u8, with_more, "\"");
+        if (length > cmd_line_limit) {
+            std.debug.print("{s}: a {d}-character line with 20 more tools, over cmd.exe's {d} (today {d})\n", .{ @tagName(mode), length, cmd_line_limit, cmdLineLength(argv) });
+            over = true;
+        }
+    }
+    try expect(!over);
+}
+
+test "a default-mode Codex turn with the hook starts npm's codex.cmd through cmd.exe" {
+    // What the length test counts, run for real: a `.cmd` stand-in for npm's
+    // codex.cmd, started with a default-mode turn's whole command line.
+    if (@import("builtin").os.tag != .windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "codex.cmd", .data = "@echo off\r\necho started\r\n" });
+    var exe_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var config = npmCodexConfig(.default);
+    config.executable = exe_buffer[0..try tmp.dir.realPathFile(testing.io, "codex.cmd", &exe_buffer)];
+    const argv = try codex.CodexHost.buildTurnArgv(arena, config, .workspace_write, "01a0673e-8f54-7671-bd63-6632328bce4a", &.{}, real_trust_arg, 300_000);
+    const result = try std.process.run(arena, testing.io, .{ .argv = argv, .create_no_window = true });
+    if (std.mem.indexOf(u8, result.stdout, "started") == null) {
+        std.debug.print("the stand-in did not start from a {d}-character line: {s}\n", .{ cmdLineLength(argv), std.mem.trim(u8, result.stderr, " \r\n") });
+        return error.TestExpectedStandInStarted;
     }
 }
 

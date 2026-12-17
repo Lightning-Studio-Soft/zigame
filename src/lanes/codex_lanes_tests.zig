@@ -479,9 +479,8 @@ test "lane_agent raises no card: Claude Code's allowlist and Codex's per-tool ov
     try expect(claude_listed);
     // Codex asks before a tool not annotated read-only unless it is approved
     // here, in every permission mode; a Turbo run is never asked either.
-    const entry = ", lane_agent = {approval_mode = \"approve\"}";
-    try expect(std.mem.indexOf(u8, codex.mcp_tools_override, entry) != null);
-    try expect(std.mem.indexOf(u8, codex.mcp_tools_override_all, entry) != null);
+    try expect(codex.toolsOverrideApproves(codex.mcp_tools_override, "lane_agent"));
+    try expect(codex.toolsOverrideApproves(codex.mcp_tools_override_all, "lane_agent"));
 }
 
 test "a lane session over its token limit or its time is stopped and its group says why; Stop in its lane's view stops it" {

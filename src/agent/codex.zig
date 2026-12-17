@@ -70,8 +70,9 @@ pub const mcp_config_file = ".zigame/codex-mcp.toml";
 /// prefix (`api.allowedToolsFor`).
 pub const default_allowed_tools = api.allowedToolsFor(tool_name_prefix);
 
-/// **Codex's `--allowedTools`**: `mcp_servers.zigame.tools={spawn =
-/// {approval_mode = "approve"}, …}`, one entry per tool the Claude allowlist
+/// **Codex's `--allowedTools`**:
+/// `mcp_servers.zigame.tools={spawn.approval_mode='approve',…}`
+/// (`toolsOverrideFrom`), one entry per tool the Claude allowlist
 /// pre-approves (`api.engine_tool_names`: every read-only tool and the
 /// undoable mutators), passed per invocation like the server's URL.
 ///
@@ -90,22 +91,48 @@ pub const mcp_tools_override = buildToolsOverride();
 /// never asks (`api.every_asking_engine_tool_name`). A tool the
 /// person always denies is refused at the engine's door instead
 /// (`mcp.tools.ToolGate.denied`), which tells the agent why.
-pub const mcp_tools_override_all = buildToolsOverrideFrom(&api.every_asking_engine_tool_name);
+pub const mcp_tools_override_all = toolsOverrideFrom(&api.every_asking_engine_tool_name);
 
 fn buildToolsOverride() []const u8 {
-    return buildToolsOverrideFrom(&api.engine_tool_names);
+    return toolsOverrideFrom(&api.engine_tool_names);
 }
 
-fn buildToolsOverrideFrom(comptime names: []const []const u8) []const u8 {
+/// **One `-c` override approving every tool in `names`**:
+/// `mcp_servers.zigame.tools={spawn.approval_mode='approve',…}`, a TOML
+/// inline table of dotted keys (the same table as `{spawn = {approval_mode =
+/// "approve"}, …}`), with no spaces and a literal string cmd.exe does not
+/// double. A tool costs its name and 25 characters, where the spaced form
+/// cost 34 on Windows: with the PermissionRequest hook, a default-mode
+/// turn's line was past cmd.exe's 8,191 characters, and npm's `codex.cmd`
+/// never ran. A name must be a bare TOML key, or Codex would read the line
+/// as a string.
+pub fn toolsOverrideFrom(comptime names: []const []const u8) []const u8 {
     comptime {
-        @setEvalBranchQuota(200_000);
+        @setEvalBranchQuota(400_000);
         var text: []const u8 = "mcp_servers." ++ mcp_server_name ++ ".tools={";
         for (names, 0..) |name, index| {
-            text = text ++ (if (index == 0) "" else ", ") ++ name ++ " = {approval_mode = \"approve\"}";
+            for (name) |byte| {
+                if (!std.ascii.isAlphanumeric(byte) and byte != '_' and byte != '-') @compileError("not a bare TOML key: " ++ name);
+            }
+            text = text ++ (if (index == 0) "" else ",") ++ name ++ tool_approval;
         }
         const done = text ++ "}";
         return done;
     }
+}
+
+/// What follows a tool's name in the tools override (`toolsOverrideFrom`).
+pub const tool_approval = ".approval_mode='approve'";
+
+/// Whether the tools override `override` approves exactly the tool `name`:
+/// its entry starts the table or follows a comma (`play` is not `replay`).
+pub fn toolsOverrideApproves(override: []const u8, name: []const u8) bool {
+    var index: usize = 0;
+    while (std.mem.indexOfPos(u8, override, index, name)) |at| : (index = at + 1) {
+        if (at == 0 or (override[at - 1] != '{' and override[at - 1] != ',')) continue;
+        if (std.mem.startsWith(u8, override[at + name.len ..], tool_approval)) return true;
+    }
+    return false;
 }
 /// **How long Codex lets one call to zigame's MCP server run**, in seconds:
 /// longer than a question card waits for the person
@@ -598,7 +625,7 @@ pub const CodexHost = struct {
     ///   ----
     ///   -c mcp_servers.zigame.url="http://127.0.0.1:<port>/mcp"
     ///   -c mcp_servers.zigame.tool_timeout_sec=900  # a card's ten minutes and more
-    ///   -c mcp_servers.zigame.tools={spawn = {approval_mode = "approve"}, …}
+    ///   -c mcp_servers.zigame.tools={spawn.approval_mode='approve',…}
     ///   [-c model_auto_compact_token_limit=<n>]     # `buildTurnArgv`'s limit
     ///   -C <project dir>
     ///   [-m <model>]

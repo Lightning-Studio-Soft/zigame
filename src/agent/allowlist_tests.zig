@@ -32,13 +32,8 @@ test "every tool of the playtest loop runs without a card, for Claude Code and f
             std.debug.print("{s} is not on the default allowlist: the agent's playtest stops on a card\n", .{name});
             missing += 1;
         }
-        // Codex reads the same set as a per-tool `approval_mode = "approve"`
-        // (an entry starts the table or follows ", ": `play` is not `replay`).
-        var first_buffer: [96]u8 = undefined;
-        const first = try std.fmt.bufPrint(&first_buffer, "{{{s} = {{approval_mode = \"approve\"}}", .{name});
-        var later_buffer: [96]u8 = undefined;
-        const later = try std.fmt.bufPrint(&later_buffer, ", {s} = {{approval_mode = \"approve\"}}", .{name});
-        if (std.mem.indexOf(u8, codex.mcp_tools_override, first) == null and std.mem.indexOf(u8, codex.mcp_tools_override, later) == null) {
+        // Codex reads the same set as a per-tool `approval_mode`.
+        if (!codex.toolsOverrideApproves(codex.mcp_tools_override, name)) {
             std.debug.print("{s} is not in Codex's tool override\n", .{name});
             missing += 1;
         }
@@ -68,14 +63,9 @@ test "the playtest loop's tools are real tools, and none of them needs a person"
     }
 }
 
-/// Whether Codex's per-tool override pre-approves `name` (an entry starts the
-/// table or follows ", ": `play` is not `replay`).
+/// Whether Codex's per-tool override pre-approves `name`.
 fn inCodexOverride(name: []const u8) bool {
-    var first_buffer: [96]u8 = undefined;
-    const first = std.fmt.bufPrint(&first_buffer, "{{{s} = {{approval_mode = \"approve\"}}", .{name}) catch return false;
-    var later_buffer: [96]u8 = undefined;
-    const later = std.fmt.bufPrint(&later_buffer, ", {s} = {{approval_mode = \"approve\"}}", .{name}) catch return false;
-    return std.mem.indexOf(u8, codex.mcp_tools_override, first) != null or std.mem.indexOf(u8, codex.mcp_tools_override, later) != null;
+    return codex.toolsOverrideApproves(codex.mcp_tools_override, name);
 }
 
 /// Whether Claude Code's `--allowedTools` names `name` exactly (an engine

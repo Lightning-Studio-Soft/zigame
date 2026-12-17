@@ -331,7 +331,7 @@ async function hookTrust() {
 
 async function runCodex() {
   const extra = [];
-  if (flag('allowlist')) extra.push('-c', 'mcp_servers.zigame.tools={spawn = {approval_mode = "approve"}, list_entities = {approval_mode = "approve"}}');
+  if (flag('allowlist')) extra.push('-c', "mcp_servers.zigame.tools={spawn.approval_mode='approve',list_entities.approval_mode='approve'}");
   if (flag('hook')) extra.push('-c', hookConfig, '-c', await hookTrust());
   const args = [
     'exec', '--json', '--color', 'never', '--skip-git-repo-check',

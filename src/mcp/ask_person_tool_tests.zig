@@ -171,7 +171,7 @@ test "asking is never a permission: on the default allowlist for both CLIs, neve
     }
     try expect(claude_listed);
     // Codex is told per tool what runs without asking.
-    try expect(std.mem.indexOf(u8, codex.mcp_tools_override, ask_ops.tool_name ++ " = {approval_mode = \"approve\"}") != null);
+    try expect(codex.toolsOverrideApproves(codex.mcp_tools_override, ask_ops.tool_name));
     // The row: read-only, no person-only flag (that would put a card first).
     const row = for (api.tools) |tool| {
         if (std.mem.eql(u8, tool.name, ask_ops.tool_name)) break tool;
