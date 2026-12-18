@@ -114,6 +114,14 @@ test "block textures: the adapter shows every BC7 and BC5 block as the encoder s
         try std.testing.expectEqual(err, total);
     }
 
+    // A software adapter decodes BC5's steps between two ends in 8-bit integers: lavapipe
+    // divides by 7 (or 5) and rounds down, up to 6/7 of a level under the step, past what a
+    // GPU's rounding gives. BC7 above is exact on it; BC5 is checked on a GPU.
+    if ((try device()).software) {
+        std.debug.print("a software adapter rounds BC5's steps down to 8 bits; skipping the BC5 half\n", .{});
+        return;
+    }
+
     var values: [across * 4][16][2]f32 = undefined;
     var lines: [values.len * block_encode.block_bytes]u8 = undefined;
     for (&values, 0..) |*block, index| {
