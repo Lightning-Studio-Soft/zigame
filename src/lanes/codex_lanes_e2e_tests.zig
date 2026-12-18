@@ -2,8 +2,8 @@
 //! `ProjectRuntime` wires it — a session, real `zigame worker` processes, the
 //! lanes' Codex sessions (`codex_lanes.zig`) on the MCP server, the agent
 //! session hosting a stand-in Codex, and the live chat. The stand-in is a
-//! shell script the real `CodexHost` runs, one process per turn as Codex
-//! does; a thread plays the model behind each process, calling the editor's
+//! shell script the real `CodexHost` runs, one `codex exec` process per turn as
+//! Codex runs them; a thread plays the model behind each process, calling the editor's
 //! MCP server as Codex would (a lane's session with the bearer token its
 //! environment carries). No paid turn, no network beyond 127.0.0.1.
 //!
@@ -120,6 +120,8 @@ const Model = struct {
     lanes_written: std.atomic.Value(bool) = .init(false),
     /// Set by the test when it gives up: the model stops waiting.
     quit: std.atomic.Value(bool) = .init(false),
+    /// The stand-in's file the model was waiting for when it stopped.
+    waited_for: []const u8 = "",
 
     fn run(self: *Model) void {
         self.play() catch |err| {
@@ -192,6 +194,7 @@ const Model = struct {
             if (Dir.cwd().readFileAlloc(io, file, self.arena, .limited(64 * 1024))) |bytes| return bytes else |_| {}
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
         }
+        self.waited_for = file;
         return error.StandInNeverStarted;
     }
 
@@ -303,6 +306,11 @@ const Fixture = struct {
         };
         self.agent = try AgentSession.createWithAll(allocator, &self.session.project, .{ .provider = .codex }, discoveries);
         errdefer self.agent.destroy();
+        // The stand-in plays `codex exec`: a process a turn, the prompt on its
+        // stdin, JSON lines out. A lane's session runs it
+        // (`CodexLanes.newSession`); the main agent's runs the app-server
+        // unless told, and the stand-in answers that with nothing.
+        self.agent.host.codex.options.transport = .exec;
         self.agent.useCodexLanes(self.lanes);
 
         self.server = try mcp.Server.start(allocator, .{
@@ -423,7 +431,10 @@ test "under Codex, the main agent's two lane_agent calls are two Codex sessions,
     model.quit.store(true, .release);
     thread.join();
     joined = true;
-    try expect(model.failure == null);
+    if (model.failure) |failure| {
+        std.debug.print("the model stopped: {s}, after {d} frames, waiting for {s}\n", .{ failure, frames, std.fs.path.basename(model.waited_for) });
+        return error.ModelStopped;
+    }
     try expectEqual(@as(u32, 0), fixture.lanes.working());
 
     // Each lane_agent call made its lane and started its session.

@@ -242,17 +242,47 @@ test "a mailbox let go while a question waits is freed by the thread that asked"
     var door: Door = undefined;
     try door.open("{\"behavior\":\"allow\"}");
     door.gate = &gate;
-    const mailbox = try bridge.Mailbox.create(testing.allocator);
+    var watched: Watched = .{};
+    const mailbox = try bridge.Mailbox.create(watched.allocator());
+    watched.block.store(@intFromPtr(mailbox), .release);
     try mailbox.ask(door.url(), "1", call);
     try expect(!mailbox.settle(50));
     mailbox.release();
     gate.set(testing.io);
     door.close();
-    // The testing allocator reports the mailbox if the thread kept it.
-    waitForThreads();
+    // Until the thread that asked has freed the mailbox, however late a busy
+    // machine runs it: the testing allocator then reports anything it kept.
+    while (!watched.freed.load(.acquire)) try testing.io.sleep(.fromMilliseconds(1), .awake);
 }
 
-/// Gives a detached thread the moment it needs after its last answer.
-fn waitForThreads() void {
-    testing.io.sleep(.fromMilliseconds(200), .awake) catch {};
-}
+/// Hands everything to the testing allocator, and says when the one block it
+/// watches is freed, by whichever thread frees it: a test waits for a thread
+/// it let go of on that, never on a clock.
+const Watched = struct {
+    block: std.atomic.Value(usize) = .init(0),
+    freed: std.atomic.Value(bool) = .init(false),
+
+    fn allocator(self: *Watched) std.mem.Allocator {
+        return .{ .ptr = self, .vtable = &.{ .alloc = alloc, .resize = resize, .remap = remap, .free = free } };
+    }
+
+    fn alloc(_: *anyopaque, len: usize, alignment: std.mem.Alignment, ret_addr: usize) ?[*]u8 {
+        return testing.allocator.rawAlloc(len, alignment, ret_addr);
+    }
+
+    fn resize(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) bool {
+        return testing.allocator.rawResize(memory, alignment, new_len, ret_addr);
+    }
+
+    fn remap(_: *anyopaque, memory: []u8, alignment: std.mem.Alignment, new_len: usize, ret_addr: usize) ?[*]u8 {
+        return testing.allocator.rawRemap(memory, alignment, new_len, ret_addr);
+    }
+
+    fn free(context: *anyopaque, memory: []u8, alignment: std.mem.Alignment, ret_addr: usize) void {
+        const self: *Watched = @ptrCast(@alignCast(context));
+        const watched = @intFromPtr(memory.ptr) == self.block.load(.acquire);
+        testing.allocator.rawFree(memory, alignment, ret_addr);
+        // The last this thread touches of `self`: the test may end after it.
+        if (watched) self.freed.store(true, .release);
+    }
+};

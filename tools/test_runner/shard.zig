@@ -35,6 +35,14 @@ pub const Shard = struct {
     }
 };
 
+/// Whether shard `number` (from 1) is one `part` runs: `-Dtest-part=i/n` splits
+/// a binary's `-Dtest-jobs` shards between n machines (CI's GPU jobs), and part
+/// i runs shards i, i + n, i + 2n, ... The heaviest files are dealt out first
+/// across all the shards, so each part gets its share of them.
+pub fn inPart(part: Shard, number: u32) bool {
+    return (number - 1) % part.count == part.number - 1;
+}
+
 /// How long the slowest tests take: lines of `<nanoseconds>\t<name>`, where a
 /// name is a test's, as a run with `-Dtest-times` writes them, or a whole
 /// file's (`fileOf`), which stands for all its tests. Blank lines and lines

@@ -62,6 +62,7 @@ const ops_mod = @import("../ops/ops.zig");
 const api = @import("../ops/api.zig");
 const components = @import("../components/mod.zig");
 const png = @import("../image/png.zig");
+const bench = @import("../harness/bench.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const git_process = @import("../util/git_process.zig");
 
@@ -80,11 +81,15 @@ const expectEqualStrings = std.testing.expectEqualStrings;
 /// Wide enough for the chat, the picture and the history sheet at 175 %.
 const window_width: u32 = 2560;
 const window_height: u32 = 1440;
-/// The gate's own limits.
+/// The gate's own limits. The time is held only where `bench.clockVerdict()`
+/// trusts the clock, and printed everywhere else.
 const max_approval_clicks: usize = 2;
 const max_first_turn_ms: i64 = 5 * 60 * 1000;
-/// How long any one wait may take before the test says what it waited for.
-const wait_limit_ms: i64 = 60 * 1000;
+/// How often a wait says what it is still waiting for. A wait has no
+/// deadline: on a software GPU a frame of this window takes seconds, so a
+/// clock could only fail a slow machine; CI's hang stop names a wait that
+/// never ends, and these lines say where it stood.
+const wait_report_ms: i64 = 60 * 1000;
 /// The probe's render, and how many pixels of a colour count as "the ball is
 /// that colour" (the ball is ~2 000 px at this size; the dark clear colour and
 /// the grey ground are neither red nor blue).
@@ -498,15 +503,23 @@ const Gate = struct {
     /// appears on the way with a real click on "Allow once".
     fn waitFor(self: *Gate, what: []const u8, comptime ready: fn (*Gate) bool) !void {
         const start = nowMs();
+        var reported = start;
         while (!ready(self)) {
             if (self.pendingApproval()) {
                 try self.clickText("Allow once");
                 self.approval_clicks += 1;
                 continue;
             }
-            if (nowMs() - start > wait_limit_ms) {
-                std.debug.print("gate 16 @{d}: gave up waiting for {s}\n", .{ self.harness.scale, what });
-                return error.TestTimedOut;
+            // A turn that failed on the model's thread brings nothing more:
+            // say so now rather than wait for the hang stop. (`failure` is
+            // written before `finished` turns true.)
+            if (self.model.finished()) if (self.model.failure) |err| {
+                std.debug.print("gate 16 @{d}: the model's turn failed ({s}) while waiting for {s}\n", .{ self.harness.scale, @errorName(err), what });
+                return err;
+            };
+            if (nowMs() - reported >= wait_report_ms) {
+                reported = nowMs();
+                std.debug.print("gate 16 @{d}: still waiting for {s}, {d} s on\n", .{ self.harness.scale, what, @divTrunc(reported - start, 1000) });
             }
             try self.frame();
             std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
@@ -800,7 +813,7 @@ fn runGate(scale: f32) !void {
     try expectEqual(@as(usize, 0), gate.model.approvals_allowed);
     try expectEqual(gate.model.approvals_asked, gate.approval_clicks);
     try expect(gate.approval_clicks <= max_approval_clicks);
-    try expect(first_turn_ms < max_first_turn_ms);
+    if (bench.clockVerdict().trusted) try expect(first_turn_ms < max_first_turn_ms);
     // The world has what the agent made.
     try expect(gate.session.findEntityByName("Ground") != null);
     try expectEqualStrings("red", gate.ballMaterial());
@@ -1044,7 +1057,7 @@ fn runGate(scale: f32) !void {
     try gate.expectLintClean("the comparison card");
 
     const flow_ms = nowMs() - flow_started;
-    try expect(flow_ms < max_first_turn_ms);
+    if (bench.clockVerdict().trusted) try expect(flow_ms < max_first_turn_ms);
     std.debug.print("gate 16 @{d}: turn 1 in {d} ms with {d} approval click(s); the whole flow in {d} ms\n", .{ gate.harness.scale, first_turn_ms, gate.approval_clicks, flow_ms });
 }
 
@@ -1299,13 +1312,15 @@ test "the first look: a first idea becomes a played, checked and checkpointed ga
 }
 
 fn runFirstLook(scale: f32) !void {
+    // The turn outlives the gate: closing it joins the model's thread, which
+    // may still be playing the turn when a check fails.
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const turn = try firstLookTurn(arena_state.allocator());
     const opened = try open(scale);
     defer close(opened);
     const gate = opened.gate;
     const chat = &gate.scene.chat;
-    var arena_state = std.heap.ArenaAllocator.init(allocator);
-    defer arena_state.deinit();
-    const turn = try firstLookTurn(arena_state.allocator());
 
     const before = chat.turn;
     try gate.send(first_idea);

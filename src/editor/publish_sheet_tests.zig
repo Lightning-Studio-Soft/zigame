@@ -34,7 +34,7 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
 /// The gate's game (icon, settings, key, two checkpoints) under both panes,
-/// with the Windows target's stand-in launcher and no butler anywhere.
+/// with stand-in launchers for Windows and this machine and no butler anywhere.
 const Sheet = struct {
     tmp: std.testing.TmpDir,
     sandbox: []u8,
@@ -43,6 +43,9 @@ const Sheet = struct {
     scene: ui_dump.Scene,
     harness: *Harness,
     launcher: []u8,
+    /// This machine's own target's stand-in, in a folder of its own: never
+    /// this test binary, hundreds of megabytes to bundle in a Debug build.
+    host_launcher: []u8 = &.{},
     runtimes: [1]publish_ops.Runtime = undefined,
     recorder: publish_sheet.Recorder = .{},
     /// The person's signing setup: a file in the sandbox, never the
@@ -82,14 +85,21 @@ const Sheet = struct {
         self.signing_config = try std.fs.path.join(allocator, &.{ sandbox, "config", "zigame", "signing.json" });
         session.signing_config = self.signing_config;
         self.runtimes = .{.{ .target = .windows, .path = self.launcher }};
+        const host_dir = try std.fs.path.join(allocator, &.{ sandbox, "host" });
+        defer allocator.free(host_dir);
+        try Dir.cwd().createDirPath(io, host_dir);
+        self.host_launcher = try fixture.standInLauncher(allocator, host_dir, builtin.os.tag);
         session.publish_host = .{
             // A PATH and a HOME with nothing in them: no butler, no login.
             .env = fixture.envWith(sandbox, sandbox),
             .runtimes = &self.runtimes,
+            .launcher = self.host_launcher,
             .customize_windows_executable = false,
-            // No ISCC, appimagetool or hdiutil of this machine, and no download.
+            // No ISCC, appimagetool or hdiutil of this machine, and no download
+            // or runtime this machine's own cache holds.
             .tools_env = .{},
             .fetch_runtimes = false,
+            .runtime_cache = sandbox,
         };
         try fixture.prepareGame(allocator, session, sign.generate(io));
         self.scene = try ui_dump.Scene.init(allocator, harness, session);
@@ -140,6 +150,7 @@ const Sheet = struct {
         allocator.free(self.tools);
         allocator.free(self.archive);
         allocator.free(self.launcher);
+        allocator.free(self.host_launcher);
         allocator.free(self.signing_config);
         allocator.free(self.root);
         allocator.free(self.sandbox);
@@ -519,6 +530,8 @@ test "/publish: the changelog's lines, the targets' reasons, the warnings and th
         try sheet.settle(4);
         const report = sheet.sheet().report orelse return error.NoRelease;
         try expect(report.warnings.len >= 2);
+        // This machine's own target ships its stand-in too.
+        try fixture.expectOnlyStandIns(report.artefacts);
         {
             var lint = try sheet.harness.lintUi(sheet, allocator);
             defer lint.dump.deinit();

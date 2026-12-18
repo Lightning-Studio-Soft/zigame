@@ -1,4 +1,5 @@
 const std = @import("std");
+const wgpu = @import("wgpu");
 const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
 const World = @import("../ecs/world.zig").World;
@@ -166,4 +167,28 @@ test "the owning path still works: one device, taken and given back" {
     renderer.deinit();
     // …and it is handed back: queue, device, adapter, instance, in that order.
     device.deinit();
+}
+
+test "ZIGAME_ADAPTER=software puts the shared device on the software adapter, even beside a GPU" {
+    // CI's GPU tier runs on lavapipe (Linux) and WARP (Windows) and asks for them
+    // by name, so a run on a machine with a GPU draws on the same kind of
+    // adapter. Without the variable this test has nothing to hold.
+    const asked = std.c.getenv("ZIGAME_ADAPTER") orelse return error.SkipZigTest;
+    if (!std.mem.eql(u8, std.mem.sliceTo(asked, 0), "software")) return error.SkipZigTest;
+    const device = try headless.sharedDevice();
+    var info: wgpu.WGPUAdapterInfo = .{};
+    try std.testing.expect(wgpu.wgpuAdapterGetInfo(device.adapter, &info) == wgpu.WGPUStatus_Success);
+    defer wgpu.wgpuAdapterInfoFreeMembers(info);
+    try std.testing.expectEqual(@as(u32, wgpu.WGPUAdapterType_CPU), @as(u32, @intCast(info.adapterType)));
+    try std.testing.expect(device.software);
+}
+
+test "ZIGAME_ADAPTER: unset is any adapter, a GPU first; software is the fallback alone; anything else is refused" {
+    try std.testing.expectEqual(headless.AdapterChoice.any, headless.AdapterChoice.parse(null).?);
+    try std.testing.expectEqualSlices(bool, &.{ false, true }, headless.AdapterChoice.any.fallbacks());
+    try std.testing.expectEqual(headless.AdapterChoice.software, headless.AdapterChoice.parse("software").?);
+    try std.testing.expectEqualSlices(bool, &.{true}, headless.AdapterChoice.software.fallbacks());
+    // A misspelt name must not quietly run on the GPU the machine has.
+    try std.testing.expectEqual(@as(?headless.AdapterChoice, null), headless.AdapterChoice.parse("lavapipe"));
+    try std.testing.expectEqual(@as(?headless.AdapterChoice, null), headless.AdapterChoice.parse(""));
 }

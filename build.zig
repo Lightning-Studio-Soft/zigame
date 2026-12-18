@@ -6,6 +6,8 @@ const std = @import("std");
 // so the build refuses to configure while the two differ — a release bump
 // that forgets one of them never produces a binary.
 const engine_version = @import("src/version.zig");
+// Which shards a `-Dtest-part` runs: the same split the test runner reads.
+const test_shard = @import("tools/test_runner/shard.zig");
 comptime {
     const manifest_version = @import("build.zig.zon").version;
     if (!std.mem.eql(u8, manifest_version, engine_version.engine)) @compileError(
@@ -675,7 +677,8 @@ pub fn build(b: *std.Build) void {
             .test_runner = sharding.testRunner(),
         });
         const full_test_step = b.step("test:all", "Run all tests (requires GPU deps)");
-        sharding.addRuns(full_tests, "all", &.{full_test_step});
+        const engine_step = b.step("test:engine", "Run the whole engine's test binary (src/engine.zig) alone: `test:all` without the browser game's compile, which CI's GPU jobs split with -Dtest-part (docs/TESTING.md -> \"CI\")");
+        sharding.addRuns(full_tests, "all", &.{ full_test_step, engine_step });
         // The browser game compiles as part of "all": see `web_game_compile`.
         if (web_game_compile) |compile| full_test_step.dependOn(compile);
     }
@@ -692,12 +695,16 @@ pub fn build(b: *std.Build) void {
 ///
 ///   -Dtest-jobs=N    shards per binary (default: the cores, at most 16; 1 = one process)
 ///   -Dtest-shard=i   only shard i of N: rerun the one that failed
+///   -Dtest-part=i/n  only shards i, i + n, ...: one of n machines (CI's GPU jobs)
 ///   -Dtest-times=dir every test's time, a file per shard, to remake the weights
+///   -Dtest-weights=f the weights to deal by (default tools/test_runner/slow-tests.tsv)
 const Sharding = struct {
     b: *std.Build,
     jobs: u32,
     only: ?u32,
+    part: test_shard.Shard,
     times_dir: ?[]const u8,
+    weights: []const u8,
 
     /// More shards than this gains nothing: the slowest few tests bound the
     /// time, and each shard is a process with its own GPU device.
@@ -708,10 +715,18 @@ const Sharding = struct {
         const jobs = b.option(u32, "test-jobs", "Run each big test binary (test and test:core, test:all), filtered or not, as this many processes at once (default: the cores, at most 16; 1 = one process)") orelse cores;
         const only = b.option(u32, "test-shard", "Run only this shard (1 to -Dtest-jobs) of each big test binary: what a failing shard's name says");
         const times_dir = b.option([]const u8, "test-times", "Write every test's time to this folder, a file per shard, to remake tools/test_runner/slow-tests.tsv");
+        const weights = b.option([]const u8, "test-weights", "Deal the big test binaries' shards by this weights file, relative to the build root (default: tools/test_runner/slow-tests.tsv, a GPU machine's; CI's lavapipe jobs pass tools/test_runner/slow-tests-lavapipe.tsv)") orelse "tools/test_runner/slow-tests.tsv";
+        const part_text = b.option([]const u8, "test-part", "Run only part i of n (i/n) of each big test binary's shards: shards i, i + n, i + 2n, ... of -Dtest-jobs, so n machines share them");
         if (jobs == 0) std.debug.panic("-Dtest-jobs=0: a test binary needs at least one process", .{});
         if (only) |number| if (number == 0 or number > jobs)
             std.debug.panic("-Dtest-shard={d}: the shards are 1 to {d} (-Dtest-jobs)", .{ number, jobs });
-        return .{ .b = b, .jobs = jobs, .only = only, .times_dir = times_dir };
+        const part: test_shard.Shard = if (part_text) |text| test_shard.Shard.parse(text) catch
+            std.debug.panic("-Dtest-part={s}: a part is i/n, with i from 1 to n", .{text}) else .whole;
+        if (part.count > jobs)
+            std.debug.panic("-Dtest-part={d}/{d}: more parts than the {d} shards (-Dtest-jobs)", .{ part.number, part.count, jobs });
+        if (only != null and part.count > 1)
+            std.debug.panic("-Dtest-shard and -Dtest-part: give one or the other", .{});
+        return .{ .b = b, .jobs = jobs, .only = only, .part = part, .times_dir = times_dir, .weights = weights };
     }
 
     fn testRunner(sharding: Sharding) std.Build.Step.Compile.TestRunner {
@@ -725,10 +740,11 @@ const Sharding = struct {
         var number: u32 = 1;
         while (number <= sharding.jobs) : (number += 1) {
             if (sharding.only) |only| if (only != number) continue;
+            if (!test_shard.inPart(sharding.part, number)) continue;
             const run = b.addRunArtifact(tests);
             if (sharding.jobs > 1) run.addArg(b.fmt("--shard={d}/{d}", .{ number, sharding.jobs }));
             // A file argument: an edit to the weights re-runs the shards.
-            run.addFileArg2(b.path("tools/test_runner/slow-tests.tsv"), .{ .prefix = "--weights=" });
+            run.addFileArg2(b.path(sharding.weights), .{ .prefix = "--weights=" });
             // The build runner's folder for this step; the runner makes its own
             // of a random name in it, so even two builds running the same shard
             // of the same binary with one cache never share a world.

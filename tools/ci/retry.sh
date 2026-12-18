@@ -14,6 +14,10 @@
 # runner, and never locally) has every zig, build-runner and test process still alive printed with
 # its command line (whether the compiler or a test binary is stuck, and which), and fails with 124.
 # It is not run again: on Windows that would be another hour; re-run the job by hand instead.
+# Then the command's processes are stopped parents first (`stop_tree`): zig build starts a test
+# process again when one ends under it, as after a crash, so a test ended before its build runner
+# would read in the times files as a test that ended its process, and a new one would start.
+# `timeout` stays as a backstop a minute later.
 set -uo pipefail
 
 hang_after=""
@@ -39,18 +43,49 @@ if [ -n "$hang_after" ]; then
     [ -n "$timeout_cmd" ] || echo "no timeout command here: running without --hang-after" >&2
 fi
 
-# What is still running after a hang, with its command line. On a CI runner, which runs nothing
-# else, those are stopped too; anywhere else they could be someone else's, so they are only shown.
+# What is still running after a hang, with its command line (`stop=1`: and stop it). On a CI
+# runner, which runs nothing else, what `stop_tree` missed is stopped too; anywhere else it could
+# be someone else's, so it is only shown.
 show_and_stop() {
-    local stop=0
-    [ "${GITHUB_ACTIONS:-}" = true ] && stop=1
+    local stop="${1:-0}"
+    [ "${GITHUB_ACTIONS:-}" = true ] || stop=0
     case "$(uname -s)" in
         MINGW* | MSYS* | CYGWIN*)
-            STOP="$stop" powershell -NoProfile -Command '$alive = Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(zig|maker|test|translate-c)" }; $alive | Format-List ProcessId,ParentProcessId,CreationDate,CommandLine; if ($env:STOP -eq "1") { $alive | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } }'
+            STOP="$stop" powershell -NoProfile -Command '$alive = Get-CimInstance Win32_Process | Where-Object { $_.Name -match "^(zig|maker|test|translate-c)" }; if ($env:STOP -eq "1") { $alive | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue } } else { $alive | Format-List ProcessId,ParentProcessId,CreationDate,CommandLine }'
             ;;
         *)
-            ps -eo pid,ppid,etime,args | grep -E "zig|maker|/test" | grep -v grep || true
-            [ "$stop" = 1 ] && { pkill -f "zig-cache/o/.*/test" || true; }
+            if [ "$stop" = 1 ]; then
+                pkill -f "zig-cache/o/.*/test" || true
+            else
+                ps -eo pid,ppid,etime,args | grep -E "zig|maker|/test" | grep -v grep || true
+            fi
+            ;;
+    esac
+}
+
+# Stop process $1 and everything under it, a generation at a time, parents first: a parent stops
+# before anything under it, so it starts nothing new, and what it started is found by its parent's
+# id (Windows keeps a dead parent's id; elsewhere a stopped parent keeps its children until the
+# last step kills them all). At most 16 generations.
+stop_tree() {
+    case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*)
+            ROOT="$(cat "/proc/$1/winpid" 2> /dev/null || echo "$1")" powershell -NoProfile -Command '
+                $generation = @([int]$env:ROOT)
+                for ($depth = 0; $depth -lt 16 -and $generation.Count -gt 0; $depth++) {
+                    foreach ($id in $generation) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+                    $generation = @(Get-CimInstance Win32_Process | Where-Object { $generation -contains [int]$_.ParentProcessId } | ForEach-Object { [int]$_.ProcessId })
+                }'
+            ;;
+        *)
+            local generation=("$1") stopped=() depth=0
+            while [ "${#generation[@]}" -gt 0 ] && [ "$depth" -lt 16 ]; do
+                kill -STOP "${generation[@]}" 2> /dev/null
+                stopped+=("${generation[@]}")
+                read -ra generation <<< "$(ps -eo pid=,ppid= | awk -v parents=" ${generation[*]} " 'index(parents, " " $2 " ") { printf "%s ", $1 }')"
+                depth=$((depth + 1))
+            done
+            kill -KILL "${stopped[@]}" 2> /dev/null
             ;;
     esac
 }
@@ -74,13 +109,22 @@ for wait in ${ZIGAME_CI_RETRY_WAITS:-20 90} last; do
     exec 3< "$log"
     # `<&0`: a command started with & would read /dev/null otherwise.
     if [ -n "$timeout_cmd" ]; then
-        "$timeout_cmd" "$hang_after" "$@" > "$log" 2>&1 <&0 3<&- &
+        "$timeout_cmd" "$((hang_after + 60))" "$@" > "$log" 2>&1 <&0 3<&- &
     else
         "$@" > "$log" 2>&1 <&0 3<&- &
     fi
     pid=$!
+    deadline=$((SECONDS + ${hang_after:-0}))
+    hung=0
     while kill -0 "$pid" 2> /dev/null; do
         cat <&3
+        if [ -n "$timeout_cmd" ] && [ "$SECONDS" -ge "$deadline" ]; then
+            hung=1
+            echo "::error::$*: it did not finish in ${hang_after}s; still running:"
+            show_and_stop
+            stop_tree "$pid"
+            break
+        fi
         sleep 0.2
     done
     wait "$pid"
@@ -88,11 +132,11 @@ for wait in ${ZIGAME_CI_RETRY_WAITS:-20 90} last; do
     pid=""
     cat <&3
     exec 3<&-
-    [ "$code" = 0 ] && exit 0
+    [ "$hung" = 0 ] && [ "$code" = 0 ] && exit 0
 
-    if [ -n "$timeout_cmd" ] && [ "$code" = 124 ]; then
-        echo "::error::$*: it did not finish in ${hang_after}s; still running:"
-        show_and_stop
+    if [ "$hung" = 1 ] || { [ -n "$timeout_cmd" ] && [ "$code" = 124 ]; }; then
+        [ "$hung" = 1 ] || { echo "::error::$*: it did not finish in $((hang_after + 60))s; still running:"; show_and_stop; }
+        show_and_stop 1
         exit 124
     fi
     # A coloured log has escape codes inside the line Zig printed.

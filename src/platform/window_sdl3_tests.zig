@@ -170,6 +170,12 @@ test "off macOS the surface still comes from the window's own handles and carrie
     if (comptime window_sdl3.surface_route != .window_handles) return error.SkipZigTest;
     sdl3.init(.{ .video = true }) catch return error.SkipZigTest;
     defer sdl3.quit(.{ .video = true });
+    // SDL's offscreen driver (CI's software-GPU jobs: docs/TESTING.md -> "CI") gives a window
+    // no native handles to make a surface from; this needs a real window.
+    if (std.mem.eql(u8, sdl3.video.getCurrentDriverName() orelse "", "offscreen")) {
+        std.debug.print("SDL's offscreen video driver gives a window no native handles; skipping the surface test\n", .{});
+        return error.SkipZigTest;
+    }
     const handle = sdl3.video.Window.init("zigame surface test", 64, 64, .{ .hidden = true }) catch return error.SkipZigTest;
     defer handle.deinit();
     var window = window_sdl3.Window{ .handle = handle };
@@ -203,7 +209,10 @@ test "the real Metal branch compiles and links here, and on a system without Met
 
 test "startSdl prefers Wayland over X11 on Linux for every host when SDL_VIDEODRIVER is unset" {
     if (comptime @import("builtin").os.tag != .linux) return error.SkipZigTest;
-    if (std.c.getenv("SDL_VIDEODRIVER") != null) return error.SkipZigTest;
+    // A driver named in the environment wins over the hint (CI's software-GPU jobs name
+    // `offscreen`), so the test takes both of SDL's names for it out while it runs.
+    const hidden = [_]HiddenVariable{ try .hide("SDL_VIDEO_DRIVER"), try .hide("SDL_VIDEODRIVER") };
+    defer for (hidden) |variable| variable.restore();
     sdl3.hints.reset(.video_driver) catch {};
     defer sdl3.hints.reset(.video_driver) catch {};
     window_sdl3.startSdl(.{ .video = true }) catch |err| switch (err) {
@@ -268,4 +277,42 @@ test "the swapchain is the window's own pixels whatever scale was detected at st
         const hidpi: window_sdl3.FramebufferSize = .{ .width = 2240, .height = 1400 };
         try expectEqual(hidpi, Window.framebufferFor(hidpi, units, stale_scale));
     }
+}
+
+/// A variable taken out of SDL's own copy of the environment, which is what a hint yields to
+/// (libc's copy is not read again once SDL has started), and put back as it was.
+const HiddenVariable = struct {
+    name: [:0]const u8,
+    value: ?[:0]u8,
+
+    fn hide(name: [:0]const u8) !HiddenVariable {
+        const environment = try sdl3.getEnvironment();
+        const value = if (environment.getVariable(name)) |found| try std.testing.allocator.dupeSentinel(u8, found, 0) else null;
+        errdefer if (value) |copy| std.testing.allocator.free(copy);
+        try environment.unsetVariable(name);
+        return .{ .name = name, .value = value };
+    }
+
+    fn restore(self: HiddenVariable) void {
+        const value = self.value orelse return;
+        defer std.testing.allocator.free(value);
+        const environment = sdl3.getEnvironment() catch return;
+        environment.setVariable(self.name, value, true) catch {};
+    }
+};
+
+test "a variable hidden from SDL for a test is gone while hidden and back after, as it was" {
+    const environment = try sdl3.getEnvironment();
+    const name = "ZIGAME_HIDDEN_VARIABLE_TEST";
+    try environment.setVariable(name, "offscreen", true);
+    defer environment.unsetVariable(name) catch {};
+    const hidden = try HiddenVariable.hide(name);
+    try expect(environment.getVariable(name) == null);
+    hidden.restore();
+    try expectEqualStrings("offscreen", environment.getVariable(name) orelse return error.NotRestored);
+
+    try environment.unsetVariable(name);
+    const absent = try HiddenVariable.hide(name);
+    absent.restore();
+    try expect(environment.getVariable(name) == null);
 }

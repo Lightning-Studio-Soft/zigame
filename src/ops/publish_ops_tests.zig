@@ -345,8 +345,22 @@ test "the launcher's build mode is spelled the way -Doptimize spells it, and a D
     const targets = try std.fmt.allocPrint(allocator, "{{\"targets\":[\"{s}\"]}}", .{host.text()});
     defer allocator.free(targets);
     try edges.ops().setPublishSettings(targets);
+    // With none handed in, the plan finds this binary...
+    {
+        var plan = try edges.ops().planPublish(allocator, .{ .bump = .patch });
+        defer plan.deinit();
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        const own = buffer[0..try std.process.executablePath(io, &buffer)];
+        try expectEqual(@as(usize, 1), plan.targets.len);
+        try expectEqualStrings("", plan.targets[0].reason);
+        try expectEqualStrings(own, plan.targets[0].launcher);
+    }
+    // ...and the publish ships it as found there, but from a stand-in: a Debug
+    // test binary is hundreds of megabytes to bundle.
+    edges.session.publish_host.own_executable = edges.launcher;
     var report = try edges.ops().publish(allocator, .{ .bump = .patch });
     defer report.deinit();
+    try fixture.expectOnlyStandIns(report.artefacts);
     try expectEqualStrings(publish_ops.modeName(builtin.mode), report.launcher_mode);
     var warned = false;
     for (report.warnings) |warning| {

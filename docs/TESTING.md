@@ -1124,7 +1124,10 @@ stops at its answer and a busy runner can take seconds where an idle one takes m
 speed that must stay checked is asserted only where `bench.clockVerdict()` trusts the clock (not
 on CI, not under `ZIGAME_BUSY`), and printed everywhere else. Any other bound on a time is ten
 times or more what a busy machine took, so only a bug crosses it: a machine busy with other work
-that no variable names is as likely as one that says so.
+that no variable names is as likely as one that says so. A test that waits on another thread (a
+worker's build, a socket's, a stand-in model's turn, a thread it let go of) waits for that event
+itself, with no deadline: not a time, and not a number of frames, which is a clock too. A frame on
+a busy software adapter can take over a minute; the hang stop names a wait that never ends.
 
 **A baseline recorded from different content is not compared at all.** If the entity count
 differs from the baseline's, `--compare` says so and skips the timing comparison rather than
@@ -1682,7 +1685,9 @@ Three things make them reproducible, and all three were paid for:
 
 - **The harness clock is synthetic** (`Harness.fixed_clock`): dvui's own animations run on
   `Window.begin`'s timestamp, so with a real clock the same 25 frames land at a different
-  point of every fade on a busier machine — 42 differing pixels, from nothing that moved.
+  point of every fade on a busier machine — 42 differing pixels, from nothing that moved — and
+  a text field's caret, which blinks 500 ms on and 500 ms off, is on or off by the machine.
+  `blessTagged` refuses a harness without it.
 - **The fixture project has no git**, though the lint's does. A checkpoint row carries a
   commit sha and a relative time, neither of which is the same twice; the lint needs the
   strip (it is part of the layout), a picture cannot have it.
@@ -1982,14 +1987,18 @@ runner, so the Build Summary's counts are the whole suite's.
 tools/zig build test -Dtest-jobs=8              # 8 processes (default: the cores, at most 16)
 tools/zig build test -Dtest-jobs=1              # one process, as Zig's own runner
 tools/zig build test -Dtest-jobs=8 -Dtest-shard=3   # shard 3 of 8 alone
+tools/zig build test:engine -Dtest-jobs=12 -Dtest-part=2/3   # shards 2, 5, 8 and 11 of 12: one of three machines
 tools/zig build test -Dtest-times=zig-out/times # every test's time, a file per shard
+tools/zig build test:engine -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv   # dealt by other weights
 ```
 
 **A failing test names its shard:** its step is `run core tests, shard 3/8` (`run all
 tests, …` for `test:all`). The split depends only on the binary, `-Dtest-jobs` and the
 weights file, so shard 3 holds the same tests on every run: the same command again runs
 only the shards that failed (a passing shard's result is cached), and `-Dtest-shard=3` with
-the same `-Dtest-jobs` runs that one alone. The binary runs by hand as well:
+the same `-Dtest-jobs` runs that one alone. `-Dtest-part=i/n` splits the shards between n
+machines, part i taking every n-th from shard i, so each part gets its share of the slowest
+tests (CI's GPU jobs: "CI" below). The binary runs by hand as well:
 `<test binary> --shard=3/8 --world=<dir>` prints a line per test, as Zig's runner does.
 
 **The split** ([`tools/test_runner/shard.zig`](../tools/test_runner/shard.zig)) deals out
@@ -2000,7 +2009,16 @@ its own weighs its tests' lines); those files are dealt out first, heaviest firs
 shard with the least so far; every other file goes round-robin by its place in the binary. A
 name the binary no longer has is ignored. To remake the list after the suite has changed, run
 with `-Dtest-times=<dir>` and keep every file of a tenth of a second or more, under the file's
-header: `cat <dir>/*.tsv | awk -F'\t' '{f=$2; i=index(f,".test."); if (!i) i=index(f,".decltest."); if (i) f=substr(f,1,i-1); s[f]+=$1} END {for (f in s) if (s[f]>=1e8) print s[f]"\t"f}' | sort -rn`.
+header: `grep -hv "^#" <dir>/*.tsv | awk -F'\t' '{f=$2; i=index(f,".test."); if (!i) i=index(f,".decltest."); if (i) f=substr(f,1,i-1); s[f]+=$1} END {for (f in s) if (s[f]>=1e8) print s[f]"\t"f}' | sort -rn`.
+A times file also names each test as it starts (`# started <name>`), so a shard killed
+mid-run, as by a CI time-out, says which test it was in: the last `# started` line with no
+time after it.
+`-Dtest-weights=<file>` deals by another such file: CI's Linux GPU jobs pass
+`tools/test_runner/slow-tests-lavapipe.tsv` and its full Windows run
+`tools/test_runner/slow-tests-warp.tsv`, the same recipe over their own times, since a file's
+cost on a software GPU is not its cost on a GPU (the Direct3D 12 and Blender files, heavy there, cost
+nothing on Linux, and the render tests cost several times more). A file a run cut short, or never
+reached, weighs its weight in another list times that run's ratio to it in the file's module.
 
 **What a test costs besides its time:** next to each `<shard>.tsv`, `-Dtest-times` writes
 `<shard>.tsv.cpu`, a line a test: `<wall ns>`, `<CPU ns>` (the test process's and every
@@ -2509,9 +2527,61 @@ and the nightly run add the macOS compile check, 5,000 variants of every target,
 then the same for the scale scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets"
 above), and the Windows binary with its play tests, gate, determinism check and benches. The
 nightly run adds the coverage-guided fuzzer, each target for its own number of inputs
-("Fuzzing" above → "In CI"): only a finding fails it. The runners have no GPU adapter, so the
-pixel and golden assertions skip there with a reason — the same behaviour a developer gets on
-a machine without one — and `CI` being set turns frame budgets into measurements.
+("Fuzzing" above → "In CI"): only a finding fails it. `CI` being set turns frame budgets into
+measurements.
+
+**The GPU tier on a software GPU.** The runners have no graphics card, so the merge queue, an
+untested push to `main` and the nightly run run the GPU tier on a software one: Mesa's lavapipe
+(Vulkan) on Linux, installed by the job as `mesa-vulkan-drivers`, and WARP (Direct3D 12), which
+Windows has, on Windows. `ZIGAME_ADAPTER=software` makes every headless device take wgpu's
+fallback adapter (the CPU kind) even on a machine that has a GPU beside it, and turns "no
+adapter" from a skip into a failure of every GPU test, so a runner whose driver did not install
+fails instead of passing on skips; an unknown value is refused (`gpu/headless.zig`).
+
+- **Linux** runs all of `test:all` in three jobs that split the binary's 12 shards
+  (`-Dtest-part`, "Shards" above): the first runs `zig build test:all`, which compiles the
+  browser game too, and the others `zig build test:engine`, the engine's test binary alone. They
+  deal the shards by lavapipe's own weights (`-Dtest-weights`, "Shards" above).
+- **Windows:** WARP draws about eight times slower than lavapipe, so the merge queue, an untested
+  push and a run by hand run one job of the tier's tests whose code is Windows' own, listed in
+  `tools/ci/gpu-windows-queue.txt` as `-Dtest-filter` words: the device and its surfaces on
+  Direct3D 12, the window code (`platform.`), the game window (`runtime.`), packaging
+  (`package.`) and the window icon, in Windows' own windows (`tools/ci/gpu_windows_queue_test.sh`
+  checks every word names a module or a test file), and so does the nightly run. All of the tier
+  runs there only by hand, with `-f windows_full=true`, until it passes on WARP: ten jobs of three
+  shards, dealt by WARP's own weights. Its slowest job holds `editor.chrome_tests`, one file of
+  nearly two hours on WARP.
+- `-j4` runs a Linux job's four shards at once (unasked, `zig build` runs one step fewer than the
+  machine's cores); the full Windows run's jobs pass `-j3`, since four shards at once on WARP ran a
+  runner out of memory.
+- `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
+  through on every job that runs them: with no display and no such driver, the pane tests skip.
+  The two window-icon tests and the window-surface test skip under it, since it has no window
+  icons and gives a window no native handles; the Windows set runs them.
+- Each job writes every test's time (`-Dtest-times`), prints `tools/ci/test_times.sh`'s summary
+  even after a time-out (each shard finished or the test it stopped in, each test whose process
+  ended in it, then the slowest), and uploads the files as `gpu-test-times-<os>-<job>`.
+- The pictures are held to the same tolerance as on a GPU ("Pictures"); there is no set of
+  pictures per adapter. lavapipe runs with `GALLIVM_PERF=no_aos_sampling`: by default it filters
+  an 8-bit texture in 8-bit fixed point, so a few of the comparisons FXAA's edge search makes
+  close to its threshold (within 2 %) go the other way, and gate 22's toon bands land a few
+  pixels off; filtering in float, as a GPU does, it draws the recorded pictures.
+- What a software adapter cannot do, its tests skip there, each saying why: gate 25b draws its
+  million instances in seconds a frame, so it draws two frames a run (`frameCount`), which every
+  check needs, and skips its three swarmling tests, up to 64 M triangles a frame; and lavapipe
+  rounds BC5's steps down to 8 bits, so the block texture test checks BC7 there and BC5 on a GPU.
+
+A run by hand with `gpu_only` runs this tier alone on any branch:
+`gh workflow run ci.yml --ref <branch> -f gpu_only=true`. The same run on a Linux machine,
+beside its own GPU or without one:
+
+```bash
+ZIGAME_ADAPTER=software ZIGAME_BACKEND=vulkan SDL_VIDEO_DRIVER=offscreen \
+  GALLIVM_PERF=no_aos_sampling tools/zig build test:all -Dtest-filter=headless_tests
+```
+
+It needs Mesa's Vulkan drivers (`mesa-vulkan-drivers` on Debian and Ubuntu). On Windows,
+`ZIGAME_ADAPTER=software ZIGAME_BACKEND=d3d12` runs on WARP.
 
 **The two checks `main` requires**, `ubuntu-latest` and `windows-latest`, are one job each that
 passes when every job of its runner passed or had nothing to do, and fails when `changes` did
@@ -2523,7 +2593,9 @@ A new push to a pull request cancels its running CI; no other run is ever cancel
 runs it again only when Zig's fetch printed a network failure at a `build.zig.zon` line (a
 dropped connection, a mirror's 502), with a `::warning::` that names it; a compile error or a
 failing test fails at once, even one that prints the same words, and so does a build that runs
-past its limit, after printing every process still alive (`bash tools/ci/retry_test.sh` tests
+past its limit, after printing every process still alive and stopping its own, each parent
+before what it started: a build runner whose test process ends first starts another, and the
+times files would show a test that ended its process (`bash tools/ci/retry_test.sh` tests
 it). No other failure in CI is ever run again. On
 Windows, Defender's real-time scanning is off for the job when it was on; a runner whose
 Defender is not running, or refuses, goes on with a warning (`bash tools/ci/defender_test.sh`,
@@ -2531,7 +2603,8 @@ with pwsh). Runs on a branch (a push to `main`,
 the nightly run, a run by hand) save the caches, which every run of that branch restores, and
 every pull request into it (`.github/actions/zig-save`): the packages with Zig's global
 cache, and a build cache `.zig-cache/` per kind of job (the core shards, `rest`, the checks,
-fuzzing), started again from empty by a run that saves it past 4 GB. Linux builds for any x86-64
+fuzzing; the GPU jobs restore the checks' and save none), started again from empty by a run that
+saves it past 4 GB. Linux builds for any x86-64
 CPU (`-Dcpu=baseline`, as Windows' `-Dtarget` does): the runners differ in CPU, and what one
 built for its own is a cache miss on another.
 
@@ -2579,7 +2652,7 @@ git archive --format=tar HEAD | docker run --rm -i ubuntu:24.04 bash -c '
 `git archive` sends the committed tree only — no `zig-pkg/` junction, no Windows
 `.zig-cache/`, nothing uncommitted — and the container fetches every package itself (the
 FreeType line is CI's mirror seed: Savannah 502s for hours). The container has no GPU
-adapter, so pixel and golden assertions skip exactly as they do on the Linux runner, and the
+adapter, so pixel and golden assertions skip exactly as they do in the Linux checks job, and the
 `CI` variable is unset, so frame budgets are asserted: add `-e CI=1` after `docker run` to
 measure them instead, as the runner does. The last line printed is `linux job: ok`.
 

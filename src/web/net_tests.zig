@@ -39,6 +39,23 @@ const Page = struct {
         while (self.socket.transport().receive(&block)) |datagram| self.browser.deliver(datagram.bytes);
         if (self.socket.failed()) self.browser.setSocket(.closed);
     }
+
+    /// The host (while it plays) and the page advance a display frame each,
+    /// the socket pumped around the page's, then a short sleep for the
+    /// sockets' threads, until the page's status is `want` and, with a host
+    /// and `frames` over 0, both have played more than `frames` frames.
+    /// Never a number of frames: those threads take what a busy machine gives
+    /// them, so a frame budget fails a slow machine, not a bug (CI's hang stop
+    /// names a wait that never ends).
+    fn until(self: *Page, tab: *Session, host: ?*Session, want: net.Status, frames: u64) !void {
+        while (self.browser.status(tab) != want or (if (host) |playing| frames > 0 and @min(playing.frame, tab.frame) <= frames else false)) {
+            if (host) |playing| _ = playing.advance(1.0 / 60.0);
+            try self.pump();
+            _ = tab.advance(1.0 / 60.0);
+            try self.pump();
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(4), .awake);
+        }
+    }
 };
 
 test "a page whose link names no model joins a native host's WebSocket port, plays the host's model in sync, and says the host is gone when it leaves" {
@@ -73,14 +90,7 @@ test "a page whose link names no model joins a native host's WebSocket port, pla
     _ = tab.advance(0);
     _ = tab.advance(1.0 / 60.0);
     browser.setSocket(.open);
-    var frames: u32 = 0;
-    while (frames < 240) : (frames += 1) {
-        _ = host.advance(1.0 / 60.0);
-        try page.pump();
-        _ = tab.advance(1.0 / 60.0);
-        try page.pump();
-        try std.Io.sleep(std.testing.io, .fromMilliseconds(4), .awake);
-    }
+    try page.until(tab, host, .playing, 60);
     try expectEqual(net.Status.playing, browser.status(tab));
     try expectEqual(@as(?live_mod.Model, .rollback), tab.net_live.?.syncModel());
     try expect(host.net_live.?.isRunning());
@@ -91,12 +101,7 @@ test "a page whose link names no model joins a native host's WebSocket port, pla
 
     // The host leaves: the page's socket closes, and the page says so.
     host.netLeave();
-    var waited: u32 = 0;
-    while (browser.status(tab) != .host_gone and waited < 300) : (waited += 1) {
-        try page.pump();
-        _ = tab.advance(1.0 / 60.0);
-        try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
-    }
+    try page.until(tab, null, .host_gone, 0);
     try expectEqual(net.Status.host_gone, browser.status(tab));
 }
 
@@ -168,16 +173,9 @@ test "a page whose link names another sync model than the host plays is refused,
     var page: Page = .{ .browser = browser, .socket = socket, .host = .{ .ws = at } };
     _ = tab.advance(0);
     browser.setSocket(.open);
-    // Until the refusal arrives, ten seconds at most: the sockets live on
-    // threads of their own, which a busy machine may run late.
-    var frames: u32 = 0;
-    while (browser.status(tab) != .refused and frames < 2500) : (frames += 1) {
-        _ = host.advance(1.0 / 60.0);
-        try page.pump();
-        _ = tab.advance(1.0 / 60.0);
-        try page.pump();
-        try std.Io.sleep(std.testing.io, .fromMilliseconds(4), .awake);
-    }
+    // Until the refusal arrives: the sockets live on threads of their own,
+    // which a busy machine may run late.
+    try page.until(tab, host, .refused, 0);
     try expectEqual(net.Status.refused, browser.status(tab));
     try std.testing.expectEqualStrings("the host plays rollback, and this joined as lockstep", tab.net_live.?.noteText());
     // The host plays on without it, and says whom it turned away.

@@ -191,6 +191,8 @@ fn openSized(scale: f32, width: u32, height: u32, template: []const u8, git: boo
     harness.* = try harness_mod.openShared(allocator, width, height);
     errdefer harness.deinit();
     harness.scale = scale;
+    // Its picture's fades land at the same frame on any machine.
+    harness.fixed_clock = true;
     const shell = try Shell.init(harness, template, git);
     errdefer shell.deinit();
     try shell.settle(10);

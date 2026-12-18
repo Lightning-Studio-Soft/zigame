@@ -349,6 +349,10 @@ test "the agent picker lists the CLI's models and efforts, takes picks by real c
         // px): the picker hangs over the whole window, not the chat column.
         var harness = try openHarness(scale, 1140, 800);
         defer harness.deinit();
+        // The picture has the search field's caret, which blinks by the
+        // frame's clock (500 ms on from the field's first frame, then 500 ms
+        // off): frame N is the same point of the blink on any machine.
+        harness.fixed_clock = true;
         const fixture = try Fixture.create(null);
         defer fixture.destroy();
         fixture.agent.status = .ready;
@@ -362,7 +366,9 @@ test "the agent picker lists the CLI's models and efforts, takes picks by real c
         try expect(fixture.pane.picker.open);
         try fixture.expectLintClean(&harness, "picker");
         if (scale == 1.75) {
-            try fixture.settle(&harness, 24);
+            // Twelve frames: the card's 100 ms fade-in is long over, and the
+            // caret is still in its first 500 ms on (24 caught it off).
+            try fixture.settle(&harness, 12);
             try @import("input_sheet_tests.zig").blessTagged(&harness, fixture, "agent_picker@1.75", picker.tag, 4, &.{ "chat_model_picker.zig", "agent_picker.zig", "popover.zig" }, 0);
         }
 

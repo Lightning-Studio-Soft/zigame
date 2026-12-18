@@ -9,7 +9,9 @@
 //!                     in a new folder of a random name under <dir>, removed
 //!                     at the end, so no two processes share one; settings
 //!                     paths from outside are dropped
-//!   --times=<file>    append `<nanoseconds>\t<name>` for each test it runs,
+//!   --times=<file>    append `# started <name>` as each test starts and
+//!                     `<nanoseconds>\t<name>` when it ends, so a process
+//!                     killed mid-test leaves the name of the test it was in,
 //!                     and to `<file>.cpu` what each cost besides its wall
 //!                     time (`recordUsage`), then a line for the whole process
 //!
@@ -170,10 +172,22 @@ fn openTimes(path: []const u8) void {
     usage_file = costs;
 }
 
+/// Names the test about to run (a `#` line, which weights skip), so a
+/// process killed mid-test, as a CI time-out does, says which test it was in.
+fn recordStart(name: []const u8) void {
+    var line_buffer: [1024]u8 = undefined;
+    const line = std.fmt.bufPrint(&line_buffer, "# started {s}\n", .{name}) catch return;
+    appendTimes(line);
+}
+
 fn recordTime(name: []const u8, nanoseconds: u64) void {
-    const file = times_file orelse return;
     var line_buffer: [1024]u8 = undefined;
     const line = std.fmt.bufPrint(&line_buffer, "{d}\t{s}\n", .{ nanoseconds, name }) catch return;
+    appendTimes(line);
+}
+
+fn appendTimes(line: []const u8) void {
+    const file = times_file orelse return;
     file.writePositionalAll(runner_threaded_io, line, times_offset) catch return;
     times_offset += line.len;
 }
@@ -678,6 +692,7 @@ fn mainServer(init: std.process.Init.Minimal) !void {
                 // let the build server know we're starting the test now
                 try server.serveStringMessage(.test_started, &.{});
 
+                recordStart(test_fn.name);
                 const before: usage.Sample = if (usage_file != null) usage.sample() else .{};
                 const started = now();
                 const TestResults = std.zig.Server.Message.TestResults;
@@ -840,6 +855,7 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
             std.debug.print("{d}/{d} {s}...", .{ place + 1, selection.len, test_fn.name });
         }
         is_fuzz_test = false;
+        recordStart(test_fn.name);
         const before: usage.Sample = if (usage_file != null) usage.sample() else .{};
         const started = now();
         const outcome = test_fn.func();

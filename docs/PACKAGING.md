@@ -2018,8 +2018,9 @@ plan says so first ("downloads the pinned Linux runtime first (52.1 MB)"). `bund
 is told each group's target, so a Windows PE can never ship in a Linux tarball, and a cross
 build carries no updater (an update is signed where its platform builds it; the report says
 so). With nothing pinned (today: no engine release has been cut), the target is skipped with
-"no Linux runtime is published for this engine yet". `Session.publish_host.runtimes` hands
-launchers in directly (the tests' stand-ins). **The platform tools** run where they are
+"no Linux runtime is published for this engine yet". `Session.publish_host.runtimes` and
+`.launcher` hand launchers in directly, and `.own_executable` names where the running zigame is
+(the tests' stand-ins: a test never bundles its own binary, hundreds of megabytes in Debug). **The platform tools** run where they are
 found — ISCC makes `<Name>-setup.exe` (then the installer target's upload), appimagetool the
 AppImage, hdiutil the `.dmg` (then the macOS upload instead of the `.app`); a missing one is
 its one-line hint in the report's warnings. The build-mode word is `modeName`'s, not `@tagName`: on the pinned
