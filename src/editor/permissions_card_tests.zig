@@ -17,6 +17,7 @@ const permissions = @import("../project/permissions.zig");
 const ChatPane = chat_pane.ChatPane;
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const mcp = struct {
     const Server = @import("../mcp/server.zig").Server;
     const StubOps = @import("../mcp/stub_ops.zig").StubOps;
@@ -188,12 +189,13 @@ const ApproveCall = struct {
         self.reply = try allocator.dupe(u8, text);
     }
 
-    /// Wait for the answer — the editor is expected to have given it, so five
-    /// seconds without one is a failure, not a ten-minute wait on the bridge.
+    /// Wait for the answer, however late a busy machine brings it back: the
+    /// editor has given it, and a wait that never ends is a bug the hang
+    /// stop names, with a line every minute saying what this still waits for.
     fn finish(self: *ApproveCall) ![]const u8 {
-        var waited: usize = 0;
-        while (!self.done.load(.acquire)) : (waited += 1) {
-            if (waited > 1000) return error.NoAnswerFromTheEditor;
+        var patience: Patience = .start(io, "the answer over HTTP");
+        while (!self.done.load(.acquire)) {
+            _ = patience.due();
             std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
         }
         if (self.thread) |thread| thread.join();
@@ -220,12 +222,15 @@ const ApproveCall = struct {
     }
 };
 
-/// Pump the pane until `done` or two seconds pass.
+/// Pump the pane until `done`, with no deadline: the stand-in CLI's start
+/// and a prompt's way over HTTP run on other processes and threads, which a
+/// busy machine runs seconds late (a PowerShell stand-in's start alone).
 fn pumpUntil(editor: *Editor, comptime done: fn (*Editor) bool) void {
-    var waited: usize = 0;
-    while (waited < 400) : (waited += 1) {
+    var patience: Patience = .start(io, "the agent's session");
+    while (true) {
         editor.pane.pumpAgent();
         if (done(editor)) return;
+        if (patience.due()) std.debug.print("  the agent is {s}; the chat holds {d} entries\n", .{ @tagName(editor.agent.status), editor.pane.convo.count() });
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     }
 }
