@@ -32,6 +32,11 @@ pub fn build(b: *std.Build) void {
     // Given more than once, a test runs when its name contains any of the words
     // (CI runs a shard of the core tier as one list: docs/TESTING.md -> "CI").
     const test_filters: []const []const u8 = b.option([]const []const u8, "test-filter", "Only build and run tests whose name contains this; give it again for more words (`test`, `test:core`, `test:all`)") orelse &.{};
+    // Zig compiles Debug code for Windows with LLVM; its own x86_64 backend compiles it
+    // faster, but only a Zig whose COFF linker writes unwind tables and debug info links our
+    // tree with it (docs/COMMANDS.md -> "Build, test and the toolchain").
+    const zig_backend = b.option(ZigBackend, "zig-backend", "What compiles a Windows Debug build's Zig code: `llvm` (the default) or `self`, Zig's own x86_64 backend, for a Zig that can link it (docs/COMMANDS.md)") orelse .llvm;
+    const use_llvm: ?bool = if (zig_backend == .self and optimize == .debug and target.result.os.tag == .windows) false else null;
     // The core and full test binaries each run as several processes at once,
     // every one with a share of the tests and a world of its own
     // (docs/TESTING.md -> "Shards").
@@ -205,6 +210,7 @@ pub fn build(b: *std.Build) void {
         const zigame_exe = b.addExecutable(.{
             .name = "zigame",
             .root_module = zigame_mod,
+            .use_llvm = use_llvm,
         });
         b.installArtifact(zigame_exe);
         zigame_artifact = zigame_exe;
@@ -235,6 +241,7 @@ pub fn build(b: *std.Build) void {
     const game_exe = b.addExecutable(.{
         .name = "game-template",
         .root_module = game_mod,
+        .use_llvm = use_llvm,
     });
     // It runs in the editor, whose renderer `-Dgpu=false` leaves out: that build
     // installs `zigame-server` instead (`serverBuild`).
@@ -561,6 +568,7 @@ pub fn build(b: *std.Build) void {
         .root_module = test_mod,
         .filters = test_filters,
         .test_runner = sharding.testRunner(),
+        .use_llvm = use_llvm,
     });
     const test_step = b.step("test", "Run unit tests");
     const core_step = b.step("test:core", "Run the core tier's own test binary (src/core.zig) only: what CI splits across its runners, each running its share on all its cores");
@@ -675,6 +683,7 @@ pub fn build(b: *std.Build) void {
             .root_module = full_test_mod,
             .filters = test_filters,
             .test_runner = sharding.testRunner(),
+            .use_llvm = use_llvm,
         });
         const full_test_step = b.step("test:all", "Run all tests (requires GPU deps)");
         const engine_step = b.step("test:engine", "Run the whole engine's test binary (src/engine.zig) alone: `test:all` without the browser game's compile, which CI's GPU jobs split with -Dtest-part (docs/TESTING.md -> \"CI\")");
@@ -683,6 +692,9 @@ pub fn build(b: *std.Build) void {
         if (web_game_compile) |compile| full_test_step.dependOn(compile);
     }
 }
+
+/// What compiles a Debug build's Zig code for Windows (`-Dzig-backend`).
+const ZigBackend = enum { llvm, self };
 
 /// **A test binary run as several processes at once** (docs/TESTING.md ->
 /// "Shards"). Zig's own runner runs a binary's tests one after another in one

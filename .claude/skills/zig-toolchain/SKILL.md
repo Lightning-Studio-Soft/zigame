@@ -64,3 +64,27 @@ done
    `cd vendor/dvui-ds && zig build test && zig build screenshots`, `zig fmt --check`.
 6. Update the version string in `CLAUDE.md`/`AGENTS.md`/`docs/ARCHITECTURE.md` if they quote one. Report which
    files changed.
+
+## 3. Zig's own backend on Windows (zigame-zig)
+
+Stock Zig compiles Windows Debug builds with LLVM: its own x86_64 backend is faster, but its COFF
+linker cannot link our tree (no unwind tables, so SEH `longjmp` and stack traces break; no debug
+info). [zigame-zig](https://github.com/Lightning-Studio-Soft/zigame-zig), branch `zigame`, is the
+pinned Zig with those fixes, each with a test; it is never sent upstream.
+
+- Build it on Linux with `zigame/build-windows.sh <out>` in its tree (its README). Pass
+  `-Dversion-string=<.zigversion>` to any `zig build` there.
+- Use it by path, with caches of its own: it reports the pinned version, so it would share cached
+  builds with stock Zig.
+
+  ```bash
+  ZIG_PINNED=<out>/zig.exe ZIG_GLOBAL_CACHE_DIR=<dir> ZIG_LOCAL_CACHE_DIR=<dir> \
+    tools/zig build test:all -Dzig-backend=self
+  ```
+- `-Dzig-backend=self` compiles zigame, the game template and the test binaries with it in a Windows
+  Debug build; `llvm` is the default. Its `.exe`s carry DWARF, not a `.pdb`: `std.debug`'s traces
+  read it, a debugger that reads only PDBs sees no symbols.
+- Use its own `lib/` with its `zig.exe` (one fix is in `std`).
+- Its binaries are about 1.5 times LLVM's (the test binary is about 250 MB against 165 MB): they
+  carry their debug info, which LLVM's keep in a `.pdb` beside them, and their code is about a
+  fifth larger.

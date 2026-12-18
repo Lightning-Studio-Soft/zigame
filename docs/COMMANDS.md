@@ -38,6 +38,10 @@ tools/zig build test:engine -Dtest-jobs=12 -Dtest-part=2/3   # `test:all` withou
                                 # every third shard from the second, one of three machines (CI's GPU jobs, docs/TESTING.md -> "CI")
 tools/zig build test:core -Dbuild-only   # any step, built with its tests and programs, none of them run: the cache entries a
                                 # run would fill (CI's push of a commit the merge queue already tested)
+tools/zig build test:all -Dzig-backend=self   # a Windows Debug build's Zig code (zigame, the game template, the test binaries)
+                                # through Zig's own x86_64 backend instead of LLVM, which compiles it faster. Stock Zig cannot link
+                                # that; zigame-zig, our patched build of the pinned Zig, can (the zig-toolchain skill). `llvm` is
+                                # the default; other systems and release builds ignore the option
 tools/zig build fuzz            # the fuzz tests alone: every parser of a stranger's file, corpus mode, ~10 s (also inside `test`)
 ZIGAME_FUZZ_ITERATIONS=20000 ZIGAME_FUZZ_SEED=7 tools/zig build fuzz   # longer, from elsewhere; ZIGAME_FUZZ_ONLY=<target>,
                                 # ZIGAME_FUZZ_REPRO=<iteration> + ZIGAME_FUZZ_CURRENT=<file> turn a report into a corpus file
