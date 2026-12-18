@@ -82,7 +82,7 @@ pub const StdinWriter = struct {
     label: []const u8,
     mutex: std.Io.Mutex = .init,
     /// Broadcast on a write, on `close`, once the queue is all taken
-    /// (`waitTaken`) and when the thread ends.
+    /// (`waitTaken`) and when the thread ends (`waitEnded`).
     changed: std.Io.Condition = .init,
     /// Owned copies, in the order `write` took them.
     queue: std.ArrayList([]u8) = .empty,
@@ -173,6 +173,15 @@ pub const StdinWriter = struct {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         while (self.pending > 0) self.changed.waitUncancelable(self.io, &self.mutex);
+    }
+
+    /// Waits until the thread has closed the pipe and ended, which it does
+    /// once `close` was called and the queue is taken; `finish` then only
+    /// joins it.
+    pub fn waitEnded(self: *StdinWriter) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (!self.thread_done) self.changed.waitUncancelable(self.io, &self.mutex);
     }
 
     /// Closes the pipe once the queue is written and frees the writer,
