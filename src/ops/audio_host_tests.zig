@@ -7,6 +7,7 @@
 const std = @import("std");
 const ops_mod = @import("ops.zig");
 const audio_mod = @import("../audio/audio.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -121,10 +122,15 @@ test "audio is one-way: a mixer consumed in real time steps the same world as on
     }
     try expectEqual(silent.stateDigest(), threaded.stateDigest());
 
+    // At least 120 frames, and on until the audio thread has played the
+    // one-shot out and it was reaped: no deadline, since a busy machine runs
+    // that thread late.
     const frames: u32 = 120;
     var reaped_at: ?u32 = null;
     var frame: u32 = 0;
-    while (frame < frames) : (frame += 1) {
+    var patience: Patience = .start(std.testing.io, "the audio thread to play the one-shot out");
+    while (frame < frames or reaped_at == null) : (frame += 1) {
+        if (patience.due()) std.debug.print("  frame {d}, one-shots left: {d}\n", .{ frame, threaded.audio.?.oneShotCount() });
         for (sessions) |session| {
             try session.ops().step(1);
             // A one-shot on top of the component's sound, in both.
@@ -133,13 +139,12 @@ test "audio is one-way: a mixer consumed in real time steps the same world as on
         try expectEqual(silent.stateDigest(), threaded.stateDigest());
         if (reaped_at == null and threaded.audio.?.oneShotCount() == 0) reaped_at = frame;
         // Real time for the audio thread: 5 ms a frame is 0.6 s over the
-        // run, three times the clip.
+        // 120 frames, three times the clip, on a machine that keeps up.
         std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
     }
     // The control: the thread really consumed the mix — its one-shot ended
     // and was reaped — while the unpulled mixer's never moved. Without this
     // the equal digests could mean nothing had played in either.
-    try expect(reaped_at != null);
     try expect(reaped_at.? > 0);
     try expectEqual(@as(usize, 1), silent.audio.?.oneShotCount());
     try expectEqual(@as(usize, 0), threaded.audio.?.oneShotCount());
