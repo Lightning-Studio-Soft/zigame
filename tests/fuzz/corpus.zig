@@ -103,6 +103,8 @@ pub const folders = [_]Folder{
         seed("prefab_scene", "instances.json"),
         seed("prefab_scene", "refused-cycle-and-missing.json"),
         seed("prefab_scene", "repro-entity-id-4294967294.json"),
+        seed("prefab_scene", "repro-instance-id-429494.json"),
+        seed("prefab_scene", "repro-instance-id-524298.json"),
         seed("prefab_scene", "repro-position-1e308.json"),
     } },
     .{ .target = "prefab_file", .seeds = &.{
