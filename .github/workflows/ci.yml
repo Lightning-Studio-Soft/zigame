@@ -12,7 +12,9 @@ name: ci
 #   caches it saves are the same, and runs no test (`changes.tested`, tools/ci/tested.sh);
 # - the merge queue, an untested push to main and the nightly run run the GPU tier on a
 #   software GPU (`gpu-linux`, `gpu-windows`), and so does a run by hand, which with
-#   `gpu_only` runs that alone (`gh workflow run ci.yml --ref <branch> -f gpu_only=true`).
+#   `gpu_only` runs that alone (`gh workflow run ci.yml --ref <branch> -f gpu_only=true`);
+#   on Windows only the nightly run, or a run by hand with `windows_full`, runs all of the
+#   tier, and the others its Windows set (tools/ci/gpu-windows-queue.txt).
 # `ubuntu-latest` and `windows-latest`, the checks main requires, are one job each that
 # passes when every job of its runner passed or had nothing to do.
 on:
@@ -26,6 +28,10 @@ on:
     inputs:
       gpu_only:
         description: Run only the GPU tier on a software GPU, and save no cache
+        type: boolean
+        default: false
+      windows_full:
+        description: Run all of the GPU tier on Windows, as the nightly run does, not only its Windows set
         type: boolean
         default: false
 
@@ -277,7 +283,7 @@ jobs:
     needs: changes
     if: needs.changes.outputs.gpu == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 65
     strategy:
       fail-fast: false
       matrix:
@@ -307,11 +313,11 @@ jobs:
           cache: checks
 
       - name: GPU tests, part ${{ matrix.part }}
-        timeout-minutes: 60
+        timeout-minutes: 55
         env:
           STEP: ${{ matrix.step }}
           PART: ${{ matrix.part }}
-        run: bash tools/ci/retry.sh --hang-after 3300 zig build "$STEP" --summary new -j4 -Dtest-jobs=12 -Dtest-part="$PART" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+        run: bash tools/ci/retry.sh --hang-after 3000 zig build "$STEP" --summary new -j4 -Dtest-jobs=12 -Dtest-part="$PART" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       # Every test's time, and the test a shard was in if it was stopped (tools/ci/test_times.sh).
       - name: Test times
@@ -326,23 +332,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # WARP draws about eight times slower than lavapipe, so on Windows the merge queue, an untested
+  # push to main and a run by hand run one job of the tier's tests whose code is Windows' own
+  # (tools/ci/gpu-windows-queue.txt), in Windows' own windows; the nightly run, and a run by hand
+  # with `windows_full`, run all of the tier in six jobs of four shards, with SDL's offscreen
+  # driver, as on Linux.
   gpu-windows:
     name: gpu windows ${{ matrix.part }}
     needs: changes
     if: needs.changes.outputs.gpu == 'true'
     runs-on: windows-latest
-    timeout-minutes: 80
+    timeout-minutes: ${{ matrix.part == 'queue' && 45 || 160 }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { part: 1/3, step: "test:all" }
-          - { part: 2/3, step: "test:engine" }
-          - { part: 3/3, step: "test:engine" }
+        include: ${{ fromJSON((github.event_name == 'schedule' || inputs.windows_full) && '[{"part":"1/6","step":"test:all"},{"part":"2/6","step":"test:engine"},{"part":"3/6","step":"test:engine"},{"part":"4/6","step":"test:engine"},{"part":"5/6","step":"test:engine"},{"part":"6/6","step":"test:engine"}]' || '[{"part":"queue","step":"test:engine"}]') }}
     env:
       ZIGAME_ADAPTER: software
       ZIGAME_BACKEND: d3d12
-      SDL_VIDEO_DRIVER: offscreen
     steps:
       - name: Real-time scanning off
         shell: pwsh
@@ -366,13 +373,23 @@ jobs:
         with:
           cache: checks
 
-      - name: GPU tests, part ${{ matrix.part }}
-        timeout-minutes: 60
+      - name: GPU tests, ${{ matrix.part == 'queue' && 'the Windows set' || format('part {0}', matrix.part) }}
+        timeout-minutes: ${{ matrix.part == 'queue' && 35 || 145 }}
         shell: bash
         env:
           STEP: ${{ matrix.step }}
           PART: ${{ matrix.part }}
-        run: bash tools/ci/retry.sh --hang-after 3300 zig build "$STEP" --summary new -j4 -Dtest-jobs=12 -Dtest-part="$PART" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+        run: |
+          if [ "$PART" = queue ]; then
+            mapfile -t chosen < <(grep -v '^#' tools/ci/gpu-windows-queue.txt | grep . | sed 's/^/-Dtest-filter=/')
+            set -- -Dtest-jobs=4 "${chosen[@]}"
+            hang=1800
+          else
+            export SDL_VIDEO_DRIVER=offscreen
+            set -- -Dtest-jobs=24 -Dtest-part="$PART"
+            hang=8400
+          fi
+          bash tools/ci/retry.sh --hang-after "$hang" zig build "$STEP" --summary new -j4 "$@" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       - name: Test times
         if: ${{ !cancelled() }}
