@@ -115,6 +115,14 @@ pub const Write = struct {
     /// every write, its allow list notwithstanding ("Cannot write to …
     /// while in plan mode."). A refused one writes nothing.
     ask: bool = false,
+    /// **Park once the call is out, before the file lands** (`Model.release`),
+    /// as Claude Code prints the call and only then writes: a test waits there
+    /// until the editor has seen the call begin.
+    park_before_file: bool = false,
+    /// **Park once the file has landed, before the answer is printed**: the
+    /// answer reaches the editor when the test lets it, as a busy machine's
+    /// late line does.
+    park_before_answer: bool = false,
 };
 
 /// One scripted turn: what the model does, what it replies, and what the CLI
@@ -291,8 +299,10 @@ pub const Model = struct {
         return self.held.load(.acquire);
     }
 
-    /// Let a held model go on.
+    /// Let a held model go on. It is not held from here on, so a test can wait
+    /// for its next park.
     pub fn release(self: *Model) void {
+        self.held.store(false, .release);
         self.released.store(true, .release);
     }
 
@@ -538,8 +548,10 @@ pub const Model = struct {
             }
             self.approvals_allowed += 1;
         }
+        if (write.park_before_file) try self.park();
         if (std.fs.path.dirname(absolute)) |folder| try Dir.cwd().createDirPath(self.io, folder);
         try Dir.cwd().writeFile(self.io, .{ .sub_path = absolute, .data = write.content });
+        if (write.park_before_answer) try self.park();
         const said = try std.fmt.allocPrint(arena, "File created successfully at: {s}", .{absolute});
         try self.emit(&.{try toolResultLineUnder(arena, id, said, false, parent)});
     }
@@ -658,18 +670,21 @@ pub const Model = struct {
                     try self.playSubagents(turn, subagents);
                     return;
                 },
-                .hold => {
-                    self.held.store(true, .release);
-                    while (!self.released.load(.acquire)) try std.Io.sleep(self.io, .fromMilliseconds(2), .awake);
-                    self.held.store(false, .release);
-                    if (self.abort.load(.acquire)) return error.Aborted;
-                },
+                .hold => try self.park(),
             }
         }
         try self.emitResult(turn, true);
     }
 
     // ─── What the stand-in prints ───────────────────────────────────────────
+
+    /// Park until `release` (each park takes one), or stop when abandoned.
+    fn park(self: *Model) !void {
+        self.held.store(true, .release);
+        while (!self.released.swap(false, .acq_rel)) try std.Io.sleep(self.io, .fromMilliseconds(2), .awake);
+        self.held.store(false, .release);
+        if (self.abort.load(.acquire)) return error.Aborted;
+    }
 
     /// Write one batch of stdout lines as the next numbered file, atomically
     /// (written beside it, then renamed), so the stand-in never reads half.

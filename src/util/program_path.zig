@@ -307,8 +307,39 @@ fn pathextValue(environ: *const Environ.Map) ?[]const u8 {
 }
 
 fn isFile(io: std.Io, path: []const u8) bool {
+    if (is_windows) return opensAsFile(path);
     const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch return false;
     return stat.kind == .file;
+}
+
+/// Windows: whether `path` (absolute) opens as something other than a
+/// folder, links followed: the open `statFile` makes, asked of the kernel
+/// here because every failure only means "not in this folder". The pinned
+/// std answers a status it has no name for with a stack trace in a Debug
+/// build, and a `PATH` folder can give one: 0xC00004BC, "the path cannot be
+/// traversed because it contains an untrusted mount point" (a junction on
+/// the way that Windows will not follow for this process).
+fn opensAsFile(path: []const u8) bool {
+    const windows = std.os.windows;
+    const path_w = std.Io.Threaded.sliceToPrefixedFileW(null, path, .{}) catch return false;
+    var handle: windows.HANDLE = undefined;
+    var io_status: windows.IO_STATUS_BLOCK = undefined;
+    const status = windows.ntdll.NtCreateFile(
+        &handle,
+        .{ .STANDARD = .{ .SYNCHRONIZE = true }, .GENERIC = .{ .READ = true } },
+        &.{ .RootDirectory = null, .ObjectName = @constCast(&windows.UNICODE_STRING.init(path_w.span())) },
+        &io_status,
+        null,
+        .{ .NORMAL = true },
+        .VALID_FLAGS,
+        .OPEN,
+        .{ .IO = .SYNCHRONOUS_NONALERT, .NON_DIRECTORY_FILE = true },
+        null,
+        0,
+    );
+    if (status != .SUCCESS) return false;
+    windows.CloseHandle(handle);
+    return true;
 }
 
 test {

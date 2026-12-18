@@ -115,8 +115,16 @@ has a number (`seq`), a time, and whether the game was playing.
 changes on disk while the agent is acting is taken as its own: from each MCP call's start to
 its end (`tools.call`), and from each of the CLI's own tools' `tool_use` to its `tool_result`
 (`chat_fold`), with `window_slack_ms` (500 ms) either side, judged by the file's modification
-time. ⚠ So a file the person saves while one of the agent's tools runs, or within half a
-second of one, counts as the agent's and is not told.
+time. A tool that writes only the file it names (Write, Edit, MultiEdit, NotebookEdit) covers
+that file alone (`EditTrail.agentBeginFile`), so the person's save of another file while it waits
+for its answer (a busy machine, an approval card) is still told. The CLI's own tools are timed
+when the editor reads their lines, which can come in the same frame as the file they wrote, or
+after it. So a change waits until half a second after it was written, and is judged as a frame
+begins (`EditTrail.settle`, before the watcher's new changes): a call read by then still covers
+it, and a Write's call takes its own file's change that is still waiting, however late it is
+read. ⚠ A file the person saves while one of the agent's other tools runs (Bash, an MCP call,
+Codex's `apply_patch`, whose start can name fewer files than it writes), or within half a second
+of one, counts as the agent's and is not told.
 
 **How the agent hears it.** The answer to its next MCP call carries one more text block
 (`tools.withTrailNote`, beside the checkpoint reminder): `zigame edit trail: since your last
@@ -150,7 +158,10 @@ calls, so it would tell the agent its own files as the person's. Tests:
 `src/ops/edit_trail_tests.zig` (the trail alone), `edit_trail_ops_tests.zig` (on a Session,
 the file), `src/mcp/edit_trail_note_tests.zig` (the note through `tools.call`, the budget), and
 `src/editor/edit_trail_tests.zig` (headless, the gate 16 stand-in Claude Code: the person moves
-the agent's crate and saves a file mid-turn, and the next answer says so).
+the agent's crate and saves a file mid-turn, and the next answer says so; the stand-in's Write
+parks, so the person works only once the editor has seen the agent's acts end, however late
+its lines arrive; and, frame by frame with no CLI, a Write's call read in the same long frame as
+its file, and the person's save while a Write waits for its answer).
 
 ### Rollback is a commit, with trailers
 

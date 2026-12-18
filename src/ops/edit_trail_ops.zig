@@ -43,8 +43,9 @@ pub fn recordPerson(session: *Session, edit: edit_trail.PersonEdit) void {
 }
 
 /// **A file the watcher saw change** (owner thread, from hot reload): on the
-/// trail unless the agent was acting when it was written. Its modification
-/// time says when; a deleted file has none, so the moment it was seen does.
+/// trail unless the agent was acting when it was written, judged once the
+/// slack has passed (`settle`). Its modification time says when; a deleted
+/// file has none, so the moment it was seen does.
 pub fn noteFileChange(session: *Session, change: watcher_mod.Change) void {
     const at_ms = if (change.kind == .deleted) nowMs(session.io) else modifiedMs(session, change.path) orelse nowMs(session.io);
     const kind: edit_trail.Change = switch (change.kind) {
@@ -52,7 +53,14 @@ pub fn noteFileChange(session: *Session, change: watcher_mod.Change) void {
         .modified => .modified,
         .deleted => .deleted,
     };
-    _ = session.edit_trail.recordFile(at_ms, change.path, kind);
+    session.edit_trail.noteFile(at_ms, change.path, kind);
+}
+
+/// Once a frame, before the watcher's new changes (`Session.pump`): the
+/// changes it reported earlier whose slack has passed go on the trail, or
+/// are the agent's.
+pub fn settle(session: *Session) void {
+    session.edit_trail.settle(nowMs(session.io));
 }
 
 fn modifiedMs(session: *Session, rel: []const u8) ?i64 {

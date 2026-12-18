@@ -17,6 +17,7 @@
 const std = @import("std");
 const program_path = @import("../util/program_path.zig");
 const codex_hook = @import("codex_hook.zig");
+const stdin_writer = @import("stdin_writer.zig");
 
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.agent);
@@ -73,7 +74,7 @@ pub fn lookup(allocator: Allocator, io: std.Io, argv: []const []const u8, cwd: [
             defer allocator.free(bytes);
             // A process that already exited makes this a broken pipe; the
             // reader tells what it said anyway.
-            stdin.writeStreamingAll(io, bytes) catch {};
+            stdin_writer.writeAll(stdin, io, bytes) catch {};
         }
     }
 

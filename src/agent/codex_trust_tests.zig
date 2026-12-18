@@ -14,6 +14,11 @@ const is_windows = builtin.os.tag == .windows;
 
 const hooks_list = @embedFile("fixtures/codex_hooks_list.json");
 
+/// How long a lookup that should answer may take: patience, not a limit
+/// (docs/TESTING.md). A passing lookup returns at its answer; a busy machine
+/// can take seconds to start the stand-in.
+const patience_ms: i64 = 60_000;
+
 /// A temp dir holding the real answer as `answer.json`, and its absolute path.
 const Sandbox = struct {
     tmp: std.testing.TmpDir,
@@ -42,7 +47,7 @@ test "a stand-in that prints the real hooks/list answer gives the override that 
     // `/bin/sh` is the one POSIX path every system has (NixOS's `/bin` holds
     // nothing else); the shell finds `cat` on the inherited `PATH`.
     const argv: []const []const u8 = if (is_windows) &.{ "cmd.exe", "/c", "type", "answer.json" } else &.{ "/bin/sh", "-c", "exec cat answer.json" };
-    const result = codex_trust.lookup(testing.allocator, testing.io, argv, sandbox.path(), 10_000);
+    const result = codex_trust.lookup(testing.allocator, testing.io, argv, sandbox.path(), patience_ms);
     const arg = switch (result) {
         .trust_arg => |text| text,
         .problem => |problem| {

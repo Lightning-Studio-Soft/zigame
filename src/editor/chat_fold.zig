@@ -109,7 +109,7 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             // The agent acts until this tool answers: a file it writes in that
             // time is its own, never the person's (docs/HISTORY.md → "The edit
             // trail"). The CLI's own Write and Bash reach no MCP call.
-            _ = self.session.edit_trail.agentBegin(toolWindowKey(use.id), edit_trail_ops.nowMs(self.session.io));
+            beginToolWindow(self, use.id, use.name, use.input_json);
             try self.closeStream();
             self.turn_facts.noteToolUse(displayToolName(self.toolPrefix(), use.name), use.input_json);
             try self.convo.append(.{ .tool = .{
@@ -771,4 +771,26 @@ pub fn foldEventForTest(self: *ChatPane, event: Event) !void {
 /// never 0 and never the high bit, which the trail's own windows carry.
 pub fn toolWindowKey(tool_use_id: []const u8) u64 {
     return (std.hash.Wyhash.hash(0x7a16, tool_use_id) & ~@as(u64, 1 << 63)) | 1;
+}
+
+/// The CLI's own tools that write only the one file their input names:
+/// Claude Code's, and Gemini's `write_file` and `replace` under the names
+/// its adapter gives them. Codex's `apply_patch` is not one: its start can
+/// name fewer files than it writes.
+const one_file_writers = [_][]const u8{ "Write", "Edit", "MultiEdit", "NotebookEdit" };
+
+/// **The edit trail's window for one of the CLI's tool calls** (docs/HISTORY.md
+/// → "The edit trail"): a tool that writes only the project file it names
+/// covers that file alone (`EditTrail.agentBeginFile`); any other covers
+/// every file.
+pub fn beginToolWindow(self: *ChatPane, id: []const u8, raw_name: []const u8, input_json: []const u8) void {
+    const trail = &self.session.edit_trail;
+    const key = toolWindowKey(id);
+    const now_ms = edit_trail_ops.nowMs(self.session.io);
+    for (one_file_writers) |writer| {
+        if (!std.mem.eql(u8, raw_name, writer)) continue;
+        _ = trail.agentBeginFile(key, now_ms, chat_documents.toolPath(self, input_json));
+        return;
+    }
+    _ = trail.agentBegin(key, now_ms);
 }

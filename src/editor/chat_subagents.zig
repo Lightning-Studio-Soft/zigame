@@ -289,7 +289,7 @@ fn onCall(self: *ChatPane, agent: *AgentSession, parent_id: []const u8, id: []co
     try self.subagents.noteCall(self.allocator, id, group);
     // A lane's calls change its own copy, never the main one: no window
     // of the main copy's edit trail (docs/HISTORY.md → "The edit trail").
-    if (!group.isLane()) _ = self.session.edit_trail.agentBegin(chat_fold.toolWindowKey(id), edit_trail_ops.nowMs(self.session.io));
+    if (!group.isLane()) chat_fold.beginToolWindow(self, id, raw_name, input_json);
     const name = chat_pane.displayToolName(self.toolPrefix(), raw_name);
     const summary = try self.toolSummary(raw_name, input_json);
     try sayFmt(self, group, "▶ {s} {s}\n", .{ name, summary });
