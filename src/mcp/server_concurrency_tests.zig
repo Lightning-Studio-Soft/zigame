@@ -8,22 +8,19 @@
 //! side, cutting a stalled one off at its deadline, and stopping with a call in
 //! flight.
 //!
-//! Every wait here is bounded: a call that would hang is made on its own thread
-//! and the test gives up on it after `patience_ms`, then unblocks the server so
-//! the suite winds down instead of hanging.
+//! No wait here has a deadline: a call that could hang is made on its own
+//! thread and the test waits for its answer, so a server that freezes hangs the
+//! test, and the hang stop names the wait (`Patience` says what it waits for
+//! once a minute). A busy machine answers late, never wrongly.
 const std = @import("std");
 const server_mod = @import("server.zig");
 const stub_ops = @import("stub_ops.zig");
 const tools = @import("tools.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
 const io = testing.io;
 const Server = server_mod.Server;
-
-/// How long a test waits for something that must happen at once before it
-/// calls it stuck: a minute, because the whole suite may be running on a busy
-/// machine. Patience, not a limit on speed: a passing test stops at its answer.
-const patience_ms: u32 = 60_000;
 
 const approve_body = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/call\",\"params\":{\"name\":\"approve\",\"arguments\":{\"tool_name\":\"Bash\",\"input\":{\"command\":\"ls\"},\"tool_use_id\":\"toolu_1\"}}}";
 const list_body = "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"list_entities\",\"arguments\":{}}}";
@@ -36,23 +33,18 @@ test "an approve waiting on its card does not hold up list_entities" {
 
     var asking: Call = .{ .port = harness.server.port(), .body = approve_body };
     try asking.start();
-    const card_up = waitForCount(&approver.entered, 1);
+    waitForCount(&approver.entered, 1, "the approve to reach its card");
 
     // The card is up and nobody has clicked it. Another call must answer now.
     var listing: Call = .{ .port = harness.server.port(), .body = list_body };
     try listing.start();
-    const answered = card_up and listing.waitDone(patience_ms);
+    listing.waitDone("list_entities while an approve waits on its card");
 
-    // The person clicks Allow; both calls finish either way.
+    // The person clicks Allow.
     approver.release();
     asking.join();
     listing.join();
 
-    try testing.expect(card_up);
-    if (!answered) {
-        std.debug.print("list_entities did not answer within {d} ms while an approve waited on its card\n", .{patience_ms});
-        return error.CallHeldUp;
-    }
     try testing.expectEqual(std.http.Status.ok, listing.status);
     try testing.expect(std.mem.indexOf(u8, listing.reply(), "Main Camera") != null);
     try testing.expectEqual(std.http.Status.ok, asking.status);
@@ -60,26 +52,21 @@ test "an approve waiting on its card does not hold up list_entities" {
 }
 
 test "a client that sends half a request and stalls does not hold up another call" {
-    var harness = try Harness.start(.{});
+    // A read deadline that never comes: the stalled client holds its
+    // connection until it stops sending, however slow the machine.
+    var harness = try Harness.start(.{ .read_timeout_ms = std.math.maxInt(u32) });
     defer harness.stop();
 
     var stalled = try StalledClient.open(harness.server.port());
     defer stalled.close();
-    // Let the listener take the stalled connection first.
-    sleepMs(100);
+    // The listener takes the stalled connection first.
+    waitActive(harness.server, 1, "the server to take the stalled client");
 
     var pinging: Call = .{ .port = harness.server.port(), .body = ping_body };
     try pinging.start();
-    const answered = pinging.waitDone(patience_ms);
-    // The stalled client gives up its half: a server stuck on it reads the end
-    // of the stream and moves on, so the ping finishes either way.
+    pinging.waitDone("a ping while another client stalls mid-request");
     stalled.finishSending();
     pinging.join();
-
-    if (!answered) {
-        std.debug.print("ping did not answer within {d} ms while another client stalled mid-request\n", .{patience_ms});
-        return error.CallHeldUp;
-    }
     try testing.expectEqual(std.http.Status.ok, pinging.status);
 }
 
@@ -87,53 +74,43 @@ test "adversarial-gpu: mcp.Server started with default io serves a ping while an
     const stub = try stub_ops.StubOps.create(testing.allocator, io);
     defer stub.destroy();
     // No explicit `.io`: Server owns its Threaded instance and must still serve concurrently.
-    const server = try Server.start(testing.allocator, .{ .port = 0 }, stub.ops());
+    const server = try Server.start(testing.allocator, .{ .port = 0, .read_timeout_ms = std.math.maxInt(u32) }, stub.ops());
     defer server.stop();
 
     var stalled = try StalledClient.open(server.port());
     defer stalled.close();
-    sleepMs(100);
+    waitActive(server, 1, "the server to take the stalled client");
 
     var pinging: Call = .{ .port = server.port(), .body = ping_body };
     try pinging.start();
-    const answered = pinging.waitDone(patience_ms);
+    pinging.waitDone("a ping while another client stalls, on the server's own io");
     stalled.finishSending();
     pinging.join();
-
-    if (!answered) return error.CallHeldUp;
     try testing.expectEqual(std.http.Status.ok, pinging.status);
 }
 
 test "stop returns with an approve in flight and a stalled client connected" {
     var approver: GatedApprover = .{};
-    var harness = try Harness.start(.{ .approve = approver.handler() });
+    // The stalled client is still connected when stop comes, however slow
+    // the machine.
+    var harness = try Harness.start(.{ .approve = approver.handler(), .read_timeout_ms = std.math.maxInt(u32) });
     defer harness.stop();
 
     var asking: Call = .{ .port = harness.server.port(), .body = approve_body };
     try asking.start();
-    const card_up = waitForCount(&approver.entered, 1);
+    waitForCount(&approver.entered, 1, "the approve to reach its card");
     var stalled = try StalledClient.open(harness.server.port());
     defer stalled.close();
-    sleepMs(100);
+    waitActive(harness.server, 2, "the server to take the stalled client beside the approve");
 
-    // Stop on a thread of its own, so a hang is a failure and not a hung suite.
+    // Stop on a thread of its own, so the wait names what it waits for.
     var stopping: Stopper = .{ .server = harness.server };
     try stopping.start();
-    const stopped = stopping.waitDone(patience_ms);
-    if (!stopped) {
-        // Unblock a server that is stuck, so the test can end.
-        approver.release();
-        stalled.finishSending();
-    }
+    stopping.waitDone("stop with an approve in flight and a stalled client");
     stopping.join();
     harness.stopped = true;
     asking.join();
 
-    try testing.expect(card_up);
-    if (!stopped) {
-        std.debug.print("stop did not return within {d} ms with an approve in flight and a stalled client\n", .{patience_ms});
-        return error.StopHeldUp;
-    }
     // The waiting approve was told the session ended (its card goes away),
     // rather than left waiting for a click nobody can give.
     try testing.expectEqual(@as(u32, 1), approver.canceled.load(.acquire));
@@ -146,42 +123,34 @@ test "a client that stalls mid-request is cut off at its read deadline, not befo
     defer stalled.close();
     var watching: EndWatch = .{ .stream = stalled.stream };
     try watching.start();
-    const cut_off = watching.waitDone(patience_ms);
-    // A server that never cuts it off reads the end of the stream instead.
-    if (!cut_off) stalled.finishSending();
+    watching.waitDone("the server to cut the stalled client off");
     watching.join();
-    if (!cut_off) {
-        std.debug.print("a client that stalled mid-request was still connected after {d} ms\n", .{patience_ms});
-        return error.NeverCutOff;
-    }
     try testing.expect(watching.elapsed_ms >= 250);
 }
 
 test "past max_connections one more is answered 503, and a freed slot serves again" {
-    // The read deadline is the suite's patience, so the stalled client holds
-    // its slot until it stops sending, however slow the machine.
-    var harness = try Harness.start(.{ .max_connections = 1, .read_timeout_ms = patience_ms });
+    // A read deadline that never comes: the stalled client holds its slot
+    // until it stops sending, however slow the machine.
+    var harness = try Harness.start(.{ .max_connections = 1, .read_timeout_ms = std.math.maxInt(u32) });
     defer harness.stop();
     var stalled = try StalledClient.open(harness.server.port());
     defer stalled.close();
     // The stalled client holds the only slot.
-    try waitActive(harness.server, 1);
+    waitActive(harness.server, 1, "the stalled client to hold the only slot");
     var refused: Call = .{ .port = harness.server.port(), .body = ping_body };
     try refused.start();
-    const answered = refused.waitDone(patience_ms);
+    refused.waitDone("the call past max_connections to be answered");
     stalled.finishSending();
     refused.join();
-    try testing.expect(answered);
     if (refused.failure) |err| std.debug.print("the refused call failed: {s}\n", .{@errorName(err)});
     try testing.expectEqual(std.http.Status.service_unavailable, refused.status);
 
     // Once the stalled client stops sending, its slot serves the next call.
-    try waitActive(harness.server, 0);
+    waitActive(harness.server, 0, "the stalled client's slot to be freed");
     var served: Call = .{ .port = harness.server.port(), .body = ping_body };
     try served.start();
-    const served_in_time = served.waitDone(patience_ms);
+    served.waitDone("a call in the freed slot");
     served.join();
-    try testing.expect(served_in_time);
     try testing.expectEqual(std.http.Status.ok, served.status);
 }
 
@@ -266,8 +235,8 @@ const GatedApprover = struct {
     }
 };
 
-/// One HTTP call made on its own thread, so a test can wait for it with a
-/// deadline instead of hanging on it.
+/// One HTTP call made on its own thread, so a test can wait for it and say
+/// what it waits for.
 const Call = struct {
     port: u16,
     body: []const u8,
@@ -316,8 +285,8 @@ const Call = struct {
         return self.buffer[0..self.length];
     }
 
-    fn waitDone(self: *Call, milliseconds: u32) bool {
-        return waitForFlag(&self.done, milliseconds);
+    fn waitDone(self: *Call, what: []const u8) void {
+        waitForFlag(&self.done, what);
     }
 
     fn join(self: *Call) void {
@@ -341,8 +310,8 @@ const Stopper = struct {
         self.done.store(true, .release);
     }
 
-    fn waitDone(self: *Stopper, milliseconds: u32) bool {
-        return waitForFlag(&self.done, milliseconds);
+    fn waitDone(self: *Stopper, what: []const u8) void {
+        waitForFlag(&self.done, what);
     }
 
     fn join(self: *Stopper) void {
@@ -404,8 +373,8 @@ const EndWatch = struct {
         self.elapsed_ms = started.durationTo(std.Io.Clock.awake.now(io)).toMilliseconds();
     }
 
-    fn waitDone(self: *EndWatch, milliseconds: u32) bool {
-        return waitForFlag(&self.done, milliseconds);
+    fn waitDone(self: *EndWatch, what: []const u8) void {
+        waitForFlag(&self.done, what);
     }
 
     fn join(self: *EndWatch) void {
@@ -414,12 +383,12 @@ const EndWatch = struct {
     }
 };
 
-/// Waits until the server holds `count` connections (`patience_ms` at most):
-/// the state a test needs, not a sleep that guesses how long it takes.
-fn waitActive(server: *Server, count: u32) !void {
-    var waited: u32 = 0;
-    while (server.active.load(.acquire) != count) : (waited += 5) {
-        if (waited >= patience_ms) return error.TestTimedOut;
+/// Waits, with no deadline, until the server holds `count` connections: the
+/// state a test needs, not a sleep that guesses how long it takes.
+fn waitActive(server: *Server, count: u32, what: []const u8) void {
+    var patience: Patience = .start(io, what);
+    while (server.active.load(.acquire) != count) {
+        _ = patience.due();
         sleepMs(5);
     }
 }
@@ -428,24 +397,21 @@ fn sleepMs(milliseconds: i64) void {
     std.Io.sleep(io, .fromMilliseconds(milliseconds), .awake) catch {};
 }
 
-/// Polls `flag` until it is set or `milliseconds` pass.
-fn waitForFlag(flag: *std.atomic.Value(bool), milliseconds: u32) bool {
-    var waited: u32 = 0;
+/// Polls `flag`, with no deadline, until it is set: what sets it is a thread
+/// of the server's or the test's, and a busy machine runs it late.
+fn waitForFlag(flag: *std.atomic.Value(bool), what: []const u8) void {
+    var patience: Patience = .start(io, what);
     while (!flag.load(.acquire)) {
-        if (waited >= milliseconds) return false;
+        _ = patience.due();
         sleepMs(5);
-        waited += 5;
     }
-    return true;
 }
 
-/// Polls `counter` until it reaches `wanted` or `patience_ms` pass.
-fn waitForCount(counter: *std.atomic.Value(u32), wanted: u32) bool {
-    var waited: u32 = 0;
+/// Polls `counter`, with no deadline, until it reaches `wanted`.
+fn waitForCount(counter: *std.atomic.Value(u32), wanted: u32, what: []const u8) void {
+    var patience: Patience = .start(io, what);
     while (counter.load(.acquire) < wanted) {
-        if (waited >= patience_ms) return false;
+        _ = patience.due();
         sleepMs(5);
-        waited += 5;
     }
-    return true;
 }
