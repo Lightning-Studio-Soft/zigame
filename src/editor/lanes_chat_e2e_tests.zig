@@ -36,6 +36,7 @@ const hooks_mod = @import("../lanes/hooks.zig");
 const lane_mod = @import("../lanes/lane.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const stand_in = @import("gate16/agent.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const chat_pane = @import("chat_pane.zig");
 const chat_composer = @import("chat_composer.zig");
 const conversation = @import("conversation.zig");
@@ -116,7 +117,9 @@ const Fixture = struct {
         self.session = try ops_mod.Session.open(allocator, blocking_io.io(), self.root);
         errdefer self.session.deinit();
         try self.session.loadDefaultScene();
-        self.workers = try workers_mod.Workers.create(allocator, io, .{ .exe_path = zigame_exe.?, .environ = &self.environ, .quiet = true });
+        // A call waits for its lane's worker to start however long that takes
+        // (the copy's load and the renderer's on a busy machine).
+        self.workers = try workers_mod.Workers.create(allocator, io, .{ .exe_path = zigame_exe.?, .environ = &self.environ, .quiet = true, .start_timeout_ms = std.math.maxInt(u32) });
         errdefer self.workers.destroy();
         self.session.lanes.workers = self.workers.laneWorkers();
         self.hooks = try hooks_mod.Hooks.create(allocator, io, .{ .project_root = self.session.project.root, .ops = self.session.threadSafeOps(), .router = self.workers.router() });
@@ -210,6 +213,24 @@ const Fixture = struct {
         return std.fs.path.join(self.arena_state.allocator(), &.{ self.root, ".claude", "worktrees", lane });
     }
 
+    /// Whether the model's turn is over and the chat has taken it in: `turns`
+    /// turns counted and nothing busy, or the model failed (`join` says how).
+    fn turnOver(self: *Fixture, turns: usize) bool {
+        if (!self.model.finished()) return false;
+        return self.model.failure != null or (self.pane.session_turns >= turns and !self.pane.busy);
+    }
+
+    /// Frames until `turnOver(turns)`, however long the stand-in, the hooks
+    /// and the workers take.
+    fn untilTurnOver(self: *Fixture, turns: usize) !void {
+        var patience: Patience = .start(io, "the stand-in's turn to end");
+        while (true) {
+            try self.frame();
+            if (self.turnOver(turns)) return;
+            if (patience.due()) std.debug.print("  {d} turn(s) counted, busy {}\n", .{ self.pane.session_turns, self.pane.busy });
+        }
+    }
+
     /// One `tools/call` on the editor's MCP server, as the CLI makes it, the
     /// frames going on meanwhile (a main-copy call waits for the frame's
     /// mailbox); the text of its answer.
@@ -262,11 +283,7 @@ test "Claude Code's two background subagents are two lanes: each call reaches it
     chat_composer.sendTurnAs(&fixture.pane, "Make the foxes and the sky, side by side", "Make the foxes and the sky, side by side", .normal);
     try fixture.model.start(&turn);
 
-    var frames: usize = 0;
-    while (frames < 60_000) : (frames += 1) {
-        try fixture.frame();
-        if (fixture.model.finished() and fixture.pane.session_turns >= 3 and !fixture.pane.busy) break;
-    }
+    try fixture.untilTurnOver(3);
     try fixture.model.join();
     try expectEqual(@as(@TypeOf(fixture.pane.session_turns), 3), fixture.pane.session_turns);
     try expectEqual(@as(usize, 0), fixture.model.tool_errors);
@@ -360,26 +377,45 @@ test "a long call in one lane's worker leaves the main copy and the other lane a
     _ = try fixture.call(arena, "list_entities", "{\"lane\":\"slow\"}");
     _ = try fixture.call(arena, "list_entities", "{\"lane\":\"quick\"}");
 
-    // A long measurement in `slow`, longer each try until the other two
-    // answer while it is still running.
-    var frames: u32 = 2000;
-    var answered_during = false;
-    while (!answered_during and frames <= 200_000) : (frames *= 4) {
-        var slow: SlowCall = .{ .url = fixture.mcp_url, .arguments = try std.fmt.allocPrint(arena, "{{\"lane\":\"slow\",\"frames\":{d},\"runs\":20}}", .{frames}) };
-        const thread = try std.Thread.spawn(.{}, SlowCall.run, .{&slow});
-        // The main copy's calls run through the frame's mailbox: pumped here.
-        var quick: SlowCall = .{ .url = fixture.mcp_url, .name = "list_entities", .arguments = "{\"lane\":\"quick\"}" };
-        const quick_thread = try std.Thread.spawn(.{}, SlowCall.run, .{&quick});
-        var main_call: SlowCall = .{ .url = fixture.mcp_url, .name = "list_entities", .arguments = "{}" };
-        const main_thread = try std.Thread.spawn(.{}, SlowCall.run, .{&main_call});
-        while (!(quick.done.load(.acquire) and main_call.done.load(.acquire))) try fixture.frame();
-        answered_during = !slow.done.load(.acquire);
-        while (!slow.done.load(.acquire)) try fixture.frame();
-        thread.join();
-        quick_thread.join();
-        main_thread.join();
-        try expect(!slow.failed and !quick.failed and !main_call.failed);
+    // A call in `slow` that lasts as long as the test wants: its worker is
+    // held (stopped) once the call is on its way, so the other two answer
+    // while it is still running on any machine. It once raced a measurement
+    // grown on each try, three tries in all (the fourth asked for more frames
+    // than `bench` takes, and was refused at once).
+    const slow_pid: std.posix.pid_t = @intCast((try fixture.workers.status(arena, "slow")).pid);
+    const calls_before = (try fixture.workers.status(arena, "slow")).calls;
+    try std.posix.kill(slow_pid, .STOP);
+    var held = true;
+    defer if (held) std.posix.kill(slow_pid, .CONT) catch {};
+    var slow: SlowCall = .{ .url = fixture.mcp_url, .arguments = "{\"lane\":\"slow\",\"frames\":2000,\"runs\":1}" };
+    const thread = try std.Thread.spawn(.{}, SlowCall.run, .{&slow});
+    var patience: Patience = .start(io, "the slow lane's call to reach its worker");
+    while ((try fixture.workers.status(arena, "slow")).calls == calls_before) {
+        _ = patience.due();
+        try fixture.frame();
     }
+    // The main copy's calls run through the frame's mailbox: pumped here.
+    var quick: SlowCall = .{ .url = fixture.mcp_url, .name = "list_entities", .arguments = "{\"lane\":\"quick\"}" };
+    const quick_thread = try std.Thread.spawn(.{}, SlowCall.run, .{&quick});
+    var main_call: SlowCall = .{ .url = fixture.mcp_url, .name = "list_entities", .arguments = "{}" };
+    const main_thread = try std.Thread.spawn(.{}, SlowCall.run, .{&main_call});
+    patience = .start(io, "the main copy and the quick lane to answer");
+    while (!(quick.done.load(.acquire) and main_call.done.load(.acquire))) {
+        _ = patience.due();
+        try fixture.frame();
+    }
+    const answered_during = !slow.done.load(.acquire);
+    try std.posix.kill(slow_pid, .CONT);
+    held = false;
+    patience = .start(io, "the slow lane's call to end");
+    while (!slow.done.load(.acquire)) {
+        _ = patience.due();
+        try fixture.frame();
+    }
+    thread.join();
+    quick_thread.join();
+    main_thread.join();
+    try expect(!slow.failed and !quick.failed and !main_call.failed);
     try expect(answered_during);
 }
 
@@ -435,15 +471,18 @@ test "lanes are named from their tasks; a card open in one marks its view waitin
     chat_composer.sendTurnAs(&fixture.pane, "Make the foxes and the sky", "Make the foxes and the sky", .normal);
     try fixture.model.start(&turn);
 
-    // Until the fox lane's card is up and both lanes have views.
+    // Until the fox lane's card is up and both lanes have views (or the
+    // model ended without one: it waits on the card, so only a failure ends it).
     var now: f64 = 0;
     var card: ?usize = null;
-    while (now < 120) : (now += 0.002) {
+    var patience: Patience = .start(io, "the fox lane's card and both lanes' views");
+    while (!fixture.model.finished()) : (now += 0.002) {
         try frameWithViews(&fixture, views, now);
         if (openCard(&fixture)) |open| if (views.viewCount() == 3) {
             card = open.index;
             break;
         };
+        _ = patience.due();
     }
     const card_index = card orelse return error.NoCard;
 
@@ -482,9 +521,11 @@ test "lanes are named from their tasks; a card open in one marks its view waitin
     chat_followups.applyFollowups(&fixture.pane);
     try frameWithViews(&fixture, views, now);
     try expect(views.stateOf(views.rowOf(fox_view).?) != .waiting);
-    while (now < 240) : (now += 0.002) {
+    patience = .start(io, "the stand-in's turn to end");
+    while (true) : (now += 0.002) {
         try frameWithViews(&fixture, views, now);
-        if (fixture.model.finished() and fixture.pane.session_turns >= 3 and !fixture.pane.busy) break;
+        if (fixture.turnOver(3)) break;
+        _ = patience.due();
     }
     try fixture.model.join();
     try expectEqual(@as(usize, 0), fixture.model.tool_errors);
@@ -518,11 +559,7 @@ test "a copy zigame cannot make: the Agent call fails, no subagent runs, the mai
     const turn: stand_in.Turn = .{ .actions = &actions, .reply = "No lane, then.", .total_cost_usd = 0.02, .duration_ms = 1000 };
     chat_composer.sendTurnAs(&fixture.pane, "Make the foxes in a lane", "Make the foxes in a lane", .normal);
     try fixture.model.start(&turn);
-    var frames: usize = 0;
-    while (frames < 60_000) : (frames += 1) {
-        try fixture.frame();
-        if (fixture.model.finished() and fixture.pane.session_turns >= 1 and !fixture.pane.busy) break;
-    }
+    try fixture.untilTurnOver(1);
     try fixture.model.join();
     try expectEqual(@as(?anyerror, null), fixture.model.failure);
 
@@ -582,8 +619,8 @@ test "in a plan turn a lane subagent's own Write in its copy is allowed there, w
 
     // No card: a card would be a gap in the gate (denied, so the turn ends).
     var cards: usize = 0;
-    var frames: usize = 0;
-    while (frames < 60_000) : (frames += 1) {
+    var patience: Patience = .start(io, "the stand-in's turn to end");
+    while (true) {
         try fixture.frame();
         if (openCard(&fixture)) |open| {
             cards += 1;
@@ -591,7 +628,8 @@ test "in a plan turn a lane subagent's own Write in its copy is allowed there, w
             fixture.pane.queue(.{ .approval = .{ .index = open.index, .choice = .deny } });
             chat_followups.applyFollowups(&fixture.pane);
         }
-        if (fixture.model.finished() and fixture.pane.session_turns >= 1 and !fixture.pane.busy) break;
+        if (fixture.turnOver(1)) break;
+        _ = patience.due();
     }
     try fixture.model.join();
     try expectEqual(@as(?anyerror, null), fixture.model.failure);

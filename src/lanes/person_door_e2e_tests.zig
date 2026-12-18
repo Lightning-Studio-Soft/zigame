@@ -15,16 +15,12 @@ const ops_mod = @import("../ops/ops.zig");
 const git_mod = @import("../history/git.zig");
 const workers_mod = @import("workers.zig");
 const person_door = @import("person_door.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
 const allocator = testing.allocator;
 const io = testing.io;
 const expect = testing.expect;
-
-/// How long a wait for something that must happen may take: patience, not a
-/// limit (docs/TESTING.md). A passing test stops at its answer, and a busy
-/// runner can take seconds where an idle one takes milliseconds.
-const patience_ms = 60_000;
 
 pub const Fixture = struct {
     tmp: std.testing.TmpDir,
@@ -125,7 +121,7 @@ pub const Fixture = struct {
         const answer = try self.session.ops().laneNew(allocator, .{ .name = name });
         defer answer.deinit();
         try testing.expectEqualStrings("", answer.refused);
-        if (!self.workers.waitRunning(name, 120_000)) return error.WorkerDidNotStart;
+        try waitServing(self.workers, self.arena_state.allocator(), name);
     }
 
     /// The person: one line through the door, and its answer once the worker
@@ -134,8 +130,8 @@ pub const Fixture = struct {
         defer allocator.free(line);
         try expect(self.workers.laneWorkers().person(lane, line));
         const seq = self.seq;
-        var waited: u32 = 0;
-        while (waited < patience_ms / 50) : (waited += 1) {
+        var patience: Patience = .start(io, "the worker's answer to the person's line");
+        while (true) {
             var said: std.ArrayList([]u8) = .empty;
             defer said.deinit(self.arena_state.allocator());
             try self.workers.takeSaid(self.arena_state.allocator(), lane, &said);
@@ -143,9 +139,9 @@ pub const Fixture = struct {
                 const read = person_door.parseSaid(self.arena_state.allocator(), text) orelse continue;
                 if (read == .reply and read.reply.seq == seq) return read.reply;
             }
+            _ = patience.due();
             try io.sleep(.fromMilliseconds(50), .awake);
         }
-        return error.NoAnswer;
     }
 
     pub fn next(self: *Fixture) u64 {
@@ -153,6 +149,20 @@ pub const Fixture = struct {
         return self.seq;
     }
 };
+
+/// Until `name`'s worker serves, however long it takes to start (the copy's
+/// load and the renderer's on a busy machine); an error once it ended instead.
+pub fn waitServing(workers: *workers_mod.Workers, arena: std.mem.Allocator, name: []const u8) !void {
+    var patience: Patience = .start(io, "the lane's worker to start");
+    while (!workers.waitRunning(name, 1000)) {
+        const status = try workers.status(arena, name);
+        if (status.state != .starting) {
+            std.debug.print("lane {s}'s worker did not start: {t} {s}\n", .{ name, status.state, status.ended });
+            return error.WorkerDidNotStart;
+        }
+        _ = patience.due();
+    }
+}
 
 fn entityOf(answer: []const u8) !u32 {
     const at = std.mem.indexOf(u8, answer, "\"entity\":") orelse return error.NoEntity;

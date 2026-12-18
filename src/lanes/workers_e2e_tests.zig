@@ -20,16 +20,13 @@ const ops_mod = @import("../ops/ops.zig");
 const git_mod = @import("../history/git.zig");
 const workers_mod = @import("workers.zig");
 const picture_ring = @import("picture_ring.zig");
+const waitServing = @import("person_door_e2e_tests.zig").waitServing;
+const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
 const allocator = testing.allocator;
 const io = testing.io;
 const expect = testing.expect;
-
-/// How long a wait for something that must happen may take: patience, not a
-/// limit (docs/TESTING.md). A passing test stops at its answer, and a busy
-/// runner can take seconds where an idle one takes milliseconds.
-const patience_ms = 60_000;
 
 const Fixture = struct {
     tmp: std.testing.TmpDir,
@@ -80,7 +77,9 @@ const Fixture = struct {
             allocator.free(flag);
             break :blk true;
         } else |_| false;
-        self.workers = try workers_mod.Workers.create(allocator, io, .{ .exe_path = zigame_exe.?, .environ = &self.environ, .quiet = !verbose });
+        // A call that starts a lane's worker again waits for it however long
+        // that takes (the copy's load and the renderer's on a busy machine).
+        self.workers = try workers_mod.Workers.create(allocator, io, .{ .exe_path = zigame_exe.?, .environ = &self.environ, .quiet = !verbose, .start_timeout_ms = std.math.maxInt(u32) });
         self.session.lanes.workers = self.workers.laneWorkers();
         self.arena_state = .init(allocator);
     }
@@ -139,11 +138,16 @@ fn makeLane(fixture: *Fixture, name: []const u8) !void {
     const answer = try fixture.session.ops().laneNew(allocator, .{ .name = name });
     defer answer.deinit();
     try testing.expectEqualStrings("", answer.refused);
-    if (!fixture.workers.waitRunning(name, 120_000)) {
-        const status = try fixture.workers.status(fixture.arena_state.allocator(), name);
-        std.debug.print("lane {s}'s worker did not start: {t} {s}\n", .{ name, status.state, status.ended });
-        return error.WorkerDidNotStart;
-    }
+    try waitServing(fixture.workers, fixture.arena_state.allocator(), name);
+}
+
+/// Whether `lane`'s worker draws: one with no GPU refuses a render at once
+/// ("no renderer in this session") and publishes no picture, so a test has
+/// nothing to wait for.
+fn workerDraws(fixture: *Fixture, lane: []const u8) !bool {
+    const arguments = try std.fmt.allocPrint(fixture.arena_state.allocator(), "{{\"lane\":\"{s}\",\"render_width\":64,\"render_height\":36}}", .{lane});
+    const answer = try fixture.call("probe_pixels", arguments);
+    return std.mem.indexOf(u8, answer, "no renderer") == null;
 }
 
 test "two lanes: a call naming one changes only its copy; a killed worker leaves the other lane and the main copy answering, and comes back on the next call" {
@@ -182,10 +186,9 @@ test "two lanes: a call naming one changes only its copy; a killed worker leaves
     // not ask for is a crash to it, so the test proves the same thing.
     const a_pid = try fixture.pidOf("a");
     try std.posix.kill(@intCast(a_pid), .KILL);
-    var waited: u32 = 0;
-    while (waited < patience_ms / 50) : (waited += 1) {
-        const status = try fixture.workers.status(fixture.arena_state.allocator(), "a");
-        if (status.state == .crashed) break;
+    var patience: Patience = .start(io, "the killed worker's end to be seen");
+    while ((try fixture.workers.status(fixture.arena_state.allocator(), "a")).state != .crashed) {
+        _ = patience.due();
         try io.sleep(.fromMilliseconds(50), .awake);
     }
     const after_kill = try fixture.call("lane_ls", "{}");
@@ -205,6 +208,8 @@ test "a lane's picture is read from its ring by another process than the worker 
     try fixture.init();
     defer fixture.deinit();
     try makeLane(&fixture, "view");
+    // No GPU on this machine: the worker says so, and publishes nothing.
+    if (!try workerDraws(&fixture, "view")) return error.SkipZigTest;
     const pid: i64 = if (builtin.os.tag == .linux) std.os.linux.getpid() else 1;
     const ring_path = try picture_ring.defaultPath(allocator, io, fixture.base, "view", pid);
     defer allocator.free(ring_path);
@@ -223,9 +228,10 @@ test "a lane's picture is read from its ring by another process than the worker 
     var frames: u32 = 0;
     var render_us: u64 = 0;
     var publish_us: u64 = 0;
-    var tries: u32 = 0;
-    while (frames < 8 and tries < patience_ms / 10) : (tries += 1) {
+    var patience: Patience = .start(io, "the lane's pictures");
+    while (frames < 8) {
         const frame = picture_ring.readLatest(io, allocator, ring_path, seen, &pixels) catch null orelse {
+            if (patience.due()) std.debug.print("  {d} of 8 pictures so far\n", .{frames});
             try io.sleep(.fromMilliseconds(10), .awake);
             continue;
         };
@@ -236,13 +242,6 @@ test "a lane's picture is read from its ring by another process than the worker 
         render_us += frame.render_us;
         publish_us += frame.publish_us;
     }
-    if (frames == 0) {
-        // No GPU on this machine: the worker says so and publishes nothing.
-        const status = try fixture.workers.status(fixture.arena_state.allocator(), "view");
-        try testing.expectEqual(api.LaneWorkerState.running, status.state);
-        return error.SkipZigTest;
-    }
-    try expect(frames == 8);
     // The measured numbers, printed only when asked for.
     if (std.testing.environ.getAlloc(allocator, "ZIGAME_LANES_MEASURE")) |flag| {
         allocator.free(flag);
@@ -271,14 +270,16 @@ test "a lane's picture is read from its ring by another process than the worker 
 }
 
 /// The newest frame of a lane's picture once two whole frames in a row are the
-/// same: what the worker draws when nothing in it moves.
+/// same: what the worker draws when nothing in it moves. Its worker draws
+/// (`workerDraws`), so the frames come however late.
 fn settledPicture(ring_path: []const u8, seen: *u64, into: *std.ArrayList(u8)) !void {
     var newest: std.ArrayList(u8) = .empty;
     defer newest.deinit(allocator);
     var same: u32 = 0;
-    var tries: u32 = 0;
-    while (same < 2 and tries < patience_ms / 10) : (tries += 1) {
+    var patience: Patience = .start(io, "the lane's picture to settle");
+    while (same < 2) {
         const frame = picture_ring.readLatest(io, allocator, ring_path, seen.*, &newest) catch null orelse {
+            _ = patience.due();
             try io.sleep(.fromMilliseconds(10), .awake);
             continue;
         };
@@ -287,7 +288,6 @@ fn settledPicture(ring_path: []const u8, seen: *u64, into: *std.ArrayList(u8)) !
         into.clearRetainingCapacity();
         try into.appendSlice(allocator, newest.items);
     }
-    if (tries == patience_ms / 10) return error.PictureNeverSettled;
 }
 
 test "a stopped lane's picture shows a bound label's value, not its braces, as the main view does" {
@@ -295,6 +295,8 @@ test "a stopped lane's picture shows a bound label's value, not its braces, as t
     try fixture.init();
     defer fixture.deinit();
     try makeLane(&fixture, "words");
+    // No GPU on this machine: the worker says so, and publishes nothing.
+    if (!try workerDraws(&fixture, "words")) return error.SkipZigTest;
     const spawned = try fixture.call("spawn", "{\"lane\":\"words\",\"name\":\"Score\",\"components\":{\"Variables\":{\"vars\":[{\"name\":\"coins\",\"number\":7}]},\"Label\":{\"text\":\"Coins: {coins}\",\"size\":120}}}");
     const id_start = std.mem.indexOfAny(u8, spawned, "0123456789") orelse return error.NoEntityId;
     var id_end = id_start;
@@ -311,11 +313,7 @@ test "a stopped lane's picture shows a bound label's value, not its braces, as t
     var seen: u64 = 0;
     var bound: std.ArrayList(u8) = .empty;
     defer bound.deinit(allocator);
-    settledPicture(ring_path, &seen, &bound) catch |err| {
-        // No GPU on this machine: the worker publishes nothing.
-        if (seen == 0) return error.SkipZigTest;
-        return err;
-    };
+    try settledPicture(ring_path, &seen, &bound);
     // The same line written out by hand, then one that differs, so the check can fail.
     for ([_]struct { text: []const u8, same: bool }{ .{ .text = "Coins: 7", .same = true }, .{ .text = "Coins: 8", .same = false } }) |row| {
         const arguments = try std.fmt.allocPrint(allocator, "{{\"lane\":\"words\",\"entity\":{s},\"component\":\"Label\",\"fields\":{{\"text\":\"{s}\"}}}}", .{ id, row.text });
