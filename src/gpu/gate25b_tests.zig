@@ -54,6 +54,14 @@ fn frameCount(software: bool, count: u32) u32 {
     return if (software) @min(count, 2) else count;
 }
 
+/// Whether the swarmling's million is drawn here. Its 734-triangle mesh out to 120-180 m is
+/// 28-64 M triangles a frame, which a software adapter draws in 4 to 58 s with 16 threads (and
+/// a CI runner's share of one far slower): there these gates say so and skip; a GPU runs them.
+fn drawsSwarmlings(software: bool) bool {
+    if (software) std.debug.print("gate 25b: a software adapter draws the swarmling's million (up to 64 M triangles a frame) in seconds a frame; skipping\n", .{});
+    return !software;
+}
+
 /// The gate's valley: ground, a sun that casts over all of it, a base far to the east and
 /// one crowd of `units` in the west with `followers` each.
 const Valley = struct {
@@ -294,6 +302,7 @@ fn glowShare(pixels: []const u8) f64 {
 
 test "gate 25b, the swarmling: the million as Swarmfall draws its creature — vertex-animated, in its own look, cards past 140 m — within 16.6 ms a frame" {
     const device = try headless.sharedDevice();
+    if (!drawsSwarmlings(device.software)) return error.SkipZigTest;
     var valley = try Valley.init(250_000, 3, 180);
     defer valley.deinit();
     const settings = valley.world.getComponentMut(valley.swarm, components.Crowd).?;
@@ -429,6 +438,7 @@ fn printLevels(label: []const u8, counts: anytype, ms: f64, triangles: u64) void
 
 test "gate 25b, the swarmling up close: inside the million, the mid-distance mesh past its distance — what the editor's camera in the swarm costs, with and without it" {
     const device = try headless.sharedDevice();
+    if (!drawsSwarmlings(device.software)) return error.SkipZigTest;
     var valley = try Valley.init(250_000, 3, 120);
     defer valley.deinit();
     dressValley(&valley);
@@ -503,6 +513,7 @@ test "gate 25b, the swarmling up close: inside the million, the mid-distance mes
 
 test "gate 25b, the swarmling at the gate's 180 m with its mid level past 24 m: within 16.6 ms a frame" {
     const device = try headless.sharedDevice();
+    if (!drawsSwarmlings(device.software)) return error.SkipZigTest;
     var valley = try Valley.init(250_000, 3, 180);
     defer valley.deinit();
     dressValley(&valley);

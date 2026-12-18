@@ -2537,7 +2537,10 @@ tolerance as on a GPU ("Pictures"); there is no set of pictures per adapter. lav
 `GALLIVM_PERF=no_aos_sampling`: by default it filters an 8-bit texture in 8-bit fixed point, so a
 few of the comparisons FXAA's edge search makes close to its threshold (within 2 %) go the
 other way, and gate 22's toon bands land a few pixels off; filtering in float, as a GPU does, it
-draws the recorded pictures. A run by hand with `gpu_only` runs this tier alone on any branch:
+draws the recorded pictures. A software adapter draws gate 25b's million instances in seconds a
+frame, so the gate draws two frames a run there (`frameCount`), which every check needs, and skips
+its three swarmling tests, up to 64 M triangles a frame, saying so. A run by hand with `gpu_only`
+runs this tier alone on any branch:
 `gh workflow run ci.yml --ref <branch> -f gpu_only=true`. The same run on a Linux machine,
 beside its own GPU or without one:
 
