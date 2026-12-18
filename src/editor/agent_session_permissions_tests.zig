@@ -13,6 +13,7 @@ const mcp_tools = @import("../mcp/tools.zig");
 const mcp_stub = @import("../mcp/stub_ops.zig");
 const permissions = @import("../project/permissions.zig");
 const Project = @import("../project/project.zig").Project;
+const Patience = @import("../harness/patience.zig").Patience;
 
 const AgentSession = agent_session.AgentSession;
 const api = agent.api;
@@ -73,6 +74,8 @@ const Prompt = struct {
     input_json: []const u8 = "{}",
     reply: ?[]u8 = null,
     thread: ?std.Thread = null,
+    /// Set once the call returned (read on the test's thread).
+    done: std.atomic.Value(bool) = .init(false),
 
     fn start(self: *Prompt) !void {
         self.thread = try std.Thread.spawn(.{}, run, .{self});
@@ -81,6 +84,7 @@ const Prompt = struct {
     fn run(self: *Prompt) void {
         const handler = self.live.approveHandler();
         self.reply = handler.call(handler.ctx, allocator, .{ .tool_name = self.tool_name, .input_json = self.input_json, .tool_use_id = "toolu_perm" }) catch null;
+        self.done.store(true, .release);
     }
 
     fn join(self: *Prompt) []const u8 {
@@ -99,19 +103,21 @@ const Prompt = struct {
 };
 
 /// The id of the next `permission_request` the session queues (the card),
-/// polled for up to two seconds; null when none came.
-fn nextCard(live: *AgentSession) !?[]u8 {
-    var waited: usize = 0;
-    while (waited < 200) : (waited += 1) {
+/// polled with no deadline; null when the call (`done` set as it returns)
+/// was answered without one.
+fn nextCard(live: *AgentSession, done: *const std.atomic.Value(bool)) !?[]u8 {
+    var patience: Patience = .start(io, "the bridge's permission card");
+    while (true) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         for (events) |event| switch (event) {
             .permission_request => |request| return try allocator.dupe(u8, request.id),
             else => {},
         };
+        if (done.load(.acquire)) return null;
+        _ = patience.due();
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
     }
-    return null;
 }
 
 /// Whether anything is queued for the chat right now (a card would be).
@@ -127,7 +133,7 @@ fn askAndAnswer(live: *AgentSession, tool_name: []const u8, input_json: []const 
     var prompt: Prompt = .{ .live = live, .tool_name = tool_name, .input_json = input_json };
     try prompt.start();
     errdefer prompt.deinit();
-    const id = (try nextCard(live)) orelse return error.NoCard;
+    const id = (try nextCard(live, &prompt.done)) orelse return error.NoCard;
     defer allocator.free(id);
     try live.answerPermission(id, decision);
     const reply = try allocator.dupe(u8, prompt.join());
@@ -367,13 +373,15 @@ test "a project tool is always allowed at its file digest, and a changed digest 
     // `permissionKey`): the tool and the digest of tools/waves.lua.
     const key: permissions.Key = .{ .tool = "project_spawn_wave", .digest = 0x1111 };
     var prompt_thread_reply: ?[]u8 = null;
+    var asked_done: std.atomic.Value(bool) = .init(false);
     const Ask = struct {
-        fn run(slot: *?[]u8, which: mcp_tools.ApproveHandler, asked: permissions.Key) void {
+        fn run(slot: *?[]u8, which: mcp_tools.ApproveHandler, asked: permissions.Key, done: *std.atomic.Value(bool)) void {
             slot.* = which.call(which.ctx, allocator, .{ .tool_name = "mcp__zigame__project_spawn_wave", .key = asked }) catch null;
+            done.store(true, .release);
         }
     };
-    const thread = try std.Thread.spawn(.{}, Ask.run, .{ &prompt_thread_reply, handler, key });
-    const id = (try nextCard(live)) orelse return error.NoCard;
+    const thread = try std.Thread.spawn(.{}, Ask.run, .{ &prompt_thread_reply, handler, key, &asked_done });
+    const id = (try nextCard(live, &asked_done)) orelse return error.NoCard;
     defer allocator.free(id);
     try live.answerPermission(id, .{ .allow = .{ .persist = true } });
     thread.join();

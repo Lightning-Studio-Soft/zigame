@@ -15,6 +15,7 @@ const ops = @import("../ops/ops.zig");
 const api = @import("../ops/api.zig");
 const git_mod = @import("../history/git.zig");
 const hooks_mod = @import("../lanes/hooks.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const AgentSession = session_mod.AgentSession;
 const allocator = std.testing.allocator;
@@ -182,10 +183,13 @@ const Asked = struct {
     input: []const u8,
     id: []const u8,
     reply: ?[]u8 = null,
+    /// Set once the call returned (read on the test's thread).
+    done: std.atomic.Value(bool) = .init(false),
 
     fn run(self: *Asked) void {
         const handler = self.live.approveHandler();
         self.reply = handler.call(handler.ctx, allocator, .{ .tool_name = self.tool, .input_json = self.input, .tool_use_id = self.id }) catch null;
+        self.done.store(true, .release);
     }
 };
 
@@ -222,15 +226,18 @@ test "in a plan turn a lane subagent's own tool inside its copy is answered as i
     const thread = try std.Thread.spawn(.{}, Asked.run, .{&asked});
     var card: ?[]u8 = null;
     defer if (card) |id| allocator.free(id);
-    var waited: usize = 0;
-    while (card == null and waited < 1000) : (waited += 1) {
+    // No deadline: the card comes, or the call returns without one.
+    var patience: Patience = .start(io, "the lane's Bash card");
+    while (card == null) {
         const events = try fixture.agent.poll(allocator);
         defer fixture.agent.freeEvents(allocator, events);
         for (events) |event| switch (event) {
             .permission_request => |request| card = try allocator.dupe(u8, request.id),
             else => {},
         };
-        if (card == null) try std.Io.sleep(io, .fromMilliseconds(5), .awake);
+        if (card != null or asked.done.load(.acquire)) break;
+        _ = patience.due();
+        try std.Io.sleep(io, .fromMilliseconds(5), .awake);
     }
     const id = card orelse {
         fixture.agent.host.claude.pending.cancelAll();
@@ -360,7 +367,9 @@ test "a lane subagent's engine call goes on in its lane when it is allowed, from
     var asked: Asked = .{ .live = fixture.agent, .tool = "mcp__zigame__blender_run", .input = input, .id = "toolu_card" };
     const thread = try std.Thread.spawn(.{}, Asked.run, .{&asked});
     var answered = false;
-    for (0..2000) |_| {
+    // No deadline: the card comes, or the call returns without one.
+    var patience: Patience = .start(io, "the lane's engine call card");
+    while (!answered) {
         const events = try fixture.agent.poll(allocator);
         defer fixture.agent.freeEvents(allocator, events);
         for (events) |event| switch (event) {
@@ -370,7 +379,8 @@ test "a lane subagent's engine call goes on in its lane when it is allowed, from
             },
             else => {},
         };
-        if (answered) break;
+        if (answered or asked.done.load(.acquire)) break;
+        _ = patience.due();
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     }
     thread.join();

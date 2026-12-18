@@ -11,6 +11,7 @@ const agent_session = @import("agent_session.zig");
 const agent = @import("../agent/agent.zig");
 const stream = agent.stream;
 const Project = @import("../project/project.zig").Project;
+const Patience = @import("../harness/patience.zig").Patience;
 
 const AgentSession = agent_session.AgentSession;
 const api = agent.api;
@@ -105,12 +106,13 @@ const Drained = struct {
     }
 };
 
-/// Poll until the stand-in has exited (or `until_init` saw an `init`).
+/// Poll until the stand-in has exited (or `until_init` saw an `init`), with
+/// no deadline.
 fn drain(live: *AgentSession, until_init: bool) !Drained {
     var seen: Drained = .{};
     errdefer seen.deinit();
-    var waited: usize = 0;
-    while (waited < 800) : (waited += 1) {
+    var patience: Patience = .start(std.testing.io, if (until_init) "the stand-in's init" else "the stand-in to end");
+    while (true) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         for (events) |event| switch (event) {
@@ -129,9 +131,9 @@ fn drain(live: *AgentSession, until_init: bool) !Drained {
         };
         if (seen.exited) return seen;
         if (until_init and seen.init_model != null) return seen;
+        _ = patience.due();
         try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
     }
-    return error.StandInNeverFinished;
 }
 
 const init_line =
@@ -299,15 +301,17 @@ test "restarting a RUNNING session for a new model resumes the same conversation
     _ = try live.setModelChoice("opus");
     try live.restart();
 
-    // Everything the next second brings: the restarted CLI's argv and init —
-    // and NOT the stopped process's exit read as the new one failing its
-    // resume, which would start a third, fresh conversation.
+    // The restarted CLI's argv and init, however long they take, and at
+    // least a second and a half of watching for what must NOT come: the
+    // stopped process's exit read as the new one failing its resume, which
+    // would start a third, fresh conversation.
     var spawns: usize = 0;
     var resumed_with_model = false;
     var exited = false;
     var saw_init = false;
     var waited: usize = 0;
-    while (waited < 150) : (waited += 1) {
+    var patience: Patience = .start(std.testing.io, "the restarted CLI's argv and init");
+    while (waited < 150 or spawns == 0 or !saw_init) : (waited += 1) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         for (events) |event| switch (event) {
@@ -319,6 +323,7 @@ test "restarting a RUNNING session for a new model resumes the same conversation
             .exited => exited = true,
             else => {},
         };
+        _ = patience.due();
         try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
     }
     const fallback = live.takeResumeFallback();
@@ -359,8 +364,8 @@ test "a conversation the CLI no longer has starts over without a failed turn, an
 
     var results: usize = 0;
     var fallback = false;
-    var waited: usize = 0;
-    while (waited < 1500 and results == 0) : (waited += 1) {
+    var patience: Patience = .start(std.testing.io, "the fresh conversation's answer");
+    while (results == 0) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         for (events) |event| switch (event) {
@@ -374,6 +379,7 @@ test "a conversation the CLI no longer has starts over without a failed turn, an
             },
             else => {},
         };
+        _ = patience.due();
         try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
     }
     try expectEqual(@as(usize, 1), results);
@@ -427,17 +433,21 @@ const BridgeCall = struct {
     tool_name: []const u8,
     input_json: []const u8,
     reply: ?[]u8 = null,
+    /// Set once the call returned (read on the test's thread).
+    done: std.atomic.Value(bool) = .init(false),
 
     fn run(self: *BridgeCall) void {
         const handler = self.live.approveHandler();
         self.reply = handler.call(handler.ctx, allocator, .{ .tool_name = self.tool_name, .input_json = self.input_json, .tool_use_id = "toolu_plan" }) catch null;
+        self.done.store(true, .release);
     }
 };
 
 /// Poll until the bridge's request is a `permission_request` event; its id.
-fn awaitRequest(live: *AgentSession, buffer: []u8) ![]const u8 {
-    var waited: usize = 0;
-    while (waited < 500) : (waited += 1) {
+/// No deadline: the card comes, or the call returns without one.
+fn awaitRequest(live: *AgentSession, buffer: []u8, call: *const BridgeCall) ![]const u8 {
+    var patience: Patience = .start(std.testing.io, "the plan card");
+    while (true) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         for (events) |event| switch (event) {
@@ -448,9 +458,10 @@ fn awaitRequest(live: *AgentSession, buffer: []u8) ![]const u8 {
             },
             else => {},
         };
+        if (call.done.load(.acquire)) return error.NoPlanCard;
+        _ = patience.due();
         try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
     }
-    return error.NoPlanCard;
 }
 
 test "a new turn starts the checkpoint reminder's count again" {
@@ -495,7 +506,7 @@ test "during a plan turn the plan reaches a card, every other prompt is denied, 
     var rejected: BridgeCall = .{ .live = live, .tool_name = api.plan_tool_name, .input_json = plan_input };
     const reject_thread = try std.Thread.spawn(.{}, BridgeCall.run, .{&rejected});
     var id_buffer: [32]u8 = undefined;
-    const reject_id = try awaitRequest(live, &id_buffer);
+    const reject_id = try awaitRequest(live, &id_buffer, &rejected);
     try live.rejectPlan(reject_id, "Keep planning: make it bounce twice.");
     reject_thread.join();
     defer if (rejected.reply) |reply| allocator.free(reply);
@@ -509,7 +520,7 @@ test "during a plan turn the plan reaches a card, every other prompt is denied, 
     // and the engine's gate is open for the rest of the turn.
     var approved: BridgeCall = .{ .live = live, .tool_name = api.plan_tool_name, .input_json = plan_input };
     const approve_thread = try std.Thread.spawn(.{}, BridgeCall.run, .{&approved});
-    const approve_id = try awaitRequest(live, &id_buffer);
+    const approve_id = try awaitRequest(live, &id_buffer, &approved);
     try live.approvePlan(approve_id);
     approve_thread.join();
     defer if (approved.reply) |reply| allocator.free(reply);
@@ -545,30 +556,35 @@ const LaneCall = struct {
     input_json: []const u8,
     lane: []const u8 = "",
     reply: ?[]u8 = null,
+    /// Set once the call returned (read on the test's thread).
+    done: std.atomic.Value(bool) = .init(false),
 
     fn run(self: *LaneCall) void {
         const handler = self.live.approveHandler();
         self.reply = handler.call(handler.ctx, allocator, .{ .tool_name = self.tool_name, .input_json = self.input_json, .tool_use_id = "toolu_lane", .lane = self.lane }) catch null;
+        self.done.store(true, .release);
     }
 };
 
-/// Poll until the bridge's request for `tool_name` is a card; its id.
-fn awaitCard(live: *AgentSession, buffer: []u8, tool_name: []const u8) ![]const u8 {
-    var waited: usize = 0;
-    while (waited < 500) : (waited += 1) {
+/// Poll until the bridge's request for `call` is a card; its id. No
+/// deadline: the card comes, or the call returns without one.
+fn awaitCard(live: *AgentSession, buffer: []u8, call: *const LaneCall) ![]const u8 {
+    var patience: Patience = .start(std.testing.io, "the lane call's card");
+    while (true) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         for (events) |event| switch (event) {
             .permission_request => |request| {
-                try expectEqualStrings(tool_name, request.tool_name);
+                try expectEqualStrings(call.tool_name, request.tool_name);
                 @memcpy(buffer[0..request.id.len], request.id);
                 return buffer[0..request.id.len];
             },
             else => {},
         };
+        if (call.done.load(.acquire)) return error.NoCard;
+        _ = patience.due();
         try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
     }
-    return error.NoCard;
 }
 
 test "in a read-only or plan turn a lane may still be made and changed: lane_new and lane_agent pass the gate, a lane's call is answered as in any turn, the main copy's writes stay refused" {
@@ -619,7 +635,7 @@ test "in a read-only or plan turn a lane may still be made and changed: lane_new
         var call = template;
         const thread = try std.Thread.spawn(.{}, LaneCall.run, .{&call});
         var id_buffer: [32]u8 = undefined;
-        const id = awaitCard(live, &id_buffer, call.tool_name) catch |err| {
+        const id = awaitCard(live, &id_buffer, &call) catch |err| {
             thread.join();
             if (call.reply) |reply| {
                 std.debug.print("{s}: no card; the bridge answered {s}\n", .{ call.tool_name, reply });
