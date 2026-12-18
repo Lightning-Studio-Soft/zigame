@@ -690,9 +690,11 @@ pub const HttpFetcher = struct {
 /// every write and fails once it is set (zigame's own update line,
 /// docs/EDITOR.md → "A newer zigame").
 pub const Watch = struct {
-    received: std.atomic.Value(u64) = .init(0),
+    // `usize`, not `u64`: wasm32 has no 64-bit atomics, and the browser
+    // build compiles this file (a count past it saturates).
+    received: std.atomic.Value(usize) = .init(0),
     /// The size the signed list gives (0 before the list is read).
-    total: std.atomic.Value(u64) = .init(0),
+    total: std.atomic.Value(usize) = .init(0),
     stop: std.atomic.Value(bool) = .init(false),
 
     /// Ask the download to stop: it ends at its next write.
@@ -702,6 +704,16 @@ pub const Watch = struct {
 
     pub fn cancelled(self: *const Watch) bool {
         return self.stop.load(.acquire);
+    }
+
+    /// The bytes written so far.
+    pub fn tellReceived(self: *Watch, bytes: u64) void {
+        self.received.store(std.math.lossyCast(usize, bytes), .release);
+    }
+
+    /// The size the signed list gives.
+    pub fn tellTotal(self: *Watch, bytes: u64) void {
+        self.total.store(std.math.lossyCast(usize, bytes), .release);
     }
 
     /// Bytes so far, and of how many.
@@ -776,7 +788,7 @@ pub const Guarded = struct {
     /// Add `bytes` to the running total; refuses once it exceeds `limit`.
     fn count(self: *Guarded, bytes: usize) std.Io.Writer.Error!void {
         self.written += bytes;
-        if (self.watch) |watch| watch.received.store(self.written, .release);
+        if (self.watch) |watch| watch.tellReceived(self.written);
         if (self.written > self.limit) return error.WriteFailed;
     }
 };
@@ -1197,7 +1209,7 @@ pub fn downloadCounting(
     // One byte more than promised is already a broken download: stop there.
     var guard = Guarded.init(&hashed.writer, target.size, guard_buffer);
     guard.watch = watch;
-    if (watch) |told| told.total.store(target.size, .release);
+    if (watch) |told| told.tellTotal(target.size);
     defer received.* = guard.written + guard.writer.end;
 
     try fetcher.fetch(target.url, &guard.writer);
