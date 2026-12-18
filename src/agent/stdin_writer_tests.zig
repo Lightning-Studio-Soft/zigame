@@ -155,6 +155,25 @@ test "a write to the stdin of a child that has ended fails on the writer's threa
     return error.TestExpectedClosed;
 }
 
+test "Windows: a write to a stdin pipe whose reader has closed its end is a broken pipe" {
+    if (!is_windows) return error.SkipZigTest;
+    // The pipe the pinned std makes for a child's stdin; closing the reader's
+    // end is what a child's exit does. The pipe is then closing
+    // (STATUS_PIPE_CLOSING), which std's own write answers as
+    // error.Unexpected, with a stack trace.
+    var threaded: std.Io.Threaded = .init_single_threaded;
+    defer threaded.deinit();
+    const ends = try threaded.windowsCreatePipe(.{
+        .server = .{ .mode = .{ .IO = .SYNCHRONOUS_NONALERT } },
+        .client = .{ .mode = .{ .IO = .SYNCHRONOUS_NONALERT } },
+        .outbound = true,
+    });
+    std.os.windows.CloseHandle(ends[1]);
+    const stdin: std.Io.File = .{ .handle = ends[0], .flags = .{ .nonblocking = false } };
+    defer stdin.close(testing.io);
+    try testing.expectError(error.BrokenPipe, stdin_writer.writeAll(stdin, testing.io, "for no one\n"));
+}
+
 test "a write past what a stdin may hold queued fails and says so, and the writes around it still reach the child in order" {
     var reader = try slowReader("2");
     defer reader.deinit();

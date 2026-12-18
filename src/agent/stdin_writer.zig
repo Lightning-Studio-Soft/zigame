@@ -19,9 +19,44 @@
 //! (`lanes/workers.zig`) and the chat's console cards
 //! (`editor/console_card.zig`).
 const std = @import("std");
+const builtin = @import("builtin");
 const log = @import("../util/log.zig").scoped(.agent);
 
 const Allocator = std.mem.Allocator;
+
+/// **Writes all of `bytes` to a child's stdin**: a child that has closed its
+/// end makes it `error.BrokenPipe` on every system. On Windows a synchronous
+/// pipe is written here: once the child has closed its end the pipe is
+/// closing (STATUS_PIPE_CLOSING), which the pinned std has no error for, so it
+/// answers with a stack trace in a Debug build.
+pub fn writeAll(file: std.Io.File, io: std.Io, bytes: []const u8) !void {
+    if (comptime builtin.os.tag == .windows) {
+        if (!file.flags.nonblocking) return writeAllWindows(file.handle, bytes);
+    }
+    return file.writeStreamingAll(io, bytes);
+}
+
+fn writeAllWindows(handle: std.os.windows.HANDLE, bytes: []const u8) error{ BrokenPipe, Unexpected }!void {
+    const windows = std.os.windows;
+    var index: usize = 0;
+    while (index < bytes.len) {
+        const chunk = bytes[index..][0..@min(bytes.len - index, std.math.maxInt(u32))];
+        var io_status: windows.IO_STATUS_BLOCK = undefined;
+        switch (windows.ntdll.NtWriteFile(handle, null, null, null, &io_status, chunk.ptr, @intCast(chunk.len), null, null)) {
+            .SUCCESS => {
+                if (io_status.Information == 0) return error.Unexpected;
+                index += io_status.Information;
+            },
+            .PIPE_BROKEN, .PIPE_CLOSING => return error.BrokenPipe,
+            // A handle opened for synchronous I/O is done when the call returns.
+            .PENDING => unreachable,
+            else => |status| {
+                log.debug("a child's stdin refused a write: NTSTATUS 0x{x}", .{@backingInt(status)});
+                return error.Unexpected;
+            },
+        }
+    }
+}
 
 /// How long `finish` waits for the thread. A child that is gone fails every
 /// write at once, so only one that is still alive and not reading takes it.
@@ -184,7 +219,7 @@ pub const StdinWriter = struct {
             self.mutex.unlock(self.io);
 
             for (batch.items) |copy| {
-                if (!failed) self.file.writeStreamingAll(self.io, copy) catch |err| {
+                if (!failed) writeAll(self.file, self.io, copy) catch |err| {
                     log.debug("{s} took no more input: {s}", .{ self.label, @errorName(err) });
                     failed = true;
                 };
