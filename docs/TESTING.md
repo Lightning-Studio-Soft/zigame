@@ -1116,7 +1116,10 @@ three exist because of a real false positive:
 **A unit test follows the same rule.** It checks what happened, not how fast: that the editor's
 frames go on while git works is counted while a hook the test controls holds git, never read off
 a frame's duration; that a call returns while a server stalls is checked while the server still
-holds the connection. A wait is patience, not a limit: a minute or more, because a passing test
+holds the connection. An agent CLI's stand-in that must not be waited on does nothing until the
+test writes the `go` file it waits for, so a call that waited on it would never return and the
+suite's hang guard names it; that nothing it started lives on is read after that release, once
+its pipes have ended, from the `survived` file a survivor writes. A wait is patience, not a limit: a minute or more, because a passing test
 stops at its answer and a busy runner can take seconds where an idle one takes milliseconds. A
 speed that must stay checked is asserted only where `bench.clockVerdict()` trusts the clock (not
 on CI, not under `ZIGAME_BUSY`), and printed everywhere else. Any other bound on a time is ten

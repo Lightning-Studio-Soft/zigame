@@ -496,7 +496,9 @@ test "after the session ends a late question is refused at once, not shown to no
     session.host.stop();
     const id = try session.host.requestPermission(testing.allocator, "Bash", "{}", "[]");
     defer testing.allocator.free(id);
-    const answer = try session.host.takeAnswer(testing.allocator, id, .{ .duration = .{ .raw = .fromSeconds(20), .clock = .awake } });
+    // "At once": the refusal is there before it is taken, so it is taken
+    // with no wait at all.
+    const answer = try session.host.takeAnswer(testing.allocator, id, .{ .duration = .{ .raw = .zero, .clock = .awake } });
     defer testing.allocator.free(answer);
     try expect(std.mem.indexOf(u8, answer, "deny") != null);
     try session.poll();
@@ -819,15 +821,18 @@ test "Stop ends a Gemini CLI that keeps running with everything it started, and 
     // Its stdin closed, the CLI stays, and a process it started holds its
     // output (npm's `gemini.cmd` is cmd.exe running node). The kill ended
     // only the process the host started, and the frame then waited in
-    // `joinReaders` until the rest ended by itself.
+    // `joinReaders` until the rest ended by itself. What it starts says
+    // `started`, then never ends by itself before the test writes `go`: a
+    // stop that waited for it would never return.
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const name = if (is_windows) "deaf-gemini.cmd" else "deaf-gemini";
     if (is_windows) {
-        try tmp.dir.writeFile(testing.io, .{ .sub_path = "deaf-gemini.ps1", .data = "Start-Sleep -Seconds 6\r\nSet-Content -Path survived -Value x\r\n" });
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = "deaf-gemini.ps1", .data = "[Console]::Error.WriteLine('started'); [Console]::Error.Flush()\r\n" ++
+            "while (-not (Test-Path -LiteralPath 'go')) { Start-Sleep -Milliseconds 50 }\r\nSet-Content -Path survived -Value x\r\n" });
         try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "@powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0deaf-gemini.ps1\"\r\n" });
     } else {
-        try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "#!/bin/sh\n(sleep 6; echo > survived) &\nwait\n" });
+        try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "#!/bin/sh\n(echo started >&2; while [ ! -e go ]; do sleep 0.05; done; echo > survived) &\nwait\n" });
         try tmp.dir.setFilePermissions(testing.io, name, @fromBackingInt(@intCast(0o755)), .{});
     }
     var folder_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -836,16 +841,27 @@ test "Stop ends a Gemini CLI that keeps running with everything it started, and 
     defer testing.allocator.free(exe);
     const host = try gemini.GeminiHost.create(testing.allocator, .{ .system_policies = "no-such-folder", .question_grace_ms = 30_000, .stop_grace_ms = 300 });
     defer host.destroy();
+    // A test that failed before the release must not leave it waiting.
+    defer tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" }) catch {};
     try host.host().spawn(.{ .provider = .gemini, .executable = exe, .cwd = folder, .mcp_url = "http://127.0.0.1:1/mcp" });
-    try testing.io.sleep(.fromMilliseconds(1_000), .awake);
+    var started = false;
+    for (0..patience_polls) |_| {
+        const events = try host.host().poll(testing.allocator);
+        defer host.host().freeEvents(testing.allocator, events);
+        for (events) |event| switch (event) {
+            .stderr_line => |line| started = started or std.mem.eql(u8, std.mem.trim(u8, line, " \r\n"), "started"),
+            else => {},
+        };
+        if (started) break;
+        try testing.io.sleep(.fromMilliseconds(5), .awake);
+    }
+    try expect(started);
 
-    const before = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
     host.stop();
-    const stop_ms = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds() - before;
-    if (stop_ms >= 1_800) std.debug.print("stop took {d} ms\n", .{stop_ms});
-    try expect(stop_ms < 1_800);
-    // Nothing it started lives on.
-    try testing.io.sleep(.fromMilliseconds(6_000), .awake);
+    // Nothing it started lives on: told to go on, a survivor writes
+    // `survived` before it ends and lets go of the pipes.
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
+    try expect(host.awaitOrphans(patience_polls * 5));
     try expect(blk: {
         tmp.dir.access(testing.io, "survived", .{}) catch break :blk true;
         break :blk false;
