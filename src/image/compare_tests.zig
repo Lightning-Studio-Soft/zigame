@@ -301,3 +301,22 @@ test "the painted difference is red exactly where the tolerance is passed" {
     }
     try std.testing.expectEqual(difference.past, red);
 }
+
+test "one pixel off is found wherever it sits: at either edge of a run of sixteen, and in a row's ragged tail" {
+    const wide: u32 = 50; // three runs of sixteen pixels, then two
+    const tall: u32 = 3;
+    var base: [wide * tall * 4]u8 = undefined;
+    for (&base, 0..) |*byte, index| byte.* = @intCast(index % 97);
+    const same = compare_mod.compare(.{ .pixels = &base, .width = wide, .height = tall }, .{ .pixels = &base, .width = wide, .height = tall }, compare_mod.standard);
+    try std.testing.expectEqual(0, same.differing);
+    for ([_]u32{ 0, 15, 16, 31, 47, 48, 49 }) |column| {
+        var changed = base;
+        changed[(wide + column) * 4 + 2] += 40;
+        const difference = compare_mod.compare(.{ .pixels = &base, .width = wide, .height = tall }, .{ .pixels = &changed, .width = wide, .height = tall }, compare_mod.standard);
+        try std.testing.expectEqual(1, difference.differing);
+        try std.testing.expectEqual(40, difference.worst);
+        try std.testing.expectEqual(column, difference.worst_x);
+        try std.testing.expectEqual(1, difference.worst_y);
+        try std.testing.expectEqual(40, difference.sum);
+    }
+}

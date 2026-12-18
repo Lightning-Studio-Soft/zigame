@@ -101,33 +101,69 @@ fn writeChunk(writer: *std.Io.Writer, kind: *const [4]u8, data: []const u8) erro
 }
 
 /// Apply `filter` to one scanline (`bpp` bytes per pixel) into `out`.
+///
+/// A block of `block` bytes at a time: no byte's filter depends on another's
+/// result, and a test build runs unoptimized, where a call per byte made the
+/// encoder's filtering a quarter of a second for a 2450x1505 picture.
 fn filterRow(filter: Filter, bpp: usize, line: []const u8, above: ?[]const u8, out: []u8) void {
-    for (line, 0..) |byte, index| {
-        const left: u8 = if (index >= bpp) line[index - bpp] else 0;
-        const up: u8 = if (above) |prev| prev[index] else 0;
-        const up_left: u8 = if (above != null and index >= bpp) above.?[index - bpp] else 0;
-        out[index] = byte -% predict(filter, left, up, up_left);
+    switch (filter) {
+        inline else => |kind| filterRowWith(kind, bpp, line, above, out),
     }
 }
 
-fn predict(filter: Filter, left: u8, up: u8, up_left: u8) u8 {
-    return switch (filter) {
-        .none => 0,
-        .sub => left,
-        .up => up,
-        .average => @intCast((@as(u16, left) + @as(u16, up)) / 2),
-        .paeth => paeth(left, up, up_left),
-    };
+const block = 32;
+const Block = @Vector(block, u8);
+
+fn filterRowWith(comptime filter: Filter, bpp: usize, line: []const u8, above: ?[]const u8, out: []u8) void {
+    // The first pixel has no left neighbour: 0, and so has its up-left one.
+    const lead = @min(bpp, line.len);
+    for (0..lead) |index| {
+        const up: u8 = if (above) |prev| prev[index] else 0;
+        out[index] = line[index] -% predict(filter, 0, up, 0);
+    }
+    var index = lead;
+    while (index + block <= line.len) : (index += block) {
+        const left: Block = line[index - bpp ..][0..block].*;
+        const up: Block = if (above) |prev| prev[index..][0..block].* else @splat(0);
+        const up_left: Block = if (above) |prev| prev[index - bpp ..][0..block].* else @splat(0);
+        const current: Block = line[index..][0..block].*;
+        out[index..][0..block].* = current -% predictBlock(block, filter, left, up, up_left);
+    }
+    while (index < line.len) : (index += 1) {
+        const up: u8 = if (above) |prev| prev[index] else 0;
+        const up_left: u8 = if (above) |prev| prev[index - bpp] else 0;
+        out[index] = line[index] -% predict(filter, line[index - bpp], up, up_left);
+    }
 }
 
-fn paeth(left: u8, up: u8, up_left: u8) u8 {
-    const estimate = @as(i16, left) + @as(i16, up) - @as(i16, up_left);
-    const to_left = @abs(estimate - @as(i16, left));
-    const to_up = @abs(estimate - @as(i16, up));
-    const to_up_left = @abs(estimate - @as(i16, up_left));
-    if (to_left <= to_up and to_left <= to_up_left) return left;
-    if (to_up <= to_up_left) return up;
-    return up_left;
+inline fn predict(filter: Filter, left: u8, up: u8, up_left: u8) u8 {
+    return predictBlock(1, filter, .{left}, .{up}, .{up_left})[0];
+}
+
+/// What `filter` predicts for `count` bytes from their left, up and up-left
+/// neighbours (PNG 1.2 §6.6 for paeth, with its tie order: left, up, up-left).
+inline fn predictBlock(comptime count: usize, filter: Filter, left: @Vector(count, u8), up: @Vector(count, u8), up_left: @Vector(count, u8)) @Vector(count, u8) {
+    const Wide = @Vector(count, i16);
+    switch (filter) {
+        .none => return @splat(0),
+        .sub => return left,
+        .up => return up,
+        .average => {
+            const sum = @as(Wide, left) + @as(Wide, up);
+            return @intCast(sum >> @splat(1));
+        },
+        .paeth => {
+            const wide_left: Wide = left;
+            const wide_up: Wide = up;
+            const wide_up_left: Wide = up_left;
+            const estimate = wide_left + wide_up - wide_up_left;
+            const to_left = @abs(estimate - wide_left);
+            const to_up = @abs(estimate - wide_up);
+            const to_up_left = @abs(estimate - wide_up_left);
+            const up_or_up_left = @select(u8, to_up <= to_up_left, up, up_left);
+            return @select(u8, to_left <= @min(to_up, to_up_left), left, up_or_up_left);
+        },
+    }
 }
 
 /// The most decoded bytes one image may need, for either buffer (the filtered
@@ -284,17 +320,47 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) DecodeError!Image
     return .{ .width = width, .height = height, .rgba = rgba };
 }
 
-/// Reverse `filter` in place on one scanline.
+/// Reverse `filter` in place on one scanline of `bpp` (1 to 4) bytes per pixel.
+///
+/// A pixel at a time, or a block for `up`: each pixel needs its left
+/// neighbour's result. A test build runs unoptimized, where a call per byte
+/// made this 0.3 s of every 2450x1505 reference picture a test compared with.
 fn unfilterRow(filter: Filter, bpp: usize, line: []u8, above: ?[]const u8) void {
-    for (line, 0..) |*byte, index| {
-        const left: u8 = if (index >= bpp) line[index - bpp] else 0;
-        const up: u8 = if (above) |prev| prev[index] else 0;
-        const up_left: u8 = if (above != null and index >= bpp) above.?[index - bpp] else 0;
-        byte.* +%= predict(filter, left, up, up_left);
+    switch (filter) {
+        .none => {},
+        .up => if (above) |prev| {
+            var index: usize = 0;
+            while (index + block <= line.len) : (index += block) {
+                const current: Block = line[index..][0..block].*;
+                const up: Block = prev[index..][0..block].*;
+                line[index..][0..block].* = current +% up;
+            }
+            while (index < line.len) : (index += 1) line[index] +%= prev[index];
+        },
+        inline .sub, .average, .paeth => |kind| switch (bpp) {
+            inline 1, 2, 3, 4 => |width| unfilterPixels(width, kind, line, above),
+            else => unreachable, // `decode` reads 1 to 4 channels of 8 bits
+        },
+    }
+}
+
+fn unfilterPixels(comptime bpp: usize, comptime filter: Filter, line: []u8, above: ?[]const u8) void {
+    const Pixel = @Vector(bpp, u8);
+    var left: Pixel = @splat(0);
+    var up_left: Pixel = @splat(0);
+    var index: usize = 0;
+    while (index + bpp <= line.len) : (index += bpp) {
+        const up: Pixel = if (above) |prev| prev[index..][0..bpp].* else @splat(0);
+        const current: Pixel = line[index..][0..bpp].*;
+        const value = current +% predictBlock(bpp, filter, left, up, up_left);
+        line[index..][0..bpp].* = value;
+        left = value;
+        up_left = up;
     }
 }
 
 fn expandRow(channels: usize, line: []const u8, out: []u8) void {
+    if (channels == 4) return @memcpy(out, line);
     const pixels = out.len / 4;
     for (0..pixels) |index| {
         const src = line[index * channels ..][0..channels];
