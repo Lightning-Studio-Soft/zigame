@@ -1,6 +1,7 @@
 /// Render pipeline creation and management.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 
 pub const RenderPipeline = struct {
     handle: wgpu.WGPURenderPipeline,
@@ -24,7 +25,7 @@ pub const RenderPipeline = struct {
             .nextInChain = @ptrCast(&wgsl),
             .label = wgpu.WGPUStringView{ .data = "shader", .length = 6 },
         };
-        const shader = wgpu.wgpuDeviceCreateShaderModule(device, &shader_desc);
+        const shader = pipeline_share.shaderModule(device, &shader_desc);
 
         // Bind group layout
         const bgl_desc = wgpu.WGPUBindGroupLayoutDescriptor{
@@ -33,7 +34,7 @@ pub const RenderPipeline = struct {
             .entryCount = bind_group_layout_entries.len,
             .entries = bind_group_layout_entries.ptr,
         };
-        const bind_group_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &bgl_desc);
+        const bind_group_layout = pipeline_share.bindGroupLayout(device, &bgl_desc);
 
         // Pipeline layout
         const pl_desc = wgpu.WGPUPipelineLayoutDescriptor{
@@ -42,7 +43,7 @@ pub const RenderPipeline = struct {
             .bindGroupLayoutCount = 1,
             .bindGroupLayouts = &bind_group_layout,
         };
-        const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
+        const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
 
         // Depth stencil state
         var depth_stencil: wgpu.WGPUDepthStencilState = undefined;
@@ -112,10 +113,10 @@ pub const RenderPipeline = struct {
             },
         };
 
-        const handle = wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+        const handle = pipeline_share.renderPipeline(device, &pipeline_desc);
 
-        wgpu.wgpuShaderModuleRelease(shader);
-        wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+        pipeline_share.releaseShaderModule(shader);
+        pipeline_share.releasePipelineLayout(pipeline_layout);
 
         return .{
             .handle = handle,
@@ -124,7 +125,7 @@ pub const RenderPipeline = struct {
     }
 
     pub fn deinit(self: *RenderPipeline) void {
-        wgpu.wgpuRenderPipelineRelease(self.handle);
-        wgpu.wgpuBindGroupLayoutRelease(self.bind_group_layout);
+        pipeline_share.releaseRenderPipeline(self.handle);
+        pipeline_share.releaseBindGroupLayout(self.bind_group_layout);
     }
 };

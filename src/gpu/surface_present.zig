@@ -19,6 +19,7 @@
 //! for the surface's.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const surface_format = @import("surface_format.zig");
 const world_renderer = @import("world_renderer.zig");
 
@@ -68,8 +69,8 @@ pub const Presenter = struct {
     /// Release the pass and the offscreen frame; before the device.
     pub fn deinit(self: *Presenter) void {
         self.releaseFrame();
-        if (self.pipeline) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
-        if (self.bind_group_layout) |layout| wgpu.wgpuBindGroupLayoutRelease(layout);
+        if (self.pipeline) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        if (self.bind_group_layout) |layout| pipeline_share.releaseBindGroupLayout(layout);
         self.* = undefined;
     }
 
@@ -211,7 +212,7 @@ fn createBindGroupLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
         .viewDimension = wgpu.WGPUTextureViewDimension_2D,
         .multisampled = @intFromBool(false),
     };
-    return wgpu.wgpuDeviceCreateBindGroupLayout(device, &wgpu.WGPUBindGroupLayoutDescriptor{
+    return pipeline_share.bindGroupLayout(device, &wgpu.WGPUBindGroupLayoutDescriptor{
         .nextInChain = null,
         .label = .{ .data = "present", .length = 7 },
         .entryCount = 1,
@@ -225,20 +226,20 @@ fn createPipeline(device: wgpu.WGPUDevice, bind_group_layout: wgpu.WGPUBindGroup
         .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
         .code = .{ .data = source.ptr, .length = source.len },
     };
-    const shader = wgpu.wgpuDeviceCreateShaderModule(device, &wgpu.WGPUShaderModuleDescriptor{
+    const shader = pipeline_share.shaderModule(device, &wgpu.WGPUShaderModuleDescriptor{
         .nextInChain = @ptrCast(&wgsl),
         .label = .{ .data = "present", .length = 7 },
     });
-    defer wgpu.wgpuShaderModuleRelease(shader);
+    defer pipeline_share.releaseShaderModule(shader);
 
     const layouts = [_]wgpu.WGPUBindGroupLayout{bind_group_layout};
-    const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &wgpu.WGPUPipelineLayoutDescriptor{
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &wgpu.WGPUPipelineLayoutDescriptor{
         .nextInChain = null,
         .label = .{ .data = "present", .length = 7 },
         .bindGroupLayoutCount = layouts.len,
         .bindGroupLayouts = &layouts,
     });
-    defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+    defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
     // Built for the SURFACE's format — the one pipeline in the frame that is.
     const color_target = wgpu.WGPUColorTargetState{
@@ -248,7 +249,7 @@ fn createPipeline(device: wgpu.WGPUDevice, bind_group_layout: wgpu.WGPUBindGroup
         .writeMask = wgpu.WGPUColorWriteMask_All,
     };
     const fragment_entry: []const u8 = if (plan.decode_srgb) "fs_decode" else "fs_copy";
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &wgpu.WGPURenderPipelineDescriptor{
+    return pipeline_share.renderPipeline(device, &wgpu.WGPURenderPipelineDescriptor{
         .nextInChain = null,
         .label = .{ .data = "present", .length = 7 },
         .layout = pipeline_layout,

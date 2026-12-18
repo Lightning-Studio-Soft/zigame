@@ -19,6 +19,7 @@
 //! browser build as it does natively.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
@@ -66,8 +67,8 @@ pub const Prefilter = struct {
             .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
             .code = .{ .data = source.ptr, .length = source.len },
         };
-        const shader = wgpu.wgpuDeviceCreateShaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = .{ .data = "probe_prefilter", .length = 15 } });
-        defer wgpu.wgpuShaderModuleRelease(shader);
+        const shader = pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = .{ .data = "probe_prefilter", .length = 15 } });
+        defer pipeline_share.releaseShaderModule(shader);
 
         var cube_entries: [3]wgpu.WGPUBindGroupLayoutEntry = .{ std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry), std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry), std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry) };
         cube_entries[0].binding = 0;
@@ -79,19 +80,19 @@ pub const Prefilter = struct {
         cube_entries[2].binding = 2;
         cube_entries[2].visibility = wgpu.WGPUShaderStage_Fragment;
         cube_entries[2].buffer = .{ .type = wgpu.WGPUBufferBindingType_Uniform, .minBindingSize = 16 };
-        const cube_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &.{ .entryCount = cube_entries.len, .entries = &cube_entries });
+        const cube_layout = pipeline_share.bindGroupLayout(device, &.{ .entryCount = cube_entries.len, .entries = &cube_entries });
 
         var level_entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
         level_entry.binding = 0;
         level_entry.visibility = wgpu.WGPUShaderStage_Fragment;
         level_entry.buffer = .{ .type = wgpu.WGPUBufferBindingType_Uniform, .minBindingSize = 16 };
-        const level_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &.{ .entryCount = 1, .entries = &level_entry });
+        const level_layout = pipeline_share.bindGroupLayout(device, &.{ .entryCount = 1, .entries = &level_entry });
 
         const layouts = [_]wgpu.WGPUBindGroupLayout{ cube_layout, level_layout };
-        const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &.{ .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = &layouts });
-        defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+        const pipeline_layout = pipeline_share.pipelineLayout(device, &.{ .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = &layouts });
+        defer pipeline_share.releasePipelineLayout(pipeline_layout);
         const target = wgpu.WGPUColorTargetState{ .format = panorama_format, .writeMask = wgpu.WGPUColorWriteMask_All };
-        const pipeline = wgpu.wgpuDeviceCreateRenderPipeline(device, &.{
+        const pipeline = pipeline_share.renderPipeline(device, &.{
             .label = .{ .data = "probe_prefilter", .length = 15 },
             .layout = pipeline_layout,
             .vertex = .{ .module = shader, .entryPoint = .{ .data = "vs_main", .length = 7 } },
@@ -140,9 +141,9 @@ pub const Prefilter = struct {
         for (self.level_groups) |group| wgpu.wgpuBindGroupRelease(group);
         wgpu.wgpuBufferRelease(self.level_buffer);
         wgpu.wgpuSamplerRelease(self.sampler);
-        wgpu.wgpuRenderPipelineRelease(self.pipeline);
-        wgpu.wgpuBindGroupLayoutRelease(self.cube_layout);
-        wgpu.wgpuBindGroupLayoutRelease(self.level_layout);
+        pipeline_share.releaseRenderPipeline(self.pipeline);
+        pipeline_share.releaseBindGroupLayout(self.cube_layout);
+        pipeline_share.releaseBindGroupLayout(self.level_layout);
     }
 
     /// Draw every mip of `capture`'s panorama from its cube, the panorama

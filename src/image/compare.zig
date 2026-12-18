@@ -176,45 +176,67 @@ pub const Picture = struct {
 };
 
 /// Compare `actual` with `expected`.
+///
+/// Sixteen pixels at a time where both pictures hold the same bytes there, a
+/// pixel at a time where they differ: a test build runs unoptimized, where a
+/// call per channel made this 0.15 s of every 2450x1505 picture a test checked.
 pub fn compare(expected: Picture, actual: Picture, tolerance: Tolerance) Difference {
     if (expected.width != actual.width or expected.height != actual.height or !expected.valid() or !actual.valid()) {
         return .{ .ok = false, .size_mismatch = true };
     }
     var result: Difference = .{ .total = @as(usize, expected.width) * expected.height };
+    const run_pixels = 16;
+    const Run = @Vector(run_pixels * 4, u8);
     for (0..expected.height) |y| {
-        for (0..expected.width) |x| {
-            const worst = worstChannel(expected, actual, x, y);
-            if (worst == 0) continue;
-            result.differing += 1;
-            for (expected.at(x, y), actual.at(x, y)) |left, right| result.sum += absDiff(left, right);
-            if (worst > result.worst) {
-                result.worst = worst;
-                result.worst_x = @intCast(x);
-                result.worst_y = @intCast(y);
+        const row = y * expected.width * 4;
+        var x: usize = 0;
+        while (x < expected.width) {
+            if (x + run_pixels <= expected.width) {
+                const left: Run = expected.pixels[row + x * 4 ..][0 .. run_pixels * 4].*;
+                const right: Run = actual.pixels[row + x * 4 ..][0 .. run_pixels * 4].*;
+                if (@reduce(.And, left == right)) {
+                    x += run_pixels;
+                    continue;
+                }
             }
-            const verdict = judge(expected, actual, x, y, tolerance);
-            if (verdict == .within) continue;
-            result.past += 1;
-            if (verdict == .line) result.lines += 1;
-            if (verdict == .past and worst > tolerance.stray_channel and neighbourPast(expected, actual, x, y, tolerance)) result.specks += 1;
-            result.left = @min(result.left, @as(u32, @intCast(x)));
-            result.top = @min(result.top, @as(u32, @intCast(y)));
-            result.right = @max(result.right, @as(u32, @intCast(x)));
-            result.bottom = @max(result.bottom, @as(u32, @intCast(y)));
+            const end = @min(x + run_pixels, expected.width);
+            while (x < end) : (x += 1) comparePixel(expected, actual, x, y, tolerance, &result);
         }
     }
     result.ok = result.within(tolerance, result.total);
     return result;
 }
 
-fn absDiff(left: u8, right: u8) u8 {
+/// Fold one pixel into `result`; a pixel whose channels all match adds nothing.
+fn comparePixel(expected: Picture, actual: Picture, x: usize, y: usize, tolerance: Tolerance, result: *Difference) void {
+    const worst = worstChannel(expected, actual, x, y);
+    if (worst == 0) return;
+    result.differing += 1;
+    for (expected.at(x, y), actual.at(x, y)) |left, right| result.sum += absDiff(left, right);
+    if (worst > result.worst) {
+        result.worst = worst;
+        result.worst_x = @intCast(x);
+        result.worst_y = @intCast(y);
+    }
+    const verdict = judge(expected, actual, x, y, tolerance);
+    if (verdict == .within) return;
+    result.past += 1;
+    if (verdict == .line) result.lines += 1;
+    if (verdict == .past and worst > tolerance.stray_channel and neighbourPast(expected, actual, x, y, tolerance)) result.specks += 1;
+    result.left = @min(result.left, @as(u32, @intCast(x)));
+    result.top = @min(result.top, @as(u32, @intCast(y)));
+    result.right = @max(result.right, @as(u32, @intCast(x)));
+    result.bottom = @max(result.bottom, @as(u32, @intCast(y)));
+}
+
+inline fn absDiff(left: u8, right: u8) u8 {
     return if (left > right) left - right else right - left;
 }
 
 fn worstChannel(expected: Picture, actual: Picture, x: usize, y: usize) u8 {
-    var worst: u8 = 0;
-    for (expected.at(x, y), actual.at(x, y)) |left, right| worst = @max(worst, absDiff(left, right));
-    return worst;
+    const left: @Vector(4, u8) = expected.at(x, y).*;
+    const right: @Vector(4, u8) = actual.at(x, y).*;
+    return @reduce(.Max, @max(left, right) - @min(left, right));
 }
 
 const Verdict = enum {

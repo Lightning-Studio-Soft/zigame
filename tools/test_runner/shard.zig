@@ -6,10 +6,14 @@
 //! each test runs in exactly one shard and a shard the build runner restarts
 //! after a crash picks the same tests again.
 //!
-//! The split: tests the weights file names (the slowest ones, measured) are
-//! dealt out first, longest first, each to the shard with the least of them so
-//! far; every other test goes round-robin by its place in the binary. With no
-//! weights it is plain round-robin.
+//! The split deals out whole files, never single tests: the tests of one file
+//! often share what the first of them makes in a process (a gate's steps read
+//! one run of it), and dealt one by one every shard made it again. A file the
+//! weights file names (or names tests of: the slowest ones, measured) weighs
+//! its line (or their sum); those files are dealt out first, heaviest first,
+//! each to the shard with the least weight so far; every other file goes
+//! round-robin by its place in the binary. With no weights it is plain
+//! round-robin, by file.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -31,9 +35,10 @@ pub const Shard = struct {
     }
 };
 
-/// How long the slowest tests take: lines of `<nanoseconds>\t<test name>`,
-/// as a run with `-Dtest-times` writes them. Blank lines and lines starting
-/// with `#` are skipped; a name given twice keeps its larger time.
+/// How long the slowest tests take: lines of `<nanoseconds>\t<name>`, where a
+/// name is a test's, as a run with `-Dtest-times` writes them, or a whole
+/// file's (`fileOf`), which stands for all its tests. Blank lines and lines
+/// starting with `#` are skipped; a name given twice keeps its larger time.
 pub const Weights = struct {
     map: std.StringHashMapUnmanaged(u64) = .empty,
 
@@ -65,52 +70,94 @@ pub const Weights = struct {
 pub fn select(gpa: Allocator, names: []const []const u8, shard: Shard, weights: ?*const Weights) Allocator.Error![]u32 {
     std.debug.assert(shard.number >= 1 and shard.number <= shard.count);
     const ours = shard.number - 1;
-    const owner = try gpa.alloc(u32, names.len);
-    defer gpa.free(owner);
 
-    // The weighed tests, longest first (ties in the binary's order).
+    // Each test's file, numbered in the order the binary first names it.
+    const file_of = try gpa.alloc(u32, names.len);
+    defer gpa.free(file_of);
+    var numbers: std.StringHashMapUnmanaged(u32) = .empty;
+    defer numbers.deinit(gpa);
+    for (names, 0..) |name, index| {
+        const seen = try numbers.getOrPut(gpa, fileOf(name));
+        if (!seen.found_existing) seen.value_ptr.* = numbers.count() - 1;
+        file_of[index] = seen.value_ptr.*;
+    }
+    const file_count = numbers.count();
+
+    // A file weighs its own line in the weights file, else what the lines of
+    // its tests add up to.
+    const file_ns = try gpa.alloc(u64, file_count);
+    defer gpa.free(file_ns);
+    @memset(file_ns, 0);
+    const weighed_file = try gpa.alloc(bool, file_count);
+    defer gpa.free(weighed_file);
+    @memset(weighed_file, false);
+    if (weights) |list| {
+        for (names, file_of) |name, file| {
+            if (list.map.get(name)) |ns| {
+                file_ns[file] += ns;
+                weighed_file[file] = true;
+            }
+        }
+        var files = numbers.iterator();
+        while (files.next()) |entry| {
+            if (list.map.get(entry.key_ptr.*)) |ns| {
+                file_ns[entry.value_ptr.*] = ns;
+                weighed_file[entry.value_ptr.*] = true;
+            }
+        }
+    }
+
+    const owner = try gpa.alloc(u32, file_count);
+    defer gpa.free(owner);
     var weighed: std.ArrayList(u32) = .empty;
     defer weighed.deinit(gpa);
     var unweighed_count: u32 = 0;
-    for (names, 0..) |name, index| {
-        const listed = if (weights) |list| list.map.contains(name) else false;
-        if (listed) {
-            try weighed.append(gpa, @intCast(index));
+    for (0..file_count) |file| {
+        if (weighed_file[file]) {
+            try weighed.append(gpa, @intCast(file));
         } else {
-            owner[index] = unweighed_count % shard.count;
+            owner[file] = unweighed_count % shard.count;
             unweighed_count += 1;
         }
     }
+
+    // The weighed files, heaviest first (ties in the binary's order), each to
+    // the shard with the least weighed time so far (the lowest number on a
+    // tie).
     const Order = struct {
-        names: []const []const u8,
-        weights: *const Weights,
-        fn longerFirst(order: @This(), left: u32, right: u32) bool {
-            const left_ns = order.weights.map.get(order.names[left]).?;
-            const right_ns = order.weights.map.get(order.names[right]).?;
-            if (left_ns != right_ns) return left_ns > right_ns;
+        file_ns: []const u64,
+        fn heavierFirst(order: @This(), left: u32, right: u32) bool {
+            if (order.file_ns[left] != order.file_ns[right]) return order.file_ns[left] > order.file_ns[right];
             return left < right;
         }
     };
-    if (weights) |list| std.mem.sort(u32, weighed.items, Order{ .names = names, .weights = list }, Order.longerFirst);
-
-    // Each to the shard with the least weighed time so far (the lowest
-    // number on a tie).
+    std.mem.sort(u32, weighed.items, Order{ .file_ns = file_ns }, Order.heavierFirst);
     const loads = try gpa.alloc(u64, shard.count);
     defer gpa.free(loads);
     @memset(loads, 0);
-    for (weighed.items) |index| {
+    for (weighed.items) |file| {
         var lightest: u32 = 0;
         for (loads, 0..) |load, candidate| {
             if (load < loads[lightest]) lightest = @intCast(candidate);
         }
-        loads[lightest] += weights.?.map.get(names[index]).?;
-        owner[index] = lightest;
+        loads[lightest] += file_ns[file];
+        owner[file] = lightest;
     }
 
     var picked: std.ArrayList(u32) = .empty;
     errdefer picked.deinit(gpa);
-    for (owner, 0..) |shard_index, index| {
-        if (shard_index == ours) try picked.append(gpa, @intCast(index));
+    for (file_of, 0..) |file, index| {
+        if (owner[file] == ours) try picked.append(gpa, @intCast(index));
     }
     return picked.toOwnedSlice(gpa);
+}
+
+/// The file a test is in: its name up to `.test.` (`.decltest.` for a
+/// doctest), as Zig names a test `<namespace>.test.<its words>`. A name with
+/// neither (an unnamed `test {}` block) is a file of its own.
+pub fn fileOf(name: []const u8) []const u8 {
+    for ([_][]const u8{ ".test.", ".decltest." }) |marker| {
+        if (std.mem.indexOf(u8, name, marker)) |end| return name[0..end];
+    }
+    return name;
 }

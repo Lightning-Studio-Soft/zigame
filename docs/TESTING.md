@@ -1992,12 +1992,22 @@ only the shards that failed (a passing shard's result is cached), and `-Dtest-sh
 the same `-Dtest-jobs` runs that one alone. The binary runs by hand as well:
 `<test binary> --shard=3/8 --world=<dir>` prints a line per test, as Zig's runner does.
 
-**The split** ([`tools/test_runner/shard.zig`](../tools/test_runner/shard.zig)): the tests
-`tools/test_runner/slow-tests.tsv` names, the slowest measured, are dealt out first, longest
-first, each to the shard with the least of them so far; every other test goes round-robin
-by its place in the binary. A name the binary no longer has is ignored. To remake the list
-after the suite has changed, run with `-Dtest-times=<dir>` and keep the slowest:
-`sort -rn <dir>/*.tsv | awk -F'\t' '!seen[$2]++' | head -n 400` under the file's header.
+**The split** ([`tools/test_runner/shard.zig`](../tools/test_runner/shard.zig)) deals out
+whole files, never single tests, so what a file's tests share in a process (a gate's steps
+read one run of the gate) is made once and not once a shard. A file weighs its line in
+`tools/test_runner/slow-tests.tsv` (a line names a file, or one test; a file with no line of
+its own weighs its tests' lines); those files are dealt out first, heaviest first, each to the
+shard with the least so far; every other file goes round-robin by its place in the binary. A
+name the binary no longer has is ignored. To remake the list after the suite has changed, run
+with `-Dtest-times=<dir>` and keep every file of a tenth of a second or more, under the file's
+header: `cat <dir>/*.tsv | awk -F'\t' '{f=$2; i=index(f,".test."); if (!i) i=index(f,".decltest."); if (i) f=substr(f,1,i-1); s[f]+=$1} END {for (f in s) if (s[f]>=1e8) print s[f]"\t"f}' | sort -rn`.
+
+**What a test costs besides its time:** next to each `<shard>.tsv`, `-Dtest-times` writes
+`<shard>.tsv.cpu`, a line a test: `<wall ns>`, `<CPU ns>` (the test process's and every
+program's it started), `<programs started>` (Windows only; 0 elsewhere), `<cleanup ns>` (the
+allocator's leak check and the test's `io` after it returned) and the name; its last line,
+`(process)`, is the whole shard. A wall time far over the CPU time is a test that waited: on
+a sleep, the GPU, a disk or a program.
 
 **A shard's world is its environment.** Shards run at the same time, so two tests in two
 shards must never share a place. Each shard process makes a folder of its own, of a random
@@ -2471,7 +2481,7 @@ each a list of `-Dtest-filter` words; `tools/ci/plan.sh` turns that into each ru
 its words (`--summary new` prints each step it built or ran and how long that took), and one more
 job runs `zig build test:rest` (the release tools', perf-check's and the server's tests). A
 job splits its share again, into a process per core of its runner ("Shards: one test binary on
-every core" above: `-Dtest-jobs` is the cores unless given, and the slowest tests are dealt out
+every core" above: `-Dtest-jobs` is the cores unless given, and the heaviest files are dealt out
 first), so its steps are `run core tests, shard 3/4`. That is why a runner needs no more than
 two jobs (`--shards 2`), and a change that reaches half the tier or less one (`--shard-tests
 2700`): each job more is one more setup and one more compile of the same binary. The

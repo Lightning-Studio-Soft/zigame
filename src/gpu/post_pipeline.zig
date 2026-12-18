@@ -27,6 +27,7 @@
 //! parameter).
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const gpu_types = @import("gpu_types.zig");
 
@@ -343,7 +344,7 @@ pub const PostPipeline = struct {
     pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, ldr_format: wgpu.WGPUTextureFormat) PostPipeline {
         const shader_src = @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/postprocess.wgsl");
         const shader = createShaderModule(device, "postprocess_shader", shader_src);
-        defer wgpu.wgpuShaderModuleRelease(shader);
+        defer pipeline_share.releaseShaderModule(shader);
 
         const blur_bind_group_layout = createBlurBindGroupLayout(device);
         const composite_bind_group_layout = createCompositeBindGroupLayout(device);
@@ -389,14 +390,14 @@ pub const PostPipeline = struct {
         wgpu.wgpuBufferRelease(self.blur_uniform_buffer);
         wgpu.wgpuBufferRelease(self.composite_uniform_buffer);
         wgpu.wgpuSamplerRelease(self.sampler);
-        wgpu.wgpuBindGroupLayoutRelease(self.blur_bind_group_layout);
-        wgpu.wgpuBindGroupLayoutRelease(self.composite_bind_group_layout);
-        wgpu.wgpuRenderPipelineRelease(self.threshold_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.downsample_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.upsample_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.composite_pipeline);
-        if (self.fxaa_pipeline) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
-        wgpu.wgpuBindGroupLayoutRelease(self.fxaa_bind_group_layout);
+        pipeline_share.releaseBindGroupLayout(self.blur_bind_group_layout);
+        pipeline_share.releaseBindGroupLayout(self.composite_bind_group_layout);
+        pipeline_share.releaseRenderPipeline(self.threshold_pipeline);
+        pipeline_share.releaseRenderPipeline(self.downsample_pipeline);
+        pipeline_share.releaseRenderPipeline(self.upsample_pipeline);
+        pipeline_share.releaseRenderPipeline(self.composite_pipeline);
+        if (self.fxaa_pipeline) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        pipeline_share.releaseBindGroupLayout(self.fxaa_bind_group_layout);
         wgpu.wgpuBufferRelease(self.fxaa_uniform_buffer);
     }
 
@@ -619,7 +620,7 @@ pub const PostPipeline = struct {
     pub fn warmUp(self: *PostPipeline) void {
         if (self.fxaa_pipeline != null) return;
         const shader = createShaderModule(self.device, "fxaa_shader", @embedFile("../shaders/fxaa.wgsl"));
-        defer wgpu.wgpuShaderModuleRelease(shader);
+        defer pipeline_share.releaseShaderModule(shader);
         self.fxaa_pipeline = createFullscreenPipelineWith(self.device, shader, self.fxaa_bind_group_layout, self.ldr_format, "vs_fxaa", "fs_fxaa", null);
     }
 
@@ -753,7 +754,7 @@ fn createBlurBindGroupLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
         .entryCount = entries.len,
         .entries = &entries,
     };
-    return wgpu.wgpuDeviceCreateBindGroupLayout(device, &desc);
+    return pipeline_share.bindGroupLayout(device, &desc);
 }
 
 fn createCompositeBindGroupLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
@@ -791,7 +792,7 @@ fn createCompositeBindGroupLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLay
         .entryCount = entries.len,
         .entries = &entries,
     };
-    return wgpu.wgpuDeviceCreateBindGroupLayout(device, &desc);
+    return pipeline_share.bindGroupLayout(device, &desc);
 }
 
 fn createFxaaBindGroupLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
@@ -817,7 +818,7 @@ fn createFxaaBindGroupLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
         .entryCount = entries.len,
         .entries = &entries,
     };
-    return wgpu.wgpuDeviceCreateBindGroupLayout(device, &desc);
+    return pipeline_share.bindGroupLayout(device, &desc);
 }
 
 fn createFullscreenPipeline(
@@ -848,8 +849,8 @@ fn createFullscreenPipelineWith(
         .bindGroupLayoutCount = bind_group_layouts.len,
         .bindGroupLayouts = &bind_group_layouts,
     };
-    const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
-    defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
+    defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
     const color_target = wgpu.WGPUColorTargetState{
         .nextInChain = null,
@@ -891,7 +892,7 @@ fn createFullscreenPipelineWith(
             .targets = &color_target,
         },
     };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+    return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
 fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []const u8) wgpu.WGPUShaderModule {
@@ -903,7 +904,7 @@ fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []cons
         .nextInChain = @ptrCast(&wgsl),
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
     };
-    return wgpu.wgpuDeviceCreateShaderModule(device, &desc);
+    return pipeline_share.shaderModule(device, &desc);
 }
 
 fn createBuffer(device: wgpu.WGPUDevice, label: []const u8, usage: u32, size: u64) wgpu.WGPUBuffer {

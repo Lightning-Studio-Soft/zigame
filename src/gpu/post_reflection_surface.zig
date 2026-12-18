@@ -13,6 +13,7 @@
 //! can know how) and for a GPU-driven crowd.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const gpu_types = @import("gpu_types.zig");
 const forward = @import("forward_pipeline.zig");
 const passes = @import("passes.zig");
@@ -75,7 +76,7 @@ pub const SurfacePass = struct {
     }
 
     pub fn deinit(self: *SurfacePass) void {
-        for (self.pipelines) |pipeline| if (pipeline) |built| wgpu.wgpuRenderPipelineRelease(built);
+        for (self.pipelines) |pipeline| if (pipeline) |built| pipeline_share.releaseRenderPipeline(built);
         self.* = undefined;
     }
 
@@ -167,15 +168,15 @@ pub const SurfacePass = struct {
 
 fn createPipeline(device: wgpu.WGPUDevice, pipeline: *const forward.ForwardPipeline, variant: Variant) wgpu.WGPURenderPipeline {
     const shader = createShaderModule(device, "reflection_surface", if (variant.skinned) skin_shader_source else shader_source);
-    defer wgpu.wgpuShaderModuleRelease(shader);
+    defer pipeline_share.releaseShaderModule(shader);
     const group_layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.scene_bind_group_layout, pipeline.material_bind_group_layout, pipeline.joint_bind_group_layout };
-    const layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &.{
+    const layout = pipeline_share.pipelineLayout(device, &.{
         .nextInChain = null,
         .label = label("reflection_surface_pl"),
         .bindGroupLayoutCount = if (variant.skinned) 3 else 2,
         .bindGroupLayouts = &group_layouts,
     });
-    defer wgpu.wgpuPipelineLayoutRelease(layout);
+    defer pipeline_share.releasePipelineLayout(layout);
 
     // The main pass's own vertex buffers (`forward_pipeline.createMainPipeline`,
     // `createSkinMainPipeline`): the mesh, the instance, the joints.
@@ -222,7 +223,7 @@ fn createPipeline(device: wgpu.WGPUDevice, pipeline: *const forward.ForwardPipel
         .depthBiasSlopeScale = 0,
         .depthBiasClamp = 0,
     };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &.{
+    return pipeline_share.renderPipeline(device, &.{
         .nextInChain = null,
         .label = label("reflection_surface"),
         .layout = layout,
@@ -266,5 +267,5 @@ pub fn createShaderModule(device: wgpu.WGPUDevice, name: []const u8, source: []c
         .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
         .code = label(source),
     };
-    return wgpu.wgpuDeviceCreateShaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label(name) });
+    return pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label(name) });
 }

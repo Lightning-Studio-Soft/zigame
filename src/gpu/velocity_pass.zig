@@ -11,6 +11,7 @@
 //! only on frames that ask for motion blur or TAA.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
 const gpu_types = @import("gpu_types.zig");
@@ -64,7 +65,7 @@ pub const VelocityPass = struct {
             entry.buffer = .{ .nextInChain = null, .type = wgpu.WGPUBufferBindingType_Uniform, .hasDynamicOffset = @intFromBool(false), .minBindingSize = @sizeOf(Uniforms) };
             break :blk entry;
         }};
-        const layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &.{ .nextInChain = null, .label = label("velocity_bgl"), .entryCount = layout_entries.len, .entries = &layout_entries });
+        const layout = pipeline_share.bindGroupLayout(device, &.{ .nextInChain = null, .label = label("velocity_bgl"), .entryCount = layout_entries.len, .entries = &layout_entries });
         const uniform_buffer = wgpu.wgpuDeviceCreateBuffer(device, &.{ .nextInChain = null, .label = label("velocity_uniforms"), .usage = wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, .size = @sizeOf(Uniforms), .mappedAtCreation = @intFromBool(false) });
         const group_entries = [_]wgpu.WGPUBindGroupEntry{.{ .nextInChain = null, .binding = 0, .buffer = uniform_buffer, .offset = 0, .size = @sizeOf(Uniforms), .sampler = null, .textureView = null }};
         const bind_group = wgpu.wgpuDeviceCreateBindGroup(device, &.{ .nextInChain = null, .label = label("velocity_bg"), .layout = layout, .entryCount = group_entries.len, .entries = &group_entries });
@@ -82,8 +83,8 @@ pub const VelocityPass = struct {
         self.releaseTargets();
         wgpu.wgpuBindGroupRelease(self.bind_group);
         wgpu.wgpuBufferRelease(self.uniform_buffer);
-        wgpu.wgpuBindGroupLayoutRelease(self.layout);
-        wgpu.wgpuRenderPipelineRelease(self.pipeline);
+        pipeline_share.releaseBindGroupLayout(self.layout);
+        pipeline_share.releaseRenderPipeline(self.pipeline);
     }
 
     /// ⚠ Destroy AND release (docs/RENDERING.md → "Traps").
@@ -209,11 +210,11 @@ fn createTexture(device: wgpu.WGPUDevice, width: u32, height: u32, texture_forma
 
 fn createPipeline(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout) wgpu.WGPURenderPipeline {
     var wgsl = wgpu.WGPUShaderSourceWGSL{ .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL }, .code = label(@embedFile("../shaders/velocity.wgsl")) };
-    const shader = wgpu.wgpuDeviceCreateShaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label("velocity") });
-    defer wgpu.wgpuShaderModuleRelease(shader);
+    const shader = pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label("velocity") });
+    defer pipeline_share.releaseShaderModule(shader);
     const layouts = [_]wgpu.WGPUBindGroupLayout{layout};
-    const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &.{ .nextInChain = null, .label = label("velocity_pl"), .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = &layouts });
-    defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &.{ .nextInChain = null, .label = label("velocity_pl"), .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = &layouts });
+    defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
     const vertex_attributes = [_]wgpu.WGPUVertexAttribute{
         .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
@@ -251,7 +252,7 @@ fn createPipeline(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout) wgp
         .depthBiasClamp = 0,
     };
     const target = wgpu.WGPUColorTargetState{ .nextInChain = null, .format = format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &.{
+    return pipeline_share.renderPipeline(device, &.{
         .nextInChain = null,
         .label = label("velocity"),
         .layout = pipeline_layout,

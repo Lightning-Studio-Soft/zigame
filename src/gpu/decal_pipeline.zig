@@ -13,6 +13,7 @@
 //! post-processing intermediate, built once at init.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
 
@@ -105,7 +106,7 @@ pub const DecalPipeline = struct {
     ) DecalPipeline {
         const shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/decals.wgsl");
         const shader = createShaderModule(device, "decal_shader", shader_src);
-        defer wgpu.wgpuShaderModuleRelease(shader);
+        defer pipeline_share.releaseShaderModule(shader);
 
         var entries: [2]wgpu.WGPUBindGroupLayoutEntry = .{ std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry), std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry) };
         entries[0].binding = 0;
@@ -114,15 +115,15 @@ pub const DecalPipeline = struct {
         entries[1].binding = 1;
         entries[1].visibility = wgpu.WGPUShaderStage_Fragment;
         entries[1].buffer = .{ .type = wgpu.WGPUBufferBindingType_Uniform, .minBindingSize = @sizeOf(FrameUniform) };
-        const frame_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &.{ .entryCount = entries.len, .entries = &entries });
+        const frame_layout = pipeline_share.bindGroupLayout(device, &.{ .entryCount = entries.len, .entries = &entries });
 
         const layouts = [_]wgpu.WGPUBindGroupLayout{ scene_bind_group_layout, material_bind_group_layout, frame_layout };
-        const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &.{
+        const pipeline_layout = pipeline_share.pipelineLayout(device, &.{
             .label = .{ .data = "decal_pl", .length = 8 },
             .bindGroupLayoutCount = layouts.len,
             .bindGroupLayouts = &layouts,
         });
-        defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+        defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
         var pipelines: [2][2]wgpu.WGPURenderPipeline = undefined;
         pipelines[@backingInt(Blend.alpha)][0] = createPipeline(device, shader, pipeline_layout, color_format, .alpha, "fs_alpha");
@@ -145,10 +146,10 @@ pub const DecalPipeline = struct {
 
     pub fn deinit(self: *DecalPipeline) void {
         for (self.pipelines) |pair| {
-            for (pair) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
+            for (pair) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         }
         if (self.frame_group) |group| wgpu.wgpuBindGroupRelease(group);
-        wgpu.wgpuBindGroupLayoutRelease(self.frame_layout);
+        pipeline_share.releaseBindGroupLayout(self.frame_layout);
         wgpu.wgpuBufferRelease(self.frame_buffer);
         wgpu.wgpuBufferRelease(self.instance_buffer);
     }
@@ -270,7 +271,7 @@ fn createPipeline(
         },
     };
     const target = wgpu.WGPUColorTargetState{ .format = color_format, .blend = &blend_state, .writeMask = wgpu.WGPUColorWriteMask_All };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &.{
+    return pipeline_share.renderPipeline(device, &.{
         .label = .{ .data = "decals", .length = 6 },
         .layout = layout,
         .vertex = .{
@@ -297,7 +298,7 @@ fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []cons
         .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
         .code = .{ .data = source.ptr, .length = source.len },
     };
-    return wgpu.wgpuDeviceCreateShaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = .{ .data = label.ptr, .length = label.len } });
+    return pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = .{ .data = label.ptr, .length = label.len } });
 }
 
 fn createBuffer(device: wgpu.WGPUDevice, label: []const u8, usage: u32, size: u64) wgpu.WGPUBuffer {

@@ -44,6 +44,26 @@ and point shadow maps, the comparison sampler, the `Environment`'s uniforms, thr
 sampler — "Environment" below — and the spot shadow maps at binding 13); group 1 is the per-draw material — four texture maps
 plus the shared sampler, with 1×1 fallbacks bound for whichever maps a draw does not use.
 
+## Pipelines made once a device
+
+A driver compiles a pipeline's shaders when the pipeline is made, and a `WorldRenderer`
+makes dozens, so each new renderer on a device paid the same compiles again: two thirds of
+a second on a desktop GPU's Vulkan driver, for each of the twelve hundred renderers a full
+test run builds. `gpu/pipeline_share.zig` keeps, per device that opts in, the first shader
+module, bind group layout, pipeline layout and render or compute pipeline made from each
+description, and hands the same object out for the same description. Every creation and
+release of those kinds under `src/gpu/` goes through it (`pipeline_share.renderPipeline`,
+`releaseRenderPipeline`, …); a caller owns one reference, as from wgpu.
+
+- **Only `headless.sharedDevice` opts in**, so tests share; a window or `zigame screenshot`
+  makes plain objects, as before.
+- **Same means every field**, labels included, with each module or layout in it one the
+  share made. A chained extension or a handle made elsewhere is made as asked, not kept.
+- **Errors are not kept:** a description wgpu refuses is made again outside the share's
+  validation scope, so the caller's scope hears it each time.
+- **`headless.census` leaves out** the pipelines and modules the share keeps that no caller
+  holds, so a leak test counts what its code holds.
+
 ## The swapchain
 
 **Each frame's swapchain image is a reference, given back after the present.**

@@ -178,3 +178,145 @@ test "an IHDR claiming more pixels than its IDAT could ever inflate to is refuse
     var bounded = std.heap.FixedBufferAllocator.init(&backing);
     try std.testing.expectError(error.TooLarge, png.decode(bounded.allocator(), lying));
 }
+
+/// PNG 1.2 §6's predictor for one byte, written the plain way the codec's
+/// block-at-a-time filters are checked against.
+fn referencePredict(filter: u8, left: u8, up: u8, up_left: u8) u8 {
+    return switch (filter) {
+        0 => 0,
+        1 => left,
+        2 => up,
+        3 => @intCast((@as(u16, left) + @as(u16, up)) / 2),
+        else => blk: {
+            const estimate = @as(i16, left) + @as(i16, up) - @as(i16, up_left);
+            const to_left = @abs(estimate - @as(i16, left));
+            const to_up = @abs(estimate - @as(i16, up));
+            const to_up_left = @abs(estimate - @as(i16, up_left));
+            if (to_left <= to_up and to_left <= to_up_left) break :blk left;
+            if (to_up <= to_up_left) break :blk up;
+            break :blk up_left;
+        },
+    };
+}
+
+/// The filtered scanlines of `pixels` (`channels` bytes a pixel), each row's
+/// filter `filters[row % 5]`, a filter byte ahead of every row. Caller frees.
+fn referenceFiltered(allocator: std.mem.Allocator, pixels: []const u8, width: usize, height: usize, channels: usize, filters: [5]u8) ![]u8 {
+    const stride = width * channels;
+    const out = try allocator.alloc(u8, (stride + 1) * height);
+    for (0..height) |row| {
+        const filter = filters[row % 5];
+        out[row * (stride + 1)] = filter;
+        for (0..stride) |index| {
+            const at = row * stride + index;
+            const left: u8 = if (index >= channels) pixels[at - channels] else 0;
+            const up: u8 = if (row > 0) pixels[at - stride] else 0;
+            const up_left: u8 = if (row > 0 and index >= channels) pixels[at - stride - channels] else 0;
+            out[row * (stride + 1) + 1 + index] = pixels[at] -% referencePredict(filter, left, up, up_left);
+        }
+    }
+    return out;
+}
+
+/// Pixels no filter predicts well: every byte a step of a xorshift.
+fn noisePixels(allocator: std.mem.Allocator, count: usize, seed: u32) ![]u8 {
+    const out = try allocator.alloc(u8, count);
+    var state: u32 = seed;
+    for (out, 0..) |*byte, index| {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        // Every third byte a smooth ramp, so paeth's three answers all come up.
+        byte.* = if (index % 3 == 0) @truncate(index / 7) else @truncate(state);
+    }
+    return out;
+}
+
+/// A whole PNG file of `channels` 8-bit channels (gray, gray+alpha, RGB, RGBA)
+/// around already filtered scanlines. Caller frees.
+fn pngAround(allocator: std.mem.Allocator, filtered: []const u8, width: u32, height: u32, channels: usize) ![]u8 {
+    // The compressor writes through its output's buffer, which must hold more than 8 bytes.
+    var zlib: std.Io.Writer.Allocating = try .initCapacity(allocator, 64);
+    defer zlib.deinit();
+    const window = try allocator.alloc(u8, std.compress.flate.max_window_len);
+    defer allocator.free(window);
+    var compress = try std.compress.flate.Compress.init(&zlib.writer, window, .zlib, .default);
+    try compress.writer.writeAll(filtered);
+    try compress.finish();
+
+    var out: std.ArrayList(u8) = .empty;
+    errdefer out.deinit(allocator);
+    try out.appendSlice(allocator, &png.signature);
+    var ihdr: [13]u8 = @splat(0);
+    std.mem.writeInt(u32, ihdr[0..4], width, .big);
+    std.mem.writeInt(u32, ihdr[4..8], height, .big);
+    ihdr[8] = 8;
+    ihdr[9] = switch (channels) {
+        1 => 0,
+        2 => 4,
+        3 => 2,
+        else => 6,
+    };
+    try appendChunk(&out, allocator, "IHDR", &ihdr);
+    try appendChunk(&out, allocator, "IDAT", zlib.written());
+    try appendChunk(&out, allocator, "IEND", "");
+    return out.toOwnedSlice(allocator);
+}
+
+test "every filter decodes like the plain per-byte one, for every channel count, a row past a block and its tail" {
+    const allocator = std.testing.allocator;
+    // 37 pixels: a row of 37 to 148 bytes, so whole blocks and a ragged tail.
+    const width: u32 = 37;
+    const height: u32 = 11;
+    const orders = [_][5]u8{ .{ 0, 1, 2, 3, 4 }, .{ 4, 3, 2, 1, 0 }, .{ 1, 1, 4, 4, 3 }, .{ 2, 4, 2, 3, 2 } };
+    for (1..5) |channels| {
+        const pixels = try noisePixels(allocator, width * height * channels, @intCast(channels * 7919));
+        defer allocator.free(pixels);
+        for (orders) |filters| {
+            const filtered = try referenceFiltered(allocator, pixels, width, height, channels, filters);
+            defer allocator.free(filtered);
+            const file = try pngAround(allocator, filtered, width, height, channels);
+            defer allocator.free(file);
+            var image = try png.decode(allocator, file);
+            defer image.deinit(allocator);
+            for (0..width * height) |pixel| {
+                const source = pixels[pixel * channels ..][0..channels];
+                const expected: [4]u8 = switch (channels) {
+                    1 => .{ source[0], source[0], source[0], 255 },
+                    2 => .{ source[0], source[0], source[0], source[1] },
+                    3 => .{ source[0], source[1], source[2], 255 },
+                    else => source[0..4].*,
+                };
+                try expectEqualSlices(u8, &expected, image.rgba[pixel * 4 ..][0..4]);
+            }
+        }
+    }
+}
+
+test "every filter encodes the bytes the plain per-byte one makes, a row past a block and its tail" {
+    const allocator = std.testing.allocator;
+    const width: u32 = 45;
+    const height: u32 = 6;
+    const pixels = try noisePixels(allocator, width * height * 4, 104729);
+    defer allocator.free(pixels);
+    for ([_]png.Filter{ .none, .sub, .up, .average, .paeth }) |filter| {
+        const code = @backingInt(filter);
+        const expected = try referenceFiltered(allocator, pixels, width, height, 4, @splat(code));
+        defer allocator.free(expected);
+        const file = try png.encodeRgbaOptions(allocator, width, height, pixels, .{ .filter = filter });
+        defer allocator.free(file);
+        var chunks = try png.ChunkIterator.init(file);
+        var idat: []const u8 = "";
+        while (try chunks.next()) |chunk| {
+            if (std.mem.eql(u8, &chunk.kind, "IDAT")) idat = chunk.data;
+        }
+        var input = std.Io.Reader.fixed(idat);
+        const window = try allocator.alloc(u8, std.compress.flate.max_window_len);
+        defer allocator.free(window);
+        var inflate = std.compress.flate.Decompress.init(&input, .zlib, window);
+        const filtered = try allocator.alloc(u8, expected.len);
+        defer allocator.free(filtered);
+        try inflate.reader.readSliceAll(filtered);
+        try expectEqualSlices(u8, expected, filtered);
+    }
+}

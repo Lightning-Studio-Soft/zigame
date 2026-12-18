@@ -17,6 +17,7 @@
 //! a frame is nothing next to the passes themselves.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
 const zm = @import("zmath");
@@ -215,7 +216,7 @@ pub const PostEffects = struct {
 
     pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) PostEffects {
         const shader = createShaderModule(device, "post_effects", @embedFile("../shaders/post_effects.wgsl"));
-        defer wgpu.wgpuShaderModuleRelease(shader);
+        defer pipeline_share.releaseShaderModule(shader);
         const layout = createLayout(device);
         return .{
             .device = device,
@@ -245,24 +246,24 @@ pub const PostEffects = struct {
     pub fn deinit(self: *PostEffects) void {
         self.releaseSized();
         self.placeholder.deinit();
-        wgpu.wgpuRenderPipelineRelease(self.distances_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.ssao_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.ssao_apply_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.dof_half_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.dof_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.dof_apply_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.motion_blocks_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.motion_fastest_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.motion_blur_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.taa_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.edges_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.paint_rows_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.paint_windows_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.paint_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.god_rays_pipeline);
+        pipeline_share.releaseRenderPipeline(self.distances_pipeline);
+        pipeline_share.releaseRenderPipeline(self.ssao_pipeline);
+        pipeline_share.releaseRenderPipeline(self.ssao_apply_pipeline);
+        pipeline_share.releaseRenderPipeline(self.dof_half_pipeline);
+        pipeline_share.releaseRenderPipeline(self.dof_pipeline);
+        pipeline_share.releaseRenderPipeline(self.dof_apply_pipeline);
+        pipeline_share.releaseRenderPipeline(self.motion_blocks_pipeline);
+        pipeline_share.releaseRenderPipeline(self.motion_fastest_pipeline);
+        pipeline_share.releaseRenderPipeline(self.motion_blur_pipeline);
+        pipeline_share.releaseRenderPipeline(self.taa_pipeline);
+        pipeline_share.releaseRenderPipeline(self.edges_pipeline);
+        pipeline_share.releaseRenderPipeline(self.paint_rows_pipeline);
+        pipeline_share.releaseRenderPipeline(self.paint_windows_pipeline);
+        pipeline_share.releaseRenderPipeline(self.paint_pipeline);
+        pipeline_share.releaseRenderPipeline(self.god_rays_pipeline);
         wgpu.wgpuBufferRelease(self.uniform_buffer);
         wgpu.wgpuSamplerRelease(self.sampler);
-        wgpu.wgpuBindGroupLayoutRelease(self.layout);
+        pipeline_share.releaseBindGroupLayout(self.layout);
     }
 
     fn releaseSized(self: *PostEffects) void {
@@ -529,7 +530,7 @@ fn createLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
     entries[4].texture = float_texture;
     entries[4].texture.sampleType = wgpu.WGPUTextureSampleType_UnfilterableFloat;
     entries[5].sampler = .{ .nextInChain = null, .type = wgpu.WGPUSamplerBindingType_Filtering };
-    return wgpu.wgpuDeviceCreateBindGroupLayout(device, &.{
+    return pipeline_share.bindGroupLayout(device, &.{
         .nextInChain = null,
         .label = label("post_effects_bgl"),
         .entryCount = entries.len,
@@ -539,15 +540,15 @@ fn createLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
 
 fn createPass(device: wgpu.WGPUDevice, shader: wgpu.WGPUShaderModule, layout: wgpu.WGPUBindGroupLayout, format: wgpu.WGPUTextureFormat, fragment_entry: []const u8) wgpu.WGPURenderPipeline {
     const layouts = [_]wgpu.WGPUBindGroupLayout{layout};
-    const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &.{
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &.{
         .nextInChain = null,
         .label = label("post_effects_pl"),
         .bindGroupLayoutCount = layouts.len,
         .bindGroupLayouts = &layouts,
     });
-    defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+    defer pipeline_share.releasePipelineLayout(pipeline_layout);
     const target = wgpu.WGPUColorTargetState{ .nextInChain = null, .format = format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &.{
+    return pipeline_share.renderPipeline(device, &.{
         .nextInChain = null,
         .label = label("post_effect"),
         .layout = pipeline_layout,
@@ -564,7 +565,7 @@ fn createShaderModule(device: wgpu.WGPUDevice, name: []const u8, source: []const
         .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
         .code = label(source),
     };
-    return wgpu.wgpuDeviceCreateShaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label(name) });
+    return pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label(name) });
 }
 
 fn createBuffer(device: wgpu.WGPUDevice, name: []const u8, size: u64) wgpu.WGPUBuffer {
