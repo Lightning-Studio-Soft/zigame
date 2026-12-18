@@ -9,18 +9,21 @@
 //!   and the scripting layer, which only know a component by its registry entry.
 //!
 //! Entity ids are dense `u32`s recycled through a free list; `createEntityWithId`
-//! lets a scene loader keep the ids a file was saved with. Names and the
+//! lets a scene loader keep the ids a file was saved with, and a far one costs
+//! its page, not every id below it (`entity_table.zig`). Names and the
 //! parent/child hierarchy are built-in components with their own typed stores.
 //! The World is single-threaded by construction (docs/ARCHITECTURE.md).
 const std = @import("std");
 const sparse_set_mod = @import("sparse_set.zig");
 const component_meta = @import("component_meta.zig");
 const erased_store = @import("erased_store.zig");
+const entity_table_mod = @import("entity_table.zig");
 
 pub const Entity = sparse_set_mod.Entity;
 pub const null_entity = sparse_set_mod.null_entity;
 pub const SparseSet = sparse_set_mod.SparseSet;
 pub const EntityAllocator = sparse_set_mod.EntityAllocator;
+pub const EntityTable = entity_table_mod.EntityTable;
 pub const ErasedStore = erased_store.ErasedStore;
 pub const ComponentMeta = component_meta.ComponentMeta;
 const typeId = component_meta.typeId;
@@ -135,15 +138,14 @@ pub const World = struct {
     stores: std.AutoHashMap(u64, *ErasedStore),
     /// The same stores in creation order, for deterministic enumeration.
     store_list: std.ArrayList(*ErasedStore) = .empty,
-    /// `alive[id]` — dense liveness by entity id (ids are recycled, so this stays small).
-    alive: std.ArrayList(bool) = .empty,
-    alive_count: usize = 0,
-    /// `births[id]`: the `write_revision` the id's latest create moved the
-    /// world to (never shrunk; 0 for an id never created). A side table keyed
-    /// by entity (a physics body, a playing sound) asks `bornAfter` before it
+    /// Who is alive, by id, and each id's birth: the `write_revision` its
+    /// latest create moved the world to (0 for an id never created; kept
+    /// through `clear`). Flat for the dense ids, in pages past them, so a
+    /// far id costs its page (`entity_table.zig`). A side table keyed by
+    /// entity (a physics body, a playing sound) asks `bornAfter` before it
     /// reuses a record: an id destroyed and handed out again since its last
     /// sync is a new entity, never the old one.
-    births: std.ArrayList(u64) = .empty,
+    entity_table: EntityTable = .{},
 
     // Built-in component stores (always present)
     names: SparseSet(Name),
@@ -154,7 +156,7 @@ pub const World = struct {
     /// scene file without a `"roots"` list); otherwise it holds EVERY root
     /// exactly once, and a new root — a spawn, an unparented child, an orphan
     /// of a destroyed parent — joins at the end. Whenever it is non-empty its
-    /// capacity is at least `alive_count`, so the paths that turn an entity
+    /// capacity is at least `entityCount()`, so the paths that turn an entity
     /// into a root (`clearParent`, `destroyEntity`) never allocate and never
     /// fail. Children keep their order in their parent's `Children` list.
     root_order: std.ArrayList(Entity) = .empty,
@@ -231,8 +233,7 @@ pub const World = struct {
         }
         self.store_list.deinit(self.allocator);
         self.stores.deinit();
-        self.alive.deinit(self.allocator);
-        self.births.deinit(self.allocator);
+        self.entity_table.deinit(self.allocator);
         self.entities.deinit();
         self.names.deinit();
         self.parents.deinit();
@@ -244,8 +245,7 @@ pub const World = struct {
     pub fn clear(self: *World) void {
         self.bump();
         for (self.store_list.items) |store| store.clear();
-        self.alive.clearRetainingCapacity();
-        self.alive_count = 0;
+        self.entity_table.clear();
         self.entities.reset();
         self.names.clear();
         self.parents.clear();
@@ -261,36 +261,21 @@ pub const World = struct {
     // ─── Entities ───────────────────────────────────────────────────────
 
     fn markAlive(self: *World, entity: Entity) !void {
-        const index: usize = entity;
-        if (index >= self.births.items.len) {
-            try self.births.appendNTimes(self.allocator, 0, index + 1 - self.births.items.len);
-        }
-        if (index >= self.alive.items.len) {
-            try self.alive.appendNTimes(self.allocator, false, index + 1 - self.alive.items.len);
-        }
-        self.alive.items[index] = true;
-        self.alive_count += 1;
         // Every create bumps right after this: the revision it moves to.
-        self.births.items[index] = self.write_revision +% 1;
+        try self.entity_table.markAlive(self.allocator, entity, self.write_revision +% 1);
     }
 
-    /// The entity is gone. Trailing dead ids are trimmed off `alive`, so its
-    /// length is always one past the highest ALIVE id — which is what
-    /// `idLimit` answers without a scan. Amortised O(1): each id is trimmed
-    /// at most once per time it was marked alive.
+    /// The entity is gone. `idLimit` comes down to one past the highest id
+    /// still alive, without a scan of every id (`EntityTable.markDead`).
     fn markDead(self: *World, entity: Entity) void {
-        self.alive.items[entity] = false;
-        self.alive_count -= 1;
-        var len = self.alive.items.len;
-        while (len > 0 and !self.alive.items[len - 1]) len -= 1;
-        self.alive.shrinkRetainingCapacity(len);
+        self.entity_table.markDead(entity);
     }
 
     /// A new entity is a root: with an explicit root order it joins at the
     /// end, and the capacity promise (`root_order`) grows with the world.
     fn noteNewRoot(self: *World, entity: Entity) Error!void {
         if (self.root_order.items.len == 0) return;
-        try self.root_order.ensureTotalCapacity(self.allocator, self.alive_count);
+        try self.root_order.ensureTotalCapacity(self.allocator, self.entity_table.count);
         self.root_order.appendAssumeCapacity(entity);
     }
 
@@ -360,8 +345,7 @@ pub const World = struct {
 
     /// Check if an entity is alive.
     pub fn isAlive(self: *const World, entity: Entity) bool {
-        const index: usize = entity;
-        return index < self.alive.items.len and self.alive.items[index];
+        return self.entity_table.isAlive(entity);
     }
 
     /// True when `entity`'s id was handed out (created, or created again
@@ -372,41 +356,34 @@ pub const World = struct {
     /// entity would otherwise pass to the new one. A world a snapshot
     /// restored keeps the births of the ids it had.
     pub fn bornAfter(self: *const World, entity: Entity, revision: u64) bool {
-        const index: usize = entity;
-        return index < self.births.items.len and self.births.items[index] > revision;
+        return self.entity_table.birth(entity) > revision;
     }
 
     /// Number of alive entities.
     pub fn entityCount(self: *const World) usize {
-        return self.alive_count;
+        return self.entity_table.count;
     }
 
     /// **One past the highest alive entity id** — the size an array indexed
     /// by entity id needs to cover every live entity (the world-matrix pass's
-    /// flat arrays). O(1): `markDead` keeps `alive` trimmed to exactly that.
+    /// flat arrays). O(1): `markDead` keeps it exactly that.
     pub fn idLimit(self: *const World) usize {
-        return self.alive.items.len;
+        return self.entity_table.limit();
     }
 
     /// Iterate alive entities in ascending id order.
     pub const EntityIterator = struct {
-        world: *const World,
-        next_index: usize = 0,
+        ids: EntityTable.Iterator,
 
         pub fn next(self: *EntityIterator) ?Entity {
-            while (self.next_index < self.world.alive.items.len) {
-                const index = self.next_index;
-                self.next_index += 1;
-                if (self.world.alive.items[index]) return @intCast(index);
-            }
-            return null;
+            return self.ids.next();
         }
     };
 
     /// Alive entities in ascending id order (stable across runs, which keeps
     /// saved scenes diff-friendly).
     pub fn entityIterator(self: *const World) EntityIterator {
-        return .{ .world = self };
+        return .{ .ids = self.entity_table.iterator() };
     }
 
     /// Get entity name (or null if unnamed).
@@ -580,7 +557,7 @@ pub const World = struct {
     /// id. Refuses (changing nothing) an entry that is not an alive root, or
     /// that appears twice.
     pub fn setRootOrder(self: *World, order: []const Entity) OrderError!void {
-        var seen = std.DynamicBitSetUnmanaged.initEmpty(self.allocator, self.alive.items.len) catch return error.OutOfMemory;
+        var seen = std.DynamicBitSetUnmanaged.initEmpty(self.allocator, self.idLimit()) catch return error.OutOfMemory;
         defer seen.deinit(self.allocator);
         for (order) |entity| {
             if (!self.isAlive(entity) or self.getParent(entity) != null) return error.NotASibling;
@@ -588,7 +565,7 @@ pub const World = struct {
             seen.set(entity);
         }
         // Room first, so running out of memory leaves the old order intact.
-        self.root_order.ensureTotalCapacity(self.allocator, self.alive_count) catch return error.OutOfMemory;
+        self.root_order.ensureTotalCapacity(self.allocator, self.entity_table.count) catch return error.OutOfMemory;
         self.root_order.clearRetainingCapacity();
         self.root_order.appendSliceAssumeCapacity(order);
         var iter = self.entityIterator();
@@ -601,7 +578,7 @@ pub const World = struct {
     /// Write the implicit order (ascending id) into `root_order`, so it can be
     /// edited, and make sure it can take every entity as a root.
     fn materializeRootOrder(self: *World) Error!void {
-        try self.root_order.ensureTotalCapacity(self.allocator, self.alive_count);
+        try self.root_order.ensureTotalCapacity(self.allocator, self.entity_table.count);
         if (self.root_order.items.len > 0) return;
         var iter = self.entityIterator();
         while (iter.next()) |entity| {
@@ -659,15 +636,15 @@ pub const World = struct {
     }
 
     /// **Bytes the world's storage holds** — every component store, the
-    /// names, the hierarchy, the liveness array and the root order, by
+    /// names, the hierarchy, the entity table and free list and the root order, by
     /// capacity: the perf overlay's `ECS` memory category (docs/TESTING.md →
     /// "The perf monitor"). O(component types), no allocation.
     pub fn storageBytes(self: *const World) usize {
-        var total: usize = self.alive.capacity * @sizeOf(bool) +
+        var total: usize = self.entity_table.storageBytes() +
             self.root_order.capacity * @sizeOf(Entity) +
             self.store_list.capacity * @sizeOf(*ErasedStore) +
             self.stores.capacity() * (@sizeOf(u64) + @sizeOf(*ErasedStore) + 1) +
-            self.entities.free.capacity * @sizeOf(Entity) +
+            self.entities.storageBytes() +
             self.names.storageBytes() + self.parents.storageBytes() + self.children.storageBytes();
         for (self.store_list.items) |store| total += @sizeOf(ErasedStore) + store.storageBytes();
         return total;
@@ -830,4 +807,5 @@ pub fn isAscending(entities: []const Entity) bool {
 test {
     _ = @import("world_tests.zig");
     _ = @import("world_revision_tests.zig");
+    _ = @import("entity_table.zig");
 }

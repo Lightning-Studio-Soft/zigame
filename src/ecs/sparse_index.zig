@@ -3,10 +3,11 @@
 //! entity's index in the dense arrays plus one (0: absent), a page made the
 //! first time an id in its range is stored.
 //!
-//! Ids are small and dense — `EntityAllocator` recycles them, and a reserved
-//! id pushes every id below it onto its free list — so a lookup is two array
-//! reads. It was a hash map: 100,000 sprites moved by a native system spent a
-//! third of the frame hashing ids (2026-12-08).
+//! Ids are small and dense — `EntityAllocator` recycles them, and hands out the
+//! ids below a reserved one before any new one — so a lookup is two array
+//! reads, and a far id costs its page. It was a hash map: 100,000 sprites
+//! moved by a native system spent a third of the frame hashing ids
+//! (2026-12-08).
 const std = @import("std");
 
 pub const Entity = u32;
