@@ -12,6 +12,7 @@ const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
 const headless = @import("../gpu/headless.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const mcp = struct {
     const Server = @import("../mcp/server.zig").Server;
     const StubOps = @import("../mcp/stub_ops.zig").StubOps;
@@ -380,8 +381,11 @@ const HookCall = struct {
     port: u16,
     reply: ?[]u8 = null,
     failure: ?anyerror = null,
+    /// The call has its answer, or failed.
+    done: std.atomic.Value(bool) = .init(false),
 
     fn run(self: *HookCall) void {
+        defer self.done.store(true, .release);
         self.post() catch |err| {
             self.failure = err;
         };
@@ -410,6 +414,16 @@ const HookCall = struct {
         self.reply = try allocator.dupe(u8, text);
     }
 };
+
+/// The newest entry is an approval card still waiting for its answer.
+fn approvalOpen(pane: *ChatPane) bool {
+    const entries = pane.convo.entries.items;
+    if (entries.len == 0) return false;
+    return switch (entries[entries.len - 1]) {
+        .approval => |approval| approval.choice == .none,
+        else => false,
+    };
+}
 
 /// The physical centre of the widget showing exactly `text`, in the frame the
 /// harness draws next.
@@ -448,11 +462,20 @@ test "a Codex hook request is the same approval card, and the click answers Code
     defer if (call.reply) |reply| allocator.free(reply);
 
     // The request travels HTTP -> approve tool -> AgentSession -> CodexHost ->
-    // the frame loop's poll, like any Claude prompt.
-    var waited: usize = 0;
-    while (waited < 400) : (waited += 1) {
+    // the frame loop's poll, like any Claude prompt: the card, however long
+    // that takes, or the call's end without one.
+    var patience: Patience = .start(std.testing.io, "the Codex hook's approval card");
+    while (true) {
+        const ended = call.done.load(.acquire);
         fixture.pane.pumpAgent();
-        if (fixture.pane.convo.count() > 0 and fixture.pane.convo.entries.items[fixture.pane.convo.count() - 1] == .approval) break;
+        if (approvalOpen(&fixture.pane)) break;
+        if (ended) {
+            thread.join();
+            joined = true;
+            if (call.failure) |err| return err;
+            return error.AnsweredWithoutACard;
+        }
+        _ = patience.due();
         std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
     }
     const tree = try dumpText(&harness, &fixture);

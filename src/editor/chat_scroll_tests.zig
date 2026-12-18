@@ -20,6 +20,7 @@ const harness_mod = @import("pane_test_harness.zig");
 const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
 const headless = @import("../gpu/headless.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const ChatPane = chat_pane.ChatPane;
 const allocator = std.testing.allocator;
@@ -205,30 +206,52 @@ fn expectStill(passes: []const chat_motion.Scroll, settle_passes: usize, followi
 const AskCall = struct {
     agent: *session_mod.AgentSession,
     reply: ?[]u8 = null,
+    /// The bridge answered (or refused) the call.
+    done: std.atomic.Value(bool) = .init(false),
 
     fn run(self: *AskCall) void {
+        defer self.done.store(true, .release);
         const handler = self.agent.approveHandler();
         self.reply = handler.call(handler.ctx, allocator, .{ .tool_name = ask_ops.card_tool_name, .input_json = card_input }) catch null;
     }
 };
 
-/// Ask on the bridge and pump until the question card is the newest entry.
+/// Ask on the bridge and pump the agent until an unanswered question card is
+/// the newest entry, however long the bridge's thread takes, then draw the
+/// frame that shows it; a call that ends without one fails. Nothing is drawn
+/// while it waits: the scroll record holds `max_passes` passes, and a slow
+/// thread must not use them up.
 fn ask(harness: *harness_mod.Harness, fixture: *Fixture, call: *AskCall) !std.Thread {
     const thread = try std.Thread.spawn(.{}, AskCall.run, .{call});
-    var waited: usize = 0;
-    while (waited < 400) : (waited += 1) {
-        try frames(harness, fixture, 1);
-        const count = fixture.pane.convo.count();
-        if (count > 0 and fixture.pane.convo.entries.items[count - 1] == .question) return thread;
+    errdefer {
+        fixture.agent.stop();
+        switch (fixture.agent.host) {
+            inline else => |host| host.pending.cancelAll(),
+        }
+        thread.join();
+        if (call.reply) |reply| allocator.free(reply);
+    }
+    var patience: Patience = .start(std.testing.io, "the agent's question card");
+    while (true) {
+        const ended = call.done.load(.acquire);
+        fixture.pane.pumpAgent();
+        if (questionOpen(fixture)) break;
+        if (ended) return error.NoQuestionCard;
+        _ = patience.due();
         std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
     }
-    fixture.agent.stop();
-    switch (fixture.agent.host) {
-        inline else => |host| host.pending.cancelAll(),
-    }
-    thread.join();
-    if (call.reply) |reply| allocator.free(reply);
-    return error.NoQuestionCard;
+    try frames(harness, fixture, 1);
+    return thread;
+}
+
+/// The newest entry is a question card not yet submitted.
+fn questionOpen(fixture: *const Fixture) bool {
+    const count = fixture.pane.convo.count();
+    if (count == 0) return false;
+    return switch (fixture.pane.convo.entries.items[count - 1]) {
+        .question => |question| !question.submitted,
+        else => false,
+    };
 }
 
 test "answering the agent's question card leaves the transcript still at its end, at every common interface scale" {

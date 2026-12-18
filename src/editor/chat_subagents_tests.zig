@@ -24,6 +24,7 @@ const ui_lint = @import("ui_lint.zig");
 const project_mod = @import("../project/project.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const math = @import("../math/vec.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const FlyCamera = preview_scene.FlyCamera;
 
 const ChatPane = chat_pane.ChatPane;
@@ -240,8 +241,11 @@ const BridgeCall = struct {
     /// The lane the bridge's connection belongs to (a Codex lane session's).
     lane: []const u8 = "",
     reply: ?[]u8 = null,
+    /// The bridge answered (or refused) the call.
+    done: std.atomic.Value(bool) = .init(false),
 
     fn run(self: *BridgeCall) void {
+        defer self.done.store(true, .release);
         const handler = self.agent.approveHandler();
         self.reply = handler.call(handler.ctx, allocator, .{ .tool_name = self.tool_name, .input_json = self.input_json, .tool_use_id = self.tool_use_id, .lane = self.lane }) catch null;
     }
@@ -253,12 +257,20 @@ const Asked = struct { title: []const u8, always: []const u8 };
 
 fn askOnCard(fixture: *Fixture, call: *BridgeCall) !Asked {
     const thread = try std.Thread.spawn(.{}, BridgeCall.run, .{call});
+    var answered = false;
     defer {
+        // A test that failed before the answer lets the bridge go.
+        if (!answered) switch (fixture.agent.host) {
+            inline else => |host| host.pending.cancelAll(),
+        };
         thread.join();
         if (call.reply) |reply| allocator.free(reply);
     }
-    var waited: usize = 0;
-    while (waited < 2000) : (waited += 1) {
+    // The card however long the bridge's thread takes; a call that ends
+    // without one fails.
+    var patience: Patience = .start(io, "the approval card on the bridge");
+    while (true) {
+        const ended = call.done.load(.acquire);
         const events = try fixture.agent.poll(allocator);
         defer fixture.agent.freeEvents(allocator, events);
         for (events) |event| switch (event) {
@@ -269,16 +281,15 @@ fn askOnCard(fixture: *Fixture, call: *BridgeCall) !Asked {
                 const arena = fixture.arena_state.allocator();
                 const said: Asked = .{ .title = try arena.dupe(u8, approval.title), .always = try arena.dupe(u8, approval.always) };
                 try fixture.agent.answerPermission(request.id, .{ .deny = .{ .message = "not now" } });
+                answered = true;
                 return said;
             },
             else => {},
         };
+        if (ended) return error.NoCard;
+        _ = patience.due();
         try std.Io.sleep(io, .fromMilliseconds(2), .awake);
     }
-    switch (fixture.agent.host) {
-        inline else => |host| host.pending.cancelAll(),
-    }
-    return error.NoCard;
 }
 
 test "an approval for a lane's call says which lane, and Always allow says it covers every copy" {
@@ -407,8 +418,19 @@ const OpenCard = struct { thread: std.Thread, request_id: []const u8 };
 
 fn openOnCard(fixture: *Fixture, call: *BridgeCall) !OpenCard {
     const thread = try std.Thread.spawn(.{}, BridgeCall.run, .{call});
-    var waited: usize = 0;
-    while (waited < 2000) : (waited += 1) {
+    errdefer {
+        switch (fixture.agent.host) {
+            inline else => |host| host.pending.cancelAll(),
+        }
+        thread.join();
+        if (call.reply) |reply| allocator.free(reply);
+        call.reply = null;
+    }
+    // The card however long the bridge's thread takes; a call that ends
+    // without one fails.
+    var patience: Patience = .start(io, "the approval card on the bridge");
+    while (true) {
+        const ended = call.done.load(.acquire);
         const events = try fixture.agent.poll(allocator);
         defer fixture.agent.freeEvents(allocator, events);
         for (events) |event| switch (event) {
@@ -418,13 +440,10 @@ fn openOnCard(fixture: *Fixture, call: *BridgeCall) !OpenCard {
             },
             else => {},
         };
+        if (ended) return error.NoCard;
+        _ = patience.due();
         try std.Io.sleep(io, .fromMilliseconds(2), .awake);
     }
-    switch (fixture.agent.host) {
-        inline else => |host| host.pending.cancelAll(),
-    }
-    thread.join();
-    return error.NoCard;
 }
 
 test "joined with the lane views: a group's card open marks its view waiting for you, then done or failed; View focuses its view; Ask about this copy fills the composer" {
