@@ -153,10 +153,17 @@ the_release() {
     check "exits 0" [ "$status" = 0 ]
     check "the studio's certificate is chosen without a warning" lacks "$log" "WARNING"
     check "signs as AAAA1111" has "$CALLS" "codesign --force --sign AAAA1111"
-    for file in zigame-macos-aarch64 zigame-macos-aarch64.dmg runtimes.json SHA256SUMS; do
+    for file in zigame-macos-aarch64 zigame-macos-aarch64.dmg zigame-macos-aarch64.app.tar.gz runtimes.json SHA256SUMS; do
         check "leaves $file" [ -f "$out/dist/$file" ]
     done
     check "SHA256SUMS names the .dmg" has "$out/dist/SHA256SUMS" "zigame-macos-aarch64.dmg"
+    check "SHA256SUMS names the app for the updater" has "$out/dist/SHA256SUMS" "zigame-macos-aarch64.app.tar.gz"
+    # The updater's download: the signed app, alone, at the top of the tarball.
+    mkdir -p "$out/unpacked"
+    tar -xzf "$out/dist/zigame-macos-aarch64.app.tar.gz" -C "$out/unpacked" 2>/dev/null || true
+    check "the app tarball holds zigame.app and nothing else" [ "$(ls -A "$out/unpacked")" = zigame.app ]
+    check "the app in the tarball is the signed one" [ "$(tail -c1 "$out/unpacked/zigame.app/Contents/MacOS/zigame" 2>/dev/null)" = x ]
+    check "Gatekeeper is asked about the app unpacked from the tarball" grep -qE "spctl -a -vv -t exec .*/unpacked/zigame.app$" "$CALLS"
     check "the pin names the signed runtime" [ "$(jq -r '.targets["macos-aarch64"].sha256' "$out/dist/runtimes.json")" \
         = "$(sha256sum "$out/dist/zigame-macos-aarch64" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$out/dist/zigame-macos-aarch64" | cut -d' ' -f1)" ]
     check "the app is signed with the hardened runtime and the entitlements" \
@@ -176,7 +183,7 @@ the_release() {
     check "the .dmg is made from the stapled app" before "$staple_app" "$dmg_made"
     check "the .dmg holds the app" has "$out/dmg-contents" "zigame.app"
     check "the .dmg holds a link to /Applications" has "$out/dmg-contents" "Applications -> /Applications"
-    check "upload line names the .dmg" has "$log" "gh release upload v1.0.0 $out/dist/zigame-macos-aarch64 $out/dist/zigame-macos-aarch64.dmg"
+    check "upload line names the .dmg" has "$log" "gh release upload v1.0.0 $out/dist/zigame-macos-aarch64 $out/dist/zigame-macos-aarch64.dmg $out/dist/zigame-macos-aarch64.app.tar.gz"
 }
 
 the_dmg_window() {
@@ -242,6 +249,7 @@ apple_refuses() {
     check "names what failed" has "$log" "notarization of zigame-macos-aarch64 and zigame.app failed (submission 0000-notarize.zip)"
     check "makes no .dmg" lacks "$CALLS" "hdiutil"
     check "leaves nothing to upload" [ ! -e "$out/dist/zigame-macos-aarch64.dmg" ]
+    check "leaves no app for the updater" [ ! -e "$out/dist/zigame-macos-aarch64.app.tar.gz" ]
 }
 
 not_the_pinned_file() {

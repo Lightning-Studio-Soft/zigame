@@ -428,6 +428,39 @@ jobs:
             ${{ runner.temp }}/pin/web.json
             ${{ runner.temp }}/pin/web_archive.json
 
+  # The Windows installer (docs/PACKAGING.md -> "The MSI"): made from the zip the
+  # runtime job attached, with wixl (msitools) on Linux, read back, then attached
+  # as zigame-windows-x86_64.msi, the name an MSI install's update downloads.
+  # Windows Installer keeps numbers only, so a pre-release has none.
+  msi:
+    name: Windows installer
+    needs: [release, runtime]
+    if: always() && needs.release.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      - name: Make the MSI from the Windows zip, check it and attach it
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          VERSION="${TAG#v}"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::notice::$TAG is a pre-release: Windows Installer versions are numbers only, so it has no MSI"; exit 0
+          fi
+          if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern zigame-windows-x86_64.zip --dir "$RUNNER_TEMP"; then
+            echo "::warning::no Windows zip in this release: its job failed, so there is no MSI"; exit 0
+          fi
+          sudo apt-get update -q && sudo apt-get install -y -q msitools
+          tools/release/make_msi.sh "$RUNNER_TEMP/zigame-windows-x86_64.zip" "$VERSION" "$RUNNER_TEMP/msi"
+          tools/release/check_msi.sh "$RUNNER_TEMP/msi/zigame-windows-x86_64.msi" "$VERSION"
+          gh release upload "$TAG" "$RUNNER_TEMP/msi/zigame-windows-x86_64.msi" --repo "$GITHUB_REPOSITORY" --clobber
+
   pin:
     name: runtimes.json
     needs: [release, runtime, web]

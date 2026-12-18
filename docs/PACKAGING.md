@@ -1240,7 +1240,8 @@ It is built on Linux with wixl (msitools) from the release's Windows zip:
 and read back with `tools/release/check_msi.sh <msi> <version>`: per user, the folder, the four
 files, the Start-menu entry, and the upgrade rows. `tools/release/msi_test.sh` runs both on a
 stand-in zip, and checks that an installer for every user fails the check (it skips without
-msitools).
+msitools). `release.yml`'s `msi` job makes, checks and attaches it for each release tag; a
+pre-release (`v1.1.0-rc.1`) has none, as Windows Installer versions are numbers only.
 
 An MSI install updates through Windows Installer, not by moving files: a file swap would leave
 Settings → Apps naming the old version, and a repair would put the old files back. The editor
@@ -1259,12 +1260,14 @@ uninstall leaves `%LOCALAPPDATA%\zigame\update\` (the kept `.msi`s); delete it b
 
 The release key is made once, by its owner, outside any repository: `zigame update new-key
 <secret-key-file>` writes the secret half (never over an existing file, readable by its owner
-alone) and prints the public half for `src/package/update_release_key.zig`. Each release then
-runs `zigame update sign <downloads-dir> <version> <secret-key-file>` over the folder of its
-downloads and attaches the `zigame-update.json` it writes. A kind whose download is not in the
-folder is left out of the list, and those installs keep the Download link. The list is good for
-180 days (its signed `expires`): a release still the newest after that is signed again and its
-list replaced, or installs stop updating to it.
+alone) and prints the public half for `src/package/update_release_key.zig`; the maintainers
+keep the secret half off every repository. Each release gathers its downloads (`release.yml`
+attaches the Windows zip and MSI and both Linux files; `tools/mac/sign_release.sh` makes the
+signed `.dmg` and `.app.tar.gz`), then runs `zigame update sign <downloads-dir> <version>
+<secret-key-file>` over that folder and attaches the `zigame-update.json` it writes. A kind
+whose download is not in the folder is left out of the list, and those installs keep the
+Download link. The list is good for 180 days (its signed `expires`): a release still the newest
+after that is signed again and its list replaced, or installs stop updating to it.
 
 ## Platform tools
 
