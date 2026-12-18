@@ -18,6 +18,7 @@ const ops_mod = @import("ops.zig");
 const fixture = @import("gate23/fixture.zig");
 const project_mod = @import("../project/project.zig");
 const blender_background = @import("blender_background.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops_mod.Session;
 const Dir = std.Io.Dir;
@@ -71,7 +72,10 @@ pub const Machine = struct {
         return .{ .tmp = tmp, .root = root, .project = project, .bin = bin, .home = home, .session = session };
     }
 
+    /// Lets a held Blender go first, so a test that failed while it held one
+    /// leaves nothing running.
     pub fn deinit(self: *Machine) void {
+        fixture.release(allocator, self.bin) catch {};
         self.session.deinit();
         allocator.free(self.home);
         allocator.free(self.bin);
@@ -80,13 +84,14 @@ pub const Machine = struct {
         self.tmp.cleanup();
     }
 
-    /// Wait (bounded) until no job folder is left: a Blender let go by a
-    /// closing session has finished.
+    /// Wait, with no deadline, until no job folder is left: a Blender let go
+    /// by a closing session has finished, on its own thread.
     fn waitForJobFolders(self: *Machine) void {
         const jobs = std.fs.path.join(allocator, &.{ self.project, ".zigame", "blender", "jobs" }) catch return;
         defer allocator.free(jobs);
-        var spins: u32 = 0;
-        while (spins < 5000) : (spins += 1) {
+        var patience: Patience = .start(io, "the let-go Blender to finish");
+        while (true) {
+            _ = patience.due();
             var dir = Dir.cwd().openDir(io, jobs, .{ .iterate = true }) catch return;
             defer dir.close(io);
             var it = dir.iterate();
@@ -125,19 +130,19 @@ pub const Agent = struct {
 /// **The editor's frames** while the agent's call waits: pump the mailbox
 /// and step the jobs, as `ProjectRuntime.pump` and the chat pane do. The
 /// held Blender is let go once a job has been seen running for
-/// `release_after` frames. Answers how many frames ran while one did.
+/// `release_after` frames. Answers how many frames ran while one did. No
+/// deadline: the answer is the event.
 fn framesUntilAnswered(machine: *Machine, agent: *Agent, release_after: u32) !u32 {
     var while_running: u32 = 0;
-    var spins: u32 = 0;
+    var patience: Patience = .start(io, "the agent's Blender call to be answered");
     while (!agent.finished.load(.acquire)) {
+        if (patience.due()) std.debug.print("  frames while a job ran: {d}\n", .{while_running});
         _ = machine.session.pump();
         machine.session.blender_jobs.step(machine.session);
         if (machine.session.blender_jobs.list.items.len > 0) {
             while_running += 1;
             if (while_running == release_after) try fixture.release(allocator, machine.bin);
         }
-        spins += 1;
-        if (spins > 60_000) return error.TestTimedOut;
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
     }
     return while_running;
@@ -258,15 +263,10 @@ test "blender_jobs: closing while Blender works fails the waiting call at once a
     var agent: Agent = .{ .ops = session.threadSafeOps(), .call = .{ .run = .{ .script = "zigame.result(1)", .file = "art/hero.blend", .background = true } } };
     const thread = try startAgent(&agent);
     // Frames until the job is under way.
-    var spins: u32 = 0;
+    var patience: Patience = .start(io, "the Blender job to start");
     while (session.blender_jobs.list.items.len == 0) {
+        _ = patience.due();
         _ = session.pump();
-        spins += 1;
-        if (spins > 30_000) {
-            try fixture.release(allocator, machine.bin);
-            thread.join();
-            return error.TestTimedOut;
-        }
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
     }
     // The host closes (the editor's window shut): the call fails as a

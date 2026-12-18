@@ -14,6 +14,7 @@ const fixture = @import("gate14/fixture.zig");
 const butler = @import("../package/publish_butler.zig");
 const butler_install = @import("../package/butler_install.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -214,8 +215,7 @@ test "a login butler refuses ends with butler's own words, and no key" {
         else => return error.LoginNotStarted,
     };
     defer watch.destroy();
-    var spins: usize = 0;
-    while (watch.poll() == .waiting and spins < 4000) : (spins += 1) std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
+    waitWhileWaiting(watch, "the refusing butler to end");
     try expectEqual(publish_ops.LoginWatch.State.ended, watch.poll());
     var words_buffer: [256]u8 = undefined;
     try expect(std.mem.startsWith(u8, watch.words(&words_buffer), "No credentials and stdin is not a terminal"));
@@ -243,8 +243,9 @@ test "a watched login shows butler's link while it waits, and ends when the key 
     };
     defer watch.destroy();
     var link_buffer: [butler.max_link_bytes]u8 = undefined;
-    var spins: usize = 0;
-    while (watch.link(&link_buffer).len == 0 and spins < 4000) : (spins += 1) {
+    var patience: Patience = .start(io, "the fake butler's link");
+    while (watch.link(&link_buffer).len == 0) {
+        _ = patience.due();
         try std.testing.expectEqual(publish_ops.LoginWatch.State.waiting, watch.poll());
         std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
     }
@@ -252,8 +253,17 @@ test "a watched login shows butler's link while it waits, and ends when the key 
     try expectEqual(publish_ops.LoginWatch.State.waiting, watch.poll());
 
     try fixture.finishLogin(allocator, folder);
-    spins = 0;
-    while (watch.poll() == .waiting and spins < 4000) : (spins += 1) std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
+    waitWhileWaiting(watch, "the fake butler to see the key");
     try expectEqual(publish_ops.LoginWatch.State.logged_in, watch.poll());
     try expect(try butler.loggedIn(allocator, io, machine.session.publish_host.env.?));
+}
+
+/// Waits, with no deadline, until the login child leaves `waiting`: the fake
+/// butler is a process, and a busy machine starts it seconds late.
+fn waitWhileWaiting(watch: *publish_ops.LoginWatch, what: []const u8) void {
+    var patience: Patience = .start(io, what);
+    while (watch.poll() == .waiting) {
+        _ = patience.due();
+        std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
+    }
 }

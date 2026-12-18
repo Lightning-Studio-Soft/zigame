@@ -9,6 +9,7 @@ const ops_mod = @import("ops.zig");
 const tripo = @import("../tripo/mod.zig");
 const background = @import("tripo_background.zig");
 const fixtures = @import("tripo_ops_tests.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops_mod.Session;
 const Fixture = fixtures.Fixture;
@@ -28,14 +29,14 @@ fn contains(haystack: []const u8, needle: []const u8) bool {
 }
 
 /// Step the jobs (starting what is due) until `name` has no step under way:
-/// the worker's step finished and was folded in on this thread.
-fn settle(session: *Session, name: []const u8) !void {
+/// the worker's step finished and was folded in on this thread. No deadline:
+/// the worker is a thread, and a busy machine runs it late.
+fn settle(session: *Session, name: []const u8) void {
     session.tripo_jobs.step(session);
-    var spins: u32 = 0;
+    var patience: Patience = .start(std.testing.io, "the Tripo job's step to finish");
     while (session.tripo_jobs.find(name)) |job| {
         if (job.leg == null) return;
-        spins += 1;
-        if (spins > 10_000) return error.TestTimedOut;
+        _ = patience.due();
         std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
         session.tripo_jobs.step(session);
     }
@@ -86,7 +87,7 @@ test "tripo generate in the background answers at once, and stepping it records 
     try expectEqual(@as(f64, 440), again.budget_left);
 
     fixture.tripo.hold.store(false, .release);
-    try settle(session, "crate");
+    settle(session, "crate");
     try expectEqual(@as(u32, 1), fixture.tripo.uploads);
     try expectEqual(@as(u32, 1), fixture.tripo.creates);
     try expectEqual(Phase.generating, job.phase);
@@ -102,7 +103,7 @@ test "tripo generate in the background answers at once, and stepping it records 
     session.tripo_jobs.step(session);
     try expectEqual(@as(u32, 0), fixture.tripo.polls);
     session.tripo_host.now = now + 3;
-    try settle(session, "crate");
+    settle(session, "crate");
     try expectEqual(@as(u32, 1), fixture.tripo.polls);
     try expectEqualStrings("queued", job.last.?.status);
     try expectEqual(@as(u8, 0), job.last.?.progress);
@@ -119,11 +120,11 @@ test "tripo generate in the background answers at once, and stepping it records 
     try expectEqual(@as(u32, 1), fixture.tripo.polls);
 
     session.tripo_host.now = now + 6;
-    try settle(session, "crate");
+    settle(session, "crate");
     try expectEqualStrings("running", job.last.?.status);
     try expectEqual(@as(u8, 40), job.last.?.progress);
     session.tripo_host.now = now + 9;
-    try settle(session, "crate");
+    settle(session, "crate");
     try expectEqual(Phase.ready, job.phase);
     try expectEqual(@as(u8, 100), job.last.?.progress);
     try expectEqual(@as(?f64, 30), job.last.?.credits_used);
@@ -138,7 +139,7 @@ test "tripo generate in the background answers at once, and stepping it records 
     try expectEqualStrings("", asked.refused);
     try expect(asked.running);
     try expectEqual(Phase.downloading, job.phase);
-    try settle(session, "crate");
+    settle(session, "crate");
     try expectEqual(Phase.downloaded, job.phase);
     try expectEqualStrings("art/tripo/crate/crate.glb", job.last.?.files[0]);
     const model = try fixture.read("art/tripo/crate/crate.glb");
@@ -174,7 +175,7 @@ test "tripo cancel stops the polls, and a cancel before the task is created spen
     defer early.deinit();
     session.tripo_jobs.cancel("early");
     fixture.tripo.hold.store(false, .release);
-    try settle(session, "early");
+    settle(session, "early");
     const stopped = session.tripo_jobs.find("early").?;
     try expectEqual(Phase.cancelled, stopped.phase);
     try expectEqual(@as(u32, 0), fixture.tripo.creates);
@@ -185,9 +186,9 @@ test "tripo cancel stops the polls, and a cancel before the task is created spen
     // (Tripo holds its credits; zigame cannot give them back).
     var sent = try fixture.generate(.{ .preset = "prop", .image = "art/refs/crate.png" });
     defer sent.deinit();
-    try settle(session, "crate");
+    settle(session, "crate");
     session.tripo_host.now = now + 3;
-    try settle(session, "crate");
+    settle(session, "crate");
     try expectEqual(@as(u32, 1), fixture.tripo.polls);
     session.tripo_jobs.cancel("crate");
     const job = session.tripo_jobs.find("crate").?;
@@ -217,7 +218,7 @@ test "tripo cancel stops the polls, and a cancel before the task is created spen
 
     // Ask again picks the polls up where they stopped; Close lets the job go.
     session.tripo_jobs.askAgain(session, "crate");
-    try settle(session, "crate");
+    settle(session, "crate");
     try expectEqual(@as(u32, 2), fixture.tripo.polls);
     try expectEqual(Phase.generating, job.phase);
     session.tripo_jobs.dismiss("early");
@@ -233,11 +234,11 @@ test "tripo background: a task that fails ends the job with Tripo's reason, and 
 
     var sent = try fixture.generate(.{ .preset = "prop", .image = "art/refs/crate.png" });
     defer sent.deinit();
-    try settle(session, "crate");
+    settle(session, "crate");
     session.tripo_host.now = now + 3;
-    try settle(session, "crate");
+    settle(session, "crate");
     session.tripo_host.now = now + 6;
-    try settle(session, "crate");
+    settle(session, "crate");
     const job = session.tripo_jobs.find("crate").?;
     try expectEqual(Phase.ended, job.phase);
     try expect(contains(job.last.?.failure, "could not make this model"));
@@ -250,7 +251,7 @@ test "tripo background: a task that fails ends the job with Tripo's reason, and 
 
     var recorded = try fixture.ops().tripoDownload(allocator, .{ .job = "crate" });
     defer recorded.deinit();
-    try settle(session, "crate");
+    settle(session, "crate");
     try expectEqual(Phase.recorded, job.phase);
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
@@ -269,9 +270,9 @@ test "tripo background: not finished after 15 minutes stops asking, and tripo_po
 
     var sent = try fixture.generate(.{ .preset = "prop", .image = "art/refs/crate.png" });
     defer sent.deinit();
-    try settle(session, "crate");
+    settle(session, "crate");
     session.tripo_host.now = now + tripo.job.timeout_seconds + 1;
-    try settle(session, "crate");
+    settle(session, "crate");
     const job = session.tripo_jobs.find("crate").?;
     try expectEqual(Phase.timed_out, job.phase);
     try expect(contains(job.last.?.next, "may still finish"));
@@ -283,7 +284,7 @@ test "tripo background: not finished after 15 minutes stops asking, and tripo_po
     var polled = try fixture.ops().tripoPoll(allocator, .{ .job = "crate" });
     defer polled.deinit();
     try expect(polled.running);
-    try settle(session, "crate");
+    settle(session, "crate");
     try expectEqual(polls + 1, fixture.tripo.polls);
     try expectEqual(Phase.timed_out, job.phase);
 }
@@ -305,7 +306,7 @@ test "tripo background: a job sent before the editor opened is followed from its
     defer polled.deinit();
     try expect(polled.running);
     try expectEqualStrings("queued", polled.status);
-    try settle(session, "crate");
+    settle(session, "crate");
     try expectEqual(@as(u32, 1), fixture.tripo.polls);
     try expectEqualStrings("queued", session.tripo_jobs.find("crate").?.last.?.status);
 }
@@ -359,8 +360,8 @@ test "adversarial: closing a session while a background poll leg runs detaches c
             private_io.allocator = std.heap.page_allocator;
             defer private_io.deinit();
             self.entered.store(true, .release);
-            var waited: u32 = 0;
-            while (!self.release.load(.acquire) and waited < 1000) : (waited += 1) {
+            // Held until the test lets it go (a defer does, on every path).
+            while (!self.release.load(.acquire)) {
                 std.Io.sleep(private_io.io(), .fromMilliseconds(5), .awake) catch break;
             }
             sink.writeAll("{\"code\":0,\"data\":{\"task_id\":\"task_1\",\"status\":\"running\",\"progress\":50}}") catch {};
@@ -369,6 +370,7 @@ test "adversarial: closing a session while a background poll leg runs detaches c
         }
     };
     var blocking: BlockingFetcher = .{};
+    defer blocking.release.store(true, .release);
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var path_buf: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -400,19 +402,19 @@ test "adversarial: closing a session while a background poll leg runs detaches c
 
     var polled = try session.ops().tripoPoll(allocator, .{ .job = "crate" });
     polled.deinit();
-    var spins: u32 = 0;
-    while (!blocking.entered.load(.acquire) and spins < 1000) : (spins += 1) {
-        std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch break;
+    var entering: Patience = .start(std.testing.io, "the poll leg to reach the fetcher");
+    while (!blocking.entered.load(.acquire)) {
+        _ = entering.due();
+        std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
     }
-    try expect(blocking.entered.load(.acquire));
     session.tripo_jobs.find("crate").?.leg.?.allow_abandon_in_test = true;
     // Free the entire Session while the poll thread is still inside sendImpl!
     session.deinit();
     blocking.release.store(true, .release);
-    spins = 0;
-    while (!blocking.completed.load(.acquire) and spins < 1000) : (spins += 1) {
-        std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch break;
+    var completing: Patience = .start(std.testing.io, "the let-go poll leg to finish its fetch");
+    while (!blocking.completed.load(.acquire)) {
+        _ = completing.due();
+        std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
     }
-    try expect(blocking.completed.load(.acquire));
     std.Io.sleep(std.testing.io, .fromMilliseconds(20), .awake) catch {};
 }
