@@ -6,6 +6,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const runner_paths = @import("runner_paths");
+const fileOf = @import("shard.zig").fileOf;
 
 const testing = std.testing;
 const expect = testing.expect;
@@ -19,8 +20,9 @@ test {
     _ = @import("shard_tests.zig");
 }
 
-/// What the fixture holds: twelve tests, one failing, and one skipped (two
-/// off Windows, where the one that leaves a program running skips).
+/// What the fixture holds: twelve tests in three files, one failing, and one
+/// skipped (two off Windows, where the one that leaves a program running
+/// skips). Three files, so three shards each get one (a shard deals whole files).
 const fixture_test_count = 12;
 const fixture_skips: usize = if (builtin.os.tag == .windows) 1 else 2;
 
@@ -190,15 +192,21 @@ test "over zig build's protocol, three shards report and run every test of the b
     var skipped: usize = 0;
     var failed: usize = 0;
     var world_passes: usize = 0;
-    for ([_][]const u8{ "--shard=1/3", "--shard=2/3", "--shard=3/3" }, [_][]const u8{ "one", "two", "three" }) |shard, world| {
+    var shard_of: [fixture_test_count]usize = undefined;
+    for ([_][]const u8{ "--shard=1/3", "--shard=2/3", "--shard=3/3" }, [_][]const u8{ "one", "two", "three" }, 0..) |shard, world, number| {
         var served = try serve(&rig, shard, world);
         defer served.deinit();
-        // Each shard reports only its own tests, so zig build's totals add up.
+        // Each shard reports only its own tests, so zig build's totals add up,
+        // and each has some: the fixture's three files are one a shard.
+        try expect(served.names.items.len > 0);
         try expect(served.names.items.len < fixture_test_count);
         total += served.names.items.len;
         for (served.names.items) |name| {
             for (whole.names.items, 0..) |whole_name, index| {
-                if (std.mem.eql(u8, name, whole_name)) seen[index] += 1;
+                if (std.mem.eql(u8, name, whole_name)) {
+                    seen[index] += 1;
+                    shard_of[index] = number;
+                }
             }
         }
         passed += countOf(served.statuses.items, .pass);
@@ -211,6 +219,12 @@ test "over zig build's protocol, three shards report and run every test of the b
     }
     try expectEqual(@as(usize, fixture_test_count), total);
     for (seen) |times| try expectEqual(@as(u32, 1), times);
+    // A file's tests all ran in one shard, so a run they share is made once.
+    for (whole.names.items, 0..) |name, index| {
+        for (whole.names.items[0..index], shard_of[0..index]) |earlier, earlier_shard| {
+            if (std.mem.eql(u8, fileOf(name), fileOf(earlier))) try expectEqual(earlier_shard, shard_of[index]);
+        }
+    }
     try expectEqual(countOf(whole.statuses.items, .pass), passed);
     try expectEqual(fixture_test_count - 1 - fixture_skips, passed);
     try expectEqual(fixture_skips, skipped);
@@ -251,14 +265,17 @@ test "a plain run of one shard runs only its tests, says which shard it is, and 
         const header = try std.fmt.allocPrint(allocator, "shard {s}: ", .{label});
         defer allocator.free(header);
         try expect(std.mem.indexOf(u8, result.stderr, header) != null);
-        // One `k/n name...` line per test the shard ran.
+        // One `k/n name...` line per test the shard ran, and each shard ran
+        // some: the fixture's three files go two to one shard, one to the other.
         var lines = std.mem.splitScalar(u8, result.stderr, '\n');
+        const seen_before = lines_seen;
         while (lines.next()) |line| {
             if (!isTestLine(line)) continue;
             lines_seen += 1;
             if (std.mem.indexOf(u8, line, "fixture fails...FAIL") != null) failing_named = true;
             if (std.mem.indexOf(u8, line, "fixture world") != null and std.mem.endsWith(u8, line, "...OK")) world_ok = true;
         }
+        try expect(lines_seen > seen_before);
         try expect(try rig.leftEmpty(world));
     }
     try expectEqual(@as(usize, fixture_test_count), lines_seen);
