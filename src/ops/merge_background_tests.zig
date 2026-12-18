@@ -2,14 +2,15 @@
 //! project with a real lane, whose `post-checkout` hook holds the merge's
 //! write: the editor's frames (`Session.pump`) keep coming while the agent's
 //! call waits, and the call is answered only once the merge is committed and
-//! the open scene shows it. The first test's hook holds git until the test lets
-//! it go, so no check reads a clock; the others' hook sleeps a second.
+//! the open scene shows it. The hook holds git until the test lets it go
+//! (`Hold`), so no check reads a clock and no wait has a deadline.
 const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const fixture_mod = @import("merge_lane_ops_tests.zig");
 const git_mod = @import("../history/git.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Fixture = fixture_mod.Fixture;
 const Session = ops_mod.Session;
@@ -20,12 +21,9 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
-/// How long the lane's own hook holds each `git checkout`.
-const hook_seconds = 1;
-
 /// A lane `sky` whose checkpoint adds a cloud to the open scene and a file
-/// of its own (taken whole: `git checkout`, which runs the slow hook), then
-/// the hook.
+/// of its own (taken whole: `git checkout`, which runs the hook `Hold` puts
+/// in place).
 fn skyLane(fixture: *Fixture) !void {
     const folder = try fixture.newLane("sky");
     try fixture.addEntity(folder, fixture_mod.cloud);
@@ -33,12 +31,6 @@ fn skyLane(fixture: *Fixture) !void {
     try Dir.cwd().createDirPath(io, std.fs.path.dirname(note).?);
     try Dir.cwd().writeFile(io, .{ .sub_path = note, .data = "a cloud over the field\n" });
     try fixture.laneCheckpoint(folder, "agent: a cloud");
-    const hooks = try std.fs.path.join(fixture.arena(), &.{ fixture.root, ".git", "hooks" });
-    try Dir.cwd().createDirPath(io, hooks);
-    var directory = try Dir.cwd().openDir(io, hooks, .{});
-    defer directory.close(io);
-    try directory.writeFile(io, .{ .sub_path = "post-checkout", .data = std.fmt.comptimePrint("#!/bin/sh\nsleep {d}\n", .{hook_seconds}) });
-    if (builtin.os.tag != .windows) try directory.setFilePermissions(io, "post-checkout", @fromBackingInt(@intCast(0o755)), .{});
 }
 
 /// **The agent**, on a thread of its own: `merge_lane` through the mailbox,
@@ -63,13 +55,13 @@ fn nanosSince(start: std.Io.Timestamp) u64 {
 /// a look at the agent's call, which must still be waiting.
 const frames_while_held = 30;
 /// A `post-checkout` hook that marks that it holds git, then waits for the
-/// test's file, two minutes at most, a bound only a frame that waited for git
-/// reaches. Its two paths have `/` for separators, which every `sh` reads.
+/// test's file with no time limit (the test lets it go on every path, with a
+/// `defer`), or until its mark is gone with the test's folder. Its two paths
+/// have `/` for separators, which every `sh` reads.
 const hold_hook =
     \\#!/bin/sh
     \\: > "{s}"
-    \\tries=0
-    \\while [ ! -e "{s}" ] && [ "$tries" -lt 12000 ]; do sleep 0.01; tries=$((tries + 1)); done
+    \\while [ ! -e "{s}" ] && [ -e "{s}" ]; do sleep 0.01; done
     \\
 ;
 
@@ -78,15 +70,20 @@ const Hold = struct {
     held: []const u8,
     release: []const u8,
 
-    /// Put `hold_hook` in place of the lane's one-second hook.
+    /// Put `hold_hook` in place: every `git checkout` in the main copy from
+    /// here on waits for `letGo`.
     fn init(fixture: *Fixture) !Hold {
         const arena = fixture.arena();
         const held = try std.fs.path.join(arena, &.{ fixture.root, ".git", "test-held" });
         const release = try std.fs.path.join(arena, &.{ fixture.root, ".git", "test-release" });
-        const script = try std.fmt.allocPrint(arena, hold_hook, .{ held, release });
+        const script = try std.fmt.allocPrint(arena, hold_hook, .{ held, release, held });
         if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, script, '\\', '/');
-        const hook = try std.fs.path.join(arena, &.{ fixture.root, ".git", "hooks", "post-checkout" });
-        try Dir.cwd().writeFile(io, .{ .sub_path = hook, .data = script });
+        const hooks = try std.fs.path.join(arena, &.{ fixture.root, ".git", "hooks" });
+        try Dir.cwd().createDirPath(io, hooks);
+        var directory = try Dir.cwd().openDir(io, hooks, .{});
+        defer directory.close(io);
+        try directory.writeFile(io, .{ .sub_path = "post-checkout", .data = script });
+        if (builtin.os.tag != .windows) try directory.setFilePermissions(io, "post-checkout", @fromBackingInt(@intCast(0o755)), .{});
         return .{ .held = held, .release = release };
     }
 
@@ -109,30 +106,30 @@ test "merge_lane through the mailbox: the editor's frames go on while git writes
     const session = fixture.session;
     try skyLane(&fixture);
     const hold = try Hold.init(&fixture);
-    // A test that failed early must not leave git held for the hook's minutes.
+    // A test that failed early must not leave git held.
     defer hold.letGo() catch {};
 
     var agent: Agent = .{ .ops = session.threadSafeOps(), .request = .{ .name = "sky" } };
     const thread = try std.Thread.spawn(.{}, Agent.main, .{&agent});
-    // While the hook holds git, frame after frame comes back, and the call waits.
-    const started = std.Io.Clock.awake.now(io);
+    // While the hook holds git, frame after frame comes back, and the call
+    // waits. A git that runs no hook answers the call: the count below says so.
     var frames: u32 = 0;
     var longest: u64 = 0;
     // What the lane's view and the status strip read while it merges.
     var seen_merging = false;
+    var patience: Patience = .start(io, "the hook to hold git");
     while (frames < frames_while_held and !agent.finished.load(.acquire)) {
+        if (patience.due()) std.debug.print("  frames while held: {d}\n", .{frames});
         const frame_start = std.Io.Clock.awake.now(io);
         _ = session.pump();
         longest = @max(longest, nanosSince(frame_start));
         if (session.merges.merging()) |name| seen_merging = std.mem.eql(u8, name, "sky");
         if (hold.holding()) frames += 1;
-        // A git that runs no hook: the count below says so.
-        if (nanosSince(started) > 120 * std.time.ns_per_s) break;
         std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
     }
     const answered_while_held = agent.finished.load(.acquire);
     try hold.letGo();
-    try pumpUntil(session, 120, &agent, agentDone);
+    pumpUntil(session, "the merge to be answered", &agent, agentDone);
     thread.join();
     var answer = try agent.result;
     defer answer.deinit();
@@ -151,16 +148,19 @@ test "merge_lane through the mailbox: the editor's frames go on while git writes
     try expect(fixture.named("Cloud") != null);
 }
 
-/// Pump frames until `done` says so (at most `seconds`).
-fn pumpUntil(session: *Session, seconds: u64, context: anytype, comptime done: fn (@TypeOf(context)) bool) !void {
-    const started = std.Io.Clock.awake.now(io);
+/// Pump frames until `done` says so, with no deadline: what it waits for is
+/// git's, on a thread of its own, and a busy machine runs it late.
+fn pumpUntil(session: *Session, what: []const u8, context: anytype, comptime done: fn (@TypeOf(context)) bool) void {
+    var patience: Patience = .start(io, what);
     while (!done(context)) {
+        _ = patience.due();
         _ = session.pump();
-        if (nanosSince(started) > seconds * std.time.ns_per_s) return error.TestTimedOut;
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
     }
 }
 
+/// The merge is writing. Only a held git keeps this true until the test looks:
+/// a merge let go passes through it in a moment.
 fn writing(session: *Session) bool {
     const job = session.merges.running orelse return false;
     return job.work.stage == .write and !job.work.done();
@@ -212,23 +212,25 @@ test "merge_lane through the mailbox: the view and the status strip can say whic
     const session = fixture.session;
     try skyLane(&fixture);
     try seaLane(&fixture);
+    const hold = try Hold.init(&fixture);
+    defer hold.letGo() catch {};
 
     var first: Agent = .{ .ops = session.threadSafeOps(), .request = .{ .name = "sky" } };
     const first_thread = try std.Thread.spawn(.{}, Agent.main, .{&first});
-    try pumpUntil(session, 30, session, writing);
+    pumpUntil(session, "the first merge to write", session, writing);
     try expectEqualStrings("sky", session.merges.merging().?);
 
     var second: Agent = .{ .ops = session.threadSafeOps(), .request = .{ .name = "sea" } };
     var reader: Reader = .{ .ops = session.threadSafeOps(), .root = fixture.root };
     const second_thread = try std.Thread.spawn(.{}, Agent.main, .{&second});
     // The second merge is queued before the reader asks.
-    try pumpUntil(session, 30, session, struct {
+    pumpUntil(session, "the second merge to wait its turn", session, struct {
         fn one(s: *Session) bool {
             return s.merges.waiting.items.len == 1;
         }
     }.one);
     const reader_thread = try std.Thread.spawn(.{}, Reader.main, .{&reader});
-    try pumpUntil(session, 30, session, struct {
+    pumpUntil(session, "the reader's call to be held", session, struct {
         fn held(s: *Session) bool {
             return s.merges.held.items.len == 1 or s.merges.running == null;
         }
@@ -236,8 +238,9 @@ test "merge_lane through the mailbox: the view and the status strip can say whic
     try expectEqual(@as(usize, 1), session.merges.held.items.len);
     try expect(!reader.finished.load(.acquire));
 
-    try pumpUntil(session, 60, &second, agentDone);
-    try pumpUntil(session, 10, &reader, struct {
+    try hold.letGo();
+    pumpUntil(session, "the second merge to be answered", &second, agentDone);
+    pumpUntil(session, "the held reader to be answered", &reader, struct {
         fn done(r: *Reader) bool {
             return r.finished.load(.acquire);
         }
@@ -267,13 +270,16 @@ test "merge_lane through the mailbox: an edit the person makes while git writes 
     defer fixture.deinit();
     const session = fixture.session;
     try skyLane(&fixture);
+    const hold = try Hold.init(&fixture);
+    defer hold.letGo() catch {};
 
     var agent: Agent = .{ .ops = session.threadSafeOps(), .request = .{ .name = "sky" } };
     const thread = try std.Thread.spawn(.{}, Agent.main, .{&agent});
-    try pumpUntil(session, 30, session, writing);
+    pumpUntil(session, "the merge to write", session, writing);
     // The person moves the camera in the drawer meanwhile (the frame's own door).
     try session.ops().setComponent(.{ .entity = 0, .component = "Transform", .fields_json = "{\"position\":[4,5,6]}" });
-    try pumpUntil(session, 30, &agent, agentDone);
+    try hold.letGo();
+    pumpUntil(session, "the merge to be answered", &agent, agentDone);
     thread.join();
     var answer = try agent.result;
     defer answer.deinit();
@@ -296,17 +302,23 @@ test "merge_lane through the mailbox: closing while a merge writes waits for its
     const session = fixture.session;
     try skyLane(&fixture);
     try seaLane(&fixture);
+    const hold = try Hold.init(&fixture);
+    defer hold.letGo() catch {};
 
     var first: Agent = .{ .ops = session.threadSafeOps(), .request = .{ .name = "sky" } };
     const first_thread = try std.Thread.spawn(.{}, Agent.main, .{&first});
-    try pumpUntil(session, 30, session, writing);
+    pumpUntil(session, "the first merge to write", session, writing);
     var second: Agent = .{ .ops = session.threadSafeOps(), .request = .{ .name = "sea" } };
     const second_thread = try std.Thread.spawn(.{}, Agent.main, .{&second});
-    try pumpUntil(session, 30, session, struct {
+    pumpUntil(session, "the second merge to wait its turn", session, struct {
         fn one(s: *Session) bool {
             return s.merges.waiting.items.len == 1;
         }
     }.one);
+    // Git let go and the session closed at once, with no frame between: the
+    // close finds the merge writing (or, on a machine that paused this
+    // thread, just written and not yet answered) and waits for its commit.
+    try hold.letGo();
     session.mailbox.close();
     first_thread.join();
     second_thread.join();
@@ -328,7 +340,7 @@ test "merge_lane for the person (the merge sheet) runs off the frame too: its pl
 
     try session.merges.startForPerson(session, .{ .name = "sky", .plan = true });
     try expect(session.merges.personBusy());
-    try pumpUntil(session, 30, session, struct {
+    pumpUntil(session, "the plan to be answered", session, struct {
         fn answered(s: *Session) bool {
             return s.merges.person != null;
         }
@@ -339,10 +351,13 @@ test "merge_lane for the person (the merge sheet) runs off the frame too: its pl
     try expectEqual(@as(usize, 2), plan.changes.len);
     try expect(fixture.named("Cloud") == null);
 
+    const hold = try Hold.init(&fixture);
+    defer hold.letGo() catch {};
     try session.merges.startForPerson(session, .{ .name = "sky", .files = &.{"docs/sky.txt"} });
-    try pumpUntil(session, 30, session, writing);
+    pumpUntil(session, "the merge to write", session, writing);
     try expectEqualStrings("sky", session.merges.merging().?);
-    try pumpUntil(session, 30, session, struct {
+    try hold.letGo();
+    pumpUntil(session, "the merge to be answered", session, struct {
         fn answered(s: *Session) bool {
             return s.merges.person != null;
         }
@@ -359,7 +374,9 @@ test "merge_lane for the person (the merge sheet) runs off the frame too: its pl
 fn scanned(session: *Session) void {
     const watcher = session.watcher.?;
     const until = watcher.scanCount() + 4;
+    var patience: Patience = .start(io, "the watcher's thread to scan");
     while (watcher.scanCount() < until) {
+        _ = patience.due();
         _ = session.pump();
         std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
     }
@@ -379,10 +396,10 @@ test "a merge is loaded on one frame, and the chat's list of checkpoints is told
 
     const revision = session.historyRevision();
     try session.merges.startForPerson(session, .{ .name = "sky" });
-    const started = std.Io.Clock.awake.now(io);
+    var patience: Patience = .start(io, "the merged scene to be loaded");
     while (fixture.named("Cloud") == null) {
+        _ = patience.due();
         _ = session.pump();
-        if (nanosSince(started) > 60 * std.time.ns_per_s) return error.TestTimedOut;
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
     }
     // The frame that loaded the scene: its `git log` is not on it too.
