@@ -14,6 +14,24 @@ const expectEqualStrings = testing.expectEqualStrings;
 
 const is_windows = builtin.os.tag == .windows;
 
+/// How long a wait for something that must happen may take: patience, not a
+/// limit (docs/TESTING.md). A passing test stops at its answer, and a busy
+/// runner can take seconds to start a stand-in.
+const patience_ms: i64 = 60_000;
+const patience: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(patience_ms), .clock = .awake } };
+
+/// Waits until a thread is inside `takeAnswer`, waiting to be woken: seen
+/// under the lock it waits with, it has let go of that lock in its wait.
+fn awaitWaiter(host: *ClaudeHost) !void {
+    while (true) {
+        host.pending.mutex.lockUncancelable(testing.io);
+        const waiting = host.pending.waiters;
+        host.pending.mutex.unlock(testing.io);
+        if (waiting > 0) return;
+        try std.Io.sleep(testing.io, .fromMilliseconds(1), .awake);
+    }
+}
+
 test "buildArgv is the documented spawn line for a fresh session" {
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
@@ -219,7 +237,8 @@ test "a permission request surfaces as an event and its answer reaches takeAnswe
     try expectEqual(@as(usize, 1), host.pending.count());
 
     try agent.answerPermission(id, .{ .allow = .{ .persist = true } });
-    const answer = try host.takeAnswer(testing.allocator, id, .{ .duration = .{ .raw = .fromSeconds(1), .clock = .awake } });
+    // Answered before it is taken, so it is taken with no wait at all.
+    const answer = try host.takeAnswer(testing.allocator, id, .{ .duration = .{ .raw = .zero, .clock = .awake } });
     defer testing.allocator.free(answer);
     // Always allow is the engine's to remember: the CLI gets the plain
     // allow and no rule to write into the project's settings.
@@ -369,12 +388,14 @@ test "takeAnswer from another thread wakes when the frame loop answers" {
 
     const Waiter = struct {
         fn run(target: *ClaudeHost, request_id: []const u8, out: *?[]u8) void {
-            out.* = target.takeAnswer(testing.allocator, request_id, .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } }) catch null;
+            out.* = target.takeAnswer(testing.allocator, request_id, patience) catch null;
         }
     };
     var answer: ?[]u8 = null;
     const thread = try std.Thread.spawn(.{}, Waiter.run, .{ host, id, &answer });
-    try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
+    // Answered only once the waiter waits, so that it is woken, not handed
+    // an answer already there.
+    try awaitWaiter(host);
     try host.host().answerPermission(id, .{ .allow = .{} });
     thread.join();
     const got = answer orelse return error.TestExpectedAnswer;
@@ -391,7 +412,7 @@ test "destroying the host while the MCP thread waits on an approval waits for it
     defer testing.allocator.free(id);
     const Waiter = struct {
         fn run(target: *ClaudeHost, request_id: []const u8, outcome: *?anyerror) void {
-            if (target.takeAnswer(testing.allocator, request_id, .{ .duration = .{ .raw = .fromSeconds(10), .clock = .awake } })) |answer| {
+            if (target.takeAnswer(testing.allocator, request_id, patience)) |answer| {
                 testing.allocator.free(answer);
                 outcome.* = null;
             } else |err| outcome.* = err;
@@ -399,8 +420,8 @@ test "destroying the host while the MCP thread waits on an approval waits for it
     };
     var outcome: ?anyerror = null;
     const thread = try std.Thread.spawn(.{}, Waiter.run, .{ host, id, &outcome });
-    // Let the waiter reach the condition variable.
-    try std.Io.sleep(testing.io, .fromMilliseconds(50), .awake);
+    // The waiter is on the condition variable before the host goes.
+    try awaitWaiter(host);
     host.destroy();
     thread.join();
     try expectEqual(@as(?anyerror, error.Canceled), outcome);
@@ -488,12 +509,15 @@ const Seen = struct {
     assistant: bool = false,
     result: bool = false,
     stderr: bool = false,
+    /// A stand-in said `started` on stderr.
+    started: bool = false,
     exited: ?i32 = null,
 };
 
-fn pollUntil(agent: api.AgentHost, seen: *Seen, comptime predicate: fn (Seen) bool, timeout_ms: i64) !void {
+/// Polls until `predicate` holds, with the suite's patience.
+fn pollUntil(agent: api.AgentHost, seen: *Seen, comptime predicate: fn (Seen) bool) !void {
     var waited: i64 = 0;
-    while (waited <= timeout_ms) {
+    while (waited <= patience_ms) {
         const events = try agent.poll(testing.allocator);
         defer agent.freeEvents(testing.allocator, events);
         for (events) |event| switch (event) {
@@ -513,6 +537,7 @@ fn pollUntil(agent: api.AgentHost, seen: *Seen, comptime predicate: fn (Seen) bo
             },
             .stderr_line => |line| {
                 if (std.mem.indexOf(u8, line, "fake stderr line") != null) seen.stderr = true;
+                if (std.mem.eql(u8, std.mem.trim(u8, line, " \r\n"), "started")) seen.started = true;
             },
             .exited => |exited| seen.exited = exited.code,
             else => {},
@@ -530,6 +555,14 @@ fn sawInit(seen: Seen) bool {
 
 fn sawResultAndExit(seen: Seen) bool {
     return seen.result and seen.exited != null;
+}
+
+fn sawStarted(seen: Seen) bool {
+    return seen.started;
+}
+
+fn sawExit(seen: Seen) bool {
+    return seen.exited != null;
 }
 
 test "end to end: spawn a fake CLI, read init, send a turn, get the result and exit" {
@@ -555,11 +588,11 @@ test "end to end: spawn a fake CLI, read init, send a turn, get the result and e
     try expectEqual(@as(usize, 36), generated.len);
 
     var seen: Seen = .{};
-    try pollUntil(agent, &seen, sawInit, 10_000);
+    try pollUntil(agent, &seen, sawInit);
     try expectEqualStrings("fake-session-1", host.sessionId() orelse return error.TestExpectedSessionId);
 
     try agent.send(.{ .text = "hello" });
-    try pollUntil(agent, &seen, sawResultAndExit, 10_000);
+    try pollUntil(agent, &seen, sawResultAndExit);
     try expect(seen.assistant);
     try expect(seen.stderr);
     try expectEqual(@as(i32, 0), seen.exited.?);
@@ -568,28 +601,39 @@ test "end to end: spawn a fake CLI, read init, send a turn, get the result and e
     try expect(!agent.isRunning());
 }
 
-fn nowMs() i64 {
-    return std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
+/// Waits for the test's `go` in the stand-in's folder: a stand-in that reads
+/// only then leaves what it was sent unread for as long as the test needs,
+/// with no clock.
+const sh_gate = "while [ ! -e go ]; do sleep 0.05; done\n";
+const ps_gate = "while (-not (Test-Path -LiteralPath 'go')) { Start-Sleep -Milliseconds 50 }\r\n";
+
+/// Lets a stand-in waiting at `sh_gate` / `ps_gate` go on.
+fn release(tmp: *testing.TmpDir) !void {
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
 }
 
 test "a message Claude Code leaves unread never holds the frame, and reaches it whole after the startup requests" {
     // Written on the frame's thread, a message past the pipe's buffer (4 KiB
     // on Windows, up to 64 KiB elsewhere) held the editor until the CLI read
-    // it: npm's `claude.cmd` starting cold, or a CLI busy elsewhere.
+    // it: npm's `claude.cmd` starting cold, or a CLI busy elsewhere. The
+    // stand-in reads nothing until released, then keeps the two startup
+    // requests and the message in `got` and ends.
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const executable = try writeStandIn(&tmp, "late-claude", if (is_windows)
-        "Start-Sleep -Seconds 2\r\n$text = [Console]::In.ReadToEnd()\r\n$here = (Get-Location).Path\r\n" ++
-            "[IO.File]::WriteAllText((Join-Path $here 'got.part'), $text)\r\n" ++
-            "Move-Item -Path (Join-Path $here 'got.part') -Destination (Join-Path $here 'got')\r\n"
+        ps_gate ++ "$first = [Console]::In.ReadLine()\r\n$second = [Console]::In.ReadLine()\r\n$third = [Console]::In.ReadLine()\r\n" ++
+            "$here = (Get-Location).Path\r\n[IO.File]::WriteAllText((Join-Path $here 'got'), \"$first`n$second`n$third`n\")\r\n"
     else
-        "#!/bin/sh\nsleep 2\ncat > got.part && mv got.part got\n");
+        "#!/bin/sh\n" ++ sh_gate ++ "read -r first\nread -r second\nread -r third\nprintf '%s\\n%s\\n%s\\n' \"$first\" \"$second\" \"$third\" > got\n");
     defer testing.allocator.free(executable);
     var cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const cwd_len = try tmp.dir.realPath(testing.io, &cwd_buffer);
 
     const host = try ClaudeHost.create(testing.allocator, .{});
     defer host.destroy();
+    // A test that failed before the release must not leave the stand-in
+    // waiting for it.
+    defer release(&tmp) catch {};
     const agent = host.host();
     try agent.spawn(.{ .provider = .claude, .executable = executable, .cwd = cwd_buffer[0..cwd_len], .mcp_url = "http://127.0.0.1:1/mcp" });
 
@@ -597,24 +641,16 @@ test "a message Claude Code leaves unread never holds the frame, and reaches it 
     const prompt = try testing.allocator.alloc(u8, 200 * 1024);
     defer testing.allocator.free(prompt);
     for (prompt, 0..) |*byte, index| byte.* = 'a' + @as(u8, @intCast(index % 26));
-    const before = nowMs();
+    // No clock: a send that waited on the pipe would never return.
     try agent.send(.{ .text = prompt });
-    const send_ms = nowMs() - before;
-    if (send_ms >= 1_000) std.debug.print("send took {d} ms\n", .{send_ms});
-    try expect(send_ms < 1_000);
+    // Past what the pipe holds, the message waits in the writer.
+    try expect(host.stdin_writer.?.pendingBytes() > 64 * 1024);
 
-    // `stop` closes stdin once everything is written; the stand-in keeps it.
-    agent.stop();
-    const got = blk: {
-        const started = nowMs();
-        while (nowMs() - started < 10_000) {
-            if (tmp.dir.readFileAlloc(testing.io, "got", testing.allocator, .limited(16 * 1024 * 1024))) |text| break :blk text else |err| switch (err) {
-                error.FileNotFound => try std.Io.sleep(testing.io, .fromMilliseconds(50), .awake),
-                else => return err,
-            }
-        }
-        return error.TestTimedOut;
-    };
+    try release(&tmp);
+    var seen: Seen = .{};
+    try pollUntil(agent, &seen, sawExit);
+    // It kept them before it ended.
+    const got = try tmp.dir.readFileAlloc(testing.io, "got", testing.allocator, .limited(16 * 1024 * 1024));
     defer testing.allocator.free(got);
     const startup = @import("stream.zig").startup_requests;
     try expect(std.mem.startsWith(u8, got, startup));
@@ -666,7 +702,7 @@ fn quietInit(model: ?[]const u8, expected_model: []const u8) !void {
 
     var inits: usize = 0;
     var waited: i64 = 0;
-    while (waited <= 10_000 and inits == 0) {
+    while (waited <= patience_ms and inits == 0) {
         const events = try agent.poll(testing.allocator);
         defer agent.freeEvents(testing.allocator, events);
         for (events) |event| if (event == .init) {
@@ -685,7 +721,7 @@ fn quietInit(model: ?[]const u8, expected_model: []const u8) !void {
     // The first turn still works, and its own `system/init` comes as before.
     try agent.send(.{ .text = "hello" });
     var seen: Seen = .{};
-    try pollUntil(agent, &seen, sawResultAndExit, 10_000);
+    try pollUntil(agent, &seen, sawResultAndExit);
     try expect(seen.init);
 }
 
@@ -710,7 +746,7 @@ test "stop closes stdin so a waiting fake CLI finishes, and reports exited" {
     const agent = host.host();
     try agent.spawn(.{ .provider = .claude, .executable = executable, .cwd = cwd_buffer[0..cwd_len], .mcp_url = "http://127.0.0.1:1/mcp" });
     var seen: Seen = .{};
-    try pollUntil(agent, &seen, sawInit, 10_000);
+    try pollUntil(agent, &seen, sawInit);
     agent.stop();
     try expect(!agent.isRunning());
     const events = try agent.poll(testing.allocator);
@@ -780,7 +816,7 @@ fn expectPlanModeAround(turn: api.Turn) !void {
     const agent = host.host();
     try agent.spawn(.{ .provider = .claude, .executable = executable, .cwd = cwd_buffer[0..cwd_len], .mcp_url = "http://127.0.0.1:1/mcp" });
     var seen: Seen = .{};
-    try pollUntil(agent, &seen, sawInit, 10_000);
+    try pollUntil(agent, &seen, sawInit);
 
     try agent.send(turn);
     // What the CLI read, in order, as it echoed it back on stderr.
@@ -789,7 +825,7 @@ fn expectPlanModeAround(turn: api.Turn) !void {
     defer for (lines[0..count]) |line| testing.allocator.free(line);
     var waited: i64 = 0;
     var exited = false;
-    while (waited <= 10_000 and !exited) {
+    while (waited <= patience_ms and !exited) {
         const events = try agent.poll(testing.allocator);
         defer agent.freeEvents(testing.allocator, events);
         for (events) |event| switch (event) {
@@ -888,7 +924,7 @@ fn windowTheCliSees(options: claude.Options) ![]u8 {
     const agent = host.host();
     try agent.spawn(.{ .provider = .claude, .executable = buffer[0..length], .cwd = cwd_buffer[0..cwd_len], .mcp_url = "http://127.0.0.1:1/mcp" });
     var waited: i64 = 0;
-    while (waited <= 10_000) {
+    while (waited <= patience_ms) {
         const events = try agent.poll(testing.allocator);
         defer agent.freeEvents(testing.allocator, events);
         for (events) |event| switch (event) {
@@ -1075,7 +1111,7 @@ test "with lanes the hooks' token is in the CLI's environment" {
     const agent = host.host();
     try agent.spawn(.{ .provider = .claude, .executable = buffer[0..length], .cwd = cwd_buffer[0..cwd_len], .mcp_url = "http://127.0.0.1:1/mcp" });
     var waited: i64 = 0;
-    while (waited <= 10_000) : (waited += 15) {
+    while (waited <= patience_ms) : (waited += 15) {
         const events = try agent.poll(testing.allocator);
         defer agent.freeEvents(testing.allocator, events);
         for (events) |event| switch (event) {
@@ -1125,29 +1161,31 @@ test "Stop ends a Claude Code that keeps running with everything it started, and
     // Its stdin closed, the CLI stays, and a process it started holds its
     // output (npm's `claude.cmd` is cmd.exe running node). The kill ended
     // only the process the host started, and the frame then waited in
-    // `joinReaders` until the rest ended by itself.
+    // `joinReaders` until the rest ended by itself. What it starts says
+    // `started`, then never ends by itself before the release: a stop that
+    // waited for it would never return.
     var tmp = testing.tmpDir(.{});
     defer tmp.cleanup();
     const executable = try writeStandIn(&tmp, "deaf-claude", if (is_windows)
-        "Start-Sleep -Seconds 9\r\nSet-Content -Path survived -Value x\r\n"
+        "[Console]::Error.WriteLine('started'); [Console]::Error.Flush()\r\n" ++ ps_gate ++ "Set-Content -Path survived -Value x\r\n"
     else
-        "#!/bin/sh\n(sleep 9; echo > survived) &\nwait\n");
+        "#!/bin/sh\n(echo started >&2; " ++ sh_gate ++ "echo > survived) &\nwait\n");
     defer testing.allocator.free(executable);
     var cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const cwd_len = try tmp.dir.realPath(testing.io, &cwd_buffer);
     const host = try ClaudeHost.create(testing.allocator, .{});
     defer host.destroy();
+    defer release(&tmp) catch {};
     const agent = host.host();
     try agent.spawn(.{ .provider = .claude, .executable = executable, .cwd = cwd_buffer[0..cwd_len], .mcp_url = "http://127.0.0.1:1/mcp" });
-    try std.Io.sleep(testing.io, .fromMilliseconds(1_000), .awake);
+    var seen: Seen = .{};
+    try pollUntil(agent, &seen, sawStarted);
 
-    const before = nowMs();
     agent.stop();
-    const stop_ms = nowMs() - before;
-    if (stop_ms >= claude.stop_grace_ms + 1_500) std.debug.print("stop took {d} ms\n", .{stop_ms});
-    try expect(stop_ms < claude.stop_grace_ms + 1_500);
-    // Nothing it started lives on.
-    try std.Io.sleep(testing.io, .fromMilliseconds(4_500), .awake);
+    // Nothing it started lives on: released, a survivor writes `survived`
+    // before it ends and lets go of the pipes.
+    try release(&tmp);
+    try expect(host.awaitOrphans(patience_ms));
     try expect(blk: {
         tmp.dir.access(testing.io, "survived", .{}) catch break :blk true;
         break :blk false;

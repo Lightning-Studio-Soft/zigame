@@ -1520,24 +1520,34 @@ const ps_read = "$null = [Console]::In.ReadLine()\r\n";
 const sh_opening = "#!/bin/sh\nread initialize\nread initialized\nread thread\n" ++ shSay(answer_initialize) ++ shSay(answer_thread) ++ "read turn\n" ++ shSay(answer_turn);
 const ps_opening = ps_read ++ ps_read ++ ps_read ++ psSay(answer_initialize) ++ psSay(answer_thread) ++ ps_read ++ psSay(answer_turn);
 
+/// How long a wait for something that must happen may take: patience, not a
+/// limit (docs/TESTING.md). A passing test stops at its answer, and a busy
+/// runner can take seconds to start a stand-in.
+const patience_ms: i64 = 60_000;
+
+/// A grace no turn here ever reaches: an `interrupt` that waited for it
+/// would never return, and the suite's hang guard names the test.
+const never_ms: i64 = 24 * 60 * 60 * 1000;
+
+/// Waits for the test's `go` (`StandInTurn.release`) in the turn's folder:
+/// a stand-in that reads, answers or ends only then does so for as long as
+/// the test needs, with no clock.
+const sh_gate = "while [ ! -e go ]; do sleep 0.05; done";
+const ps_gate = "while (-not (Test-Path -LiteralPath 'go')) { Start-Sleep -Milliseconds 50 }\r\n";
+
 /// A process the stand-in starts, which holds its pipes and, unless it is
-/// killed first, writes `survived` into the turn's folder `seconds` later.
-fn shOutlive(comptime seconds: []const u8) []const u8 {
-    return "(sleep " ++ seconds ++ "; echo > survived) &\nwait\n";
-}
+/// killed first, writes `survived` into the turn's folder once released.
+const sh_outlive = "(" ++ sh_gate ++ "; echo > survived) &\nwait\n";
+const ps_outlive = ps_gate ++ "Set-Content -Path survived -Value x\r\n";
 
-fn psOutlive(comptime seconds: []const u8) []const u8 {
-    return "Start-Sleep -Seconds " ++ seconds ++ "\r\nSet-Content -Path survived -Value x\r\n";
-}
-
-/// Whether what the stand-in started outlived the kill (`shOutlive`).
+/// Whether what the stand-in started outlived the kill (`sh_outlive`).
 fn survived(tmp: *testing.TmpDir) bool {
     tmp.dir.access(testing.io, "survived", .{}) catch return false;
     return true;
 }
 
 /// Writes a stand-in `codex` and returns its absolute path: `posix` is a
-/// `sh` script whose `sleep` is a process of its own; on Windows `windows`
+/// `sh` script whose subshell is a process of its own; on Windows `windows`
 /// is PowerShell run by a `.cmd`, as npm's `codex.cmd` runs node. Either
 /// way the process the host starts is not the only one holding its pipes.
 fn writeCodexStandIn(tmp: *testing.TmpDir, comptime name: []const u8, posix: []const u8, windows: []const u8) ![]u8 {
@@ -1587,7 +1597,15 @@ const StandInTurn = struct {
         return .{ .tmp = tmp, .executable = executable, .host = host };
     }
 
+    /// Lets every stand-in process waiting at `sh_gate` / `ps_gate` go on.
+    fn release(self: *StandInTurn) !void {
+        try self.tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
+    }
+
     fn deinit(self: *StandInTurn) void {
+        // A test that failed before `release` must not leave a stand-in
+        // waiting for it, nor `destroy` waiting on its pipes.
+        self.release() catch {};
         self.host.destroy();
         testing.allocator.free(self.executable);
         self.tmp.cleanup();
@@ -1600,8 +1618,6 @@ const Ending = struct {
     text_buffer: [256]u8 = undefined,
     text_len: usize = 0,
     results: usize = 0,
-    /// The longest one `poll` took: what the frame waited.
-    slowest_poll_ms: i64 = 0,
 
     fn text(self: *const Ending) []const u8 {
         return self.text_buffer[0..self.text_len];
@@ -1612,21 +1628,56 @@ fn nowMs() i64 {
     return std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
 }
 
-/// Polls as the frame loop does until a `result` comes, or `limit_ms` passed.
-fn pollToEnd(host: *codex.CodexHost, ending: *Ending, limit_ms: i64) !void {
+/// One poll as the frame loop makes it, counting the `result`s it brought.
+fn pollOnce(host: *codex.CodexHost, ending: *Ending) !void {
+    const events = try host.host().poll(testing.allocator);
+    defer codex.freeEvents(testing.allocator, events);
+    for (events) |event| if (event == .result) {
+        ending.results += 1;
+        ending.ok = event.result.ok;
+        ending.text_len = @min(event.result.text.len, ending.text_buffer.len);
+        @memcpy(ending.text_buffer[0..ending.text_len], event.result.text[0..ending.text_len]);
+    };
+}
+
+/// Polls as the frame loop does until a `result` comes, with the suite's
+/// patience.
+fn pollToEnd(host: *codex.CodexHost, ending: *Ending) !void {
     const started = nowMs();
-    while (nowMs() - started < limit_ms) {
-        const before = nowMs();
-        const events = try host.host().poll(testing.allocator);
-        defer codex.freeEvents(testing.allocator, events);
-        ending.slowest_poll_ms = @max(ending.slowest_poll_ms, nowMs() - before);
-        for (events) |event| if (event == .result) {
-            ending.results += 1;
-            ending.ok = event.result.ok;
-            ending.text_len = @min(event.result.text.len, ending.text_buffer.len);
-            @memcpy(ending.text_buffer[0..ending.text_len], event.result.text[0..ending.text_len]);
-        };
+    while (true) {
+        try pollOnce(host, ending);
         if (ending.results > 0) return;
+        if (nowMs() - started > patience_ms) {
+            std.debug.print("the turn did not end within {d} ms\n", .{patience_ms});
+            return error.TestTimedOut;
+        }
+        try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
+    }
+}
+
+fn turnTaken(host: *codex.CodexHost) bool {
+    return host.sessionId() != null;
+}
+
+fn promptQueued(host: *codex.CodexHost) bool {
+    return host.pending_prompt == null;
+}
+
+/// Polls as the frame loop does until `done` says so, with the suite's
+/// patience; a turn that ends first fails the test.
+fn pollUntil(host: *codex.CodexHost, comptime done: fn (*codex.CodexHost) bool) !void {
+    const started = nowMs();
+    var ending: Ending = .{};
+    while (!done(host)) {
+        try pollOnce(host, &ending);
+        if (ending.results > 0) {
+            std.debug.print("the turn ended first: {s}\n", .{ending.text()});
+            return error.TestUnexpectedResult;
+        }
+        if (nowMs() - started > patience_ms) {
+            std.debug.print("still waiting after {d} ms\n", .{patience_ms});
+            return error.TestTimedOut;
+        }
         try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
     }
 }
@@ -1638,62 +1689,57 @@ test "an app-server that outlives its turn is killed with what it started, and n
     // so the rest ran on; on POSIX it then waited for the pipes the rest held,
     // on the frame's thread (closing a pipe does not end a read there), and
     // the editor froze until they exited by themselves.
-    var turn = try StandInTurn.start("lingering-codex", comptime sh_opening ++ shSay(turn_done) ++ shOutlive("3"), comptime ps_opening ++ psSay(turn_done) ++ psOutlive("3"), .{ .stop_grace_ms = 300 });
+    var turn = try StandInTurn.start("lingering-codex", comptime sh_opening ++ shSay(turn_done) ++ sh_outlive, comptime ps_opening ++ psSay(turn_done) ++ ps_outlive, .{ .stop_grace_ms = 300 });
     defer turn.deinit();
+    // What it started never ends by itself before `release`: a poll that
+    // waited for it, or for the pipes it holds, would never return, and a
+    // host that never killed it would never end the turn.
     var ending: Ending = .{};
-    const started = nowMs();
-    try pollToEnd(turn.host, &ending, 20_000);
+    try pollToEnd(turn.host, &ending);
     try expectEqual(@as(usize, 1), ending.results);
     try expect(ending.ok);
-    try expect(ending.slowest_poll_ms < 1_000);
-    try expect(nowMs() - started < 6_000);
-    // Nothing it started lives on.
-    try std.Io.sleep(testing.io, .fromMilliseconds(4_000), .awake);
+    // Nothing it started lives on: released, a survivor writes `survived`
+    // before it ends and lets go of the pipes.
+    try turn.release();
+    try expect(turn.host.awaitOrphans(patience_ms));
     try expect(!survived(&turn.tmp));
     // The next turn can start.
     try turn.host.send(.{ .text = "and the lights?" });
 }
 
 test "Stop ends a turn with everything it started, at once" {
-    var turn = try StandInTurn.start("busy-codex", comptime sh_opening ++ shOutlive("2"), comptime ps_opening ++ psOutlive("2"), .{});
+    var turn = try StandInTurn.start("busy-codex", comptime sh_opening ++ sh_outlive, comptime ps_opening ++ ps_outlive, .{ .stop_grace_ms = never_ms });
     defer turn.deinit();
     // Wait until the turn is under way: Codex took it.
-    const started = nowMs();
-    while (turn.host.sessionId() == null and nowMs() - started < 20_000) {
-        const events = try turn.host.host().poll(testing.allocator);
-        codex.freeEvents(testing.allocator, events);
-        try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
-    }
+    try pollUntil(turn.host, turnTaken);
     try expectEqualStrings("thread-1", turn.host.sessionId().?);
 
-    const before = nowMs();
+    // What it started never ends by itself before `release`, and the grace a
+    // Stop skips never passes: an interrupt that waited for either would
+    // never return.
     try turn.host.interrupt();
-    try expect(nowMs() - before < 2_000);
+    // The first poll after it ends the turn.
     var ending: Ending = .{};
-    try pollToEnd(turn.host, &ending, 2_000);
+    try pollOnce(turn.host, &ending);
     try expectEqual(@as(usize, 1), ending.results);
     try expectEqualStrings(codex.interrupted_text, ending.text());
     // Nothing it started lives on.
-    try std.Io.sleep(testing.io, .fromMilliseconds(3_000), .awake);
+    try turn.release();
+    try expect(turn.host.awaitOrphans(patience_ms));
     try expect(!survived(&turn.tmp));
 }
 
 test "a process the kill cannot reach is left to a thread of its own, and the turn still ends at once" {
     // `kill_whole_tree = false` kills only the process the host started, as
-    // a kill would that something the turn started had escaped.
-    var turn = try StandInTurn.start("escaping-codex", sh_opening ++ "sleep 3\n", ps_opening ++ "Start-Sleep -Seconds 3\r\n", .{ .kill_whole_tree = false });
+    // a kill would that something the turn started had escaped. What escaped
+    // holds the pipes until `release`.
+    var turn = try StandInTurn.start("escaping-codex", comptime sh_opening ++ "(" ++ sh_gate ++ ") &\nwait\n", comptime ps_opening ++ ps_gate, .{ .kill_whole_tree = false, .stop_grace_ms = never_ms });
     defer turn.deinit();
-    const started = nowMs();
-    while (turn.host.sessionId() == null and nowMs() - started < 20_000) {
-        const events = try turn.host.host().poll(testing.allocator);
-        codex.freeEvents(testing.allocator, events);
-        try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
-    }
-    const before = nowMs();
+    try pollUntil(turn.host, turnTaken);
+    // An interrupt that waited for the pipes would never return.
     try turn.host.interrupt();
-    try expect(nowMs() - before < 2_000);
     var ending: Ending = .{};
-    try pollToEnd(turn.host, &ending, 2_000);
+    try pollOnce(turn.host, &ending);
     try expectEqual(@as(usize, 1), ending.results);
     try expectEqualStrings(codex.interrupted_text, ending.text());
     // A next turn starts while the old one's process still runs; nothing of
@@ -1701,15 +1747,19 @@ test "a process the kill cannot reach is left to a thread of its own, and the tu
     try turn.host.send(.{ .text = "and the lights?" });
     try turn.host.interrupt();
     // `destroy` never waits for them: the last of the escaped processes to
-    // end frees the host. Waiting here lets the test allocator see it freed.
-    try expect(turn.host.awaitOrphans(10_000));
+    // end frees the host. Released, they end; waiting here lets the test
+    // allocator see it freed.
+    try turn.release();
+    try expect(turn.host.awaitOrphans(patience_ms));
 }
 
 test "an app-server that never answers ends its turn with a failure that says so" {
+    // The time-out under test is the host's 500 ms; the wait for it is
+    // patience.
     var turn = try StandInTurn.start("silent-codex", "#!/bin/sh\ncat >/dev/null\n", "$null = [Console]::In.ReadToEnd()\r\n", .{ .answer_timeout_ms = 500 });
     defer turn.deinit();
     var ending: Ending = .{};
-    try pollToEnd(turn.host, &ending, 15_000);
+    try pollToEnd(turn.host, &ending);
     try expectEqual(@as(usize, 1), ending.results);
     try expect(!ending.ok);
     try expect(std.mem.indexOf(u8, ending.text(), "did not answer") != null);
@@ -1726,7 +1776,7 @@ test "an app-server that opens the thread but never answers turn/start ends its 
     );
     defer turn.deinit();
     var ending: Ending = .{};
-    try pollToEnd(turn.host, &ending, 15_000);
+    try pollToEnd(turn.host, &ending);
     try expectEqual(@as(usize, 1), ending.results);
     try expect(!ending.ok);
     try expect(std.mem.indexOf(u8, ending.text(), "did not answer") != null);
@@ -1742,33 +1792,24 @@ fn bigPrompt() ![]u8 {
     return prompt;
 }
 
-/// The file `name` in the turn's folder once the stand-in wrote it, waiting
-/// at most `limit_ms`. Owned.
-fn fileOnceThere(tmp: *testing.TmpDir, name: []const u8, limit_ms: i64) ![]u8 {
-    const started = nowMs();
-    while (nowMs() - started < limit_ms) {
-        if (tmp.dir.readFileAlloc(testing.io, name, testing.allocator, .limited(16 * 1024 * 1024))) |text| return text else |err| switch (err) {
-            error.FileNotFound => try std.Io.sleep(testing.io, .fromMilliseconds(50), .awake),
-            else => return err,
-        }
-    }
-    return error.Timeout;
+/// The file `name` the stand-in wrote in the turn's folder. Owned.
+fn turnFile(tmp: *testing.TmpDir, name: []const u8) ![]u8 {
+    return tmp.dir.readFileAlloc(testing.io, name, testing.allocator, .limited(16 * 1024 * 1024));
 }
 
-/// Writes `got` through `got.part`, so the test never reads half of it.
-const ps_keep_prefix = "$here = (Get-Location).Path\r\n[IO.File]::WriteAllText((Join-Path $here 'got.part'), ";
-const ps_keep_suffix = ")\r\nMove-Item -Path (Join-Path $here 'got.part') -Destination (Join-Path $here 'got')\r\n";
+/// Writes `$text` to `got` in the turn's folder.
+const ps_keep = "$here = (Get-Location).Path\r\n[IO.File]::WriteAllText((Join-Path $here 'got'), $text)\r\n";
 
-/// Answers the opening, then reads `turn/start` only three seconds later
-/// (a cold start, a busy app-server), and keeps the four lines it read in
-/// `got`.
+/// Answers the opening, then reads `turn/start` only once released (a cold
+/// start, a busy app-server), keeps the four lines it read in `got`, and
+/// ends the turn.
 const sh_late_reader = "#!/bin/sh\nread -r first\nread -r second\nread -r third\n" ++ shSay(answer_initialize) ++ shSay(answer_thread) ++
-    "sleep 3\nread -r fourth\nprintf '%s\\n%s\\n%s\\n%s\\n' \"$first\" \"$second\" \"$third\" \"$fourth\" > got.part && mv got.part got\n" ++
+    sh_gate ++ "\nread -r fourth\nprintf '%s\\n%s\\n%s\\n%s\\n' \"$first\" \"$second\" \"$third\" \"$fourth\" > got\n" ++
     shSay(answer_turn) ++ shSay(turn_done);
 const ps_late_reader = "$first = [Console]::In.ReadLine()\r\n$second = [Console]::In.ReadLine()\r\n$third = [Console]::In.ReadLine()\r\n" ++
     psSay(answer_initialize) ++ psSay(answer_thread) ++
-    "Start-Sleep -Seconds 3\r\n$fourth = [Console]::In.ReadLine()\r\n" ++
-    ps_keep_prefix ++ "\"$first`n$second`n$third`n$fourth`n\"" ++ ps_keep_suffix ++
+    ps_gate ++ "$fourth = [Console]::In.ReadLine()\r\n" ++
+    "$text = \"$first`n$second`n$third`n$fourth`n\"\r\n" ++ ps_keep ++
     psSay(answer_turn) ++ psSay(turn_done);
 
 test "a prompt the app-server leaves unread never holds the frame, and reaches it whole after the opening" {
@@ -1779,19 +1820,22 @@ test "a prompt the app-server leaves unread never holds the frame, and reaches i
     defer testing.allocator.free(prompt);
     var turn = try StandInTurn.open("late-codex", sh_late_reader, ps_late_reader, .{});
     defer turn.deinit();
-    const before = nowMs();
+    // The stand-in reads nothing past the opening until released: a send or
+    // a poll that waited on the pipe would never return.
     try turn.host.send(.{ .text = prompt });
-    const send_ms = nowMs() - before;
+    try pollUntil(turn.host, promptQueued);
+    // Past what the pipe holds, the prompt waits in the writer.
+    try expect(turn.host.stdin_writer.?.pendingBytes() > 64 * 1024);
+    try turn.release();
     var ending: Ending = .{};
-    try pollToEnd(turn.host, &ending, 30_000);
-    if (send_ms >= 1_000 or ending.slowest_poll_ms >= 1_000) std.debug.print("send took {d} ms, the slowest poll {d} ms\n", .{ send_ms, ending.slowest_poll_ms });
-    try expect(send_ms < 1_000);
-    try expect(ending.slowest_poll_ms < 1_000);
+    try pollToEnd(turn.host, &ending);
     try expectEqual(@as(usize, 1), ending.results);
     try expect(ending.ok);
 
     // In the order they were written: the opening, then the whole prompt.
-    const got = try fileOnceThere(&turn.tmp, "got", 10_000);
+    // The stand-in kept them before it answered, and the turn ends once it
+    // has ended.
+    const got = try turnFile(&turn.tmp, "got");
     defer testing.allocator.free(got);
     var lines = std.mem.splitScalar(u8, got, '\n');
     try expect(std.mem.indexOf(u8, lines.next().?, "\"method\":\"initialize\"") != null);
@@ -1808,22 +1852,24 @@ test "an exec prompt Codex leaves unread never holds the frame, and reaches it w
     defer testing.allocator.free(prompt);
     var turn = try StandInTurn.open(
         "late-exec-codex",
-        "#!/bin/sh\nsleep 3\ncat > got.part && mv got.part got\n",
-        "Start-Sleep -Seconds 3\r\n$text = [Console]::In.ReadToEnd()\r\n" ++ ps_keep_prefix ++ "$text" ++ ps_keep_suffix,
+        "#!/bin/sh\n" ++ sh_gate ++ "\ncat > got\n",
+        ps_gate ++ "$text = [Console]::In.ReadToEnd()\r\n" ++ ps_keep,
         .{ .transport = .exec },
     );
     defer turn.deinit();
-    const before = nowMs();
+    // The stand-in reads nothing until released: a send that waited on the
+    // pipe would never return.
     try turn.host.send(.{ .text = prompt });
-    const send_ms = nowMs() - before;
-    if (send_ms >= 1_000) std.debug.print("send took {d} ms\n", .{send_ms});
-    try expect(send_ms < 1_000);
-    const got = try fileOnceThere(&turn.tmp, "got", 15_000);
+    // Past what the pipe holds, the prompt waits in the writer.
+    try expect(turn.host.stdin_writer.?.pendingBytes() > 64 * 1024);
+    try turn.release();
+    var ending: Ending = .{};
+    try pollToEnd(turn.host, &ending);
+    try expectEqual(@as(usize, 1), ending.results);
+    // The turn ends once the stand-in has, so `got` is whole.
+    const got = try turnFile(&turn.tmp, "got");
     defer testing.allocator.free(got);
     try expect(std.mem.indexOf(u8, got, prompt) != null);
-    var ending: Ending = .{};
-    try pollToEnd(turn.host, &ending, 10_000);
-    try expectEqual(@as(usize, 1), ending.results);
 }
 
 /// A `result` event as the parser makes one, freed with `codex.freeEvent`.

@@ -26,6 +26,11 @@ const allocator = testing.allocator;
 const io = testing.io;
 const expect = testing.expect;
 
+/// How long a wait for something that must happen may take: patience, not a
+/// limit (docs/TESTING.md). A passing test stops at its answer, and a busy
+/// runner can take seconds where an idle one takes milliseconds.
+const patience_ms = 60_000;
+
 const Fixture = struct {
     tmp: std.testing.TmpDir,
     base: []u8,
@@ -178,7 +183,7 @@ test "two lanes: a call naming one changes only its copy; a killed worker leaves
     const a_pid = try fixture.pidOf("a");
     try std.posix.kill(@intCast(a_pid), .KILL);
     var waited: u32 = 0;
-    while (waited < 200) : (waited += 1) {
+    while (waited < patience_ms / 50) : (waited += 1) {
         const status = try fixture.workers.status(fixture.arena_state.allocator(), "a");
         if (status.state == .crashed) break;
         try io.sleep(.fromMilliseconds(50), .awake);
@@ -219,7 +224,7 @@ test "a lane's picture is read from its ring by another process than the worker 
     var render_us: u64 = 0;
     var publish_us: u64 = 0;
     var tries: u32 = 0;
-    while (frames < 8 and tries < 2000) : (tries += 1) {
+    while (frames < 8 and tries < patience_ms / 10) : (tries += 1) {
         const frame = picture_ring.readLatest(io, allocator, ring_path, seen, &pixels) catch null orelse {
             try io.sleep(.fromMilliseconds(10), .awake);
             continue;
@@ -247,14 +252,19 @@ test "a lane's picture is read from its ring by another process than the worker 
         });
     } else |_| {}
     // The lane is stopped and nobody touches it: its worker stops drawing the
-    // same picture thirty times a second (`picture_pace.zig`).
+    // same picture thirty times a second (`picture_pace.zig`). Judged over the
+    // time that really passed, so a sleep a busy machine stretches asks for
+    // nothing more.
     const still_from = seen;
+    const still_started = std.Io.Timestamp.now(io, .awake).toMilliseconds();
     try io.sleep(.fromMilliseconds(1_200), .awake);
     if (try picture_ring.readLatest(io, allocator, ring_path, seen, &pixels)) |frame| seen = frame.sequence;
-    // One a picture: every 33 ms before, which is 27 and more.
+    const still_ms = std.Io.Timestamp.now(io, .awake).toMilliseconds() - still_started;
+    // Every 33 ms before, which is 27 and more in 1.2 s; now at most 9 in
+    // each 1.2 s.
     const drawn = seen - still_from;
-    if (drawn > 9) {
-        std.debug.print("a still lane's worker drew {d} pictures in 1.2 s\n", .{drawn});
+    if (drawn * 1_200 > 9 * @as(u64, @intCast(@max(still_ms, 1_200)))) {
+        std.debug.print("a still lane's worker drew {d} pictures in {d} ms\n", .{ drawn, still_ms });
         return error.DrawsAStillPicture;
     }
     try expect(fixture.workers.control("view", "picture off\n"));
@@ -267,7 +277,7 @@ fn settledPicture(ring_path: []const u8, seen: *u64, into: *std.ArrayList(u8)) !
     defer newest.deinit(allocator);
     var same: u32 = 0;
     var tries: u32 = 0;
-    while (same < 2 and tries < 2000) : (tries += 1) {
+    while (same < 2 and tries < patience_ms / 10) : (tries += 1) {
         const frame = picture_ring.readLatest(io, allocator, ring_path, seen.*, &newest) catch null orelse {
             try io.sleep(.fromMilliseconds(10), .awake);
             continue;
@@ -277,7 +287,7 @@ fn settledPicture(ring_path: []const u8, seen: *u64, into: *std.ArrayList(u8)) !
         into.clearRetainingCapacity();
         try into.appendSlice(allocator, newest.items);
     }
-    if (tries == 2000) return error.PictureNeverSettled;
+    if (tries == patience_ms / 10) return error.PictureNeverSettled;
 }
 
 test "a stopped lane's picture shows a bound label's value, not its braces, as the main view does" {

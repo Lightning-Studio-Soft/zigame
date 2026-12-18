@@ -21,6 +21,11 @@ const allocator = testing.allocator;
 const io = testing.io;
 const expect = testing.expect;
 
+/// How long a wait for something that must happen may take: patience, not a
+/// limit (docs/TESTING.md). A passing test stops at its answer, and a busy
+/// runner can take seconds where an idle one takes milliseconds.
+const patience_ms = 60_000;
+
 pub const Fixture = struct {
     tmp: std.testing.TmpDir,
     base: []u8,
@@ -130,7 +135,7 @@ pub const Fixture = struct {
         try expect(self.workers.laneWorkers().person(lane, line));
         const seq = self.seq;
         var waited: u32 = 0;
-        while (waited < 400) : (waited += 1) {
+        while (waited < patience_ms / 50) : (waited += 1) {
             var said: std.ArrayList([]u8) = .empty;
             defer said.deinit(self.arena_state.allocator());
             try self.workers.takeSaid(self.arena_state.allocator(), lane, &said);
