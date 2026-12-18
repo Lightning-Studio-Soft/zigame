@@ -81,7 +81,8 @@ pub const StdinWriter = struct {
     /// since the thread may outlive the host that started it.
     label: []const u8,
     mutex: std.Io.Mutex = .init,
-    /// Broadcast on a write, on `close` and when the thread ends.
+    /// Broadcast on a write, on `close`, once the queue is all taken
+    /// (`waitTaken`) and when the thread ends.
     changed: std.Io.Condition = .init,
     /// Owned copies, in the order `write` took them.
     queue: std.ArrayList([]u8) = .empty,
@@ -166,6 +167,14 @@ pub const StdinWriter = struct {
         return self.pending;
     }
 
+    /// Waits until the thread has taken every queued write: written, or
+    /// dropped once one failed (`write` then says `error.Closed`).
+    pub fn waitTaken(self: *StdinWriter) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        while (self.pending > 0) self.changed.waitUncancelable(self.io, &self.mutex);
+    }
+
     /// Closes the pipe once the queue is written and frees the writer,
     /// waiting at most `finish_wait_ms` for the thread (`finishWithin`).
     /// Call it once the child is gone or killed.
@@ -226,6 +235,7 @@ pub const StdinWriter = struct {
                 self.mutex.lockUncancelable(self.io);
                 self.pending -= copy.len;
                 if (failed) self.broken = true;
+                if (self.pending == 0) self.changed.broadcast(self.io);
                 self.mutex.unlock(self.io);
                 self.allocator.free(copy);
             }

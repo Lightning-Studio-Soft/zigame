@@ -143,16 +143,16 @@ test "a write to the stdin of a child that has ended fails on the writer's threa
     const writer = try gone.writer();
     defer writer.finish();
     _ = try gone.child.wait(testing.io);
-    try writer.write("for no one\n");
-    const started = nowMs();
-    while (nowMs() - started < 5_000) {
-        writer.write("still for no one\n") catch |err| {
+    // Each write is taken by the writer's thread before the next goes in: the
+    // first one the ended child cannot take marks its stdin broken. No clock:
+    // a busy machine only makes this take longer.
+    while (true) {
+        writer.write("for no one\n") catch |err| {
             try expectEqual(error.Closed, err);
             return;
         };
-        try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
+        writer.waitTaken();
     }
-    return error.TestExpectedClosed;
 }
 
 test "Windows: a write to a stdin pipe whose reader has closed its end is a broken pipe" {
