@@ -12,18 +12,34 @@ const gpu_errors = @import("gpu_errors.zig");
 /// A GPU error reported since the last submit (or a lost device) drops the
 /// command buffer instead: wgpu-native's `wgpuQueueSubmit` of an invalid one
 /// is fatal, callback or not, and the next frame records afresh
-/// (`gpu_errors.takeSuspect`; docs/RENDERING.md → "GPU errors").
+/// (`gpu_errors.takeSuspect`; docs/RENDERING.md → "GPU errors"). So is
+/// every submit after a lost device, whatever it holds.
+///
+/// ⚠ **The one door to `wgpuQueueSubmit`**: `submit_scan_tests.zig` fails on
+/// any other call in src/.
 pub fn submitEncoder(queue: wgpu.WGPUQueue, encoder: wgpu.WGPUCommandEncoder, label: []const u8) void {
+    _ = submitEncoderChecked(queue, encoder, label);
+}
+
+/// `submitEncoder`, and whether the work reached the queue: false when it was
+/// dropped. A caller that reads the work's result back (a copy it maps) reads
+/// nothing on false: the buffer holds no result of this work, and after a lost
+/// device a map never completes as it should.
+pub fn submitEncoderChecked(queue: wgpu.WGPUQueue, encoder: wgpu.WGPUCommandEncoder, label: []const u8) bool {
     const command = wgpu.wgpuCommandEncoderFinish(encoder, &wgpu.WGPUCommandBufferDescriptor{
         .nextInChain = null,
         .label = .{ .data = label.ptr, .length = label.len },
     });
-    if (!gpu_errors.takeSuspect()) wgpu.wgpuQueueSubmit(queue, 1, &command);
+    const submitted = !gpu_errors.takeSuspect();
+    if (submitted) wgpu.wgpuQueueSubmit(queue, 1, &command);
     wgpu.wgpuCommandBufferRelease(command);
     wgpu.wgpuCommandEncoderRelease(encoder);
+    return submitted;
 }
 
 test {
     _ = @import("submit_tests.zig");
+    _ = @import("submit_scan_tests.zig");
+    _ = @import("device_lost_tests.zig");
     _ = @import("gpu_errors.zig");
 }

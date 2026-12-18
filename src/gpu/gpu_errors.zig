@@ -15,9 +15,10 @@
 //!    `submit.submitEncoder` drops that command buffer instead of handing it
 //!    to `wgpuQueueSubmit` — which wgpu-native treats as FATAL for an invalid
 //!    buffer, callback or not. The next frame records afresh and draws;
-//!  - on a lost device (not one destroyed or released on purpose), say so
-//!    plainly and stop every later submit (`deviceLost`), which would
-//!    otherwise be fatal too;
+//!  - on a lost device (not one destroyed or released on purpose; an error
+//!    that says `lost_words` is one), say so plainly and stop every later
+//!    submit (`deviceLost`): wgpu-native's submit to a lost device is fatal
+//!    whatever it is handed;
 //!  - when crash reports are on, write the message beside them
 //!    (`crash_report.writeNote`, the same scrubs), so it outlives the process.
 //!
@@ -28,9 +29,9 @@
 //!
 //! What this cannot catch: a panic inside wgpu-native that is not an error it
 //! reports — a released handle used again (the stale sky maps of
-//! `environment_land_tests.zig`), or an invalid buffer handed to one of the
-//! submits that do not go through `submit.submitEncoder`. Those are bugs to
-//! fix where they are.
+//! `environment_land_tests.zig`). That is a bug to fix where it is. Every
+//! submit goes through `submit.submitEncoder` (`submit_scan_tests.zig` fails
+//! on any other `wgpuQueueSubmit`).
 const std = @import("std");
 const builtin = @import("builtin");
 const wgpu = @import("wgpu");
@@ -45,6 +46,14 @@ pub const log_every: u32 = 100;
 pub const max_notes: u32 = 4;
 /// The longest message kept for `lastMessage`; a longer one is cut.
 pub const max_message_bytes = 1024;
+/// **The words that say a device was lost**: wgpu-core's for `DeviceError::Lost`.
+/// wgpu-native (v29) reports almost every error on a lost device as a
+/// validation error carrying them (the error that wraps the loss hides it from
+/// the cause chain its device-lost callback is fired from), and fires that
+/// callback for the rest with the reason `Destroyed`. So a reported error with
+/// these words, not the callback, is how a lost device is told
+/// (`report`). Every later `wgpuQueueSubmit` to it is fatal.
+pub const lost_words = "Parent device is lost";
 
 var errors = std.atomic.Value(u32).init(0);
 var suspect = std.atomic.Value(bool).init(false);
@@ -107,9 +116,11 @@ pub fn takeSuspect() bool {
 }
 
 /// Record one error as the callback does: count, keep, log (thinned), mark
-/// the recorded work suspect, write a note when crash reports are on. The
+/// the recorded work suspect, write a note when crash reports are on. An error
+/// that says the device is lost (`lost_words`) also marks the device lost. The
 /// callback's body, and the door a test uses to stand in for a driver.
 pub fn report(kind: []const u8, message: []const u8) void {
+    defer if (std.mem.indexOf(u8, message, lost_words) != null) markLost(lost_words);
     const number = errors.fetchAdd(1, .acq_rel) + 1;
     suspect.store(true, .release);
     keep(message);
@@ -166,10 +177,16 @@ pub fn reportLost(reason: wgpu.WGPUDeviceLostReason, message: []const u8) void {
         log.debug("A GPU device was released on purpose (reason {d}): {s}", .{ reason, message });
         return;
     }
-    lost.store(true, .release);
-    suspect.store(true, .release);
     _ = errors.fetchAdd(1, .acq_rel);
     keep(message);
+    markLost(message);
+}
+
+/// Mark the device lost: every later submit is dropped (`takeSuspect`), and
+/// the person is told once, plainly.
+fn markLost(message: []const u8) void {
+    suspect.store(true, .release);
+    if (lost.swap(true, .acq_rel)) return;
     log.err("The GPU device was lost ({s}); the preview stops drawing. Save your work and restart zigame.", .{message});
     note("gpu-device-lost", message);
 }

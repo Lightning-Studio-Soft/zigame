@@ -16,6 +16,7 @@
 //! once at `init` (never a file on disk).
 const std = @import("std");
 const wgpu = @import("wgpu");
+const submit = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const texture_mod = @import("../assets/texture.zig");
@@ -352,11 +353,7 @@ pub const ParticlePipeline = struct {
 
         passes.endRender(pass);
 
-        const cmd_desc = wgpu.WGPUCommandBufferDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "particles", .length = 9 } };
-        const cmd_buf = wgpu.wgpuCommandEncoderFinish(encoder, &cmd_desc);
-        wgpu.wgpuQueueSubmit(self.queue, 1, &cmd_buf);
-        wgpu.wgpuCommandBufferRelease(cmd_buf);
-        wgpu.wgpuCommandEncoderRelease(encoder);
+        submit.submitEncoder(self.queue, encoder, "particles");
     }
 };
 

@@ -17,6 +17,7 @@
 //! a frame is nothing next to the passes themselves.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const submit = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
@@ -402,10 +403,7 @@ pub const PostEffects = struct {
             next_scratch = 1 - next_scratch;
         }
 
-        const command = wgpu.wgpuCommandEncoderFinish(encoder, &.{ .nextInChain = null, .label = label("post_effects") });
-        wgpu.wgpuQueueSubmit(self.queue, 1, &command);
-        wgpu.wgpuCommandBufferRelease(command);
-        wgpu.wgpuCommandEncoderRelease(encoder);
+        submit.submitEncoder(self.queue, encoder, "post_effects");
         groups.release();
         return source;
     }

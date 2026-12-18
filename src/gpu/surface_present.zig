@@ -19,6 +19,7 @@
 //! for the surface's.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const submit_mod = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const surface_format = @import("surface_format.zig");
 const world_renderer = @import("world_renderer.zig");
@@ -128,15 +129,8 @@ pub const Presenter = struct {
             .nextInChain = null,
             .label = .{ .data = "present", .length = 7 },
         }) orelse return;
-        defer wgpu.wgpuCommandEncoderRelease(encoder);
         self.encode(encoder, surface_view);
-        const commands: wgpu.WGPUCommandBuffer = wgpu.wgpuCommandEncoderFinish(encoder, &wgpu.WGPUCommandBufferDescriptor{
-            .nextInChain = null,
-            .label = .{ .data = "present", .length = 7 },
-        });
-        if (commands == null) return;
-        defer wgpu.wgpuCommandBufferRelease(commands);
-        wgpu.wgpuQueueSubmit(self.queue, 1, &commands);
+        submit_mod.submitEncoder(self.queue, encoder, "present");
     }
 
     fn ensureFrame(self: *Presenter, width: u32, height: u32) Error!void {

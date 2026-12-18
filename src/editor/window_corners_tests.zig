@@ -19,6 +19,7 @@ const window_corners = @import("../gpu/window_corners.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const headless = @import("../gpu/headless.zig");
+const submit = @import("../gpu/submit.zig");
 
 const allocator = std.testing.allocator;
 
@@ -176,10 +177,7 @@ test "content in the frame's corners is cut to the window's arcs, inside one unb
     });
     const shape = title_bar.cornerShape(width, height, scale, true);
     corners.encode(encoder, harness.target.view, shape);
-    const commands = wgpu.wgpuCommandEncoderFinish(encoder, null);
-    wgpu.wgpuQueueSubmit(harness.device.queue, 1, &commands);
-    wgpu.wgpuCommandBufferRelease(commands);
-    wgpu.wgpuCommandEncoderRelease(encoder);
+    submit.submitEncoder(harness.device.queue, encoder, "corners");
 
     const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
     defer allocator.free(pixels);

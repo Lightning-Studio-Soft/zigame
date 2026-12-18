@@ -27,6 +27,7 @@ const components = @import("../components/mod.zig");
 const world_matrices_mod = @import("../scene/world_matrices.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const compute = @import("compute.zig");
+const submit = @import("submit.zig");
 const particles = @import("../particles/particles.zig");
 const particle_pipeline_mod = @import("particle_pipeline.zig");
 
@@ -226,11 +227,7 @@ pub const GpuParticles = struct {
             wgpu.wgpuComputePassEncoderRelease(compute_pass);
         }
         if (encoder) |commands| {
-            const cmd_desc = wgpu.WGPUCommandBufferDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "particles_gpu", .length = 13 } };
-            const buffer = wgpu.wgpuCommandEncoderFinish(commands, &cmd_desc);
-            wgpu.wgpuQueueSubmit(self.queue, 1, &buffer);
-            wgpu.wgpuCommandBufferRelease(buffer);
-            wgpu.wgpuCommandEncoderRelease(commands);
+            submit.submitEncoder(self.queue, commands, "particles_gpu");
         }
         self.prune();
     }
@@ -245,11 +242,8 @@ pub const GpuParticles = struct {
         const encoder_desc = wgpu.WGPUCommandEncoderDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "particles_gpu_copy", .length = 18 } };
         const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &encoder_desc);
         wgpu.wgpuCommandEncoderCopyBufferToBuffer(encoder, state.particles, 0, readback, 0, size);
-        const cmd_desc = wgpu.WGPUCommandBufferDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "particles_gpu_copy", .length = 18 } };
-        const buffer = wgpu.wgpuCommandEncoderFinish(encoder, &cmd_desc);
-        wgpu.wgpuQueueSubmit(self.queue, 1, &buffer);
-        wgpu.wgpuCommandBufferRelease(buffer);
-        wgpu.wgpuCommandEncoderRelease(encoder);
+        // A dropped copy left the buffer empty: no count to read.
+        if (!submit.submitEncoderChecked(self.queue, encoder, "particles_gpu_copy")) return error.ReadbackFailed;
         const mapped = compute.mapBufferSync(instance, readback, size) orelse return error.ReadbackFailed;
         defer wgpu.wgpuBufferUnmap(readback);
         const slots: [*]const GpuParticle = @ptrCast(@alignCast(mapped));

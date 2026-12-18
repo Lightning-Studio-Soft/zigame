@@ -18,6 +18,7 @@
 //! plain white quad tinted by `Sprite.color`.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const submit = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const gpu_types = @import("gpu_types.zig");
@@ -230,11 +231,7 @@ pub const SpritePipeline = struct {
 
         passes.endRender(pass);
 
-        const cmd_desc = wgpu.WGPUCommandBufferDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "sprites", .length = 7 } };
-        const cmd_buf = wgpu.wgpuCommandEncoderFinish(encoder, &cmd_desc);
-        wgpu.wgpuQueueSubmit(self.queue, 1, &cmd_buf);
-        wgpu.wgpuCommandBufferRelease(cmd_buf);
-        wgpu.wgpuCommandEncoderRelease(encoder);
+        submit.submitEncoder(self.queue, encoder, "sprites");
     }
 };
 

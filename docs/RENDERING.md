@@ -3629,17 +3629,30 @@ first eight, then one in a hundred) and counted, and the work recorded since the
 dropped: `submit.submitEncoder` does not hand that command buffer to `wgpuQueueSubmit`, which
 wgpu-native treats as fatal for an invalid buffer, callback or not. The next frame records afresh
 and draws, so a frame that fails every time shows the last good picture and the editor stays
-usable (undo the change that broke it) rather than stopping the preview. A lost device is said
-plainly ("save your work and restart") and nothing is submitted after it; a device destroyed or
-released on purpose (the reasons `Destroyed` and `CallbackCancelled`, as when the editor drops a
-headless one) is not a loss and changes nothing. With crash reports on, the first few messages are
-also written beside them as `gpu-error-<UTC time>.txt` (docs/PRIVACY.md).
+usable (undo the change that broke it) rather than stopping the preview. With crash reports on,
+the first few messages are also written beside them as `gpu-error-<UTC time>.txt` (docs/PRIVACY.md).
 
-What the callback cannot catch, and must be fixed where it is: a panic inside wgpu-native that is
-not a reported error (a released handle used again, `Storage::get` "is no longer alive"; see
-"Traps"), and an invalid buffer handed to one of the submits that do not go through
-`submit.submitEncoder`. Tests keep their error scopes; a test with none that meets a GPU error
-fails, that test only (`gpu_errors_tests.zig`).
+A lost device is said plainly ("save your work and restart") and nothing is submitted after it:
+wgpu-native's `wgpuQueueSubmit` to a lost device is fatal whatever it is handed. wgpu-native (v29)
+seldom says so through the device-lost callback: it reports an operation on a lost device as a
+validation error with wgpu-core's words "Parent device is lost" (`gpu_errors.lost_words`), and
+that error marks the device lost. A device destroyed or released on purpose (the reasons
+`Destroyed` and `CallbackCancelled`, as when the editor drops a headless one) is not a loss and
+changes nothing. A readback after a loss fails at once with `error.DeviceLost`
+(`headless.readback`; `compute.mapBufferSync` gives null) instead of waiting on work that cannot
+run, and one whose copy was dropped fails with `error.CopyDropped` instead of reading a buffer the
+copy never filled.
+
+Every submit in `src/` goes through `submit.submitEncoder`, or `submitEncoderChecked` when the
+caller reads the work back; `submit_scan_tests.zig` fails on any other `wgpuQueueSubmit`
+(`src/web/` is left out: in the browser neither case is fatal). wgpu-native's poll, mapped-range
+and surface calls are fatal when they fail too, so the readback and the pane test harness do not
+poll a lost device. dvui's own wgpu backend still submits once without the check, in
+`textureReadTarget` (the blur backdrop's coverage read). What the callback cannot catch, and
+must be fixed where it is: a panic inside wgpu-native that is not a reported error (a released
+handle used again, `Storage::get` "is no longer alive"; see "Traps"). Tests keep their error
+scopes; a test with none that meets a GPU error fails, that test only (`gpu_errors_tests.zig`,
+`device_lost_tests.zig`).
 
 ## Traps
 
