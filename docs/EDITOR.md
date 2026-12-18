@@ -9,6 +9,34 @@ zigame editor my-game
 The first time you open a project, a card lists the code of its own it could run, and asks whether
 you trust it ([why](PRIVACY.md#trusting-a-project)).
 
+## The first screen
+
+`zigame` with no project shows the first screen. Its top line, at every window size, is the
+version and **New project**, **Open folder…**, **Examples** and **Documentation** (these docs, for
+your version, in your browser).
+
+- **Open folder…** asks your system's folder picker. A project opens. A folder inside a project
+  offers to open that project, an empty folder offers to make a new project in it, and any other
+  folder offers to make one inside it, never over what is there. Where the system has no folder
+  picker, a path field takes the folder instead.
+- **Recent projects** lists what you opened, newest first: the name, the folder (your home folder
+  as `~`) and when. The list scrolls in a box of its own, so the buttons above it never move. Once
+  it is long, a search keeps the rows that match every word you type, in the name or the folder;
+  Enter opens the first.
+- Projects whose folder is gone, or no longer holds a `project.json`, fold into one line under the
+  list ("3 recent projects can't be found"). **Show** lists them; **Locate…** finds one again when
+  you pick the folder it moved to; ✕ and **Remove all** take them off the list. Removing a project
+  from the list never touches its folder.
+- **New project** takes the game's name, where it goes (**Browse…**) and a template, and makes it
+  with `git init` and a first commit. One line under the fields says the folder it will make; a
+  path too long for that line loses its middle ("Creates /srv/…/games/Pong"), so the line stays
+  one line and still ends in the new folder. **Examples** opens a copy of a finished example game
+  in that same folder; the example itself never changes. Esc goes back to the recent list.
+- With nothing opened yet, it starts on New project with the keyboard in Name.
+
+A row that is removed or filtered out eases away, the rows below slide up, and the folded group
+and each page ease open; under **Reduced motion** (see "Motion") each change shows on one frame.
+
 ## The chat
 
 Type what you want. Your own Claude Code, Codex or Gemini CLI does the work. The agent changes the
@@ -35,6 +63,17 @@ project's files, plays the game, looks at screenshots and runs the tests through
 - **Close the project and open it again**, and the chat is where you left it: the messages, the tool
   calls, the pictures and the checkpoints, with the agent going on with the same conversation. `/clear`
   empties the chat.
+- **While the agent works**, a thin bar moves over the message box and one line at the end of the chat
+  says what it is doing and for how long: *Thinking…*, *Writing…*, *Running run_tests…* or *Waiting
+  for your answer*. Both go away when the turn ends.
+- **The chat moves, it never jumps.** New messages fade in, a reply appears a few words at a time
+  (a whole reply within half a second), the chat glides to its end, and an answered card shrinks to
+  its one line. If you scroll up to read, the chat stays where you are and a *New messages* button
+  takes you back down. Under reduced motion everything stops at its end at once and the bar stands
+  still.
+- **Many calls to one tool in a row are one card**, such as *set_component ×452 · 140 entities*: its
+  status is the worst of the calls, and it shows a working sign while the newest one runs. Click
+  it to see every call.
 
 ### Choosing the agent and model
 
@@ -169,7 +208,27 @@ in docs/PRIVACY.md.
 | `/publish` | build, sign and upload |
 | `/settings` | preferences, permissions and the project's settings |
 
+A sheet sits on a scrim over the picture: what it covers is blurred under a dim (over the lane grid,
+the dim alone), fading in and out with the sheet. A click there still reaches the picture behind.
+
 ## Accessibility
 
 The whole editor works from the keyboard: `Tab` moves between controls and `F6` between panels.
-Settings has an interface size from 80 to 200 % and a high-contrast theme.
+Settings has an interface size from 80 to 200 % and a high-contrast theme. **Reduced transparency**
+(General) makes the glass panels solid and the scrim under a sheet a plain dim.
+
+## Motion
+
+Panels that come and go move instead of jumping. A sheet rises 8 px into place and fades in over
+200 ms, and sinks and fades on its way out; a menu, a pill or a notice fades over 100 ms; a tour step
+fades in and the inspect drawer slides over 200 ms, on the same eased curve. A panel turned around
+half way goes back from where it is. A closing panel takes no clicks, so a click behind it lands on
+the frame it happens. Nothing asks for a frame once everything is still. The log drawer, the lane grid
+and photo mode change on one frame: they re-lay out the live picture, which would otherwise resize
+the game's render target every frame. The chat's own motion (its glide, fades, reveal and bar) is
+under "The chat" above.
+
+**Reduced motion** (Settings → General → Appearance, `reduced_motion` in `editor.json`) makes every
+animation still: each change shows its last state on the frame it is asked for. It is the design
+system's `ds.motion.reduced()`, which dvui's own widgets read too. A pane test runs still unless it
+sets `harness.motion` (`src/editor/motion.zig`, `motion_tests.zig`).

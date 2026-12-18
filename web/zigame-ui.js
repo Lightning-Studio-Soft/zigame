@@ -5,7 +5,7 @@
 // pass — with a 2D context on a canvas layered over the WebGPU one. Every
 // rectangle comes from the engine; this file only decides how a rectangle, a line
 // of text and a picture look, and it follows hud_dvui.zig rule for rule (fill,
-// focus ring, label centred in a button, outline stamped in eight directions,
+// focus ring, label centred in a button, outline stroked with round joins,
 // shadow under it, greedy word wrap, a dimmer that covers what is under it, a
 // glow under words or a panel, a panel's picture).
 
@@ -102,17 +102,20 @@ function strokeBox(context, rect, rgba, thickness, radius) {
   context.stroke();
 }
 
-const outlineDirections = [[-1, -1], [0, -1], [1, -1], [-1, 0], [1, 0], [-1, 1], [0, 1], [1, 1]];
-
-/** hud_dvui's `paintLine`: the shadow, the outline in eight stamps, then the text. */
+/** hud_dvui's `paintLine`: the shadow, the outline stroked with round joins, then the text. */
 function paintLine(context, text, x, y, style) {
   if (style.shadow > 0 && visible(style.shadowColor)) {
     context.fillStyle = css(style.shadowColor);
     context.fillText(text, x + style.shadow, y + style.shadow);
   }
   if (style.outline > 0 && visible(style.outlineColor)) {
-    context.fillStyle = css(style.outlineColor);
-    for (const [dx, dy] of outlineDirections) context.fillText(text, x + dx * style.outline, y + dy * style.outline);
+    // Saved, so the round join never reaches a box's square border.
+    context.save();
+    context.lineJoin = "round";
+    context.lineWidth = 2 * style.outline;
+    context.strokeStyle = css(style.outlineColor);
+    context.strokeText(text, x, y);
+    context.restore();
   }
   context.fillStyle = css(style.color);
   context.fillText(text, x, y);

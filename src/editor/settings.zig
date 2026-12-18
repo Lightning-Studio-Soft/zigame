@@ -35,6 +35,11 @@ pub const Settings = struct {
     /// `theme_dvui.applyPreference` is what reads it; `ZIGAME_GLASS=0`/`1` in
     /// the environment wins over it, which is how a measuring run pins an arm.
     reduced_transparency: bool = false,
+    /// **Still every animation** (Settings → General → Appearance): a sheet,
+    /// a menu, a page or a notice shows its last state on the frame it is
+    /// asked for (docs/EDITOR.md → "Motion"). `appearance.apply` hands it to
+    /// the design system between frames, where dvui's own widgets read it too.
+    reduced_motion: bool = false,
     /// **The inspect drawer's width**, in logical pixels, as a person dragged
     /// its edge; null follows the picture (`inspect_drawer.widthFor`, which
     /// also clamps whatever is here to the window it is drawn in).
@@ -88,7 +93,7 @@ pub const Settings = struct {
 
     /// What `appearance.apply` needs out of this file.
     pub fn appearancePreferences(self: Settings) appearance.Preferences {
-        return .{ .ui_scale_percent = self.ui_scale_percent, .theme = self.theme };
+        return .{ .ui_scale_percent = self.ui_scale_percent, .theme = self.theme, .reduced_motion = self.reduced_motion };
     }
 };
 

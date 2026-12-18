@@ -66,6 +66,18 @@ pub fn closeSheets(self: *PreviewPane) void {
     self.merge_sheet.close();
 }
 
+/// The tag of the frosted scrim under whichever sheet is up.
+pub const scrim_tag = "sheet-scrim";
+
+/// **Whether a sheet is up over the picture** — what the scrim under the
+/// sheets fades toward (`PreviewPane.drawPanels`).
+pub fn sheetOpen(self: *const PreviewPane) bool {
+    return self.show_shortcuts or self.show_snapshots or self.assets.open or self.input.open or
+        self.settings_sheet.open or self.theme_sheet.open or self.style_sheet.open or
+        self.camera_sheet.open or self.prefabs_sheet.open or self.sound_sheet.open or
+        self.screens_sheet.open or self.scenes_sheet.open or self.publish_sheet.open;
+}
+
 /// **Open the `/input` sheet** — the chat's `/input` command and the F1
 /// row both land here.
 pub fn openInput(self: *PreviewPane, filter: []const u8) void {

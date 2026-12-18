@@ -2224,8 +2224,10 @@ Tripo key (docs/ASSETS.md → "Tripo"): missing means no Tripo call is made.
 
 - `path` is the canonical project root (`Project.root`), `name` the manifest's name when it
   was last opened, `opened_at` Unix seconds UTC (0 = unknown).
-- Most recently opened **first**, at most 10 (`recent.max_entries`); opening a project
+- Most recently opened **first**, at most 50 (`recent.max_entries`); opening a project
   again moves it up instead of adding a row (paths compare case-insensitively on Windows).
+- The welcome sheet also writes it when you remove an entry (✕, **Remove all**; the folder
+  stays) and when **Locate…** points a moved project at its new folder.
 - Written **atomically**: `recent.json.tmp` next to it, then renamed over it.
 - Unknown keys are ignored on read, so a newer engine's file still opens; a corrupt file,
   a wrong shape or an entry without a path all read as "nothing remembered".

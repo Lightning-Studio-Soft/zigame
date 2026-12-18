@@ -179,3 +179,49 @@ test "another width or a cleared chat forgets every height; a longer chat keeps 
     // A note past the end is ignored, never written out of bounds.
     heights.note(9, 10);
 }
+
+/// Every entry may be skipped; the ones from `from` to `to` have no row.
+const FoldedRows = struct {
+    from: usize,
+    to: usize,
+
+    pub fn canSkip(_: FoldedRows, _: usize) bool {
+        return true;
+    }
+
+    pub fn hidden(self: FoldedRows, index: usize) bool {
+        return index >= self.from and index < self.to;
+    }
+};
+
+test "calls folded into one card have no row, no gap and no part of a spacer" {
+    // 100 cards of 40 px, 8 px apart; 10 ..< 90 are folded into card 9, so the
+    // column is the 20 cards left and the 19 gaps between them.
+    var heights: [100]f32 = @splat(40);
+    const rows: FoldedRows = .{ .from = 10, .to = 90 };
+    for ([_]f32{ 0, 48 * 8, 48 * 19 }) |top| {
+        var walker: Walker = .{ .heights = &heights, .top = 0, .gap = 8, .scale = 1, .band = .aroundBy(top, 96, 48) };
+        var column: f32 = 0;
+        var children: usize = 0;
+        var visited: usize = 0;
+        while (walker.next(rows)) |step| {
+            switch (step) {
+                .draw => |index| {
+                    try expect(!rows.hidden(index));
+                    try expect(index >= visited);
+                    visited = index + 1;
+                    column += heights[index];
+                },
+                .spacer => |run| {
+                    try expect(run.first >= visited);
+                    try expect(!rows.hidden(run.first));
+                    visited = run.first + run.count;
+                    column += run.height;
+                },
+            }
+            children += 1;
+        }
+        column += 8 * @as(f32, @floatFromInt(children - 1));
+        try expectEqual(@as(f32, 20 * 40 + 19 * 8), column);
+    }
+}

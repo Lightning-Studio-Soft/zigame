@@ -28,6 +28,7 @@ const builtin = @import("builtin");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
+const motion = @import("motion.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const chat_pane = @import("chat_pane.zig");
 const update = @import("../package/update.zig");
@@ -256,6 +257,9 @@ pub fn answerQuestion(self: *ChatPane, answer: Answer) void {
 fn drawQuestionCard() ?Answer {
     const theme = ds.tokens.current;
     var answer: ?Answer = null;
+    // It fades in (docs/EDITOR.md → "Motion"); an answer takes it on the click.
+    const fade = motion.fadeIn("update_question", .sheet);
+    defer fade.restore();
     var frame = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .tag = question_tag });
     defer frame.deinit();
     var card = ds.card(@src()).variant(.outlined).gap(theme.space_sm).padding(theme.space_md).expand(.horizontal).draw();
@@ -290,6 +294,11 @@ pub fn lineShown(self: *const ChatPane) bool {
 /// itself), Download and Dismiss, over the conversation. Or, once after a
 /// version on trial did not start twice, the line that says so.
 pub fn drawLine(self: *ChatPane) void {
+    if (!lineShown(self)) return;
+    // It fades in (docs/EDITOR.md → "Motion"), whichever of the three lines it
+    // is; Dismiss takes it on the click.
+    const fade = motion.fadeIn("update_line", .menu);
+    defer fade.restore();
     if (installer.wentBack()) |status| return drawWentBack(status);
     if (installer.startNote()) |note| return drawStartNote(note);
     const newest = lineVersion(self) orelse return;

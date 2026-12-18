@@ -1,39 +1,60 @@
-//! The welcome sheet: what the window shows
-//! before a project is open. Double-clicking `zigame.exe` lands here, as does
-//! `zigame editor <dir>` on a folder that is not a project.
+//! The welcome sheet: what the window shows before a project is open.
+//! Double-clicking `zigame.exe` lands here, as does `zigame editor <dir>` on a
+//! folder that is not a project (docs/EDITOR.md → "The first screen").
 //!
-//! It fills the window (the two panes only exist once a project is open) and
-//! offers the three ways in:
+//! It fills the window (the two panes only exist once a project is open). On
+//! top, always: the wordmark and the version, then the actions — **New
+//! project**, **Open folder…** (the system's folder picker), **Examples** and
+//! **Documentation**. Under them, one page at a time:
 //!
-//! 1. **Recent projects** — from `recent.zig`; a folder that no longer exists is
-//!    greyed with "not found" and says so when clicked.
-//! 2. **New project** — name, location (default `~/zigame`, created on demand)
-//!    and a template picker built from `project/templates.zig`, so a template
-//!    added there appears here with no change. A card is the pretty name, the
-//!    template's one-line description and its `controls` line ("Controls: WASD
-//!    …", left out when the template binds nothing), so the gallery reads on
-//!    its own. Create runs the same code path as `zigame new` (template + `git
+//! 1. **Recent projects** (`welcome_recent.zig`) — the projects this person
+//!    opened, newest first, in their own scrolling box: name, short path, when.
+//!    The ones whose folder is gone, or no longer a project, fold into ONE line
+//!    ("20 recent projects can't be found", Show / Remove all); each can be
+//!    removed or found again by picking the folder it moved to (`locate`). A
+//!    search field once the list is long. Removing forgets, never deletes.
+//! 2. **New project** — name, location, a template gallery in its own scrolling
+//!    box (`project/templates.zig`, so a template added there appears here with
+//!    no change) and Create, which runs the `zigame new` path (template + `git
 //!    init` + first commit) and opens the result.
-//! 3. **Open a folder** — a path field (`~` expanded), plus a native folder
-//!    picker when the SDL binding has one.
-//! 4. **Examples** — the finished example games (`templates.examples`), each
-//!    with **Open a copy**: a fresh project in the Location field's folder,
-//!    numbered when the name is taken, never the embedded original
-//!    (`openExample`, docs/TEMPLATES.md → "Examples").
+//! 3. **Examples** — the finished example games (`templates.examples`), each
+//!    with **Open a copy**: a fresh project in the Location folder, numbered
+//!    when the name is taken, never the embedded original (`openExample`).
+//!
+//! The first page is New project when nothing was ever opened (a newcomer types
+//! the game's name at once), else Recent projects. Esc goes back to it.
+//!
+//! **It fits.** Nothing on a page grows the sheet: the list and the galleries
+//! take the height that is left and scroll inside it, so the actions and the
+//! first rows are on screen at every window size down to the smallest
+//! (`welcome_fit_tests.zig` measures 646 x 360 up to 1920 x 1080 at 175 %).
+//!
+//! **It moves.** Rows that are removed, filtered or folded away ease out, the
+//! ones that appear ease in, a page or a message fades in, and hover eases —
+//! the design system's motion tokens (`ds.motion`). The editor's Reduced
+//! motion (`ds.motion.reduced`, docs/EDITOR.md → "Motion") makes every one
+//! of them instant.
 //!
 //! Everything that decides something lives in a plain method — `openPath`,
-//! `createProject`, `folderName`, `prettyTemplateName` — so `welcome_tests.zig`
-//! drives the whole state machine with no window. `draw` only renders and calls
-//! those; the frame loop (`game.zig`) polls `takeOpened()` at the end of a frame
-//! and starts the project runtime.
+//! `createProject`, `removeRecent`, `answer`, `folderName` — so the tests drive
+//! the whole state machine with no window, and nothing here ever shows a real
+//! dialog or opens a browser in a test: those go through `Desktop`, which a
+//! test hands a `Recorder`. `draw` only renders and calls those; the frame loop
+//! (`game.zig`) polls `takeOpened()` at the end of a frame and starts the
+//! project runtime.
 const std = @import("std");
+const builtin = @import("builtin");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const sdl3 = @import("sdl3");
 const project_mod = @import("../project/project.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const templates = @import("../project/templates.zig");
+const runtimes = @import("../package/runtimes.zig");
+const version = @import("../version.zig");
 const recent = @import("recent.zig");
+const welcome_recent = @import("welcome_recent.zig");
+const welcome_pages = @import("welcome_pages.zig");
 const trusted_projects = @import("trusted_projects.zig");
 const user_paths = @import("user_paths.zig");
 const title_bar = @import("title_bar.zig");
@@ -47,34 +68,33 @@ const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.welcome);
 
 /// Whether the SDL binding in use exposes the native folder picker
-/// (`SDL_ShowOpenFolderDialog`). Without it the path field is the only way.
+/// (`SDL_ShowOpenFolderDialog`). Without it a typed path is the only way.
 pub const has_folder_dialog = @hasDecl(sdl3, "dialog") and @hasDecl(sdl3.dialog, "showOpenFolder");
 
-/// Widest the sheet's content column gets, in logical pixels. 900 held the
-/// cards' wrapped text above the fold of a first-time 1400x860 window at an
-/// 11 px body; at 13 px the same column ended Create at 970
-/// (`type_scale_tests.zig`), so it widened to let each card wrap less.
+/// Widest the sheet's content column gets, in logical pixels: wide enough for
+/// four template cards in a row, narrow enough that a recent row's name, path
+/// and age read as one line on a big window.
 const page_max_width: f32 = 1040;
-/// The new-project form's share of the two-column layout. Not a half: the form
-/// carries the template gallery, and a card is one of `templates.all.len` equal
-/// slices of whatever the form gets.
-const form_share: f32 = 0.62;
-/// Below this the two columns stack. A 1280x720 window at 175 % DPI is only
-/// ~730 logical pixels wide, so this has to be well under that or the common
-/// case never gets the side-by-side layout.
-const two_column_min_width: f32 = 620;
+/// Below this (logical px of window height) the tagline under the wordmark is
+/// left out: on a 1280 x 720 window at 175 % its line is a recent row.
+const tagline_min_height: f32 = 520;
 /// Longest project name / path a field takes.
 const name_capacity = 96;
-const path_capacity = 512;
+pub const path_capacity = 512;
+/// Longest search.
+pub const search_capacity = 64;
 /// How many numbered copies of one example "Open a copy" tries before it
 /// says every name is taken.
 const max_copies: usize = 99;
+/// How far up the folder tree "Open folder…" looks for the project a picked
+/// folder is inside (an `assets/` folder picked by mistake).
+const max_parent_steps: usize = 16;
 
 /// Each example card's "Open a copy" button, by tag (a test presses them).
 pub const example_tags = [_][]const u8{ "welcome-example-0", "welcome-example-1", "welcome-example-2", "welcome-example-3", "welcome-example-4", "welcome-example-5" };
 
 comptime {
-    // One tag per example: a fifth example needs a fifth tag here.
+    // One tag per example: a seventh example needs a seventh tag here.
     if (templates.examples.len > example_tags.len) @compileError("add a tag to welcome.example_tags");
 }
 
@@ -86,13 +106,149 @@ comptime {
     if (templates.all.len > template_tags.len) @compileError("add a tag to welcome.template_tags");
 }
 
+/// The controls a test finds by tag.
+pub const tags = struct {
+    pub const new_project = "welcome-new-project";
+    pub const open_folder = "welcome-open-folder";
+    pub const examples = "welcome-examples";
+    pub const docs = "welcome-docs";
+    pub const back = "welcome-back";
+    pub const create = "welcome-create";
+    pub const browse_location = "welcome-browse-location";
+    pub const offer = "welcome-offer";
+    pub const path_field = "welcome-path";
+    pub const search = "welcome-search";
+    pub const recent_list = "welcome-recent-list";
+    pub const gone_toggle = "welcome-gone-toggle";
+    pub const gone_remove_all = "welcome-gone-remove-all";
+    /// The box Show opens under the folded line.
+    pub const gone_list = "welcome-gone-list";
+    pub const gallery = "welcome-gallery";
+};
+
+/// Where the Documentation button goes: the docs of the release this build
+/// descends from, in the engine's own repository. Opened in the person's
+/// browser by their click; the editor itself sends nothing.
+pub const docs_url = runtimes.release_repository ++ "/tree/v" ++ version.engine ++ "/docs";
+
+/// Which page of the sheet is up.
+pub const Page = enum { home, new_project, examples };
+
+/// What became of a remembered folder.
+pub const Found = enum {
+    /// A folder with a `project.json`.
+    present,
+    /// No folder there any more (moved, deleted, a drive not plugged in).
+    missing,
+    /// A folder, but not a project any more.
+    not_project,
+};
+
+/// How a remembered folder is checked; a test or a measurement hands its own,
+/// so a fixture list needs no folders on the machine taking it.
+pub const Probe = *const fn (io: std.Io, allocator: Allocator, path: []const u8) Found;
+
+/// One recent project as the sheet shows it.
+pub const Row = struct {
+    /// Borrowed from `Welcome.recent` or the sheet's arena.
+    entry: recent.Entry,
+    found: Found,
+    /// Forgotten this session: the file no longer lists it, and the row eases
+    /// out (it stays here, so nothing else moves under the pointer).
+    removed: bool = false,
+    /// The row eases in on its next frame (a moved project just found).
+    appear: bool = false,
+    /// Stable for the row's whole life, for its motion and its hover.
+    key: u64,
+};
+
+/// What a folder pick is for.
+pub const Purpose = union(enum) {
+    /// "Open folder…": open it, or say what it is.
+    open,
+    /// The New project page's Location.
+    location,
+    /// Find the recent project in `rows[index]` at the folder it moved to.
+    locate: usize,
+};
+
+/// One request to the system's folder picker.
+pub const PickRequest = struct {
+    purpose: Purpose,
+    /// Where the picker starts, or null for the system's choice. Valid for the
+    /// call only.
+    start: ?[]const u8,
+};
+
+/// What the picker answered.
+pub const Answer = union(enum) {
+    picked: []const u8,
+    cancelled,
+    /// The picker could not open (no portal on a Linux desktop, say).
+    failed,
+};
+
+/// **What the sheet asks of the desktop**: a folder from the system's picker,
+/// a page in the person's browser. Null in `Options` is the real desktop — and,
+/// in a test build, nothing at all: a test that wants to see what was asked
+/// hands a `Recorder` and answers with `Welcome.answer`.
+pub const Desktop = struct {
+    context: *anyopaque,
+    pickFolder: *const fn (context: *anyopaque, request: PickRequest) void,
+    openPage: *const fn (context: *anyopaque, url: []const u8) void,
+};
+
+/// A `Desktop` that only writes down what it was asked.
+pub const Recorder = struct {
+    picks: usize = 0,
+    last_purpose: ?Purpose = null,
+    start_buffer: [path_capacity]u8 = undefined,
+    start_len: usize = 0,
+    has_start: bool = false,
+    pages: usize = 0,
+    page_buffer: [256]u8 = undefined,
+    page_len: usize = 0,
+
+    pub fn desktop(self: *Recorder) Desktop {
+        return .{ .context = self, .pickFolder = pickFolder, .openPage = openPage };
+    }
+
+    /// Where the last pick asked the picker to start, or null.
+    pub fn lastStart(self: *const Recorder) ?[]const u8 {
+        return if (self.has_start) self.start_buffer[0..self.start_len] else null;
+    }
+
+    /// The last page opened.
+    pub fn lastPage(self: *const Recorder) []const u8 {
+        return self.page_buffer[0..self.page_len];
+    }
+
+    fn pickFolder(context: *anyopaque, request: PickRequest) void {
+        const self: *Recorder = @ptrCast(@alignCast(context));
+        self.picks += 1;
+        self.last_purpose = request.purpose;
+        self.has_start = request.start != null;
+        if (request.start) |start| {
+            self.start_len = @min(start.len, self.start_buffer.len);
+            @memcpy(self.start_buffer[0..self.start_len], start[0..self.start_len]);
+        }
+    }
+
+    fn openPage(context: *anyopaque, url: []const u8) void {
+        const self: *Recorder = @ptrCast(@alignCast(context));
+        self.pages += 1;
+        self.page_len = @min(url.len, self.page_buffer.len);
+        @memcpy(self.page_buffer[0..self.page_len], url[0..self.page_len]);
+    }
+};
+
 /// What the sheet is telling the user right now.
 pub const Status = struct {
     text: []const u8,
     is_error: bool,
     /// Where it is said. A form's refusal is said beside what it is about:
-    /// the banner at the top of the sheet is scrolled out of view whenever
-    /// Create is (the clean-account live gate, 2026-09-27).
+    /// the banner at the top of the sheet is out of view whenever the person
+    /// looks at the bottom of a page (the clean-account live gate, 2026-09-27).
     place: Place = .top,
 };
 
@@ -109,21 +265,53 @@ pub const Place = enum {
     create,
     /// Under the recent list (a remembered folder that is gone).
     recent,
-    /// Under Open (the folder field refused).
+    /// Under the actions (Open folder… and the typed path).
     open,
     /// Under the example cards (Open a copy refused).
     examples,
 };
 
+/// **What the sheet offers to do about a folder that is not a project**, as a
+/// button under its message (`acceptOffer`).
+pub const Offer = union(enum) {
+    /// An empty folder: make the project in it.
+    make_here: []const u8,
+    /// A folder with other things in it: make the project in a new folder
+    /// inside it, never over what is there.
+    make_inside: []const u8,
+    /// A folder inside a project: open that project.
+    open_project: []const u8,
+
+    pub fn label(self: Offer) []const u8 {
+        return switch (self) {
+            .make_here => "Make a new project here",
+            .make_inside => "Make a new project inside it",
+            .open_project => "Open that project",
+        };
+    }
+};
+
+/// What a picked or typed folder turned out to be.
+pub const FolderKind = union(enum) {
+    project,
+    missing,
+    file,
+    empty,
+    /// A folder with no `project.json` and something in it.
+    other,
+    /// A folder inside the project at this root.
+    inside: []const u8,
+};
+
 pub const Options = struct {
     /// A note under the header, e.g. why `zigame editor <dir>` did not open.
     notice: ?[]const u8 = null,
-    /// Prefills the "Open a folder" field.
+    /// Prefills the typed-path field (and shows it).
     open_path: ?[]const u8 = null,
     /// How `Create` makes the project; tests turn git off.
     create: project_mod.CreateOptions = .{},
-    /// Where the recent-project list is read from. Null is this user's real
-    /// one; a path that does not exist is an empty list.
+    /// Where the recent-project list is read from and written back to. Null is
+    /// this user's real one; a path that does not exist is an empty list.
     ///
     /// ⚠ The headless pane dump (`ui_dump.WelcomeScene`) names a file that
     /// cannot exist, and `location` a fixed string, because **a measurement of
@@ -133,64 +321,120 @@ pub const Options = struct {
     recent_file: ?[]const u8 = null,
     /// Prefills the "Location" field. Null is `user_paths.projectsDir`.
     location: ?[]const u8 = null,
+    /// The folder a row writes as `~`. Null is this user's home.
+    home: ?[]const u8 = null,
+    /// How a remembered folder is checked. Null is the file system.
+    probe: ?Probe = null,
+    /// "Now", for the "3 hours ago" captions. Null is the wall clock.
+    now: ?i64 = null,
+    /// The folder picker and the browser. Null is the system's (nothing in a
+    /// test build).
+    desktop: ?Desktop = null,
+    /// The first page. Null: New project when nothing was ever opened, else
+    /// the recent list.
+    page: ?Page = null,
 };
 
 pub const Welcome = struct {
     allocator: Allocator,
     io: std.Io,
-    /// Owns `notice`, `status.text` and `opened`.
+    /// Owns `notice`, `status.text`, `opened`, `rows` and every path below.
     arena: std.heap.ArenaAllocator,
-    /// The remembered projects, newest first (loaded once, at init).
+    /// The remembered projects, as the file has them (newest first).
     recent: recent.List,
-    /// Per entry: its folder is gone.
-    missing: [recent.max_entries]bool = @splat(false),
+    /// What the sheet shows of them, in the same order (`buildRows`).
+    rows: []Row = &.{},
+    /// Where `recent` is written back to after a remove or a relocate; null
+    /// keeps the changes for this session only (a test build with no file).
+    recent_path: ?[]const u8 = null,
+    /// The folder a row writes as `~` ("" for none).
+    home_dir: []const u8 = "",
+    probe: Probe,
     /// Wall-clock seconds at init, for the "3 hours ago" captions.
     now: i64,
+
+    page: Page = .home,
+    /// A page change not yet drawn: its first frame starts the fade.
+    page_changed: bool = false,
 
     name_buffer: [name_capacity]u8 = @splat(0),
     location_buffer: [path_capacity]u8 = @splat(0),
     open_buffer: [path_capacity]u8 = @splat(0),
+    search_buffer: [search_capacity]u8 = @splat(0),
     /// Index into `templates.all`.
     template: usize = 0,
+    /// The New project page creates exactly this folder (an empty one the
+    /// person picked) instead of `<location>/<name>`.
+    fixed_folder: ?[]const u8 = null,
+
+    /// The rows that can't be found are listed, not folded into one line.
+    show_gone: bool = false,
+    /// The typed-path field under the actions is shown: a path came from the
+    /// command line, or the system's picker is not there.
+    show_path_field: bool = false,
 
     notice: ?[]const u8 = null,
     status: ?Status = null,
+    /// What the status offers to do (`acceptOffer`).
+    offer: ?Offer = null,
     /// Set by `openPath` / `createProject`; the frame loop takes it.
     opened: ?[]const u8 = null,
     create_options: project_mod.CreateOptions,
-    /// A native folder dialog is open (its answer arrives on another thread).
-    browsing: bool = false,
-    /// A status arrived and has not been scrolled into view yet: the frame
-    /// that first draws it brings it on screen (`drawStatusAt`).
+    desktop: ?Desktop = null,
+    /// A folder picker is open and its answer has not come back.
+    asking: ?Purpose = null,
+    /// The frame being drawn, for the folder picker's parent window. Null
+    /// outside `drawSheet` (a test calling `pick` straight).
+    frame_ctx: ?*Context = null,
+    /// A status arrived and has not been drawn yet: the frame that first draws
+    /// it brings it on screen (`drawStatusAt`) and fades it in.
     status_unseen: bool = false,
     /// The Name field takes the keyboard on the next frame (dvui scrolls a
-    /// focused widget into view): when the sheet opens, so a newcomer types
-    /// the game's name at once (the first-hour walk, 2026-12-05), and when
-    /// Create refused the name.
-    focus_name: bool = true,
+    /// focused widget into view): when the New project page opens, so a
+    /// newcomer types the game's name at once (the first-hour walk,
+    /// 2026-12-05), and when Create refused the name.
+    focus_name: bool = false,
+    /// The page column drawn this frame, and the sheet's height under the
+    /// title bar: what `roomFor` measures against.
+    page_id: dvui.Id = .zero,
+    sheet_height: f32 = 0,
 
-    /// Build the sheet: load the recent list, mark the folders that are gone and
-    /// fill the location field with the default projects folder.
+    /// Build the sheet: load the recent list, check every remembered folder
+    /// once, fill the location field with the default projects folder and pick
+    /// the first page.
     pub fn init(allocator: Allocator, io: std.Io, options: Options) Welcome {
         var sheet: Welcome = .{
             .allocator = allocator,
             .io = io,
             .arena = std.heap.ArenaAllocator.init(allocator),
             .recent = if (options.recent_file) |file| recent.loadFile(allocator, io, file) else recent.load(allocator, io),
-            .now = recent.nowSeconds(io),
+            .probe = options.probe orelse probeFolder,
+            .now = options.now orelse recent.nowSeconds(io),
             .create_options = options.create,
+            .desktop = options.desktop,
         };
-        for (sheet.recent.items(), 0..) |entry, index| {
-            if (index >= sheet.missing.len) break;
-            sheet.missing[index] = !isDirectory(io, entry.path);
+        if (options.recent_file) |file| {
+            sheet.recent_path = sheet.own(file);
+        } else if (recent.filePath(allocator)) |file| {
+            defer allocator.free(file);
+            sheet.recent_path = sheet.own(file);
         }
+        if (options.home) |home| {
+            sheet.home_dir = sheet.own(home);
+        } else if (user_paths.homeDir(allocator)) |home| {
+            defer allocator.free(home);
+            sheet.home_dir = sheet.own(home);
+        }
+        sheet.reload();
         if (options.notice) |text| sheet.notice = sheet.own(text);
-        if (options.open_path) |text| setBuffer(&sheet.open_buffer, text);
+        if (options.open_path) |text| {
+            setBuffer(&sheet.open_buffer, text);
+            sheet.show_path_field = true;
+        }
+        if (!has_folder_dialog) sheet.show_path_field = true;
         // The default template is the one a new user wants to see move.
-        if (templates.find("sandbox3d")) |_| {
-            for (templates.all, 0..) |template, index| {
-                if (std.mem.eql(u8, template.name, "sandbox3d")) sheet.template = index;
-            }
+        for (templates.all, 0..) |template, index| {
+            if (std.mem.eql(u8, template.name, "sandbox3d")) sheet.template = index;
         }
         if (options.location) |fixed| {
             setBuffer(&sheet.location_buffer, fixed);
@@ -198,6 +442,10 @@ pub const Welcome = struct {
             defer allocator.free(location);
             setBuffer(&sheet.location_buffer, location);
         }
+        sheet.page = options.page orelse if (sheet.rows.len == 0 and options.open_path == null) .new_project else .home;
+        // With nothing that can be found, the ones that can't are all there is.
+        sheet.show_gone = sheet.goneCount() > 0 and sheet.goneCount() == sheet.listedCount();
+        sheet.focus_name = sheet.page == .new_project;
         return sheet;
     }
 
@@ -215,6 +463,35 @@ pub const Welcome = struct {
 
     // ─── The state machine (no dvui below this line) ─────────────────────────
 
+    /// Sort the remembered projects newest first and check every folder again.
+    /// `init` calls it; a test that changed `recent` calls it too.
+    pub fn reload(self: *Welcome) void {
+        self.recent.sortNewestFirst();
+        const items = self.recent.items();
+        const rows = self.arena.allocator().alloc(Row, items.len) catch {
+            self.rows = &.{};
+            return;
+        };
+        for (items, rows) |entry, *row| {
+            row.* = .{ .entry = entry, .found = self.probe(self.io, self.allocator, entry.path), .key = rowKey(entry.path) };
+        }
+        self.rows = rows;
+    }
+
+    /// The rows still listed (not removed this session).
+    pub fn listedCount(self: *const Welcome) usize {
+        var count: usize = 0;
+        for (self.rows) |row| count += @intFromBool(!row.removed);
+        return count;
+    }
+
+    /// The listed rows whose folder can't be found.
+    pub fn goneCount(self: *const Welcome) usize {
+        var count: usize = 0;
+        for (self.rows) |row| count += @intFromBool(!row.removed and row.found != .present);
+        return count;
+    }
+
     /// The typed project name, trimmed.
     pub fn nameText(self: *const Welcome) []const u8 {
         return trimmed(&self.name_buffer);
@@ -230,6 +507,21 @@ pub const Welcome = struct {
         return trimmed(&self.open_buffer);
     }
 
+    /// The typed search, trimmed.
+    pub fn searchText(self: *const Welcome) []const u8 {
+        return trimmed(&self.search_buffer);
+    }
+
+    /// Whether row `index` is shown: still listed, found (or the folded group
+    /// is open), and answering the search.
+    pub fn rowShown(self: *const Welcome, index: usize) bool {
+        if (index >= self.rows.len) return false;
+        const row = self.rows[index];
+        if (row.removed) return false;
+        if (row.found != .present and !self.show_gone) return false;
+        return recent.matches(row.entry, self.searchText());
+    }
+
     /// The selected template.
     pub fn templateName(self: *const Welcome) []const u8 {
         if (self.template >= templates.all.len) return templates.all[0].name;
@@ -241,39 +533,98 @@ pub const Welcome = struct {
         if (index < templates.all.len) self.template = index;
     }
 
-    /// Where `Create` would put the project: `<location>/<folder name>`,
-    /// absolute, `~` expanded. Caller frees. Null when either half is missing.
+    /// Show `page`. A message about another page goes; the New project page
+    /// hands the keyboard to Name.
+    pub fn goTo(self: *Welcome, page: Page) void {
+        if (self.page == page) return;
+        self.page = page;
+        self.page_changed = true;
+        if (page == .new_project) self.focus_name = true;
+        if (self.status) |status| {
+            if (status.place != .top) self.clearStatus();
+        }
+    }
+
+    /// Where `Create` would put the project: the folder the person picked to
+    /// make it in, else `<location>/<folder name>`, absolute, `~` expanded.
+    /// Caller frees. Null when either half is missing.
     pub fn plannedPath(self: *Welcome, allocator: Allocator) ?[]u8 {
+        if (self.fixed_folder) |folder| return allocator.dupe(u8, folder) catch null;
         const name = self.nameText();
         if (name.len == 0) return null;
         var folder_buffer: [name_capacity]u8 = undefined;
         const folder = folderName(&folder_buffer, name);
         if (folder.len == 0) return null;
-        const location = self.expand(self.locationText()) orelse return null;
+        const location = self.expandWith(allocator, self.locationText()) orelse return null;
+        defer allocator.free(location);
         return std.fs.path.join(allocator, &.{ location, folder }) catch null;
     }
 
-    /// Open the folder at `raw` (`~` expanded, trimmed). Sets `opened` on
-    /// success, otherwise a status explaining what is wrong.
+    /// Open the folder at `raw` (`~` expanded, trimmed) when it is a project;
+    /// otherwise say what it is, and offer what can be done about it (`offer`).
     pub fn openPath(self: *Welcome, raw: []const u8) void {
         const text = std.mem.trim(u8, raw, " \t\r\n\"");
         if (text.len == 0) {
-            self.failAt(.open, "Type the folder of a zigame project, or pick one above.", .{});
+            self.failAt(.open, "Type the folder of a zigame project, or pick one with Open folder….", .{});
             return;
         }
         const path = self.expand(text) orelse {
             self.failAt(.open, "That path could not be resolved.", .{});
             return;
         };
-        if (!isDirectory(self.io, path)) {
-            self.failAt(.open, "No such folder: {s}", .{path});
-            return;
+        switch (self.classify(path)) {
+            .project => {
+                self.opened = path;
+                self.clearStatus();
+            },
+            .missing => self.failAt(.open, "No such folder: {s}", .{path}),
+            .file => self.failAt(.open, "{s} is a file, not a folder.", .{path}),
+            .empty => {
+                self.noteAt(.open, "{s} is not a zigame project yet: the folder is empty.", .{path});
+                self.offer = .{ .make_here = path };
+            },
+            .other => {
+                self.noteAt(.open, "{s} is not a zigame project (it has no {s}).", .{ path, manifest_mod.file_name });
+                self.offer = .{ .make_inside = path };
+            },
+            .inside => |root| {
+                self.noteAt(.open, "{s} is inside the project {s}, at {s}.", .{ path, self.projectName(root), root });
+                self.offer = .{ .open_project = root };
+            },
         }
-        if (!isProject(self.allocator, self.io, path)) {
-            self.failAt(.open, "{s} is not a zigame project (no {s}). Create one on the left.", .{ path, manifest_mod.file_name });
-            return;
+    }
+
+    /// Do what the status offered: make a project in the folder (the New
+    /// project page, pointed at it), or open the project it is inside.
+    pub fn acceptOffer(self: *Welcome) void {
+        const offer = self.offer orelse return;
+        self.offer = null;
+        switch (offer) {
+            .make_here => |folder| {
+                self.clearStatus();
+                self.fixed_folder = folder;
+                var title_buffer: [64]u8 = undefined;
+                setBuffer(&self.name_buffer, prettyTemplateName(&title_buffer, std.fs.path.basename(folder)));
+                self.goTo(.new_project);
+                self.focus_name = true;
+            },
+            .make_inside => |folder| {
+                self.clearStatus();
+                self.fixed_folder = null;
+                setBuffer(&self.location_buffer, folder);
+                self.goTo(.new_project);
+                self.focus_name = true;
+            },
+            .open_project => |root| self.openPath(root),
         }
-        self.opened = path;
+    }
+
+    /// The New project page creates in `<location>/<name>` again, not in the
+    /// folder the person picked.
+    pub fn changeFolder(self: *Welcome) void {
+        const folder = self.fixed_folder orelse return;
+        self.fixed_folder = null;
+        if (std.fs.path.dirname(folder)) |parent| setBuffer(&self.location_buffer, parent);
     }
 
     /// Create the project the form describes (template + `git init` + first
@@ -285,7 +636,12 @@ pub const Welcome = struct {
             self.focus_name = true;
             return;
         }
-        if (self.locationText().len == 0) {
+        if (self.fixed_folder) |folder| {
+            if (self.classify(folder) != .empty) {
+                self.failAt(.create, "{s} is no longer an empty folder: pick another one.", .{folder});
+                return;
+            }
+        } else if (self.locationText().len == 0) {
             self.failAt(.location, "Choose a folder to create the project in.", .{});
             return;
         }
@@ -294,6 +650,13 @@ pub const Welcome = struct {
             self.focus_name = true;
             return;
         };
+        // A folder of that name with other things in it is never written
+        // into: the template's files would land among them. A project there is
+        // `AlreadyExists` below, with its own words.
+        if (isDirectory(self.io, dir) and !isEmptyDirectory(self.io, dir) and !isProject(self.allocator, self.io, dir)) {
+            self.failAt(.create, "{s} already has files in it: pick another name.", .{dir});
+            return;
+        }
         var project = project_mod.Project.createWithOptions(
             self.allocator,
             dir,
@@ -319,18 +682,205 @@ pub const Welcome = struct {
         // trust card (docs/PRIVACY.md -> "Trusting a project").
         trusted_projects.trustNewProject(self.allocator, self.io, project.root);
         self.opened = self.own(project.root);
-        self.status = null;
+        self.clearStatus();
     }
 
-    /// Open the recent entry at `index` (a missing folder says so).
+    /// Open the recent row at `index`. A folder that is gone says so under the
+    /// list instead.
     pub fn openRecent(self: *Welcome, index: usize) void {
-        const items = self.recent.items();
-        if (index >= items.len) return;
-        self.openPath(items[index].path);
-        // Said under the list the row is in, not under the folder field.
-        if (self.status) |*status| {
-            if (status.is_error) status.place = .recent;
+        if (index >= self.rows.len) return;
+        const row = &self.rows[index];
+        if (row.removed) return;
+        row.found = self.probe(self.io, self.allocator, row.entry.path);
+        switch (row.found) {
+            .present => {
+                self.opened = row.entry.path;
+                self.clearStatus();
+            },
+            .missing => self.failAt(.recent, "No such folder: {s}. Locate… finds it where it moved to.", .{row.entry.path}),
+            .not_project => self.failAt(.recent, "{s} no longer holds a {s}.", .{ row.entry.path, manifest_mod.file_name }),
         }
+    }
+
+    /// Open the first row the search shows (Enter in the search field).
+    pub fn openFirstMatch(self: *Welcome) void {
+        for (self.rows, 0..) |row, index| {
+            if (row.found == .present and self.rowShown(index)) return self.openRecent(index);
+        }
+    }
+
+    /// **Forget the recent row at `index`.** The file is written at once; the
+    /// folder is never touched.
+    pub fn removeRecent(self: *Welcome, index: usize) void {
+        if (index >= self.rows.len or self.rows[index].removed) return;
+        self.rows[index].removed = true;
+        _ = self.recent.remove(self.rows[index].entry.path);
+        self.saveRecent();
+    }
+
+    /// Forget every row that can't be found ("Remove all").
+    pub fn removeGone(self: *Welcome) void {
+        for (self.rows) |*row| {
+            if (row.removed or row.found == .present) continue;
+            row.removed = true;
+            _ = self.recent.remove(row.entry.path);
+        }
+        self.show_gone = false;
+        self.saveRecent();
+    }
+
+    /// Show or fold the rows that can't be found.
+    pub fn toggleGone(self: *Welcome) void {
+        self.show_gone = !self.show_gone;
+    }
+
+    /// **Ask the system's folder picker** for `purpose`. One at a time; the
+    /// answer comes back through `answer` (from the picker's thread, by way of
+    /// `pollPick`, or straight from a test).
+    pub fn pick(self: *Welcome, purpose: Purpose) void {
+        if (self.asking != null) return;
+        const start = self.pickStart(purpose);
+        self.asking = purpose;
+        if (self.desktop) |desktop| {
+            desktop.pickFolder(desktop.context, .{ .purpose = purpose, .start = start });
+            return;
+        }
+        // No picker on this platform: the typed path takes over.
+        if (!has_folder_dialog) return self.answer(.failed);
+        // A test build never shows a real dialog: with no `Recorder` the
+        // question simply stays open.
+        if (builtin.is_test) return;
+        const context = self.frame_ctx orelse {
+            self.asking = null;
+            return;
+        };
+        const start_z: ?[:0]const u8 = if (start) |path| self.arena.allocator().dupeSentinel(u8, path, 0) catch null else null;
+        Picked.clear();
+        sdl3.dialog.showOpenFolder(void, folderPicked, null, context.window.handle, start_z, false);
+    }
+
+    /// The picker answered the open question.
+    pub fn answer(self: *Welcome, result: Answer) void {
+        const purpose = self.asking orelse return;
+        self.asking = null;
+        switch (result) {
+            .cancelled => {},
+            .failed => switch (purpose) {
+                .open => {
+                    self.show_path_field = true;
+                    self.failAt(.open, "The system's folder picker did not open. Type the folder's path below.", .{});
+                },
+                .location => self.failAt(.location, "The system's folder picker did not open. Type the location instead.", .{}),
+                .locate => self.failAt(.recent, "The system's folder picker did not open.", .{}),
+            },
+            .picked => |raw| {
+                // Without a trailing separator, except on a root ("/", "C:\").
+                const bare = std.mem.trimEnd(u8, raw, "/\\");
+                const root = bare.len == 0 or bare[bare.len - 1] == ':';
+                const path = self.own(if (root) raw[0..@min(raw.len, bare.len + 1)] else bare);
+                switch (purpose) {
+                    .open => {
+                        setBuffer(&self.open_buffer, path);
+                        self.openPath(path);
+                    },
+                    .location => {
+                        self.fixed_folder = null;
+                        setBuffer(&self.location_buffer, path);
+                    },
+                    .locate => |index| self.relocate(index, path),
+                }
+            },
+        }
+    }
+
+    /// **Found again**: the recent row at `index` points at `path`, the folder
+    /// the project moved to, if that folder is a project.
+    fn relocate(self: *Welcome, index: usize, path: []const u8) void {
+        if (index >= self.rows.len) return;
+        const row = &self.rows[index];
+        const name = if (row.entry.name.len > 0) row.entry.name else std.fs.path.basename(row.entry.path);
+        if (!isProject(self.allocator, self.io, path)) {
+            self.failAt(.recent, "{s} has no {s}: pick the folder {s} moved to.", .{ path, manifest_mod.file_name, name });
+            return;
+        }
+        _ = self.recent.relocate(row.entry.path, path) catch |err| {
+            self.failAt(.recent, "The recent list could not be changed: {s}", .{@errorName(err)});
+            return;
+        };
+        for (self.rows, 0..) |*other, other_index| {
+            if (other_index != index and !other.removed and recent.samePath(other.entry.path, path)) other.removed = true;
+        }
+        row.entry.path = path;
+        row.found = .present;
+        row.removed = false;
+        row.appear = true;
+        self.saveRecent();
+        self.noteAt(.recent, "{s} is listed at {s} now.", .{ name, path });
+    }
+
+    /// Open the docs in the person's browser.
+    pub fn openDocs(self: *Welcome) void {
+        if (self.desktop) |desktop| return desktop.openPage(desktop.context, docs_url);
+        if (builtin.is_test) return;
+        if (!dvui.openURL(.{ .url = docs_url })) self.failAt(.top, "The browser did not open. The docs are at {s}", .{docs_url});
+    }
+
+    /// Where a pick starts: the Location typed, the folder above a moved
+    /// project's old place when that still exists.
+    fn pickStart(self: *Welcome, purpose: Purpose) ?[]const u8 {
+        switch (purpose) {
+            .open => return null,
+            .location => {
+                const location = self.expand(self.locationText()) orelse return null;
+                return if (isDirectory(self.io, location)) location else null;
+            },
+            .locate => |index| {
+                if (index >= self.rows.len) return null;
+                var parent = std.fs.path.dirname(self.rows[index].entry.path);
+                while (parent) |folder| : (parent = std.fs.path.dirname(folder)) {
+                    if (isDirectory(self.io, folder)) return folder;
+                }
+                return null;
+            },
+        }
+    }
+
+    /// **What a folder is**, for "Open folder…": a project, a folder inside
+    /// one, an empty folder, another folder, a file, or nothing.
+    pub fn classify(self: *Welcome, path: []const u8) FolderKind {
+        const stat = std.Io.Dir.cwd().statFile(self.io, path, .{}) catch return .missing;
+        if (stat.kind != .directory) return .file;
+        if (isProject(self.allocator, self.io, path)) return .project;
+        var parent = std.fs.path.dirname(path);
+        var steps: usize = 0;
+        while (parent) |folder| : (parent = std.fs.path.dirname(folder)) {
+            steps += 1;
+            if (steps > max_parent_steps) break;
+            if (isProject(self.allocator, self.io, folder)) return .{ .inside = self.own(folder) };
+        }
+        return if (isEmptyDirectory(self.io, path)) .empty else .other;
+    }
+
+    /// The name in the manifest at `root`, else the folder's name.
+    fn projectName(self: *Welcome, root: []const u8) []const u8 {
+        const arena = self.arena.allocator();
+        const fallback = std.fs.path.basename(root);
+        const path = std.fs.path.join(arena, &.{ root, manifest_mod.file_name }) catch return fallback;
+        const bytes = std.Io.Dir.cwd().readFileAlloc(self.io, path, self.allocator, .limited(256 * 1024)) catch return fallback;
+        defer self.allocator.free(bytes);
+        var parsed = manifest_mod.parse(self.allocator, bytes) catch return fallback;
+        defer parsed.deinit();
+        if (parsed.value.name.len == 0) return fallback;
+        return self.own(parsed.value.name);
+    }
+
+    /// Write `recent` back to its file. A failure is said under the list; the
+    /// list on screen keeps the change either way.
+    fn saveRecent(self: *Welcome) void {
+        const path = self.recent_path orelse return;
+        recent.saveFile(&self.recent, self.allocator, self.io, path) catch |err| {
+            self.failAt(.recent, "The recent list could not be saved: {s}", .{@errorName(err)});
+        };
     }
 
     /// **Open an example as a COPY** (docs/TEMPLATES.md → "Examples"): a fresh
@@ -345,7 +895,7 @@ pub const Welcome = struct {
         if (index >= templates.examples.len) return;
         const example = templates.examples[index];
         if (self.locationText().len == 0) {
-            self.failAt(.examples, "Choose the folder to copy the example into: the Location field above.", .{});
+            self.failAt(.examples, "Choose the folder to copy the example into: the Location on the New project page.", .{});
             return;
         }
         const location = self.expand(self.locationText()) orelse {
@@ -375,7 +925,7 @@ pub const Welcome = struct {
         log.info("copied the example {s} to {s}", .{ example.name, project.root });
         trusted_projects.trustNewProject(self.allocator, self.io, project.root);
         self.opened = self.own(project.root);
-        self.status = null;
+        self.clearStatus();
     }
 
     /// Where a copy goes, and what it is called.
@@ -405,7 +955,7 @@ pub const Welcome = struct {
 
     /// Report a failure to the user (and to the log), in the banner at the top
     /// of the sheet. The frame loop uses it when starting a chosen project
-    /// fails; the form's own refusals are said beside the form (`failAt`).
+    /// fails; the pages' own refusals are said beside them (`failAt`).
     pub fn fail(self: *Welcome, comptime format: []const u8, args: anytype) void {
         self.failAt(.top, format, args);
     }
@@ -414,19 +964,41 @@ pub const Welcome = struct {
     /// draws it scrolls it into view, so the words are on screen whichever
     /// button or key raised them.
     pub fn failAt(self: *Welcome, place: Place, comptime format: []const u8, args: anytype) void {
-        const text = std.fmt.allocPrint(self.arena.allocator(), format, args) catch "Something went wrong.";
         log.warn(format, args);
-        self.status = .{ .text = text, .is_error = true, .place = place };
+        self.say(place, true, format, args);
+    }
+
+    /// Tell the user something that is not a failure, where it belongs.
+    pub fn noteAt(self: *Welcome, place: Place, comptime format: []const u8, args: anytype) void {
+        log.info(format, args);
+        self.say(place, false, format, args);
+    }
+
+    fn say(self: *Welcome, place: Place, is_error: bool, comptime format: []const u8, args: anytype) void {
+        const text = std.fmt.allocPrint(self.arena.allocator(), format, args) catch "Something went wrong.";
+        self.status = .{ .text = text, .is_error = is_error, .place = place };
+        self.offer = null;
         self.status_unseen = true;
+    }
+
+    fn clearStatus(self: *Welcome) void {
+        self.status = null;
+        self.offer = null;
     }
 
     /// `~` / `~/x` expanded to the user's home; anything else copied. Owned by
     /// the sheet's arena.
     fn expand(self: *Welcome, path: []const u8) ?[]const u8 {
-        const arena = self.arena.allocator();
+        return self.expandWith(self.arena.allocator(), path);
+    }
+
+    /// `expand` into `arena`, which the caller owns (a frame's hint must not grow
+    /// the sheet's arena every frame). The home folder is the one `init` took
+    /// (`Options.home`), so a frame reads no environment.
+    fn expandWith(self: *Welcome, arena: Allocator, path: []const u8) ?[]u8 {
         if (path.len > 0 and path[0] == '~' and (path.len == 1 or path[1] == '/' or path[1] == '\\')) {
-            const home = user_paths.homeDir(self.allocator) orelse return arena.dupe(u8, path) catch null;
-            defer self.allocator.free(home);
+            const home = self.home_dir;
+            if (home.len == 0) return arena.dupe(u8, path) catch null;
             const rest = std.mem.trimStart(u8, path[1..], "/\\");
             if (rest.len == 0) return arena.dupe(u8, home) catch null;
             return std.fs.path.join(arena, &.{ home, rest }) catch null;
@@ -434,8 +1006,48 @@ pub const Welcome = struct {
         return arena.dupe(u8, path) catch null;
     }
 
-    fn own(self: *Welcome, text: []const u8) []const u8 {
+    pub fn own(self: *Welcome, text: []const u8) []const u8 {
         return self.arena.allocator().dupe(u8, text) catch "";
+    }
+
+    // ─── Motion ──────────────────────────────────────────────────────────────
+
+    /// Whether every transition is instant: the editor's Reduced motion
+    /// (`ds.motion.reduced`).
+    pub fn instant(_: *const Welcome) bool {
+        return ds.motion.reduced();
+    }
+
+    /// `target`, eased toward over `duration` with the design system's curve
+    /// (`ds.motion`), or `target` itself when motion is reduced (`ds.anim`
+    /// does that, and keeps its state in step for when motion comes back).
+    /// Called every frame with the same `id` and `key`, so the eased value has
+    /// a history.
+    pub fn ease(_: *const Welcome, id: dvui.Id, key: []const u8, target: f32, duration: i32) f32 {
+        return ds.anim.float(id, key, target, .{ .duration = duration, .easing = ds.motion.default });
+    }
+
+    /// A colour eased toward `target` (hover, selection).
+    pub fn easeColor(_: *const Welcome, id: dvui.Id, key: []const u8, target: dvui.Color) dvui.Color {
+        return ds.anim.color(id, key, target, .{ .duration = ds.motion.fast, .easing = ds.motion.default });
+    }
+
+    /// Start an appearance (0 → 1 over `ds.motion.normal`) for `id`.
+    pub fn startEnter(self: *const Welcome, id: dvui.Id) void {
+        if (self.instant()) return;
+        dvui.animation(id, "_zg_enter", .{
+            .start_val = 0,
+            .end_val = 1,
+            .end_time = ds.motion.normal,
+            .easing = ds.motion.default,
+        });
+    }
+
+    /// How far the appearance `startEnter` began has come: 1 when none runs.
+    pub fn entered(id: dvui.Id) f32 {
+        const animation = dvui.animationGet(id, "_zg_enter") orelse return 1;
+        dvui.refresh(null, @src(), id);
+        return std.math.clamp(animation.value(), 0, 1);
     }
 
     // ─── Drawing ─────────────────────────────────────────────────────────────
@@ -459,6 +1071,8 @@ pub const Welcome = struct {
     /// below the bar.
     pub fn drawSheet(self: *Welcome, ctx: *Context, chrome: bool) void {
         const theme = ds.tokens.current;
+        self.frame_ctx = ctx;
+        defer self.frame_ctx = null;
         // Runs after `root.deinit` (defers unwind in reverse): the keyboard's
         // focus ring over everything the sheet drew (`keyboard_focus.drawRing`).
         defer keyboard_focus.drawRing();
@@ -473,7 +1087,21 @@ pub const Welcome = struct {
         defer root.deinit();
         if (chrome) title_bar.draw(ctx, "Welcome", &.{});
 
-        const outer_padding = layout.snap(theme.space_xl);
+        // Esc goes back to the first page, taken before any widget draws
+        // because a focused field would eat it. Tab is never taken.
+        if (self.page != .home) {
+            for (dvui.events()) |*event| {
+                if (event.handled or event.evt != .key) continue;
+                const key = event.evt.key;
+                if (key.action != .down or key.code != .escape) continue;
+                event.handled = true;
+                self.goTo(.home);
+            }
+        }
+
+        const viewport = dvui.parentGet().data().contentRect();
+        // A short window keeps more of itself for the list.
+        const outer_padding = layout.snap(if (viewport.h < tagline_min_height) theme.space_lg else theme.space_xl);
 
         var scroll = ds.scrollArea(@src()).expand(.both).draw();
         {
@@ -481,101 +1109,108 @@ pub const Welcome = struct {
             // dvui's `gravity_x = 0.5` puts half the leftover width on the left,
             // and half of an odd remainder is half a logical pixel — 0.875 of a
             // physical one at 175 %. Every edge inside the column inherits it,
-            // which was eleven `snapped` findings from one number: both cards,
-            // all three fields, both buttons and every template card
-            // (`zigame ui lint . --pane welcome --scale 1.75`, 2026-09-06).
+            // which was eleven `snapped` findings from one number (2026-09-06).
             // Rounding the margin UP and giving the column what is left keeps
             // the left edge exact and the column at most a pixel narrower.
-            const available = scroll.sa.data().contentRect().w;
-            const wanted = @min(page_max_width + 2 * outer_padding, @max(320, available));
-            const side_margin = layout.snapUp(@max(0, (available - wanted) / 2));
-            const column_width = @max(0, available - 2 * side_margin - 2 * outer_padding);
-            var page = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_lg }, .{
+            //
+            // **A page's list or gallery takes the height the rest leaves**
+            // and scrolls inside its own box (`roomFor`), so the actions above
+            // never scroll away. Only when even the smallest list does not fit
+            // does the whole sheet scroll. The column asks for no height of
+            // its own: its measure is what the rest needs.
+            const area = scroll.sa.data().contentRect();
+            const wanted = @min(page_max_width + 2 * outer_padding, @max(320, area.w));
+            const side_margin = layout.snapUp(@max(0, (area.w - wanted) / 2));
+            const column_width = @max(0, area.w - 2 * side_margin - 2 * outer_padding);
+            var page = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_md }, .{
                 .min_size_content = .{ .w = column_width, .h = 0 },
                 .max_size_content = .{ .w = column_width, .h = dvui.max_float_safe },
                 .padding = dvui.Rect.all(outer_padding),
                 .margin = .{ .x = side_margin, .w = side_margin },
+                .expand = .vertical,
             });
             defer page.deinit();
+            self.page_id = page.data().id;
+            self.sheet_height = area.h;
 
-            self.drawHeader();
-            if (self.notice) |text| _ = drawBanner(text, false);
+            self.drawHeader(area.h >= tagline_min_height);
+            self.drawActions();
+            if (self.notice) |text| _ = drawBanner(text, false, null);
             self.drawStatusAt(.top);
+            if (self.show_path_field) {
+                // The field and what is said about it: one section, not a
+                // row of a form with the actions above (`ui_lint` column).
+                var section = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{ .expand = .horizontal });
+                defer section.deinit();
+                self.drawPathField();
+                self.drawStatusAt(.open);
+            } else self.drawStatusAt(.open);
 
-            if (column_width >= two_column_min_width) {
-                // Both halves are pinned to the same width: left to itself, a
-                // horizontal box hands the widest child the leftover space and
-                // the new-project form is much wider than the two side cards.
-                // **The form takes the larger share**, because the template
-                // gallery lives in it and a card is one of N equal slices of
-                // that share: at an even split the four cards were 73 logical
-                // px each and every description broke mid-word. The two side
-                // cards hold a heading, a sentence and a field, and read fine
-                // in what is left.
-                //
-                // Snapped: the RIGHT column starts at `form_width + space_md`,
-                // so a fractional split puts its card, its field and both its
-                // buttons on a three-quarter pixel at 175 %.
-                const usable = column_width - theme.space_md;
-                const form_width = layout.snapDown(usable * form_share);
-                const side_width = @max(0, usable - form_width);
-                var columns = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_md }, .{ .expand = .horizontal });
-                defer columns.deinit();
-                {
-                    var left = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_md }, columnOpts(form_width, 0));
-                    defer left.deinit();
-                    self.drawNewProject();
-                }
-                {
-                    // The examples go under the two short cards, where a
-                    // first-time window has room for them above the fold —
-                    // under New project they were off the bottom of a 1400 x
-                    // 860 window (the fixture that found it, 2026-09-26).
-                    var right = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_md }, columnOpts(side_width, 1));
-                    defer right.deinit();
-                    self.drawRecent();
-                    self.drawOpenFolder(ctx);
-                    self.drawExamples();
-                }
-            } else {
-                self.drawNewProject();
-                self.drawExamples();
-                self.drawRecent();
-                self.drawOpenFolder(ctx);
+            // The page fades in when it changes.
+            const page_id = dvui.parentGet().extendId(@src(), @backingInt(self.page));
+            if (self.page_changed) {
+                self.page_changed = false;
+                self.startEnter(page_id);
+            }
+            const alpha_before = dvui.alpha(entered(page_id));
+            defer dvui.alphaSet(alpha_before);
+            switch (self.page) {
+                .home => welcome_recent.drawRecentCard(self),
+                .new_project => welcome_pages.drawNewProject(self, column_width),
+                .examples => welcome_pages.drawExamples(self),
             }
         }
         scroll.deinit();
-        self.pollBrowse();
+        self.pollPick();
     }
 
-    /// The status, if it belongs at `place`: a banner, and — on the first
-    /// frame it is drawn — scrolled into view (the sheet is one scroll area,
-    /// and dvui's `scrollTo` brings a rect inside the nearest one).
-    fn drawStatusAt(self: *Welcome, place: Place) void {
+    /// **The height a box that scrolls on its own may take** (the recent list,
+    /// a gallery): the sheet's height less everything else the page drew, as
+    /// the last frame measured it. A scroll area asks its parent for all of
+    /// its content, so `expand` alone would grow the page instead. The page's
+    /// measure less the box's own is the rest, which does not depend on what
+    /// this answers, so it settles on the second frame and stays. A box the
+    /// last frame did not draw counts as nothing (dvui keeps a measure only
+    /// for a frame that drew it). Zero before the page is measured; the caller
+    /// keeps its own floor.
+    pub fn roomFor(self: *const Welcome, holder_id: dvui.Id) f32 {
+        const page = dvui.minSizeGet(self.page_id) orelse return 0;
+        const holder: f32 = if (dvui.minSizeGet(holder_id)) |size| size.h else 0;
+        return layout.snapDown(@max(0, self.sheet_height - (page.h - holder)));
+    }
+
+    /// The status, if it belongs at `place`: a banner, with the offer's button
+    /// when there is one. On the first frame it is drawn it fades in and is
+    /// scrolled into view (dvui's `scrollTo` brings a rect inside the nearest
+    /// scroll area).
+    pub fn drawStatusAt(self: *Welcome, place: Place) void {
         const status = self.status orelse return;
         if (status.place != place) return;
-        const shown = drawBanner(status.text, status.is_error);
+        const id = dvui.parentGet().extendId(@src(), @backingInt(place));
+        if (self.status_unseen) self.startEnter(id);
+        const alpha_before = dvui.alpha(entered(id));
+        defer dvui.alphaSet(alpha_before);
+        const shown = drawBanner(status.text, status.is_error, if (self.offer) |offer| offer.label() else null);
         if (self.status_unseen) {
             self.status_unseen = false;
-            dvui.scrollTo(.{ .screen_rect = shown });
+            dvui.scrollTo(.{ .screen_rect = shown.rect });
         }
+        if (shown.acted) self.acceptOffer();
     }
 
-    fn drawHeader(self: *Welcome) void {
+    fn drawHeader(self: *Welcome, tagline: bool) void {
         _ = self;
         const theme = ds.tokens.current;
         var header = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{ .expand = .horizontal });
         defer header.deinit();
         {
-            // ⚠ **The wordmark row states its own height, and the dot is centred
-            // by a SNAPPED MARGIN.** The row used to be as tall as whatever a
-            // 24 px heading measured (43.20 logical = 75.60 physical at 175 %),
-            // and `gravity_y = 0.5` on a 21-physical dot split a 54.6 px
-            // remainder in half — so the dot sat on a fraction, and the whole
-            // sheet under the header inherited the row's fractional height.
-            // Stating the height and rounding the inset DOWN puts both on the
-            // grid and leaves the spare physical pixel underneath, where nothing
-            // follows it (`title_bar.zig` centres its pills the same way).
+            // ⚠ **The wordmark row states its own height, and the dot and the
+            // version are centred by a SNAPPED MARGIN.** `gravity_y = 0.5` on a
+            // 21-physical dot split a 54.6 px remainder in half — so the dot sat
+            // on a fraction, and the whole sheet under the header inherited the
+            // row's fractional height. Stating the height and rounding the inset
+            // DOWN puts both on the grid (`title_bar.zig` centres its pills the
+            // same way).
             const wordmark_font = ds.fontSemibold(theme.font_size_2xl);
             const row_height = layout.snap(wordmark_font.textHeight());
             var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
@@ -598,329 +1233,63 @@ pub const Welcome = struct {
                 // No padding: the row's height IS the line box, so the label
                 // fills it and adds no remainder of its own.
                 .padding = dvui.Rect.all(0),
-                .gravity_y = 0.5,
             });
-        }
-        wrapped(@src(), 0, "An AI-first game engine: describe your game in the chat and watch it appear.", ds.font(theme.font_size_md), theme.text_secondary);
-    }
-
-    fn drawNewProject(self: *Welcome) void {
-        const theme = ds.tokens.current;
-        var card = ds.card(@src()).variant(.filled).gap(theme.space_sm).padding(theme.space_md).expand(.horizontal).draw();
-        defer card.deinit();
-        sectionTitle(0, "New project");
-
-        fieldLabel(0, "Name");
-        const name = textField(@src(), 1, &self.name_buffer, "My Game");
-        if (self.focus_name) {
-            // The field the refusal is about takes the keyboard; dvui scrolls
-            // a focused widget into view on the next frame.
-            self.focus_name = false;
-            dvui.focusWidget(name.id, null, null);
-        }
-        self.drawStatusAt(.name);
-        fieldLabel(1, "Location");
-        const location = textField(@src(), 2, &self.location_buffer, "~");
-        self.drawStatusAt(.location);
-        {
-            // The folder the two fields above add up to — and a line there
-            // from the start, so the first letter of a name does not add one
-            // and push every template card down under the pointer (25 px
-            // at 1.0, the first-hour walk, 2026-12-05). Before a name it says
-            // where the folder will go, in the Location's own words.
-            var hint_buffer: [path_capacity + 64]u8 = undefined;
-            const planned = self.plannedPath(self.allocator);
-            defer if (planned) |path| self.allocator.free(path);
-            const location_text = self.locationText();
-            const hint = if (planned) |path|
-                std.fmt.bufPrint(&hint_buffer, "Creates {s}", .{path}) catch path
-            else if (location_text.len > 0)
-                std.fmt.bufPrint(&hint_buffer, "Creates a new folder in {s}", .{location_text}) catch "Creates a new folder there."
-            else
-                "Pick a location for the new folder.";
-            wrapped(@src(), 0, hint, ds.font(theme.font_size_md), theme.text_muted);
-        }
-
-        fieldLabel(2, "Template");
-        {
-            // **The gallery is as many ROWS as it needs.** Every card is an
-            // equal share of its row, so a row of four in the 420 logical px the
-            // form gets on a 1280 px window at 175 % is 85 px a card — and every
-            // description breaks inside words ("a spinning cu / be",
-            // "PlayerControll / er"). No layout rule can see that: the text is
-            // not clipped, it wraps, and it wraps badly. `templatesPerRow` is
-            // the floor that decides how many fit; found by the live drive
-            // (2026-09-06), pinned by `welcome_tests.zig`.
-            var gallery = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{ .expand = .horizontal });
-            defer gallery.deinit();
-            const per_row = templatesPerRow(gallery.data().contentRect().w, templates.all.len);
-            var first: usize = 0;
-            while (first < templates.all.len) {
-                const last = @min(first + per_row, templates.all.len);
-                var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-                    .id_extra = first,
-                    .expand = .horizontal,
-                });
-                // Every row's cards are the width of a FULL row's share, so a
-                // short last row leaves its slack at the end instead of drawing
-                // two fat cards under four thin ones.
-                const card_width = templateCardWidth(row.data().contentRect().w, per_row);
-                for (templates.all[first..last], first..) |template, index| {
-                    if (self.drawTemplateCard(template, index, card_width)) self.selectTemplate(index);
-                }
-                row.deinit();
-                first = last;
-            }
-        }
-
-        {
-            var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
-            defer row.deinit();
-            if (ds.button(@src(), "Create").variant(.filled).icon("plus", ds.icons.plus).iconFirst().draw()) {
-                self.createProject();
-            }
-            dvui.labelNoFmt(@src(), "git init and a first commit are made for you.", .{}, .{
-                .font = ds.font(theme.font_size_md),
+            // The version, the way a person asks for help with it.
+            const version_font = ds.font(theme.font_size_md);
+            dvui.labelNoFmt(@src(), version.engine, .{}, .{
+                .font = version_font,
                 .color_text = .{ .color = theme.text_muted },
-                .gravity_y = 0.5,
+                .padding = dvui.Rect.all(0),
+                .margin = .{ .y = layout.snapDown(@max(0, (row_height - version_font.textHeight()) / 2)) },
             });
         }
-        self.drawStatusAt(.create);
-        if (name.enter_pressed or location.enter_pressed) self.createProject();
+        if (tagline) wrapped(@src(), 0, "An AI-first game engine: describe your game in the chat and watch it appear.", ds.font(theme.font_size_md), theme.text_secondary);
     }
 
-    /// One selectable template card. Returns true when clicked.
-    fn drawTemplateCard(self: *Welcome, template: templates.Template, index: usize, width: f32) bool {
+    /// **The actions**, on every page: New project and Open folder… first,
+    /// both filled — the two ways in — then Examples, and the docs at the end.
+    fn drawActions(self: *Welcome) void {
         const theme = ds.tokens.current;
-        const selected = index == self.template;
-        var frame = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{
-            .id_extra = index,
-            .tag = template_tags[index],
-            .expand = .vertical,
-            .min_size_content = .{ .w = width, .h = 0 },
-            .max_size_content = .{ .w = width, .h = dvui.max_float_safe },
-            .background = true,
-            // A selected template is a tonal surface with a SOLID accent ring:
-            // the accent at an alpha over a near-black card is the navy the
-            // design system ruled out (dvui-ds `d800c43`).
-            .color_fill = .{ .color = if (selected) theme.accentSoft() else theme.surface_2 },
-            .color_border = .{ .color = if (selected) theme.accent else theme.border },
-            // ⚠ `ds.border`, not `Rect.all`: a 1 logical px border is 1.75
-            // physical, so a card 26 logical px wider than its content is a
-            // HALF physical pixel wider than a whole number — and the next
-            // card in the row starts on it.
-            .border = ds.border(theme.border_width),
-            .corners = dvui.CornerRect.round(theme.radius_md),
-            .padding = ds.paddingXY(theme.space_md, theme.space_md),
-        });
-        // A tab stop, so the keyboard reaches every card: Enter or Space picks
-        // it (`dvui.clicked` answers the activate key) and the editor's ring
-        // shows where the keyboard is (the first-hour walk, 2026-12-05: Tab went
-        // Name, Location, Create, and every game came from the first template).
-        dvui.tabIndexSet(frame.data().id, null, frame.data().borderRectScale().r);
-        const clicked = dvui.clicked(frame.data(), .{});
-        var title_buffer: [64]u8 = undefined;
-        // ⚠ **Wrapped, like the description under it.** A card is one of N equal
-        // shares of the row, so its width shrinks every time a template is
-        // added — and a one-line title in a fixed-width card is a title that
-        // gets cut off. "Top Down 2D" wanted 82 logical px in a 73 px card at
-        // four templates, which is `ui_lint.elided` reporting it by name
-        // (2026-09-06).
-        wrapped(
-            @src(),
-            index,
-            prettyTemplateName(&title_buffer, template.name),
-            ds.fontMedium(theme.font_size_md),
-            if (selected) theme.text_primary else theme.text_secondary,
-        );
-        // On the SELECTED card's tonal fill the neutral ladder fails (the
-        // description 4.10:1, the controls line 2.19:1 — `contrast_tests.zig`'s
-        // highlight rule): the fill's own ink instead.
-        wrapped(@src(), index, template.description, ds.font(theme.font_size_sm), if (selected) theme.accentOnSoft() else theme.text_secondary);
-        // The keys, on their own quieter line, so the gallery answers "what do
-        // I press?" without opening anything. A template that binds nothing
-        // (`empty`) leaves `controls` empty and gets no line at all.
-        if (template.controls.len > 0) {
-            var controls_buffer: [192]u8 = undefined;
-            const line = std.fmt.bufPrint(&controls_buffer, "Controls: {s}", .{template.controls}) catch template.controls;
-            wrapped(@src(), index, line, ds.font(theme.font_size_sm), if (selected) theme.accentOnSoft() else theme.text_muted);
+        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
+        defer row.deinit();
+        if (ds.button(@src(), "New project").variant(.filled).size(.md).icon("plus", ds.icons.plus).iconFirst().tag(tags.new_project).draw()) {
+            self.goTo(.new_project);
         }
-        frame.deinit();
-        return clicked;
-    }
-
-    /// **The Examples card**: one card per finished example game, each with
-    /// **Open a copy** (`openExample`). Laid out like the template gallery —
-    /// as many rows as keep every card above `min_card_content_width`.
-    fn drawExamples(self: *Welcome) void {
-        const theme = ds.tokens.current;
-        var card = ds.card(@src()).variant(.filled).gap(theme.space_sm).padding(theme.space_md).expand(.horizontal).draw();
-        defer card.deinit();
-        sectionTitle(3, "Examples");
-        wrapped(@src(), 0, "Finished small games to open, play and take apart. Open a copy puts a fresh one in the Location folder above; the example itself never changes.", ds.font(theme.font_size_md), theme.text_muted);
-        var gallery = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{ .expand = .horizontal });
-        defer gallery.deinit();
-        const count = templates.examples.len;
-        const per_row = templatesPerRow(gallery.data().contentRect().w, count);
-        var first: usize = 0;
-        while (first < count) {
-            const last = @min(first + per_row, count);
-            var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-                .id_extra = first,
-                .expand = .horizontal,
-            });
-            const card_width = templateCardWidth(row.data().contentRect().w, per_row);
-            for (templates.examples[first..last], first..) |example, index| {
-                if (drawExampleCard(example, index, card_width)) self.openExample(index);
-            }
-            row.deinit();
-            first = last;
+        if (ds.button(@src(), "Open folder…").variant(.filled).size(.md).icon("folder-open", ds.icons.folder_open).iconFirst().disabled(self.asking != null).tag(tags.open_folder).draw()) {
+            self.pick(.open);
         }
-        self.drawStatusAt(.examples);
-    }
-
-    /// One example: its name, what it is, what it grew from, and **Open a
-    /// copy**. Returns true when that button was pressed.
-    fn drawExampleCard(example: templates.Template, index: usize, width: f32) bool {
-        const theme = ds.tokens.current;
-        var frame = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{
-            .id_extra = index,
-            .expand = .vertical,
-            .min_size_content = .{ .w = width, .h = 0 },
-            .max_size_content = .{ .w = width, .h = dvui.max_float_safe },
-            .background = true,
-            .color_fill = .{ .color = theme.surface_2 },
-            .color_border = .{ .color = theme.border },
-            .border = ds.border(theme.border_width),
-            .corners = dvui.CornerRect.round(theme.radius_md),
-            .padding = ds.paddingXY(theme.space_md, theme.space_md),
-        });
-        defer frame.deinit();
-        var title_buffer: [64]u8 = undefined;
-        wrapped(@src(), index, prettyTemplateName(&title_buffer, example.name), ds.fontMedium(theme.font_size_md), theme.text_primary);
-        wrapped(@src(), index, example.description, ds.font(theme.font_size_sm), theme.text_secondary);
-        var base_buffer: [64]u8 = undefined;
-        var grown_buffer: [96]u8 = undefined;
-        const grown = std.fmt.bufPrint(&grown_buffer, "Grown from {s}", .{prettyTemplateName(&base_buffer, example.based_on)}) catch example.based_on;
-        wrapped(@src(), index, grown, ds.font(theme.font_size_sm), theme.text_muted);
-        return ds.button(@src(), "Open a copy")
-            .variant(.outlined)
-            .size(.sm)
-            .icon("copy", ds.icons.copy)
-            .iconFirst()
-            .idExtra(index)
-            .tag(example_tags[index])
-            .draw();
-    }
-
-    fn drawRecent(self: *Welcome) void {
-        const theme = ds.tokens.current;
-        var card = ds.card(@src()).variant(.filled).gap(theme.space_sm).padding(theme.space_md).expand(.horizontal).draw();
-        defer card.deinit();
-        sectionTitle(1, "Recent projects");
-        const items = self.recent.items();
-        if (items.len == 0) {
-            wrapped(@src(), 0, "Nothing here yet. The games you create or open are listed here.", ds.font(theme.font_size_md), theme.text_muted);
-            return;
+        if (ds.button(@src(), "Examples").variant(.outlined).size(.md).icon("gamepad", ds.icons.gamepad_2).iconFirst().tag(tags.examples).draw()) {
+            self.goTo(.examples);
         }
-        for (items, 0..) |entry, index| {
-            const gone = index < self.missing.len and self.missing[index];
-            if (self.drawRecentRow(entry, index, gone)) self.openRecent(index);
+        ds.spacer(@src());
+        if (ds.button(@src(), "Documentation").variant(.ghost).size(.md).icon("book-open", ds.icons.book_open).iconFirst().tag(tags.docs).draw()) {
+            self.openDocs();
         }
-        self.drawStatusAt(.recent);
     }
 
-    /// One recent row: name, path, and either its age or "not found".
-    fn drawRecentRow(self: *Welcome, entry: recent.Entry, index: usize, gone: bool) bool {
+    /// The typed-path field: shown when a path came from the command line or
+    /// the system's folder picker is not there.
+    fn drawPathField(self: *Welcome) void {
         const theme = ds.tokens.current;
-        var hovered = false;
-        var row = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{
-            .id_extra = index,
-            .expand = .horizontal,
-            .background = true,
-            .color_fill = .{ .color = if (hoveredLast(index)) theme.surface_3 else theme.surface_2 },
-            .corners = dvui.CornerRect.round(theme.radius_md),
-            .padding = ds.paddingXY(theme.space_md, theme.space_sm),
-        });
-        const clicked = dvui.clicked(row.data(), .{ .hovered = &hovered });
-        const name_color = if (gone) theme.text_muted else if (hovered) theme.accent else theme.text_primary;
-        {
-            // Name and age share the first line (a spacer pushes the age right);
-            // the path gets the second, clipped when it is too long. Putting the
-            // age beside a full-width column instead would leave it no room: the
-            // path's natural width eats the whole row.
-            var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .id_extra = index, .expand = .horizontal });
-            defer line.deinit();
-            dvui.labelNoFmt(@src(), if (entry.name.len > 0) entry.name else std.fs.path.basename(entry.path), .{}, .{
-                .font = ds.fontMedium(theme.font_size_md),
-                .color_text = .{ .color = name_color },
-                .gravity_y = 0.5,
-                .id_extra = index,
-            });
-            ds.spacer(@src());
-            var age_buffer: [48]u8 = undefined;
-            const caption: []const u8 = if (gone) "not found" else recent.describeAge(&age_buffer, entry.opened_at, self.now);
-            dvui.labelNoFmt(@src(), caption, .{}, .{
-                .font = ds.font(theme.font_size_md),
-                // The quieter red is a TOKEN, not the loud one at an alpha: a
-                // colour at 0.8 over a near-black surface is a different hue,
-                // not the same colour turned down (dvui-ds `d800c43`).
-                .color_text = .{ .color = if (gone) theme.destructive_muted else theme.text_ghost },
-                .gravity_y = 0.5,
-                .id_extra = index,
-            });
-        }
-        dvui.labelNoFmt(@src(), entry.path, .{}, .{
-            .font = ds.font(theme.font_size_md),
-            .color_text = .{ .color = if (gone) theme.text_ghost else theme.text_muted },
-            .id_extra = index,
-        });
-        row.deinit();
-        const key: dvui.Id = @fromBackingInt(@intCast(0x3000 + index));
-        dvui.dataGetPtrDefault(null, key, "_zg_hover", bool, false).* = hovered;
-        return clicked;
-    }
-
-    /// Whether row `index` was hovered on the previous frame (the fill is painted
-    /// before this frame's hover is known).
-    fn hoveredLast(index: usize) bool {
-        const key: dvui.Id = @fromBackingInt(@intCast(0x3000 + index));
-        return dvui.dataGetPtrDefault(null, key, "_zg_hover", bool, false).*;
-    }
-
-    fn drawOpenFolder(self: *Welcome, ctx: *Context) void {
-        const theme = ds.tokens.current;
-        var card = ds.card(@src()).variant(.filled).gap(theme.space_sm).padding(theme.space_md).expand(.horizontal).draw();
-        defer card.deinit();
-        sectionTitle(2, "Open a folder");
-        wrapped(@src(), 0, "Any folder holding a project.json.", ds.font(theme.font_size_md), theme.text_muted);
+        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal, .tag = tags.path_field });
+        defer row.deinit();
         const field = textField(@src(), 3, &self.open_buffer, host_look.examplePath());
-        {
-            var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
-            defer row.deinit();
-            if (ds.button(@src(), "Open").variant(.outlined).icon("folder-open", ds.icons.folder_open).iconFirst().draw()) {
-                self.openPath(self.openText());
-            }
-            if (has_folder_dialog) {
-                if (ds.button(@src(), "Browse…").variant(.ghost).disabled(self.browsing).draw()) self.browse(ctx);
-            }
-        }
-        self.drawStatusAt(.open);
-        if (field.enter_pressed) self.openPath(self.openText());
+        if (ds.button(@src(), "Open").variant(.outlined).size(.md).gravityY(0.5).draw() or field.enter_pressed) self.openPath(self.openText());
     }
 
     // ─── The native folder picker ────────────────────────────────────────────
 
     /// SDL answers on its own thread, so the pick lands in this guarded slot and
-    /// `pollBrowse` moves it into the field on the next frame. The lock is a
+    /// `pollPick` hands it to `answer` on the next frame. The lock is a
     /// spinlock for the same reason `ops/log_buffer.zig` uses one: SDL's
     /// callback thread has no `std.Io` to hand a `std.Io.Mutex`, and the
     /// critical section is one uncontended `memcpy` of a path.
     const Picked = struct {
+        const Kind = enum { none, picked, cancelled, failed };
         var locked: std.atomic.Value(bool) = .init(false);
         var buffer: [path_capacity]u8 = undefined;
         var len: usize = 0;
-        var ready: bool = false;
+        var kind: Kind = .none;
 
         fn lock() void {
             while (locked.swap(true, .acquire)) std.atomic.spinLoopHint();
@@ -930,83 +1299,91 @@ pub const Welcome = struct {
             locked.store(false, .release);
         }
 
-        fn deliver(path: []const u8) void {
+        fn clear() void {
+            lock();
+            defer unlock();
+            kind = .none;
+        }
+
+        fn deliver(answer_kind: Kind, path: []const u8) void {
             lock();
             defer unlock();
             const count = @min(path.len, buffer.len - 1);
             @memcpy(buffer[0..count], path[0..count]);
             len = count;
-            ready = true;
+            kind = answer_kind;
         }
 
-        fn take(out: []u8) ?[]const u8 {
+        fn take(out: []u8) ?Answer {
             lock();
             defer unlock();
-            if (!ready) return null;
-            ready = false;
-            const count = @min(len, out.len);
-            @memcpy(out[0..count], buffer[0..count]);
-            return out[0..count];
+            const taken = kind;
+            kind = .none;
+            return switch (taken) {
+                .none => null,
+                .cancelled => .cancelled,
+                .failed => .failed,
+                .picked => blk: {
+                    const count = @min(len, out.len);
+                    @memcpy(out[0..count], buffer[0..count]);
+                    break :blk .{ .picked = out[0..count] };
+                },
+            };
         }
     };
 
-    fn browse(self: *Welcome, ctx: *Context) void {
-        if (!has_folder_dialog) return;
-        self.browsing = true;
-        const start: ?[:0]const u8 = null;
-        sdl3.dialog.showOpenFolder(void, folderPicked, null, ctx.window.handle, start, false);
-    }
-
     fn folderPicked(_: ?*void, file_list: ?[]const [*:0]const u8, _: ?usize, err: bool) void {
-        if (err) {
-            Picked.deliver("");
-            return;
-        }
-        const list = file_list orelse {
-            Picked.deliver("");
-            return;
-        };
-        if (list.len == 0) {
-            Picked.deliver("");
-            return;
-        }
-        Picked.deliver(std.mem.span(list[0]));
+        if (err) return Picked.deliver(.failed, "");
+        const list = file_list orelse return Picked.deliver(.failed, "");
+        if (list.len == 0) return Picked.deliver(.cancelled, "");
+        Picked.deliver(.picked, std.mem.span(list[0]));
     }
 
-    fn pollBrowse(self: *Welcome) void {
-        if (!has_folder_dialog or !self.browsing) return;
+    fn pollPick(self: *Welcome) void {
+        if (self.asking == null or self.desktop != null) return;
         var buffer: [path_capacity]u8 = undefined;
-        const picked = Picked.take(&buffer) orelse return;
-        self.browsing = false;
-        if (picked.len == 0) return; // cancelled
-        setBuffer(&self.open_buffer, picked);
-        self.openPath(picked);
+        const result = Picked.take(&buffer) orelse return;
+        self.answer(result);
     }
 };
 
 // ─── Small shared pieces ─────────────────────────────────────────────────────
 
-/// A column of the two-column layout: exactly `width` wide, so the wider half
-/// cannot steal the other's space.
-fn columnOpts(width: f32, key: usize) dvui.Options {
-    return .{
-        .min_size_content = .{ .w = width, .h = 0 },
-        .max_size_content = .{ .w = width, .h = dvui.max_float_safe },
-        .expand = .vertical,
-        .id_extra = key,
-    };
+/// The file system's answer for a remembered folder.
+pub fn probeFolder(io: std.Io, allocator: Allocator, path: []const u8) Found {
+    if (!isDirectory(io, path)) return .missing;
+    return if (isProject(allocator, io, path)) .present else .not_project;
+}
+
+/// A row's stable identity: its path when the sheet opened.
+pub fn rowKey(path: []const u8) u64 {
+    return std.hash.Wyhash.hash(0x77656c63, path);
+}
+
+/// The id a recent row's motion and hover are kept under.
+pub fn rowId(key: u64) dvui.Id {
+    return @fromBackingInt(@intCast(key));
+}
+
+/// Whether the thing kept under `key` was hovered on the previous frame (a
+/// fill is painted before this frame's hover is known).
+pub fn hoveredLast(key: dvui.Id) bool {
+    return dvui.dataGetPtrDefault(null, key, "_zg_hover", bool, false).*;
+}
+
+pub fn setHovered(key: dvui.Id, hovered: bool) void {
+    dvui.dataGetPtrDefault(null, key, "_zg_hover", bool, false).* = hovered;
 }
 
 /// Text that wraps at the column's width instead of being clipped — every
 /// sentence here is written by a template author or by the file system, so none
 /// of them can be assumed to fit.
-fn wrapped(src: std.builtin.SourceLocation, key: usize, text: []const u8, font: dvui.Font, color: dvui.Color) void {
+pub fn wrapped(src: std.builtin.SourceLocation, key: usize, text: []const u8, font: dvui.Font, color: dvui.Color) void {
     // ⚠ **The block rounds its OWN height.** A paragraph is n x a font's line
     // box, the line box is fractional (14.30, 15.60, 16.90 logical px in this
     // face), and everything laid out under it then starts on a fraction that no
-    // amount of snapping the thing below can undo — which was every remaining
-    // `snapped` finding on this sheet at 175 % and 2.0. `ds.snapHeightBox` pins
-    // the height to what the block measured last frame, rounded.
+    // amount of snapping the thing below can undo. `ds.snapHeightBox` pins the
+    // height to what the block measured last frame, rounded.
     var block = ds.snapHeightBox(src, key);
     defer block.deinit();
     var text_layout = dvui.textLayout(src, .{ .break_lines = true }, .{
@@ -1025,7 +1402,7 @@ fn wrapped(src: std.builtin.SourceLocation, key: usize, text: []const u8, font: 
 /// A card's heading. `key` disambiguates the shared `@src()` when several are
 /// drawn under the same parent (dvui derives a widget's id from the call site
 /// plus its parent, so two calls from one helper collide without it).
-fn sectionTitle(key: usize, text: []const u8) void {
+pub fn sectionTitle(key: usize, text: []const u8) void {
     const theme = ds.tokens.current;
     // Snapped for the same reason `wrapped` is: a heading's height is its font's
     // line box, and the card's whole stack starts under it.
@@ -1040,7 +1417,7 @@ fn sectionTitle(key: usize, text: []const u8) void {
 }
 
 /// The label above a text field; `key` as in `sectionTitle`.
-fn fieldLabel(key: usize, text: []const u8) void {
+pub fn fieldLabel(key: usize, text: []const u8) void {
     const theme = ds.tokens.current;
     var block = ds.snapHeightBox(@src(), key);
     defer block.deinit();
@@ -1051,22 +1428,25 @@ fn fieldLabel(key: usize, text: []const u8) void {
     });
 }
 
-/// A note (`is_error` paints it in the destructive colour).
+/// What a banner reported this frame.
+pub const BannerResult = struct {
+    /// Physical, what `dvui.scrollTo` takes.
+    rect: dvui.Rect.Physical,
+    /// Its action button was pressed.
+    acted: bool = false,
+};
+
+/// A note (`is_error` paints it in the destructive colour), with one action
+/// button under the words when `action` names one.
 ///
 /// A banner is a PANEL, so its tint is `statusWash` and its ink
-/// `onStatusSoft` of the same base (dvui-ds `8fa44bc`). It used to be
-/// `tint.opacity(0.10)` over the background, which is the trap the design
-/// system's whole accent pass was about: at a low alpha over a near-black
-/// surface every hue composites to the same murky slate, so the error banner
-/// and the note banner were nearly the same colour. This slipped past
-/// `theme_accent_tests` because the composite went through a local called
-/// `tint` first — the rule now greps the SINK as well as the expression.
-///
-/// Answers the banner's rect, physical (what `dvui.scrollTo` takes).
-fn drawBanner(text: []const u8, is_error: bool) dvui.Rect.Physical {
+/// `onStatusSoft` of the same base (dvui-ds `8fa44bc`): at a low alpha over a
+/// near-black surface every hue composites to the same murky slate, so the
+/// error banner and the note banner were nearly the same colour.
+pub fn drawBanner(text: []const u8, is_error: bool, action: ?[]const u8) BannerResult {
     const theme = ds.tokens.current;
     const tint = if (is_error) theme.destructive else theme.accent;
-    var banner = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
+    var banner = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{
         .id_extra = @intFromBool(is_error),
         .expand = .horizontal,
         .background = true,
@@ -1078,11 +1458,13 @@ fn drawBanner(text: []const u8, is_error: bool) dvui.Rect.Physical {
     });
     defer banner.deinit();
     wrapped(@src(), @intFromBool(is_error), text, ds.font(theme.font_size_md), theme.onStatusSoft(tint));
-    return banner.data().rectScale().r;
+    var acted = false;
+    if (action) |words| acted = ds.button(@src(), words).variant(.outlined).size(.sm).tag(tags.offer).draw();
+    return .{ .rect = banner.data().rectScale().r, .acted = acted };
 }
 
 /// What a text field reported this frame.
-const FieldResult = struct {
+pub const FieldResult = struct {
     enter_pressed: bool,
     focused: bool,
     /// The entry's widget id (what `dvui.focusWidget` takes).
@@ -1091,15 +1473,11 @@ const FieldResult = struct {
 
 /// One of the sheet's text fields — **the design system's `textInput`, straight**.
 ///
-/// It used to be a hand-rolled `dvui.TextEntryWidget` built from
-/// `ds.textInput(…).inputOpts(…)`, because the DS builder only drew and this
-/// sheet needs the Enter key (Enter in the name field creates the project). That
-/// bypass is what let the two halves drift: the DS's `draw()` was the only place
-/// that could state the entry's box, and the box it did NOT state is what cut
-/// the folder placeholder's descenders off (dvui-ds `0c43a12`). `draw()` reports
-/// Enter, focus and the entry's own id now, so there is one door
-/// (dvui-ds `9c6267e`).
-fn textField(
+/// It used to be a hand-rolled `dvui.TextEntryWidget`, because the DS builder
+/// only drew and this sheet needs the Enter key. That bypass is what let the
+/// two halves drift (dvui-ds `0c43a12`). `draw()` reports Enter, focus and the
+/// entry's own id now, so there is one door (dvui-ds `9c6267e`).
+pub fn textField(
     src: std.builtin.SourceLocation,
     id_extra: usize,
     buffer: []u8,
@@ -1116,8 +1494,7 @@ fn textField(
     // font it draws it in — the lint has no font and cannot measure a glyph
     // (`ui_lint.clipped`, `ui_dump.noteTextBox`). The numbers are measured OF
     // THE ENTRY'S CONTENT RECT, so the padding the entry hands its inner text
-    // layout is part of them: dvui's capture cannot see an inset a widget gives
-    // a child.
+    // layout is part of them.
     const shown = if (trimmed(buffer).len > 0) trimmed(buffer) else placeholder;
     const options = ds.textInput(src, buffer).size(.md).inputOpts(ds.tokens.current.border_input);
     const box = options.fontGet().textSize(shown);
@@ -1128,7 +1505,7 @@ fn textField(
 }
 
 /// Overwrite a NUL-terminated field buffer with `text` (clipped to fit).
-fn setBuffer(buffer: []u8, text: []const u8) void {
+pub fn setBuffer(buffer: []u8, text: []const u8) void {
     @memset(buffer, 0);
     const count = @min(text.len, buffer.len - 1);
     @memcpy(buffer[0..count], text[0..count]);
@@ -1156,6 +1533,15 @@ fn pathExists(io: std.Io, path: []const u8) bool {
 pub fn isDirectory(io: std.Io, path: []const u8) bool {
     const stat = std.Io.Dir.cwd().statFile(io, path, .{}) catch return false;
     return stat.kind == .directory;
+}
+
+/// `path` is a folder with nothing in it.
+pub fn isEmptyDirectory(io: std.Io, path: []const u8) bool {
+    var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return false;
+    defer dir.close(io);
+    var walker = dir.iterate();
+    const first = walker.next(io) catch return false;
+    return first == null;
 }
 
 /// A project name as a folder name: spaces and separators become `-`, anything
@@ -1218,62 +1604,16 @@ pub fn prettyTemplateName(buffer: []u8, id: []const u8) []const u8 {
     return std.mem.trim(u8, buffer[0..length], " ");
 }
 
-/// The content width `drawNewProject` hands each of `count` template cards,
-/// given `row_width` (the horizontal box's `contentRect().w`), so every card
-/// fits the row with no overflow.
-///
-/// `drawTemplateCard`'s box passes this value as `min/max_size_content.w`,
-/// which dvui measures as CONTENT size and then adds the card's own padding
-/// and border on top (`Options.min_sizeGet`: "padding/border/margin will be
-/// added to this") — so a per-card share of `row_width` has to leave room for
-/// that overhead, or the last card in the row quietly overflows off the edge
-/// of the "New project" panel once there are enough templates to make it bite
-/// (four, `templates.all` as of this comment: found by reading a real capture
-/// of the sheet, not by a test — the round-trip and card-buffer tests never
-/// render a pixel). `welcome_tests.zig` checks the invariant this function
-/// exists to hold: `count` cards at this width, plus their chrome and the
-/// gaps between them, sum to at most `row_width`.
-/// **Narrowest a template card's CONTENT may be**, in logical pixels.
-///
-/// A card holds a pretty name, a one-line description and a "Controls:" line,
-/// all wrapped. Under this the wrap starts landing inside words rather than
-/// between them, which the live drive found at 175 % on a 1280 px window and no
-/// layout rule can report (the text is not cut off — it is broken).
-/// `templatesPerRow` chooses the number of columns that keeps every card above
-/// it, down to one. 150 at an 11 px body, 180 at 13 px: the same words per line.
-pub const min_card_content_width: f32 = 180;
-
-/// How many template cards fit one row of `row_width` while every card clears
-/// `min_card_content_width` — the whole gallery when it fits, one when nothing
-/// does. `drawNewProject` then draws `ceil(count / per_row)` rows.
-pub fn templatesPerRow(row_width: f32, count: usize) usize {
-    if (count <= 1) return 1;
-    var per_row = count;
-    while (per_row > 1) : (per_row -= 1) {
-        if (templateCardWidth(row_width, per_row) >= min_card_content_width) break;
-    }
-    return per_row;
-}
-
-pub fn templateCardWidth(row_width: f32, count: usize) f32 {
-    const theme = ds.tokens.current;
-    const n: f32 = @floatFromInt(count);
-    const chrome = 2 * (theme.space_md + theme.border_width);
-    const share = @max(0, (row_width - theme.space_sm * (n - 1)) / n - chrome);
-    // ⚠ **Snapped DOWN.** An equal share of a row is a fraction three times out
-    // of four, and each card's left edge is the sum of the ones before it — so
-    // the second card sat a quarter of a physical pixel out at 175 %, the third
-    // a half and the fourth three quarters. Rounding each card down leaves the
-    // slack at the END of the row, where no edge follows it.
-    //
-    // Outside a frame there is no window scale to snap against and the raw share
-    // is the answer — this is a `pub fn` with a unit test on it
-    // (`welcome_tests.zig`), and a layout helper has no business crashing one.
-    if (dvui.current_window == null) return share;
-    return layout.snapDown(share);
-}
+/// Narrowest a template card's content may be (`welcome_pages.zig`, the page
+/// that draws the gallery).
+pub const min_card_content_width = welcome_pages.min_card_content_width;
+/// How many template cards fit one row (`welcome_pages.templatesPerRow`).
+pub const templatesPerRow = welcome_pages.templatesPerRow;
+/// The content width each card of a row gets (`welcome_pages.templateCardWidth`).
+pub const templateCardWidth = welcome_pages.templateCardWidth;
 
 test {
     _ = @import("welcome_tests.zig");
+    _ = @import("welcome_fit_tests.zig");
     _ = @import("recent_tests.zig");
 }

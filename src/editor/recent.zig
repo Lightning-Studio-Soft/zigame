@@ -36,8 +36,11 @@ const is_windows = builtin.os.tag == .windows;
 /// read for what it has (unknown keys are ignored) and rewritten as this one.
 pub const format_version: u32 = 1;
 
-/// Most projects kept. The oldest fall off the end.
-pub const max_entries: usize = 10;
+/// Most projects kept. The oldest fall off the end. Fifty, not ten: the
+/// welcome sheet folds the ones that can't be found into one line and offers a
+/// search once the list is long, so a long list costs no room, while ten pushed
+/// a project out after a few days of trying templates.
+pub const max_entries: usize = 50;
 
 /// Largest recent file we will read (a full list is well under 4 KB).
 pub const max_file_bytes: usize = 64 * 1024;
@@ -111,6 +114,55 @@ pub const List = struct {
         }
         try self.entries.insert(self.allocator, 0, owned);
         while (self.entries.items.len > max_entries) _ = self.entries.pop();
+    }
+
+    /// Forget the entry for `path`; the folder itself is never touched.
+    /// Answers whether there was one.
+    pub fn remove(self: *List, path: []const u8) bool {
+        var found = false;
+        var index: usize = 0;
+        while (index < self.entries.items.len) {
+            if (samePath(self.entries.items[index].path, path)) {
+                _ = self.entries.orderedRemove(index);
+                found = true;
+                continue;
+            }
+            index += 1;
+        }
+        return found;
+    }
+
+    /// **A project that moved**: the entry for `old_path` points at `new_path`
+    /// from now on, in the same place in the list, keeping its name and time.
+    /// Another entry for `new_path` is dropped, so the folder is listed once.
+    /// Answers whether `old_path` was listed.
+    pub fn relocate(self: *List, old_path: []const u8, new_path: []const u8) !bool {
+        var found: ?usize = null;
+        for (self.entries.items, 0..) |entry, index| {
+            if (samePath(entry.path, old_path)) {
+                found = index;
+                break;
+            }
+        }
+        var moved = found orelse return false;
+        self.entries.items[moved].path = try self.arena.allocator().dupe(u8, new_path);
+        var index: usize = 0;
+        while (index < self.entries.items.len) {
+            if (index != moved and samePath(self.entries.items[index].path, new_path)) {
+                _ = self.entries.orderedRemove(index);
+                if (index < moved) moved -= 1;
+                continue;
+            }
+            index += 1;
+        }
+        return true;
+    }
+
+    /// Newest first by `opened_at`; an unknown time (0) goes last, and equal
+    /// times keep the file's order. The file is written newest first already,
+    /// but a hand-edited one or another engine's need not be.
+    pub fn sortNewestFirst(self: *List) void {
+        std.sort.insertion(Entry, self.entries.items, {}, newerFirst);
     }
 
     /// Append an entry as it was read from the file (no re-ordering, no cap).
@@ -222,6 +274,37 @@ pub fn note(allocator: Allocator, io: std.Io, path: []const u8, name: []const u8
     saveFile(&list, allocator, io, file) catch |err| {
         log.warn("{s} not written ({s})", .{ file, @errorName(err) });
     };
+}
+
+fn newerFirst(_: void, left: Entry, right: Entry) bool {
+    return left.opened_at > right.opened_at;
+}
+
+/// **A path the way a row shows it**: under `home` it starts with `~`
+/// ("~/zigame/sky-climb"); anything else is the path itself. Written into
+/// `buffer`; a path that does not fit comes back unchanged.
+pub fn shortPath(buffer: []u8, path: []const u8, home: []const u8) []const u8 {
+    const trimmed_home = std.mem.trimEnd(u8, home, "/\\");
+    if (trimmed_home.len == 0 or path.len <= trimmed_home.len) return path;
+    if (!samePath(path[0..trimmed_home.len], trimmed_home)) return path;
+    const next = path[trimmed_home.len];
+    if (next != '/' and next != '\\') return path;
+    const rest = path[trimmed_home.len..];
+    if (rest.len + 1 > buffer.len) return path;
+    buffer[0] = '~';
+    @memcpy(buffer[1..][0..rest.len], rest);
+    return buffer[0 .. rest.len + 1];
+}
+
+/// Whether `entry` answers a search: every word of `query` is in its name or
+/// its path, whatever the case. An empty query matches everything.
+pub fn matches(entry: Entry, query: []const u8) bool {
+    var words = std.mem.tokenizeAny(u8, query, " \t");
+    while (words.next()) |word| {
+        if (std.ascii.findIgnoreCase(entry.name, word) == null and
+            std.ascii.findIgnoreCase(entry.path, word) == null) return false;
+    }
+    return true;
 }
 
 /// Wall-clock Unix seconds.

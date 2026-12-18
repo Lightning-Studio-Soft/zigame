@@ -1423,9 +1423,10 @@ glass".
 **The welcome sheet is a pane too** (`--pane welcome`, 2026-09-06): the window before any
 project is open, drawn on its own rather than as a subtree of the two-pane frame
 (`ui_dump.WelcomeScene`). ⚠ It is **sandboxed** — pointed at a recent-project file that
-cannot exist and given a fixed `~/zigame` Location — because the real sheet reads this
-user's recent list and this machine's home directory, and a fixture of that is a picture of
-one developer's desktop. `tests/ui/welcome@1.00.png` and `welcome@1.75.png` are its
+cannot exist, given a fixed `~/zigame` Location and a fixed home `~` stands for
+(`WelcomeScene.fixed_home`, longer than any line the sheet has room for) — because the real
+sheet reads this user's recent list and this machine's home directory, and a fixture of that
+is a picture of one developer's desktop, or of a test runner's own long home. `tests/ui/welcome@1.00.png` and `welcome@1.75.png` are its
 fixtures; the lint over it was 3 `clipped` + 2 `elided` + 8 `grid` + 16 `snapped` the day it
 was added and is **0 at 1.0, 1.75 and 2.0** now.
 

@@ -52,6 +52,8 @@ pub const sheet_tag = "settings-sheet";
 pub const first_bus_tag = "settings-bus";
 /// The reduced-transparency checkbox.
 pub const transparency_tag = "settings-transparency";
+/// The reduced-motion checkbox.
+pub const motion_tag = "settings-motion";
 /// The interface size's `−` and `+` buttons and the readout between them.
 pub const ui_smaller_tag = "settings-ui-smaller";
 pub const ui_larger_tag = "settings-ui-larger";
@@ -299,8 +301,14 @@ pub const SettingsSheet = struct {
     /// slider moves), every frame the mix section is drawn. Answers whether
     /// any strip is sounding, so the pane keeps redrawing while it does.
     fn refreshLevels(self: *SettingsSheet, session: *Session, allocator: Allocator) bool {
-        const list = session.ops().getBuses(allocator) catch return false;
-        defer Session.freeBuses(allocator, list);
+        // The list on the stack: a heap list every frame is what made the
+        // open General page allocate on every frame it drew. The most strips
+        // there are, with their names, fit with room to spare; a bigger mix
+        // would still read, from the heap.
+        var buffer: [4096]u8 = undefined;
+        var scratch: std.heap.BufferFirstAllocator = .init(&buffer, allocator);
+        const list = session.ops().getBuses(scratch.allocator()) catch return false;
+        defer Session.freeBuses(scratch.allocator(), list);
         var sounding = false;
         for (self.buses[0..self.bus_count]) |*bus| {
             for (list) |row| {
@@ -700,6 +708,37 @@ pub const SettingsSheet = struct {
             }
         }
         caption(@src(), 0, "Turns the frosted blur off. Same tint, same hairline.");
+        // Reduced motion (docs/EDITOR.md → "Motion"): the same shape as the
+        // transparency row above.
+        {
+            var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
+                .expand = .horizontal,
+                .min_size_content = .{ .w = 0, .h = layout.control_height },
+            });
+            defer line.deinit();
+            var still = if (store) |live| live.current.reduced_motion else ds.motion.reduced();
+            var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
+                .min_size_content = .{ .w = 0, .h = layout.control_height },
+                .gravity_y = 0.5,
+                .tag = motion_tag,
+            });
+            const toggled = ds.checkbox(@src(), &still)
+                .size(.sm)
+                .label("Reduced motion")
+                .draw();
+            cell.deinit();
+            if (toggled) {
+                // At once, not at the next frame's `appearance.apply`: the
+                // box itself is the first thing that should stop moving.
+                ds.motion.setReduced(still);
+                if (store) |live| {
+                    live.current.reduced_motion = still;
+                    live.save();
+                }
+                outcome = .preference;
+            }
+        }
+        caption(@src(), 0, "Sheets, menus and pages appear at once, without easing in or out.");
 
         section(@src(), 3, "Snapping");
         {
@@ -1356,6 +1395,10 @@ test {
     _ = @import("settings_compact_tests.zig");
     // The sheets follow project.json while open (hot reload, ops, undo).
     _ = @import("settings_follow_tests.zig");
+    // Scrolling a page: the wheel stays the sheet's, and a frame allocates nothing.
+    _ = @import("settings_scroll_tests.zig");
+    // Every sheet sits on a frosted scrim that fades with it.
+    _ = @import("settings_scrim_tests.zig");
     _ = @import("snap_settings_page.zig");
     _ = @import("signing_settings_page.zig");
     _ = @import("permissions_settings_page.zig");

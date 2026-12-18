@@ -18,7 +18,12 @@
 //!    one whose every text and focus-ring pairing clears WCAG AA
 //!    (`theme_dvui.high_contrast_tokens`, measured in `contrast_tests.zig`).
 //!
-//! Both are applied BETWEEN frames (`apply`, called by the frame loop before
+//!  - **Reduced motion** — every animation still: a sheet, a menu, a page or a
+//!    notice shows its last state on the frame it is asked for (docs/EDITOR.md
+//!    → "Motion"). It is the design system's `ds.motion.setReduced`, which is
+//!    dvui's own `reduce_motion`, so dvui's menus and hover washes still too.
+//!
+//! All are applied BETWEEN frames (`apply`, called by the frame loop before
 //! `Window.begin`): the scale is read by `begin` itself, and a theme swapped in
 //! the middle of a frame would paint half the panes in each palette.
 const std = @import("std");
@@ -50,6 +55,7 @@ pub const default_ui_scale_percent: u16 = 100;
 pub const Preferences = struct {
     ui_scale_percent: u16 = default_ui_scale_percent,
     theme: Theme = .standard,
+    reduced_motion: bool = false,
 };
 
 /// A per-cent value brought into range: below the smallest is the smallest,
@@ -116,6 +122,8 @@ pub fn apply(window: *dvui.Window, preferences: Preferences) bool {
         installTheme(window, preferences.theme);
         changed = true;
     }
+    // A flag read where each animation starts: no re-measure needed.
+    ds.motion.setReduced(preferences.reduced_motion);
     return changed;
 }
 
@@ -141,4 +149,7 @@ pub fn forget() void {
 
 test {
     _ = @import("appearance_tests.zig");
+    // Reduced motion is one of these preferences; its tests measure every
+    // kind of transition it stills.
+    _ = @import("motion_tests.zig");
 }

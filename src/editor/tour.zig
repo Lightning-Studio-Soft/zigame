@@ -50,6 +50,7 @@ const std = @import("std");
 const host_look = @import("host_look.zig");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
+const motion = @import("motion.zig");
 const layout = @import("layout.zig");
 const chat_pane = @import("chat_pane.zig");
 const preview_pane = @import("preview_pane.zig");
@@ -261,6 +262,9 @@ pub const Tour = struct {
         self.last_bubble = bubble;
         self.last_side = placed.side;
         self.last_target = target;
+        // Each step's bubble fades in where it lands (docs/EDITOR.md → "Motion").
+        const fade = motion.pageFade("tour_step", @backingInt(step));
+        defer fade.restore();
 
         // The subwindow covers the bubble AND its arrow, so the arrow is drawn
         // inside the clip and the mouse over it belongs to the tour.

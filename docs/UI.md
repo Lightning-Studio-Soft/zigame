@@ -800,8 +800,8 @@ The same three steps the HUD takes, with one more list:
 (later) the editor's hit test see — there is no second idea of where a button is.
 
 Words are painted by **one** function, `hud_dvui.paintLine` — a `Text`, a `Button`'s label
-and a HUD `Label` alike: the shadow, then the outline stamped in eight directions, then the
-text. A `Label`'s `weight`, `outline` and `shadow` (docs/HUD.md → "Weight, outline and
+and a HUD `Label` alike: the shadow, then the outline (the letters grown by a disc), then
+the text. A `Label`'s `weight`, `outline` and `shadow` (docs/HUD.md → "Weight, outline and
 shadow") therefore mean exactly what a `Text`'s do, and an outline authored at 1080p is at
 least one pixel at any window size (`layout.strokePixels`).
 

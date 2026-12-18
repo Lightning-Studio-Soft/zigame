@@ -20,6 +20,8 @@ const chat_documents = @import("chat_documents.zig");
 const Context = @import("context.zig").Context;
 const chat_pane = @import("chat_pane.zig");
 const chat_subagents = @import("chat_subagents.zig");
+const chat_activity = @import("chat_activity.zig");
+const chat_runs = @import("chat_runs.zig");
 const ChatPane = chat_pane.ChatPane;
 const thinking_tag = chat_pane.thinking_tag;
 const messages_tag = chat_pane.messages_tag;
@@ -33,6 +35,7 @@ const drawMentionChips = ChatPane.drawMentionChips;
 
 pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
     const theme = ds.tokens.current;
+    chat_activity.syncMotion(self, ctx);
     // dvui's scroll container reports its whole content height as its minimum
     // size; this box caps what the column sees so the composer keeps its room.
     var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{
@@ -41,6 +44,12 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
         .tag = messages_tag,
     });
     defer viewport.deinit();
+    // The scroll area in a box of its own, capped the same way, so the row
+    // under it (the New messages button) keeps its room.
+    var holder = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .both,
+        .max_size_content = .{ .w = dvui.max_float_safe, .h = 25 },
+    });
     var scroll = ds.scrollArea(@src()).expand(.both).draw();
     const info = scroll.sa.si;
     const area = scroll.sa.data().rectScale().r;
@@ -66,7 +75,21 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
     // …except under the trust card, which is read from its top: at 175 %
     // the bottom of a long card is its buttons, and the list above them is
     // what the person must see before choosing.
-    if (self.stick_to_bottom and self.trust_prompt == null) info.scrollToOffset(.vertical, layout.snapDown(info.scrollMax(.vertical)));
+    // **It glides** (`chat_motion.Glide`): a new end is reached over the
+    // design system's normal duration, never in one frame.
+    // While the New messages button leaves, the transcript's end rises by
+    // what is left of it: an offset short of that end aims at where the end
+    // will be, so the end never comes back down past it.
+    if (self.stick_to_bottom and self.trust_prompt == null) {
+        const current = info.offset(.vertical);
+        const end = info.scrollMax(.vertical);
+        const after = end - chat_activity.pillHeight(self);
+        const target = layout.snapDown(if (current <= after) after else end);
+        const next = self.motion.follow(current, target, chat_activity.reduced(self));
+        info.scrollToOffset(.vertical, if (next >= target) target else @max(current, layout.snapDown(next)));
+    } else self.motion.glide.running = false;
+    self.motion.unmeasured = false;
+    self.motion.scroll = .{ .offset = info.offset(.vertical), .max = info.scrollMax(.vertical), .viewport = info.viewport.h };
 
     const focused_before = dvui.lastFocusedIdInFrame();
     {
@@ -127,6 +150,8 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
         // The Blender steps under way, under the latest entry: where the
         // agent is working.
         self.blender_jobs_card.draw(self.session);
+        // What the turn is doing, under everything it did.
+        chat_activity.drawActivity(self);
     }
 
     // **A keyboard in the transcript is a person reading it** (Phase 16):
@@ -149,6 +174,10 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
     const at_bottom = info.scrollMax(.vertical) - info.offset(.vertical) < 2.0;
     if (!self.stick_to_bottom and at_bottom and ctx.now >= self.unstuck_until) self.stick_to_bottom = true;
     scroll.deinit();
+    holder.deinit();
+    chat_activity.drawNewMessages(self);
+    // A chat in motion asks for the next frame; a still one for nothing.
+    if (self.motion.animating(self.isBusy())) dvui.refresh(null, @src(), null);
 }
 
 /// One entry of the transcript, in a row of its own.
@@ -212,9 +241,14 @@ pub fn drawEntries(self: *ChatPane, viewport: dvui.Rect.Physical) void {
     const scale = if (content.s > 0) content.s else 1;
     const windowed = !self.draw_whole_transcript and
         self.transcript_heights.sync(self.allocator, entries.len, content.r.w / scale);
+    // Calls to one tool in a row are one card (`chat_runs.zig`).
+    self.runs.sync(self.allocator, entries, TranscriptRows{ .pane = self }) catch {};
     if (!windowed) {
-        for (entries, 0..) |*entry, index| self.drawEntry(entry, index);
-        self.transcript_drawn = entries.len;
+        for (entries, 0..) |*entry, index| {
+            if (self.runs.hidden(index)) continue;
+            self.drawEntry(entry, index);
+            self.transcript_drawn += 1;
+        }
         return;
     }
     // What every row measured on the pass before; a row that was not
@@ -266,6 +300,21 @@ pub const TranscriptRows = struct {
             .approval, .question, .plan, .console, .play_changes, .test_run, .recording, .history_confirm, .perf_warning => false,
         };
     }
+
+    /// A call folded into an earlier call's closed card has no row.
+    pub fn hidden(self: TranscriptRows, index: usize) bool {
+        return self.pane.runs.hidden(index);
+    }
+
+    /// A tool call may join a run of calls to its tool, except a subagent's
+    /// card (`chat_subagents.zig`): its group stands alone.
+    pub fn folds(self: TranscriptRows, index: usize) bool {
+        const pane = self.pane;
+        return switch (pane.convo.entries.items[index]) {
+            .tool => |tool| tool.id.len == 0 or pane.subagents.byParent(tool.id) == null,
+            else => false,
+        };
+    }
 };
 
 /// Where an entry's row is made: one location, so `drawEntries` can name
@@ -274,19 +323,66 @@ pub fn entryRowSrc() std.builtin.SourceLocation {
     return @src();
 }
 
-/// An entry's row, at the height it last measured when dvui has forgotten
-/// it (the entry was a spacer on the pass before): the rows after it then
-/// sit where the spacer said they would, on the very pass it comes back.
+/// Where a reply's message is made, in its row: one location, so
+/// `drawEntry` can name it and read what the reply itself measured
+/// (`chat_motion.Ratchet`), which its row may not show.
+fn replySrc() std.builtin.SourceLocation {
+    return @src();
+}
+
+/// An entry's row.
+///
+/// **Measured, not shown, on a pass dvui does not know it.** dvui lays a row
+/// out before it knows its insides' sizes, and a reply on its first pass is a
+/// line taller than it settles at (its text block's width is not known yet):
+/// whatever a new row asked for then, the transcript's end, the one a follow
+/// scrolls to, took back a pass later, once per row, and a stream of rows
+/// shook the transcript. So a row dvui does not know (new, or a spacer on the
+/// pass before) is exactly as tall as it last measured, 0 when it is new, for
+/// that pass: the rows after it sit where the spacer said they would, its
+/// insides are measured and clipped away (`drawEntry`), and it takes its own
+/// height on the next pass.
+///
+/// **Not under Reduced motion** (`hidesFirstPass`): nothing glides there for
+/// that pass to steady. It would only hold the follow back a pass, so the
+/// cards above the new row reach their place a pass later, and a click aimed
+/// at one as the row arrives misses (`time_controls_tests.zig`,
+/// `gate13_tests.zig`, `checkpoint_summary_tests.zig`). The row reports what
+/// it measured on its first pass, and the follow meets the end on the next.
 pub fn entryRow(self: *const ChatPane, index: usize) *dvui.BoxWidget {
     const src = entryRowSrc();
     const remembered = self.transcript_heights.slice();
-    const forgotten = dvui.minSizeGet(dvui.parentGet().data().id.extendId(src, index)) == null;
-    const fallback: f32 = if (forgotten and index < remembered.len) remembered[index] else 0;
+    if (dvui.minSizeGet(dvui.parentGet().data().id.extendId(src, index)) == null) {
+        const height: f32 = if (index < remembered.len) remembered[index] else 0;
+        return dvui.box(src, .{ .dir = .vertical }, .{
+            .id_extra = index,
+            .expand = .horizontal,
+            .min_size_content = .{ .w = 0, .h = height },
+            .max_size_content = .{ .w = dvui.max_float_safe, .h = if (hidesFirstPass(self)) height else dvui.max_float_safe },
+        });
+    }
+    // A reply whose words still arrive is exactly as tall as it measured on
+    // two passes running (`chat_motion.Ratchet`), its insides clipped.
+    if (self.motion.ratchet.held(index)) |height| return dvui.box(src, .{ .dir = .vertical }, .{
+        .id_extra = index,
+        .expand = .horizontal,
+        .min_size_content = .{ .w = 0, .h = height },
+        .max_size_content = .{ .w = dvui.max_float_safe, .h = height },
+    });
+    // An answered card shrinks to its line rather than vanishing
+    // (`chat_motion.Collapse`), snapped so the rows under it stay on the grid.
+    const collapsing = layout.snapUp(self.motion.collapse.minHeight(index, self.motion.now, chat_activity.reduced(self)));
     return dvui.box(src, .{ .dir = .vertical }, .{
         .id_extra = index,
         .expand = .horizontal,
-        .min_size_content = .{ .w = 0, .h = @max(layout.snappedHeight(src, index, 0), fallback) },
+        .min_size_content = .{ .w = 0, .h = @max(layout.snappedHeight(src, index, 0), collapsing) },
     });
+}
+
+/// Whether a row dvui does not know yet is held at its remembered height and
+/// clipped for that pass (`entryRow`): only while the chat moves.
+fn hidesFirstPass(self: *const ChatPane) bool {
+    return !chat_activity.reduced(self);
 }
 
 fn drawToolCard(self: *ChatPane, tool: *conversation.Tool, index: usize) void {
@@ -299,6 +395,35 @@ fn drawToolCard(self: *ChatPane, tool: *conversation.Tool, index: usize) void {
     if (tool.path.len > 0) card = card.link(tool.path, &opened);
     card.draw();
     if (opened) self.queue(.{ .open_document = tool.path });
+}
+
+/// **A run of calls to one tool, folded** (`chat_runs.zig`): one card,
+/// "set_component ×452 · 140 entities", its dot working while the newest
+/// call runs. A click opens the run: each call is a row of its own again,
+/// under this card, and the transcript's window draws the ones in sight.
+/// Opening it stops the follow, so the rows it opens stay where they are.
+fn drawRunCard(self: *ChatPane, run: chat_runs.Run) void {
+    const entries = self.convo.entries.items;
+    const first = &entries[run.first].tool;
+    const newest = &entries[run.first + run.count - 1].tool;
+    const tally = self.runs.tally(self.allocator, entries, run);
+    var title_buffer: [128]u8 = undefined;
+    var summary_buffer: [160]u8 = undefined;
+    var details_buffer: [64]u8 = undefined;
+    const details = std.fmt.bufPrint(&details_buffer, "{d} calls, the newest last", .{run.count}) catch "";
+    var open = self.runs.isOpen(run.first);
+    const was_open = open;
+    ds.chat.toolCard(@src(), chat_runs.title(first.name, run.count, &title_buffer), chat_runs.summary(tally, newest.summary, &summary_buffer), tally.status)
+        .details(details)
+        .expanded(&open)
+        .idExtra(run.first)
+        .draw();
+    if (open == was_open) return;
+    self.runs.toggle(self.allocator, run.first) catch return;
+    if (open) {
+        self.stick_to_bottom = false;
+        self.unstuck_until = self.motion.now + unstick_grace_seconds;
+    }
 }
 
 /// **A lane's group** (`chat_subagents.zig`):
@@ -355,8 +480,30 @@ fn drawLaneGroup(self: *ChatPane, tool: *conversation.Tool, index: usize, group:
 }
 
 pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void {
+    // A row that just arrived fades in (`chat_motion.Fades`).
+    const fade = if (chat_activity.reduced(self)) 1 else self.motion.fades.alpha(index, self.motion.now);
+    const alpha_before: ?f32 = if (fade < 1) dvui.alpha(fade) else null;
+    defer if (alpha_before) |alpha| dvui.alphaSet(alpha);
+    // A reply whose words still arrive takes what it measured on two passes
+    // running (`chat_motion.Ratchet`): what the reply itself measured, which
+    // its row may not show.
+    if (entry.* == .assistant) {
+        const column = dvui.parentGet().data();
+        const reply_id = column.id.extendId(entryRowSrc(), index).extendId(replySrc(), index);
+        const measured: ?f32 = if (dvui.minSizeGet(reply_id)) |size| size.h else null;
+        const live = entry.assistant.streaming or self.motion.reveal.revealing(index);
+        self.motion.ratchet.note(index, live, column.contentRect().w, measured);
+    }
     var row = self.entryRow(index);
     defer row.deinit();
+    // A row laid out at a height it did not measure (`entryRow`) shows only
+    // that much of itself; one not measured yet makes the transcript's end
+    // provisional (`chat_motion.Motion.unmeasured`).
+    const first_pass = dvui.minSizeGet(row.data().id) == null;
+    const held = self.motion.ratchet.held(index);
+    if (first_pass or held == @as(f32, 0)) self.motion.unmeasured = true;
+    const clip_before: ?dvui.Rect.Physical = if ((first_pass and hidesFirstPass(self)) or held != null) dvui.clip(row.data().borderRectScale().r) else null;
+    defer if (clip_before) |clip| dvui.clipSet(clip);
     switch (entry.*) {
         .user => |user| {
             ds.chat.message(@src(), .user, user.text).idExtra(index).draw();
@@ -367,8 +514,11 @@ pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void
             // sheet.
             const links: chat_links.Links = .{ .project = &self.session.project, .cache = &self.links_cache };
             var clicked: []const u8 = "";
-            ds.chat.message(@src(), .assistant, assistant.shown())
-                .streaming(assistant.streaming)
+            // Its words are revealed at a bounded rate (`chat_motion.Reveal`).
+            // No streaming caret: the design system draws it as a line under
+            // the text that goes in one frame when the words stop, and the
+            // transcript jumped back by it; the activity line says "Writing…".
+            ds.chat.message(replySrc(), .assistant, self.motion.reveal.cut(index, assistant.shown()))
                 .paths(links.filter())
                 .clicked(&clicked)
                 .idExtra(index)
@@ -386,6 +536,9 @@ pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void
         .tool => |*tool| {
             if (self.subagents.laneOfCard(tool.id)) |group| {
                 drawLaneGroup(self, tool, index, group);
+            } else if (self.runs.runAt(index)) |run| {
+                drawRunCard(self, run);
+                if (self.runs.isOpen(index)) drawToolCard(self, tool, index);
             } else {
                 drawToolCard(self, tool, index);
             }
@@ -397,6 +550,8 @@ pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void
             const choice = approval_card.draw(@src(), self.convo.arena.allocator(), approval, .{ .id_extra = index, .note = note });
             if (choice != .none and approval.choice == .none) {
                 approval.choice = choice;
+                // The card shrinks to its answer (`chat_motion.Collapse`).
+                chat_activity.collapseRow(self, index);
                 self.queue(.{ .approval = .{ .index = index, .choice = choice } });
             }
         },
@@ -411,6 +566,7 @@ pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void
             cell.deinit();
             if (submitted and !question.submitted) {
                 question.submitted = true;
+                chat_activity.collapseRow(self, index);
                 self.queue(.{ .question = index });
             }
         },
@@ -429,6 +585,7 @@ pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void
             // One verdict per card: the answer goes back to the CLI once.
             if (choice != .none and plan.choice == .none) {
                 plan.choice = choice;
+                chat_activity.collapseRow(self, index);
                 self.queue(.{ .plan = .{ .index = index, .choice = choice } });
             }
         },

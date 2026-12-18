@@ -41,7 +41,7 @@ fn sheet() Welcome {
     // not depend on it.
     made.recent.deinit();
     made.recent = recent.List.init(testing.allocator);
-    made.missing = @splat(false);
+    made.reload();
     return made;
 }
 
@@ -150,6 +150,7 @@ test "a recent row opens its project and a vanished one says so" {
 
     try pane.recent.touch(.{ .path = "/definitely/not/here", .name = "Gone", .opened_at = 1 });
     try pane.recent.touch(.{ .path = created, .name = "Listed", .opened_at = 2 });
+    pane.reload();
 
     pane.openRecent(0);
     try testing.expectEqualStrings(created, pane.takeOpened().?);
@@ -284,19 +285,20 @@ test "the Examples card: a real click on Open a copy opens a fresh copy, and the
 
         // The folder the person picks is the Location field.
         typeInto(&scene.sheet.location_buffer, sandbox.path());
-        // The card sits under New project, at the bottom of a 860-pixel-tall
-        // sheet: scroll it into view the way a person would.
-        try harness.open();
-        try harness.moveTo(@as(f32, @floatFromInt(width)) / 2, @as(f32, @floatFromInt(height)) / 2);
-        scene.draw();
-        try harness.close();
-        for (0..8) |_| {
+        // The examples are a page of their own: Examples, beside New project
+        // and Open folder…, opens it.
+        {
             try harness.open();
-            try harness.wheel(-3);
+            const button = dvui.tagGet(welcome.tags.examples) orelse return error.NoExamplesButton;
+            try testing.expect(button.visible);
+            // A frame that draws nothing would drop every widget's state.
             scene.draw();
             try harness.close();
+            const middle = button.rect.center();
+            try harness.clickAt(&scene, middle.x, middle.y);
         }
         try harness.settle(&scene, 12);
+        try testing.expectEqual(welcome.Page.examples, scene.sheet.page);
         const index = try exampleIndex("sky_climb");
         try harness.open();
         const found = dvui.tagGet(welcome.example_tags[index]) orelse return error.NoExampleButton;
@@ -343,7 +345,9 @@ test "Create with no name says so where the person is looking, and hands the key
     const harness_mod = @import("pane_test_harness.zig");
     const message = "Give your game a name first.";
     for (ui_dump.scales) |scale| {
-        // Short enough that the sheet scrolls and Create is below the fold.
+        // Short enough that the old sheet scrolled and Create was below the
+        // fold; Create is on the page's heading now, with the gallery
+        // scrolling inside its own box under it, so it is on screen at once.
         const width: u32 = @intFromFloat(@round(1000 * scale));
         const height: u32 = @intFromFloat(@round(560 * scale));
         var harness = try harness_mod.openShared(testing.allocator, width, height);
@@ -379,8 +383,8 @@ test "Create with no name says so where the person is looking, and hands the key
             try harness.settle(&scene, 2);
         }
         const button = create orelse return error.NoCreateButton;
-        // The top banner's place is scrolled out: this is the live gate's view.
-        try testing.expect(notches > 0);
+        // Nothing had to scroll to reach it.
+        try testing.expectEqual(@as(usize, 0), notches);
 
         try harness.clickAt(&scene, button.x + button.w / 2, button.y + button.h / 2);
         try harness.settle(&scene, 12);
@@ -571,43 +575,81 @@ test "the template gallery gives every card room for a word" {
 test "typing a name leaves the template cards where they were: the Creates line's room is kept, at 1.0 and 1.75" {
     // The first-hour walk (2026-12-05, F3): the first letter of a name added
     // "Creates <path>" under Location and pushed every template card about
-    // 40 px down, under the pointer on its way to one.
+    // 40 px down, under the pointer on its way to one. The sheet's home is
+    // `ui_dump.WelcomeScene.fixed_home`, longer than the line has room for, so
+    // the result is the same on every machine: a test runner's own home folder
+    // is long enough to wrap a line that spells it out. A location outside the
+    // home is just as long, and the line keeps its end, the folder it names,
+    // by losing its middle. Both are checked to be longer than the line's
+    // room, or the test would pass without ever cutting anything.
     const ui_dump = @import("ui_dump.zig");
     const harness_mod = @import("pane_test_harness.zig");
     const dvui = @import("dvui");
+    const outside_home = "/srv/projects-kept-on-a-shared-drive/a-team-folder-inside-it/one-more-for-this-year/and-one-for-this-month/and-one-for-this-week/and-one-more-for-today/and-the-last-one/games";
+    const spelled_home = "Creates " ++ ui_dump.WelcomeScene.fixed_home ++ "/zigame/Pong";
     for (ui_dump.scales) |scale| {
-        const width: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(ui_dump.window_width)) * scale));
-        const height: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(ui_dump.window_height)) * scale));
-        var harness = try harness_mod.openShared(testing.allocator, width, height);
-        defer harness.deinit();
-        harness.scale = scale;
-        harness.fixed_clock = true;
-        var scene = ui_dump.WelcomeScene.init(testing.allocator);
-        defer scene.deinit();
-        try harness.settle(&scene, ui_dump.Run.settle_frames);
-        try harness.open();
-        const before = (dvui.tagGet(welcome.template_tags[0]) orelse return error.NoTemplateCard).rect;
-        scene.draw();
-        try harness.close();
+        for ([_][]const u8{ ui_dump.WelcomeScene.fixed_location, outside_home }) |location| {
+            const width: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(ui_dump.window_width)) * scale));
+            const height: u32 = @intFromFloat(@round(@as(f32, @floatFromInt(ui_dump.window_height)) * scale));
+            var harness = try harness_mod.openShared(testing.allocator, width, height);
+            defer harness.deinit();
+            harness.scale = scale;
+            harness.fixed_clock = true;
+            var scene = ui_dump.WelcomeScene.init(testing.allocator);
+            defer scene.deinit();
+            typeInto(&scene.sheet.location_buffer, location);
+            try harness.settle(&scene, ui_dump.Run.settle_frames);
+            try harness.open();
+            const before = (dvui.tagGet(welcome.template_tags[0]) orelse return error.NoTemplateCard).rect;
+            scene.draw();
+            try harness.close();
 
-        typeInto(&scene.sheet.name_buffer, "Pong");
-        try harness.settle(&scene, 6);
-        try harness.open();
-        const after = (dvui.tagGet(welcome.template_tags[0]) orelse return error.NoTemplateCard).rect;
-        scene.draw();
-        try harness.close();
-        // The line is there now, naming the folder…
-        var dump = try ui_dump.captureUi(testing.allocator, &harness, &scene, .{ .pane = .welcome, .scale = scale });
-        defer dump.deinit();
-        var creates = false;
-        for (dump.frame.widgets) |widget| {
-            if (widget.visible and std.mem.startsWith(u8, widget.text, "Creates ") and std.mem.endsWith(u8, widget.text, "Pong")) creates = true;
-        }
-        try testing.expect(creates);
-        // …and nothing under it moved.
-        if (before.y != after.y) {
-            std.debug.print("@{d}: the first template card moved from y {d:.2} to {d:.2} when a name was typed\n", .{ scale, before.y, after.y });
-            return error.CardsMoved;
+            typeInto(&scene.sheet.name_buffer, "Pong");
+            try harness.settle(&scene, 6);
+            try harness.open();
+            const after = (dvui.tagGet(welcome.template_tags[0]) orelse return error.NoTemplateCard).rect;
+            scene.draw();
+            try harness.close();
+            // Nothing under the line moved…
+            if (before.y != after.y) {
+                std.debug.print("@{d}, location {s}: the first template card moved from y {d:.2} to {d:.2} when a name was typed\n", .{ scale, location, before.y, after.y });
+                return error.CardsMoved;
+            }
+            // …because the line is there, on one line, its words no wider
+            // than its room, ending in the folder it names.
+            var dump = try ui_dump.captureUi(testing.allocator, &harness, &scene, .{ .pane = .welcome, .scale = scale });
+            defer dump.deinit();
+            var lines: usize = 0;
+            for (dump.frame.widgets) |widget| {
+                if (!widget.visible or !std.mem.startsWith(u8, widget.text, "Creates ")) continue;
+                lines += 1;
+                const under_home = std.mem.eql(u8, location, ui_dump.WelcomeScene.fixed_location);
+                const spelled_out = if (under_home) spelled_home else try std.fmt.allocPrint(testing.allocator, "Creates {s}/Pong", .{location});
+                defer if (!under_home) testing.allocator.free(spelled_out);
+                try harness.open();
+                const font = ds.font(ds.tokens.current.font_size_md);
+                const natural = font.textSize(widget.text);
+                const whole = font.textSize(spelled_out);
+                scene.draw();
+                try harness.close();
+                if (!std.mem.endsWith(u8, widget.text, "Pong") or widget.content.w < natural.w - 0.001 or widget.content.h > natural.h + 0.5) {
+                    std.debug.print("@{d}: the Creates line \"{s}\" needs {d:.2} x {d:.2} and is given {d:.2} x {d:.2}\n", .{ scale, widget.text, natural.w, natural.h, widget.content.w, widget.content.h });
+                    return error.CreatesLineCut;
+                }
+                // The path spelled out whole is wider than the line's room…
+                if (whole.w <= widget.content.w) {
+                    std.debug.print("@{d}: \"{s}\" ({d:.2} wide) fits the line's {d:.2}, so nothing here is cut\n", .{ scale, spelled_out, whole.w, widget.content.w });
+                    return error.PathTooShort;
+                }
+                // …so under the home it is written from `~`, and outside it the
+                // path loses its middle.
+                if (under_home) {
+                    try testing.expect(std.mem.indexOf(u8, widget.text, ui_dump.WelcomeScene.fixed_home) == null);
+                } else {
+                    try testing.expect(std.mem.indexOf(u8, widget.text, "…") != null);
+                }
+            }
+            try testing.expectEqual(@as(usize, 1), lines);
         }
     }
 }

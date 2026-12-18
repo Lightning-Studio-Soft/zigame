@@ -68,6 +68,7 @@ const transcript_window = @import("transcript_window.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const png = @import("../image/png.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const motion = @import("motion.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
 const scene_set = @import("../scene/scene_set.zig");
 /// Only for `noteTextWidth`: what a field shows and how wide that is, so the
@@ -165,8 +166,9 @@ pub fn widthFor(picture_w: f32, chosen: ?f32, scale: f32) f32 {
     const ceiling = @max(min_width, @min(max_width, picture_w * max_picture_share));
     return layout.snapAt(std.math.clamp(wanted, min_width, ceiling), scale);
 }
-/// Slide in/out duration in seconds.
-pub const slide_seconds: f32 = 0.16;
+/// Slide in/out duration in seconds: the design system's `normal` (200 ms),
+/// like every panel (docs/EDITOR.md → "Motion").
+pub const slide_seconds: f32 = @as(f32, @floatFromInt(ds.motion.normal)) / 1_000_000;
 /// **The most rows the scene tree ever shows**, so the list never ends on a
 /// half one and a tall window does not give the tree a screenful it has no use
 /// for.
@@ -965,7 +967,7 @@ pub const InspectDrawer = struct {
 
     /// Logical pixels of the preview the drawer currently covers.
     pub fn coverWidth(self: *const InspectDrawer) f32 {
-        return self.drawn_width * self.reveal;
+        return self.drawn_width * self.slid();
     }
 
     /// What a field row is given at the width the drawer is drawn at.
@@ -1038,6 +1040,13 @@ pub const InspectDrawer = struct {
         }
     }
 
+    /// **How far it has slid in**, 0..1, eased (`ds.motion.default`): `reveal`
+    /// is the time-linear progress, this is where it is drawn. One curve both
+    /// ways, so a slide turned around mid-way goes back from where it is.
+    pub fn slid(self: *const InspectDrawer) f32 {
+        return ds.motion.default(std.math.clamp(self.reveal, 0, 1));
+    }
+
     /// True once anything of the drawer is on screen.
     pub fn visible(self: *const InspectDrawer) bool {
         return self.reveal > 0.001;
@@ -1071,9 +1080,11 @@ pub const InspectDrawer = struct {
 
     /// Advance the slide. Called once per frame from the settle pass, so the
     /// two draws of one frame show the same position.
+    /// Under reduced motion (docs/EDITOR.md → "Motion") it is where it is
+    /// going on the frame it is asked to go.
     pub fn advance(self: *InspectDrawer, dt: f32) void {
-        const step = if (slide_seconds > 0) dt / slide_seconds else 1;
         const target: f32 = if (self.state.open) 1 else 0;
+        const step = if (slide_seconds > 0 and !motion.reduced()) dt / slide_seconds else 1;
         const was_hidden = !self.visible();
         if (self.reveal < target) {
             self.reveal = @min(target, self.reveal + step);
@@ -1135,7 +1146,7 @@ pub const InspectDrawer = struct {
         self.drawn_width = widthFor(viewport.w, self.chosen_width, dvui.windowNaturalScale());
         var panel = ds.glass(@src())
             .rect(.{
-                .x = layout.snap(viewport.x + viewport.w - self.drawn_width * self.reveal),
+                .x = layout.snap(viewport.x + viewport.w - self.drawn_width * self.slid()),
                 .y = layout.snap(viewport.y),
                 .w = self.drawn_width,
                 .h = layout.snap(viewport.h),

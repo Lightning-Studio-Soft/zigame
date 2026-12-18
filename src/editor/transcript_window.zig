@@ -113,8 +113,9 @@ pub const Step = union(enum) {
 pub const Spacer = struct {
     first: usize,
     count: usize,
-    /// Logical pixels: the rows' heights plus the `count - 1` gaps between
-    /// them (the column adds the gaps around the spacer itself), rounded to
+    /// Logical pixels: the rows' heights plus the gaps between them (the
+    /// column adds the gaps around the spacer itself; a folded call, `hidden`,
+    /// has neither row nor gap), rounded to
     /// a whole physical pixel so nothing after it moves.
     height: f32,
 };
@@ -138,17 +139,23 @@ pub const Walker = struct {
     cursor: ?f32 = null,
 
     /// The next step, or null after the last entry. `rows.canSkip(index)`
-    /// says whether entry `index` may go undrawn while out of sight.
+    /// says whether entry `index` may go undrawn while out of sight, and
+    /// `rows.hidden(index)` (when `rows` has it) whether it has no row at
+    /// all: a call folded into an earlier one's card (`chat_runs.zig`) is
+    /// neither drawn nor counted in a spacer, and no gap is left for it.
     pub fn next(self: *Walker, rows: anytype) ?Step {
         const count = self.heights.len;
+        while (self.index < count and isHidden(rows, self.index)) self.index += 1;
         if (self.index >= count) return null;
         const scale = if (self.scale > 0) self.scale else 1;
         var y = self.cursor orelse self.top;
         const first = self.index;
         var end = first;
         var total: f32 = 0;
+        var shown: usize = 0;
         var below: ?bool = null;
         while (end < count) : (end += 1) {
+            if (isHidden(rows, end)) continue;
             const height = self.heights[end];
             if (!(height > 0) or !rows.canSkip(end)) break;
             const bottom = y + height * scale;
@@ -156,20 +163,25 @@ pub const Walker = struct {
             if (below) |side| if (side != is_below) break;
             below = is_below;
             total += height;
+            shown += 1;
             y += (height + self.gap) * scale;
         }
-        if (end > first) {
-            const run = end - first;
+        if (shown > 0) {
             self.index = end;
             self.cursor = y;
-            const logical = total + self.gap * @as(f32, @floatFromInt(run - 1));
-            return .{ .spacer = .{ .first = first, .count = run, .height = @round(logical * scale) / scale } };
+            const logical = total + self.gap * @as(f32, @floatFromInt(shown - 1));
+            return .{ .spacer = .{ .first = first, .count = end - first, .height = @round(logical * scale) / scale } };
         }
         self.cursor = y + (@max(self.heights[first], 0) + self.gap) * scale;
         self.index = first + 1;
         return .{ .draw = first };
     }
 };
+
+fn isHidden(rows: anytype, index: usize) bool {
+    if (comptime !@hasDecl(@TypeOf(rows), "hidden")) return false;
+    return rows.hidden(index);
+}
 
 test {
     _ = @import("transcript_window_walk_tests.zig");

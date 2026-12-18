@@ -12,6 +12,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const motion = @import("motion.zig");
 const sdl3 = @import("sdl3");
 const wgpu = @import("wgpu");
 const gpu_errors = @import("../gpu/gpu_errors.zig");
@@ -1245,6 +1246,19 @@ pub const PreviewPane = struct {
             if (theme_dvui.backdropCapture()) scene_plan = scene_plan.rect(viewport);
             const scene = scene_plan.begin();
 
+            // ⚠ **With no picture yet, the capture starts opaque.** The frame's
+            // own fill is drawn before the bracket opens, so it is not in the
+            // capture: while the preview says "preparing preview…" the capture
+            // holds only those words and the hairline over nothing, and the
+            // blur spreads them into an even light grey under the scrim and
+            // every glass panel. The frame's own colour, so on the screen
+            // nothing changes.
+            // ⚠ **Never under the picture.** The capture taken on the frame the
+            // picture arrives can come back without the picture in it; with
+            // this fill under it, that capture is a flat wash and every glass
+            // panel hides the scene until something else moves
+            // (`chrome_tests`: the inspect drawer blurs the picture).
+            if (self.texture == null) rect.fill(.{}, .{ .color = .{ .color = theme.surface_0 } });
             if (self.texture) |texture| {
                 _ = dvui.image(@src(), .{ .source = .{ .texture = texture } }, .{
                     .expand = .both,
@@ -1320,11 +1334,27 @@ pub const PreviewPane = struct {
         sheets: ds.PreviewFrameHandle,
         viewport: ?dvui.Rect,
     ) void {
+        // Every panel here comes and goes through `motion.present` (docs/
+        // EDITOR.md → "Motion"): drawn faded in, and on its way out drawn
+        // again, faded and inert, until it is gone.
+        //
         // The one panel the bar still floats over the picture: the `⋯`
         // menu, which has to hang from the chip that opened it.
-        if (self.show_overflow) self.drawOverflowSheet(sheets, scene, self.scene.playState());
-        if (self.show_debug_menu) self.drawDebugMenu(sheets, scene);
-        if (self.show_time_menu) self.drawTimeMenu(sheets, scene);
+        if (motion.present("overflow", self.show_overflow, .menu)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawOverflowSheet(sheets, scene, self.scene.playState());
+        }
+        if (motion.present("debug_menu", self.show_debug_menu, .menu)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawDebugMenu(sheets, scene);
+        }
+        if (motion.present("time_menu", self.show_time_menu, .menu)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawTimeMenu(sheets, scene);
+        }
         if (viewport) |picture| {
             self.keepDrawerWidth(.before);
             self.drawer.draw(ctx, self.scene.session, picture, scene);
@@ -1333,8 +1363,10 @@ pub const PreviewPane = struct {
         // The perf overlay, top-left of what is still visible: under the
         // sheets (a sheet is the answer to something just asked), over
         // the picture it measures.
-        if (self.perf_overlay.open) {
-            switch (self.perf_overlay.draw(self.scene.session, free.bounds, scene)) {
+        if (motion.present("perf_overlay", self.perf_overlay.open, .menu)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            switch (self.perf_overlay.draw(self.scene.session, fade.lift(free.bounds), scene)) {
                 .none => {},
                 .close => self.perf_overlay.open = false,
                 .budget => |milliseconds| self.setFrameBudget(milliseconds),
@@ -1348,45 +1380,99 @@ pub const PreviewPane = struct {
         // 2026-09-05). `previewFrame.reserve` already knows how much of the
         // picture the drawer has taken; the tool bar has centred on it
         // since the look landed, and the sheets do now too.
+        //
+        // Each sheet rises into place and fades in (`ds.motion.normal`), and
+        // on its way out sinks and fades, inert: opening one closes the
+        // others (`closeSheets`), so the two cross-fade on the same area.
         const area = sheets.bounds;
-        if (self.show_shortcuts) self.drawShortcutSheet(area, scene);
-        if (self.show_snapshots) self.drawSnapshotSheet(area, scene);
-        if (self.assets.open) self.drawAssetsSheet(area, scene);
-        if (self.input.open) self.drawInputSheet(area, scene);
-        if (self.settings_sheet.open) self.drawSettingsSheet(area, scene);
-        if (self.theme_sheet.open) {
-            switch (self.theme_sheet.draw(self.scene.session, scene, sheetRect(area, 480, 580))) {
+        // **A frosted scrim under whichever sheet is up**: the picture it
+        // covers, blurred from the capture the glass panels already sample,
+        // under a dim, fading with the sheet — and the dim alone under
+        // reduced transparency, whose scene has no capture. Every frame, so
+        // it fades out after the sheet has gone; it never takes the pointer.
+        _ = ds.scrim(@src()).rect(area).scene(scene).open(self.sheetOpen()).tag(preview_sheets.scrim_tag).draw();
+        if (motion.present("shortcuts", self.show_shortcuts, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawShortcutSheet(fade.lift(area), scene);
+        }
+        if (motion.present("snapshots", self.show_snapshots, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawSnapshotSheet(fade.lift(area), scene);
+        }
+        if (motion.present("assets", self.assets.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawAssetsSheet(fade.lift(area), scene);
+        }
+        if (motion.present("input", self.input.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawInputSheet(fade.lift(area), scene);
+        }
+        if (motion.present("settings", self.settings_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawSettingsSheet(fade.lift(area), scene);
+        }
+        if (motion.present("theme", self.theme_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            switch (self.theme_sheet.draw(self.scene.session, scene, sheetRect(fade.lift(area), 480, 580))) {
                 .none => {},
                 .close => self.theme_sheet.open = false,
                 .changed => self.recordDirectEdit("Restyled game UI"),
             }
         }
-        if (self.style_sheet.open) {
+        if (motion.present("style", self.style_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
             // The op makes its own checkpoint: nothing to record here.
-            switch (self.style_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(area, 620, 600))) {
+            switch (self.style_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(fade.lift(area), 620, 600))) {
                 .none => {},
                 .close => self.style_sheet.open = false,
                 .changed => self.still_revision +%= 1,
             }
         }
-        if (self.camera_sheet.open) self.drawCameraSheet(area, scene);
-        if (self.prefabs_sheet.open) self.drawPrefabsSheet(area, scene);
-        if (self.sound_sheet.open) {
+        if (motion.present("camera", self.camera_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawCameraSheet(fade.lift(area), scene);
+        }
+        if (motion.present("prefabs", self.prefabs_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawPrefabsSheet(fade.lift(area), scene);
+        }
+        if (motion.present("sound", self.sound_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
             // The ops make their own checkpoint: nothing to record here.
-            switch (self.sound_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(area, 560, 640))) {
+            switch (self.sound_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(fade.lift(area), 560, 640))) {
                 .none => {},
                 .close => self.sound_sheet.open = false,
             }
         }
-        if (self.screens_sheet.open) {
-            switch (self.screens_sheet.draw(scene, sheetRect(area, 380, 380))) {
+        if (motion.present("screens", self.screens_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            switch (self.screens_sheet.draw(scene, sheetRect(fade.lift(area), 380, 380))) {
                 .none => {},
                 .close => self.screens_sheet.open = false,
                 .open => |path| self.openScreenFile(path),
             }
         }
-        if (self.scenes_sheet.open) self.drawScenesSheet(area, scene);
-        if (self.publish_sheet.open) self.drawPublishSheet(area, scene);
+        if (motion.present("scenes", self.scenes_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawScenesSheet(fade.lift(area), scene);
+        }
+        if (motion.present("publish", self.publish_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            self.drawPublishSheet(fade.lift(area), scene);
+        }
         // The drop pill last of the panels: it is the answer to a gesture
         // in progress and must not be under anything.
         self.drawDropPill(free.bounds, scene);
@@ -1511,7 +1597,17 @@ pub const PreviewPane = struct {
         // tool bar's Merge chip).
         if (views.takeMergeAsk()) |name| self.openMergeSheet(name);
         merge_sheet_mod.MergeSheet.releasePointer(&held);
-        self.merge_sheet.draw(views.source, sheetRect(whole, merge_sheet_mod.sheet_width, merge_sheet_mod.sheet_height));
+        // On a scrim like every sheet: the dim alone, as the grid has no
+        // capture to frost (each lane is its own picture).
+        _ = ds.scrim(@src()).rect(whole).open(self.merge_sheet.isOpen()).draw();
+        // It fades and rises in like every sheet; it keeps its own open state
+        // and draws nothing once closed, so its way out is not animated.
+        const merge_phase = if (motion.present("merge", self.merge_sheet.isOpen(), .sheet)) |p| p.phase else 1;
+        const merge_fade = ds.withOpacity(merge_phase);
+        defer merge_fade.restore();
+        var merge_area = whole;
+        merge_area.y += ds.anim.Appear.offset(merge_phase);
+        self.merge_sheet.draw(views.source, sheetRect(merge_area, merge_sheet_mod.sheet_width, merge_sheet_mod.sheet_height));
     }
 
     /// **Open the merge sheet on lane `name`** (one sheet at a time).
@@ -1663,6 +1759,12 @@ pub const PreviewPane = struct {
         hash.update(std.mem.asBytes(&cover));
         const dragging: u64 = if (self.gizmo.isDragging()) @as(u64, @intFromFloat(@max(0, self.now * 1000))) else 0;
         hash.update(std.mem.asBytes(&dragging));
+        // ⚠ **The picture's own target.** "Preparing preview…" until the
+        // target exists, then a new one once a resize settles: nothing above
+        // moves either time, and a glass panel must not keep the capture of
+        // the opaque frame taken before the picture was there.
+        const target_size: [2]u32 = if (self.scene.target) |target| .{ target.width, target.height } else .{ 0, 0 };
+        hash.update(std.mem.asBytes(&target_size));
         return hash.final();
     }
 
@@ -1800,6 +1902,7 @@ pub const PreviewPane = struct {
     // The sheets the preview opens: `preview_sheets.zig`.
     pub const openAssets = preview_sheets.openAssets;
     pub const closeSheets = preview_sheets.closeSheets;
+    pub const sheetOpen = preview_sheets.sheetOpen;
     pub const openInput = preview_sheets.openInput;
     pub const openSettings = preview_sheets.openSettings;
     pub const openPermissions = preview_sheets.openPermissions;

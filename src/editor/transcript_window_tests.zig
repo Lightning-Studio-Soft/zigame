@@ -59,8 +59,10 @@ const Fixture = struct {
                     .{index / 5},
                 ));
             }
+            // Two tools taking turns: calls to one tool in a row fold into one
+            // card (`chat_runs.zig`), and these tests are about the window.
             try pane.convo.append(.{ .tool = .{
-                .name = "spawn",
+                .name = if (index % 2 == 0) "spawn" else "place",
                 .summary = try pane.convo.ownFmt("Gem {d:0>3}", .{index}),
                 .status = .ok,
                 .details = try pane.convo.ownFmt("{{\"name\":\"Gem {d}\",\"components\":{{\"Transform\":{{\"position\":[{d},1,0]}}}}}}", .{ index, index }),
