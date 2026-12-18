@@ -72,8 +72,11 @@ pub const Outcome = enum {
     /// An editor of this install is open, or another zigame is staging: the
     /// swap waits for the next start.
     in_use,
-    /// What waited is no longer what was signed (or kept): deleted.
+    /// What waited is no longer what was signed: deleted.
     refused,
+    /// Going back, the kept version did not pass its check (a file changed,
+    /// or on macOS its signature refused): deleted, so Go back is gone.
+    kept_refused,
     /// A step failed; every entry is back where it was (or is put back at the
     /// next start).
     failed,
@@ -93,6 +96,7 @@ pub const Outcome = enum {
             .went_back => "the previous version is in place again",
             .in_use => "another zigame window of this install is open, so the update waits for the next start",
             .refused => "the waiting update is no longer the one that was signed and checked, so it was deleted",
+            .kept_refused => "the kept version did not pass its check, so it was deleted and there is nothing to go back to",
             .failed => "the update could not be put in place, so this version stays",
             .msi_handoff => "Windows Installer installs the update",
             .damaged => "an update was interrupted and zigame could not put it back: reinstall zigame",
@@ -236,12 +240,19 @@ pub fn applyPending(options: Options) Result {
     }
 
     const source = prepare(options, pending) catch |err| switch (err) {
-        error.Refused, error.KeptChanged => {
-            log.warn("zigame {s}: what waits is no longer what was signed or kept, so it is not put in place", .{pending.version});
+        error.Refused => {
+            log.warn("zigame {s}: what waits is no longer what was signed, so it is not put in place", .{pending.version});
             dropPending(allocator, io, install, pending.back);
-            // A kept version someone changed is no version to go back to.
-            if (err == error.KeptChanged) dropPrevious(allocator, io, install);
             return .{ .outcome = .refused, .version = version_in, .recovered = recovered };
+        },
+        error.KeptRefused => {
+            // A kept version that fails its check (changed, or its signature
+            // refused) is no version to go back to: kept, it would only be
+            // offered again and refused again.
+            log.warn("zigame {s}: the kept version did not pass its check, so it is deleted", .{pending.version});
+            dropPending(allocator, io, install, pending.back);
+            dropPrevious(allocator, io, install);
+            return .{ .outcome = .kept_refused, .version = version_in, .recovered = recovered };
         },
         else => {
             log.warn("zigame {s} not unpacked for the swap: {s}", .{ pending.version, @errorName(err) });
@@ -302,7 +313,8 @@ fn sourceOf(allocator: Allocator, install: *const Install, back: bool) ![]u8 {
 /// Believe what waits again, and make the folder the swap takes it from.
 /// Forward: the kept list and download (`engine.verifyStaged`), newer than
 /// what runs, unpacked afresh beside the install and checked. Back: the kept
-/// version's digest (`error.KeptChanged`), and on macOS its signature.
+/// version's digest, and on macOS its signature (`error.KeptRefused` when
+/// either fails; `error.CheckNotRun` when the tools could not say).
 /// `error.Refused` for anything else that is not what was signed. Caller
 /// frees.
 fn prepare(options: Options, pending: engine.Pending) ![]u8 {
@@ -317,16 +329,20 @@ fn prepare(options: Options, pending: engine.Pending) ![]u8 {
     errdefer allocator.free(source);
     if (pending.back) {
         window.tell(options.progress, .check_kept);
-        var kept = engine.previousVersion(allocator, io, install) orelse return error.KeptChanged;
+        var kept = engine.previousVersion(allocator, io, install) orelse return error.KeptRefused;
         defer kept.deinit();
-        if (!std.mem.eql(u8, kept.value.version, pending.version)) return error.KeptChanged;
-        const tree = engine.treeDigest(allocator, io, source) catch return error.KeptChanged;
-        if (!std.ascii.eqlIgnoreCase(&tree, kept.value.tree)) return error.KeptChanged;
+        if (!std.mem.eql(u8, kept.value.version, pending.version)) return error.KeptRefused;
+        const tree = engine.treeDigest(allocator, io, source) catch return error.KeptRefused;
+        if (!std.ascii.eqlIgnoreCase(&tree, kept.value.tree)) return error.KeptRefused;
         if (install.kind == .macos_app) {
             const app = try std.fs.path.join(allocator, &.{ source, install.entry_name });
             defer allocator.free(app);
             window.tell(options.progress, .check);
-            engine.checkApp(allocator, io, install, app, options.app_check) catch return error.Refused;
+            engine.checkApp(allocator, io, install, app, options.app_check) catch |err| return switch (err) {
+                error.SignatureInvalid, error.GatekeeperRefused, error.OtherTeam => error.KeptRefused,
+                // Not a verdict on the kept app: it stays, and Go back can be asked again.
+                error.ToolsMissing, error.OutOfMemory => error.CheckNotRun,
+            };
         }
         return source;
     }

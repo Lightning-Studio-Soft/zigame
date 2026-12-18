@@ -99,6 +99,18 @@ test "with no version kept there is no Go back, and a refused swap says what is 
     try expect(std.mem.indexOf(u8, state.failureWords(&words), "zigame 1.1.0 is still installed: Close opens it.") != null);
 }
 
+test "a Go back whose kept version is refused says it was deleted, and offers no Go back" {
+    var state: State = .init(.{ .job = .go_back, .kind = .macos_app, .from = .of("1.1.1"), .to = .of("1.1.0") });
+    state.reach(.check);
+    // The swap deleted the kept version: none is kept any more.
+    state.fail(.{ .swap = .kept_refused }, .{});
+    var buttons: [3]model.Button = undefined;
+    try expectEqualSlices(model.Button, &.{ .release_page, .close }, state.buttons(&buttons));
+    var words: [240]u8 = undefined;
+    try expectEqualStrings("zigame did not go back to 1.1.0", state.headline(&words));
+    try expectEqualStrings("The kept zigame 1.1.0 did not pass its check, so it was deleted. zigame 1.1.1 is still installed: Close opens it.", state.failureWords(&words));
+}
+
 test "a window that has not opened after the wait says how long, and that it closes when it opens" {
     var state = update(.linux_appimage);
     state.reach(.start);
@@ -109,7 +121,7 @@ test "a window that has not opened after the wait says how long, and that it clo
 }
 
 test "every failure has a headline and words, and none of them is cut" {
-    const failures = [_]window.Failure{ .{ .swap = .refused }, .{ .swap = .failed }, .{ .swap = .in_use }, .{ .swap = .damaged }, .{ .swap = .msi_gave_up }, .not_started, .exited, .too_long };
+    const failures = [_]window.Failure{ .{ .swap = .refused }, .{ .swap = .kept_refused }, .{ .swap = .failed }, .{ .swap = .in_use }, .{ .swap = .damaged }, .{ .swap = .msi_gave_up }, .not_started, .exited, .too_long };
     for ([_]window.Job{ .update, .go_back, .went_back_by_itself, .msi_update }) |job| for (failures) |failure| {
         var state: State = .init(.{ .job = job, .kind = .windows_folder, .from = .of("10.20.300-rc.12"), .to = .of("10.20.301-rc.12") });
         state.fail(failure, .of("10.20.299-rc.12"));

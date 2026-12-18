@@ -158,6 +158,7 @@ pub const State = struct {
                 .in_use => print(buffer, "Another zigame window of this install is open, so nothing was changed. Close it, then try again. zigame {s} is still installed: Close opens it.", .{from}),
                 .msi_gave_up => print(buffer, "Another zigame of this install stayed open, so Windows Installer did not install it. Close every zigame, then use Update and restart.", .{}),
                 .refused => print(buffer, "What was waiting is no longer what was signed and checked, so it was deleted. zigame {s} is still installed: Close opens it.", .{from}),
+                .kept_refused => print(buffer, "The kept zigame {s} did not pass its check, so it was deleted. zigame {s} is still installed: Close opens it.", .{ self.opening.to.slice(), from }),
                 else => print(buffer, "It could not be put in place, and nothing was changed. zigame {s} is still installed: Close opens it.", .{from}),
             },
             .not_started => print(buffer, "It is installed, but it could not be started. Open zigame again the way you usually do.", .{}),

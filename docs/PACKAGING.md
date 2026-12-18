@@ -1167,7 +1167,8 @@ signature and the download's size and digest again, checks that the version is n
 running, unpacks the download afresh and checks it again (on macOS the whole app, with `codesign`
 and Gatekeeper). Going back, the kept version's digest (every file, its size, its executable bit
 and every link: `previous.json`) and, on macOS, the app's signature are checked again. A changed
-download is deleted; a changed kept version is deleted and Go back is gone.
+download is deleted; a kept version that is changed, or whose signature is refused, is deleted and
+Go back is gone (a check that could not run leaves it kept, to be asked again).
 
 **Where it keeps what.** The work folder (the download, its list, the markers, the locks) is the
 person's own, never in the install's folder: `%LOCALAPPDATA%\zigame\update\<id>` on Windows,

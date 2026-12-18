@@ -37,9 +37,11 @@ fn failed(step: model.Step, failure: @import("../package/update_engine_window.zi
     return state;
 }
 
-fn shots() [11]Shot {
+fn shots() [12]Shot {
     var back: State = .init(.{ .job = .go_back, .kind = .macos_app, .from = .of("1.1.1"), .to = .of("1.1.0") });
     back.reach(.check);
+    var kept_refused = back;
+    kept_refused.fail(.{ .swap = .kept_refused }, .{});
     var by_itself: State = .init(.{ .job = .went_back_by_itself, .kind = .linux_folder, .from = .of("1.1.1"), .to = .of("1.1.0") });
     by_itself.reach(.place);
     var msi: State = .init(.{ .job = .msi_update, .kind = .windows_msi, .from = .of("1.1.0"), .to = .of("1.1.1") });
@@ -56,6 +58,7 @@ fn shots() [11]Shot {
         .{ .name = "not-opened-yet", .state = failed(.start, .too_long, "1.1.0") },
         .{ .name = "refused", .state = failed(.verify, .{ .swap = .refused }, "") },
         .{ .name = "damaged", .state = failed(.place, .{ .swap = .damaged }, "") },
+        .{ .name = "kept-refused", .state = kept_refused },
     };
 }
 

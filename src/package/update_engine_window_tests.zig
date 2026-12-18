@@ -8,6 +8,7 @@
 const std = @import("std");
 const engine = @import("update_engine.zig");
 const run = @import("update_engine_run.zig");
+const swap = @import("update_engine_swap.zig");
 const handover = @import("update_engine_handover.zig");
 const update = @import("update.zig");
 const testing_support = @import("update_engine_testing.zig");
@@ -239,6 +240,36 @@ test "a version that closes at start twice goes back by itself at the next start
     , world.door.said());
     try world.expectLive("1.1.0");
     third.close();
+}
+
+test "a Go back whose kept app's signature is refused is told in the window, with no Go back to it offered again" {
+    const world = try World.init(.macos_app);
+    defer world.deinit();
+    try world.download();
+    try expectEqual(swap.Outcome.swapped, swap.applyPending(.{
+        .allocator = allocator,
+        .io = io,
+        .install = world.install(),
+        .current_version = "1.1.0",
+        .public_key = &world.public,
+        .app_check = world.app_check.check(),
+    }).outcome);
+    _ = (try swap.requestGoBack(allocator, io, world.install())).?;
+    world.app_check.refuse = error.GatekeeperRefused;
+    var edge = world.editor("1.2.0");
+    try expectEqual(run.Before.run, edge.begin());
+    try expectEqualStrings(
+        \\open go_back 1.2.0 -> 1.1.0
+        \\step check_kept
+        \\step check
+        \\fail swap kept_refused (kept )
+        \\chose close
+        \\close
+        \\
+    , world.door.said());
+    try world.expectLive("1.2.0");
+    try expectEqual(@as(usize, 0), world.recorder.count);
+    edge.close();
 }
 
 test "with no display the window is never asked anything more, and the update goes in as it always did" {
