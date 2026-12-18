@@ -10,6 +10,7 @@
 //! made the first time a frame draws such a material.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const submit = @import("submit.zig");
 const forward = @import("forward_pipeline.zig");
@@ -165,17 +166,17 @@ pub const LayeredPipelines = struct {
     };
 
     pub fn deinit(self: *LayeredPipelines) void {
-        for (self.pipelines[0..self.built]) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
+        for (self.pipelines[0..self.built]) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         if (self.made) |*made| {
             if (made.behind) |*behind| behind.deinit();
             if (made.screen) |*screen| screen.deinit();
             if (made.behind_stage) |*stage| stage.deinit();
             made.blank.deinit();
             made.blank_behind.deinit();
-            for (made.modules) |module| if (module) |there| wgpu.wgpuShaderModuleRelease(there);
+            for (made.modules) |module| if (module) |there| pipeline_share.releaseShaderModule(there);
             wgpu.wgpuSamplerRelease(made.sampler);
             wgpu.wgpuBufferRelease(made.params);
-            wgpu.wgpuBindGroupLayoutRelease(made.layout);
+            pipeline_share.releaseBindGroupLayout(made.layout);
         }
         self.* = .{};
     }
@@ -346,14 +347,14 @@ const BehindStage = struct {
         entries[1].sampler = filtering;
         const layout = createBindGroupLayout(device, &entries);
         const module = forward.createShaderModule(device, "scene_behind", behind_src);
-        defer wgpu.wgpuShaderModuleRelease(module);
-        const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &.{
+        defer pipeline_share.releaseShaderModule(module);
+        const pipeline_layout = pipeline_share.pipelineLayout(device, &.{
             .nextInChain = null,
             .label = label("scene_behind"),
             .bindGroupLayoutCount = 1,
             .bindGroupLayouts = &layout,
         });
-        defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+        defer pipeline_share.releasePipelineLayout(pipeline_layout);
         return .{
             .layout = layout,
             .copy = createBehindPipeline(device, module, pipeline_layout, "fs_behind_copy", Behind.format),
@@ -365,8 +366,8 @@ const BehindStage = struct {
     }
 
     fn deinit(self: *BehindStage) void {
-        for ([_]wgpu.WGPURenderPipeline{ self.copy, self.decode, self.halve, self.show }) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
-        wgpu.wgpuBindGroupLayoutRelease(self.layout);
+        for ([_]wgpu.WGPURenderPipeline{ self.copy, self.decode, self.halve, self.show }) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+        pipeline_share.releaseBindGroupLayout(self.layout);
         self.* = undefined;
     }
 
@@ -505,7 +506,7 @@ fn fill(encoder: wgpu.WGPUCommandEncoder, target: wgpu.WGPUTextureView, pipeline
 
 fn createBehindPipeline(device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule, layout: wgpu.WGPUPipelineLayout, fragment_entry: []const u8, format: wgpu.WGPUTextureFormat) wgpu.WGPURenderPipeline {
     const target = wgpu.WGPUColorTargetState{ .nextInChain = null, .format = format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &.{
+    return pipeline_share.renderPipeline(device, &.{
         .nextInChain = null,
         .label = label("scene_behind"),
         .layout = layout,
@@ -598,7 +599,7 @@ fn samplerEntry(binding: u32, sampler: wgpu.WGPUSampler) wgpu.WGPUBindGroupEntry
 }
 
 fn createBindGroupLayout(device: wgpu.WGPUDevice, entries: []const wgpu.WGPUBindGroupLayoutEntry) wgpu.WGPUBindGroupLayout {
-    return wgpu.wgpuDeviceCreateBindGroupLayout(device, &.{ .nextInChain = null, .label = label("surface_layers"), .entryCount = entries.len, .entries = entries.ptr });
+    return pipeline_share.bindGroupLayout(device, &.{ .nextInChain = null, .label = label("surface_layers"), .entryCount = entries.len, .entries = entries.ptr });
 }
 
 fn createBindGroup(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout, entries: []const wgpu.WGPUBindGroupEntry) wgpu.WGPUBindGroup {

@@ -10,6 +10,7 @@
 //! (`title_bar.cornerShape`). Nothing outside the corner squares is touched.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 
 pub const Corners = struct {
     device: wgpu.WGPUDevice,
@@ -53,13 +54,13 @@ pub const Corners = struct {
             .hasDynamicOffset = @intFromBool(false),
             .minBindingSize = @sizeOf(Uniforms),
         };
-        const bind_group_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &wgpu.WGPUBindGroupLayoutDescriptor{
+        const bind_group_layout = pipeline_share.bindGroupLayout(device, &wgpu.WGPUBindGroupLayoutDescriptor{
             .nextInChain = null,
             .label = label,
             .entryCount = 1,
             .entries = &layout_entry,
         });
-        defer wgpu.wgpuBindGroupLayoutRelease(bind_group_layout);
+        defer pipeline_share.releaseBindGroupLayout(bind_group_layout);
 
         const uniforms = wgpu.wgpuDeviceCreateBuffer(device, &wgpu.WGPUBufferDescriptor{
             .nextInChain = null,
@@ -90,19 +91,19 @@ pub const Corners = struct {
             .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
             .code = .{ .data = source.ptr, .length = source.len },
         };
-        const shader = wgpu.wgpuDeviceCreateShaderModule(device, &wgpu.WGPUShaderModuleDescriptor{
+        const shader = pipeline_share.shaderModule(device, &wgpu.WGPUShaderModuleDescriptor{
             .nextInChain = @ptrCast(&wgsl),
             .label = label,
         });
-        defer wgpu.wgpuShaderModuleRelease(shader);
+        defer pipeline_share.releaseShaderModule(shader);
         const layouts = [_]wgpu.WGPUBindGroupLayout{bind_group_layout};
-        const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &wgpu.WGPUPipelineLayoutDescriptor{
+        const pipeline_layout = pipeline_share.pipelineLayout(device, &wgpu.WGPUPipelineLayoutDescriptor{
             .nextInChain = null,
             .label = label,
             .bindGroupLayoutCount = layouts.len,
             .bindGroupLayouts = &layouts,
         });
-        defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+        defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
         // The frame times the coverage of the outline inset by both rings.
         const multiply = wgpu.WGPUBlendComponent{
@@ -127,8 +128,8 @@ pub const Corners = struct {
     }
 
     pub fn deinit(self: *Corners) void {
-        wgpu.wgpuRenderPipelineRelease(self.cut);
-        wgpu.wgpuRenderPipelineRelease(self.rings);
+        pipeline_share.releaseRenderPipeline(self.cut);
+        pipeline_share.releaseRenderPipeline(self.rings);
         wgpu.wgpuBindGroupRelease(self.bind_group);
         wgpu.wgpuBufferRelease(self.uniforms);
         self.* = undefined;
@@ -187,7 +188,7 @@ fn createPipeline(
         .blend = &blend,
         .writeMask = wgpu.WGPUColorWriteMask_All,
     };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &wgpu.WGPURenderPipelineDescriptor{
+    return pipeline_share.renderPipeline(device, &wgpu.WGPURenderPipelineDescriptor{
         .nextInChain = null,
         .label = label,
         .layout = layout,

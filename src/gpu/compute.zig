@@ -10,6 +10,7 @@
 /// physics, and any other massively parallel workload.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 
 /// A compiled compute pipeline ready for dispatch.
 pub const ComputePipeline = struct {
@@ -34,7 +35,7 @@ pub const ComputePipeline = struct {
             .nextInChain = @ptrCast(&wgsl),
             .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
         };
-        const shader = wgpu.wgpuDeviceCreateShaderModule(device, &shader_desc);
+        const shader = pipeline_share.shaderModule(device, &shader_desc);
 
         // Bind group layout
         const bgl_desc = wgpu.WGPUBindGroupLayoutDescriptor{
@@ -43,7 +44,7 @@ pub const ComputePipeline = struct {
             .entryCount = bind_group_layout_entries.len,
             .entries = bind_group_layout_entries.ptr,
         };
-        const bind_group_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &bgl_desc);
+        const bind_group_layout = pipeline_share.bindGroupLayout(device, &bgl_desc);
 
         // Pipeline layout
         const pl_desc = wgpu.WGPUPipelineLayoutDescriptor{
@@ -52,7 +53,7 @@ pub const ComputePipeline = struct {
             .bindGroupLayoutCount = 1,
             .bindGroupLayouts = &bind_group_layout,
         };
-        const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
+        const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
 
         // Compute pipeline
         const compute_desc = wgpu.WGPUComputePipelineDescriptor{
@@ -67,11 +68,11 @@ pub const ComputePipeline = struct {
                 .constants = null,
             },
         };
-        const handle = wgpu.wgpuDeviceCreateComputePipeline(device, &compute_desc);
+        const handle = pipeline_share.computePipeline(device, &compute_desc);
 
         // Release intermediaries (pipeline retains references)
-        wgpu.wgpuShaderModuleRelease(shader);
-        wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+        pipeline_share.releaseShaderModule(shader);
+        pipeline_share.releasePipelineLayout(pipeline_layout);
 
         return .{
             .handle = handle,
@@ -93,8 +94,8 @@ pub const ComputePipeline = struct {
     }
 
     pub fn deinit(self: *ComputePipeline) void {
-        wgpu.wgpuBindGroupLayoutRelease(self.bind_group_layout);
-        wgpu.wgpuComputePipelineRelease(self.handle);
+        pipeline_share.releaseBindGroupLayout(self.bind_group_layout);
+        pipeline_share.releaseComputePipeline(self.handle);
     }
 };
 

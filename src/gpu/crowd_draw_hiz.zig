@@ -20,6 +20,7 @@
 //! Shadow lists are untouched: a hidden unit still casts.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
 const forward = @import("forward_pipeline.zig");
@@ -162,16 +163,16 @@ pub const HiZ = struct {
             if (slot.*) |group| wgpu.wgpuBindGroupRelease(group);
         }
         for (&self.occluder_pipelines) |*slot| {
-            if (slot.*) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
+            if (slot.*) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         }
         inline for (.{ &self.first_pipeline, &self.down_pipeline }) |slot| {
-            if (slot.*) |pipeline| wgpu.wgpuComputePipelineRelease(pipeline);
+            if (slot.*) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
         }
         inline for (.{ &self.occluder_uniform, &self.level_uniform, &self.params_buffer, &self.pyramid, &self.dummy_pyramid, &self.dummy_params }) |slot| {
             if (slot.*) |buffer| wgpu.wgpuBufferRelease(buffer);
         }
         inline for (.{ &self.cull_layout, &self.occluder_layout, &self.build_layout }) |slot| {
-            if (slot.*) |layout| wgpu.wgpuBindGroupLayoutRelease(layout);
+            if (slot.*) |layout| pipeline_share.releaseBindGroupLayout(layout);
         }
     }
 
@@ -183,7 +184,7 @@ pub const HiZ = struct {
                 bufferLayout(0, wgpu.WGPUShaderStage_Compute, wgpu.WGPUBufferBindingType_ReadOnlyStorage, false),
                 bufferLayout(1, wgpu.WGPUShaderStage_Compute, wgpu.WGPUBufferBindingType_Uniform, false),
             };
-            self.cull_layout = wgpu.wgpuDeviceCreateBindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_hiz_cull"), .entryCount = entries.len, .entries = &entries });
+            self.cull_layout = pipeline_share.bindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_hiz_cull"), .entryCount = entries.len, .entries = &entries });
         }
         return self.cull_layout.?;
     }
@@ -328,12 +329,12 @@ pub const HiZ = struct {
     fn ensurePipelines(self: *HiZ) void {
         if (self.occluder_layout == null) {
             const entries = [_]wgpu.WGPUBindGroupLayoutEntry{bufferLayout(0, wgpu.WGPUShaderStage_Vertex, wgpu.WGPUBufferBindingType_Uniform, true)};
-            self.occluder_layout = wgpu.wgpuDeviceCreateBindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_occluders"), .entryCount = entries.len, .entries = &entries });
+            self.occluder_layout = pipeline_share.bindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_occluders"), .entryCount = entries.len, .entries = &entries });
             self.occluder_uniform = createBuffer(self.device, "crowd_occluders", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, 256);
             const group_entries = [_]wgpu.WGPUBindGroupEntry{bufferEntry(0, self.occluder_uniform.?, 0, 64)};
             self.occluder_group = wgpu.wgpuDeviceCreateBindGroup(self.device, &.{ .nextInChain = null, .label = label("crowd_occluders"), .layout = self.occluder_layout.?, .entryCount = group_entries.len, .entries = &group_entries });
             const module = createShaderModule(self.device, "crowd_occluders", occluder_source);
-            defer wgpu.wgpuShaderModuleRelease(module);
+            defer pipeline_share.releaseShaderModule(module);
             self.occluder_pipelines[0] = createOccluderPipeline(self.device, module, self.occluder_layout.?, .back);
             self.occluder_pipelines[1] = createOccluderPipeline(self.device, module, self.occluder_layout.?, .none);
         }
@@ -347,13 +348,13 @@ pub const HiZ = struct {
                 bufferLayout(1, wgpu.WGPUShaderStage_Compute, wgpu.WGPUBufferBindingType_Storage, false),
                 bufferLayout(2, wgpu.WGPUShaderStage_Compute, wgpu.WGPUBufferBindingType_Uniform, true),
             };
-            self.build_layout = wgpu.wgpuDeviceCreateBindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_hiz_build"), .entryCount = entries.len, .entries = &entries });
+            self.build_layout = pipeline_share.bindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_hiz_build"), .entryCount = entries.len, .entries = &entries });
             self.level_uniform = createBuffer(self.device, "crowd_hiz_levels", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, max_levels * level_stride);
             self.params_buffer = createBuffer(self.device, "crowd_hiz_params", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @sizeOf(Params));
             const module = createShaderModule(self.device, "crowd_hiz", hiz_source);
-            defer wgpu.wgpuShaderModuleRelease(module);
-            const layout = wgpu.wgpuDeviceCreatePipelineLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_hiz"), .bindGroupLayoutCount = 1, .bindGroupLayouts = &self.build_layout.? });
-            defer wgpu.wgpuPipelineLayoutRelease(layout);
+            defer pipeline_share.releaseShaderModule(module);
+            const layout = pipeline_share.pipelineLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_hiz"), .bindGroupLayoutCount = 1, .bindGroupLayouts = &self.build_layout.? });
+            defer pipeline_share.releasePipelineLayout(layout);
             self.first_pipeline = createComputePipeline(self.device, module, layout, "cs_hiz_first");
             self.down_pipeline = createComputePipeline(self.device, module, layout, "cs_hiz_down");
         }
@@ -367,8 +368,8 @@ const occluder_source = @embedFile("../shaders/crowd_occluder.wgsl");
 const FaceCull = enum { back, none };
 
 fn createOccluderPipeline(device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule, group_layout: wgpu.WGPUBindGroupLayout, cull_mode: FaceCull) wgpu.WGPURenderPipeline {
-    const layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &.{ .nextInChain = null, .label = label("crowd_occluders"), .bindGroupLayoutCount = 1, .bindGroupLayouts = &group_layout });
-    defer wgpu.wgpuPipelineLayoutRelease(layout);
+    const layout = pipeline_share.pipelineLayout(device, &.{ .nextInChain = null, .label = label("crowd_occluders"), .bindGroupLayoutCount = 1, .bindGroupLayouts = &group_layout });
+    defer pipeline_share.releasePipelineLayout(layout);
     const vertex_attributes = [_]wgpu.WGPUVertexAttribute{
         .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
     };
@@ -398,7 +399,7 @@ fn createOccluderPipeline(device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule
         .depthBiasSlopeScale = 0,
         .depthBiasClamp = 0,
     };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &.{
+    return pipeline_share.renderPipeline(device, &.{
         .nextInChain = null,
         .label = label("crowd_occluders"),
         .layout = layout,
@@ -428,7 +429,7 @@ fn createOccluderPipeline(device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule
 }
 
 fn createComputePipeline(device: wgpu.WGPUDevice, module: wgpu.WGPUShaderModule, layout: wgpu.WGPUPipelineLayout, entry: []const u8) wgpu.WGPUComputePipeline {
-    return wgpu.wgpuDeviceCreateComputePipeline(device, &.{
+    return pipeline_share.computePipeline(device, &.{
         .nextInChain = null,
         .label = label(entry),
         .layout = layout,
@@ -467,7 +468,7 @@ fn createShaderModule(device: wgpu.WGPUDevice, name: []const u8, source: []const
         .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
         .code = label(source),
     };
-    return wgpu.wgpuDeviceCreateShaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label(name) });
+    return pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label(name) });
 }
 
 test {

@@ -18,6 +18,7 @@
 //! plain white quad tinted by `Sprite.color`.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const gpu_types = @import("gpu_types.zig");
 
@@ -92,13 +93,13 @@ pub const SpritePipeline = struct {
         // "Environment"): a sprite fades into the same fog colour a mesh does.
         const shader_src = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/sprites.wgsl");
         const shader = createShaderModule(device, "sprite_shader", shader_src);
-        defer wgpu.wgpuShaderModuleRelease(shader);
+        defer pipeline_share.releaseShaderModule(shader);
 
         var lights_entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
         lights_entry.binding = 0;
         lights_entry.visibility = wgpu.WGPUShaderStage_Fragment;
         lights_entry.buffer = .{ .type = wgpu.WGPUBufferBindingType_Uniform, .minBindingSize = @sizeOf(Lights2D) };
-        const lights_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &.{ .entryCount = 1, .entries = &lights_entry });
+        const lights_layout = pipeline_share.bindGroupLayout(device, &.{ .entryCount = 1, .entries = &lights_entry });
         const lights_buffer = createBuffer(device, "sprite_lights", wgpu.WGPUBufferUsage_Uniform | wgpu.WGPUBufferUsage_CopyDst, @sizeOf(Lights2D));
         const unlit = Lights2D{};
         wgpu.wgpuQueueWriteBuffer(queue, lights_buffer, 0, &unlit, @sizeOf(Lights2D));
@@ -112,8 +113,8 @@ pub const SpritePipeline = struct {
             .bindGroupLayoutCount = bind_group_layouts.len,
             .bindGroupLayouts = &bind_group_layouts,
         };
-        const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
-        defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+        const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
+        defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
         const pipeline = createPipeline(device, shader, pipeline_layout, color_format, "fs_main");
         const pipeline_hdr = createPipeline(device, shader, pipeline_layout, hdr_format, "fs_main_hdr");
@@ -130,11 +131,11 @@ pub const SpritePipeline = struct {
     }
 
     pub fn deinit(self: *SpritePipeline) void {
-        wgpu.wgpuRenderPipelineRelease(self.pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.pipeline_hdr);
+        pipeline_share.releaseRenderPipeline(self.pipeline);
+        pipeline_share.releaseRenderPipeline(self.pipeline_hdr);
         wgpu.wgpuBindGroupRelease(self.lights_group);
         wgpu.wgpuBufferRelease(self.lights_buffer);
-        wgpu.wgpuBindGroupLayoutRelease(self.lights_layout);
+        pipeline_share.releaseBindGroupLayout(self.lights_layout);
     }
 
     /// This frame's 2D lights (docs/RENDERING.md → "2D lighting"); a
@@ -323,7 +324,7 @@ fn createPipeline(
             .targets = &color_target,
         },
     };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+    return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
 fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []const u8) wgpu.WGPUShaderModule {
@@ -335,7 +336,7 @@ fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []cons
         .nextInChain = @ptrCast(&wgsl),
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
     };
-    return wgpu.wgpuDeviceCreateShaderModule(device, &desc);
+    return pipeline_share.shaderModule(device, &desc);
 }
 
 fn createBuffer(device: wgpu.WGPUDevice, label: []const u8, usage: u32, size: u64) wgpu.WGPUBuffer {

@@ -16,6 +16,7 @@
 //! once at `init` (never a file on disk).
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const texture_mod = @import("../assets/texture.zig");
 const gpu_types = @import("gpu_types.zig");
@@ -130,7 +131,7 @@ pub const ParticlePipeline = struct {
             .bindGroupLayoutCount = bind_group_layouts.len,
             .bindGroupLayouts = &bind_group_layouts,
         };
-        const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
+        const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
 
         const alpha_pipeline = createPipeline(device, shader, pipeline_layout, color_format, .alpha, "fs_main", .billboard);
         // Additive light fades OUT in fog rather than toward the fog colour
@@ -160,19 +161,19 @@ pub const ParticlePipeline = struct {
 
     pub fn deinit(self: *ParticlePipeline) void {
         self.default_dot_texture.deinit();
-        wgpu.wgpuRenderPipelineRelease(self.alpha_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.additive_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.alpha_pipeline_hdr);
-        wgpu.wgpuRenderPipelineRelease(self.additive_pipeline_hdr);
+        pipeline_share.releaseRenderPipeline(self.alpha_pipeline);
+        pipeline_share.releaseRenderPipeline(self.additive_pipeline);
+        pipeline_share.releaseRenderPipeline(self.alpha_pipeline_hdr);
+        pipeline_share.releaseRenderPipeline(self.additive_pipeline_hdr);
         if (self.strip_pipelines) |pipelines| {
-            for (pipelines) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
+            for (pipelines) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         }
         if (self.gpu_pipelines) |gpu| {
-            for (gpu.pipelines) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
-            wgpu.wgpuBindGroupLayoutRelease(gpu.group_layout);
+            for (gpu.pipelines) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
+            pipeline_share.releaseBindGroupLayout(gpu.group_layout);
         }
-        wgpu.wgpuPipelineLayoutRelease(self.pipeline_layout);
-        wgpu.wgpuShaderModuleRelease(self.shader);
+        pipeline_share.releasePipelineLayout(self.pipeline_layout);
+        pipeline_share.releaseShaderModule(self.shader);
     }
 
     /// Build the four strip pipelines if this is the first frame with a
@@ -204,7 +205,7 @@ pub const ParticlePipeline = struct {
             .entryCount = entries.len,
             .entries = &entries,
         };
-        const group_layout = wgpu.wgpuDeviceCreateBindGroupLayout(self.device, &group_layout_desc);
+        const group_layout = pipeline_share.bindGroupLayout(self.device, &group_layout_desc);
         const layouts = [_]wgpu.WGPUBindGroupLayout{ self.scene_bind_group_layout, self.material_bind_group_layout, group_layout };
         const layout_desc = wgpu.WGPUPipelineLayoutDescriptor{
             .nextInChain = null,
@@ -212,8 +213,8 @@ pub const ParticlePipeline = struct {
             .bindGroupLayoutCount = layouts.len,
             .bindGroupLayouts = &layouts,
         };
-        const layout = wgpu.wgpuDeviceCreatePipelineLayout(self.device, &layout_desc);
-        defer wgpu.wgpuPipelineLayoutRelease(layout);
+        const layout = pipeline_share.pipelineLayout(self.device, &layout_desc);
+        defer pipeline_share.releasePipelineLayout(layout);
         self.gpu_pipelines = .{
             .group_layout = group_layout,
             .pipelines = .{
@@ -521,7 +522,7 @@ fn createPipeline(
             .targets = &color_target,
         },
     };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+    return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
 fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []const u8) wgpu.WGPUShaderModule {
@@ -533,7 +534,7 @@ fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []cons
         .nextInChain = @ptrCast(&wgsl),
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
     };
-    return wgpu.wgpuDeviceCreateShaderModule(device, &desc);
+    return pipeline_share.shaderModule(device, &desc);
 }
 
 fn createBuffer(device: wgpu.WGPUDevice, label: []const u8, usage: u32, size: u64) wgpu.WGPUBuffer {

@@ -32,6 +32,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
 const forward = @import("forward_pipeline.zig");
@@ -667,15 +668,15 @@ pub const CrowdDraw = struct {
         self.vats.deinit(self.allocator);
         for (&self.main) |*shadings| for (shadings) |*sets| for (sets) |*set| {
             inline for (.{ &set.mesh, &set.vat, &set.vat_lod, &set.impostor }) |slot| {
-                if (slot.*) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
+                if (slot.*) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
             }
         };
         inline for (.{ &self.shadow, &self.shadow_open, &self.shadow_vat, &self.shadow_vat_closed, &self.shadow_vat_lod, &self.shadow_vat_lod_closed, &self.shadow_card, &self.bake }) |slot| {
-            if (slot.*) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
+            if (slot.*) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         }
-        if (self.cull_pipeline) |pipeline| wgpu.wgpuComputePipelineRelease(pipeline);
-        if (self.cull_layout) |layout| wgpu.wgpuBindGroupLayoutRelease(layout);
-        if (self.render_layout) |layout| wgpu.wgpuBindGroupLayoutRelease(layout);
+        if (self.cull_pipeline) |pipeline| pipeline_share.releaseComputePipeline(pipeline);
+        if (self.cull_layout) |layout| pipeline_share.releaseBindGroupLayout(layout);
+        if (self.render_layout) |layout| pipeline_share.releaseBindGroupLayout(layout);
         if (self.dummy_vat) |buffer| wgpu.wgpuBufferRelease(buffer);
         if (self.dummy_atlas) |*atlas| atlas.release();
         if (self.sampler) |sampler| wgpu.wgpuSamplerRelease(sampler);
@@ -1375,7 +1376,7 @@ pub const CrowdDraw = struct {
                 bufferLayout(3, wgpu.WGPUShaderStage_Compute, wgpu.WGPUBufferBindingType_Storage),
                 bufferLayout(4, wgpu.WGPUShaderStage_Compute, wgpu.WGPUBufferBindingType_Storage),
             };
-            self.cull_layout = wgpu.wgpuDeviceCreateBindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_cull"), .entryCount = entries.len, .entries = &entries });
+            self.cull_layout = pipeline_share.bindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_cull"), .entryCount = entries.len, .entries = &entries });
         }
         if (self.render_layout == null) {
             var atlas_entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
@@ -1401,7 +1402,7 @@ pub const CrowdDraw = struct {
                 albedo_entry,
                 glow_entry,
             };
-            self.render_layout = wgpu.wgpuDeviceCreateBindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_draw"), .entryCount = entries.len, .entries = &entries });
+            self.render_layout = pipeline_share.bindGroupLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_draw"), .entryCount = entries.len, .entries = &entries });
         }
         if (self.sampler == null) {
             self.sampler = wgpu.wgpuDeviceCreateSampler(self.device, &.{
@@ -1421,12 +1422,12 @@ pub const CrowdDraw = struct {
         }
         if (self.cull_pipeline == null) {
             const module = createShaderModule(self.device, "crowd_cull", cull_source);
-            defer wgpu.wgpuShaderModuleRelease(module);
+            defer pipeline_share.releaseShaderModule(module);
             // Group 1: the occluders' pyramid (`crowd_draw_hiz.zig`).
             const layouts = [_]wgpu.WGPUBindGroupLayout{ self.cull_layout.?, self.hiz.cullLayout() };
-            const layout = wgpu.wgpuDeviceCreatePipelineLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_cull"), .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = &layouts });
-            defer wgpu.wgpuPipelineLayoutRelease(layout);
-            self.cull_pipeline = wgpu.wgpuDeviceCreateComputePipeline(self.device, &.{
+            const layout = pipeline_share.pipelineLayout(self.device, &.{ .nextInChain = null, .label = label("crowd_cull"), .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = &layouts });
+            defer pipeline_share.releasePipelineLayout(layout);
+            self.cull_pipeline = pipeline_share.computePipeline(self.device, &.{
                 .nextInChain = null,
                 .label = label("crowd_cull"),
                 .layout = layout,
@@ -1443,7 +1444,7 @@ pub const CrowdDraw = struct {
         const needs_main = (if (vat) set.vat == null else set.mesh == null) or (lod and set.vat_lod == null) or (impostors and set.impostor == null);
         if (needs_main) {
             const module = createShaderModule(self.device, "crowd_main", main_source);
-            defer wgpu.wgpuShaderModuleRelease(module);
+            defer pipeline_share.releaseShaderModule(module);
             const format = if (hdr) pipeline.hdr_format else pipeline.surface_format;
             const layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.scene_bind_group_layout, pipeline.material_bind_group_layout, self.render_layout.? };
             const fragment = if (hdr) "fs_main_hdr" else "fs_main";
@@ -1456,7 +1457,7 @@ pub const CrowdDraw = struct {
         const needs_shadow = self.shadow == null or self.shadow_open == null or (vat and (self.shadow_vat == null or self.shadow_vat_closed == null)) or (lod and (self.shadow_vat_lod == null or self.shadow_vat_lod_closed == null)) or (card_shadows and self.shadow_card == null);
         if (needs_shadow) {
             const module = createShaderModule(self.device, "crowd_shadow", shadow_source);
-            defer wgpu.wgpuShaderModuleRelease(module);
+            defer pipeline_share.releaseShaderModule(module);
             const layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.shadow_bind_group_layout, self.render_layout.? };
             if (vat and self.shadow_vat == null) self.shadow_vat = createRenderPipeline(self.device, module, &layouts, "vs_crowd_shadow_vat", null, &.{}, true, .none);
             if (vat and self.shadow_vat_closed == null) self.shadow_vat_closed = createRenderPipeline(self.device, module, &layouts, "vs_crowd_shadow_vat", null, &.{}, true, .back);
@@ -1471,7 +1472,7 @@ pub const CrowdDraw = struct {
     fn ensureBakePipeline(self: *CrowdDraw) void {
         if (self.bake != null) return;
         const module = createShaderModule(self.device, "crowd_bake", bake_source);
-        defer wgpu.wgpuShaderModuleRelease(module);
+        defer pipeline_share.releaseShaderModule(module);
         const layouts = [_]wgpu.WGPUBindGroupLayout{self.render_layout.?};
         self.bake = createRenderPipeline(self.device, module, &layouts, "vs_bake", "fs_bake", &.{ atlas_format, atlas_format, atlas_glow_format }, true, .none);
     }
@@ -1752,7 +1753,7 @@ fn createShaderModule(device: wgpu.WGPUDevice, name: []const u8, source: []const
         .chain = .{ .next = null, .sType = wgpu.WGPUSType_ShaderSourceWGSL },
         .code = label(source),
     };
-    return wgpu.wgpuDeviceCreateShaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label(name) });
+    return pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl), .label = label(name) });
 }
 
 /// Which faces a crowd pipeline culls.
@@ -1787,8 +1788,8 @@ fn createLitPipeline(
     mesh: bool,
     cull_mode: FaceCull,
 ) wgpu.WGPURenderPipeline {
-    const layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &.{ .nextInChain = null, .label = label(vertex_entry), .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = layouts.ptr });
-    defer wgpu.wgpuPipelineLayoutRelease(layout);
+    const layout = pipeline_share.pipelineLayout(device, &.{ .nextInChain = null, .label = label(vertex_entry), .bindGroupLayoutCount = layouts.len, .bindGroupLayouts = layouts.ptr });
+    defer pipeline_share.releasePipelineLayout(layout);
     const attributes = [_]wgpu.WGPUVertexAttribute{
         .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
         .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 12, .shaderLocation = 1 },
@@ -1832,7 +1833,7 @@ fn createLitPipeline(
         .targetCount = formats.len,
         .targets = if (formats.len == 0) null else &targets,
     } else null;
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &.{
+    return pipeline_share.renderPipeline(device, &.{
         .nextInChain = null,
         .label = label(vertex_entry),
         .layout = layout,

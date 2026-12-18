@@ -19,6 +19,7 @@
 //! frame, for the reason `gpu/post_effects.zig` gives.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const zm = @import("zmath");
 const math = @import("../math/vec.zig");
 const gpu_types = @import("gpu_types.zig");
@@ -171,15 +172,15 @@ pub const Reflections = struct {
 
     pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue) Reflections {
         const shader = surface_pass.createShaderModule(device, "reflections", @embedFile("../shaders/reflections.wgsl"));
-        defer wgpu.wgpuShaderModuleRelease(shader);
+        defer pipeline_share.releaseShaderModule(shader);
         const layout = createLayout(device);
-        const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &.{
+        const pipeline_layout = pipeline_share.pipelineLayout(device, &.{
             .nextInChain = null,
             .label = label("reflections_pl"),
             .bindGroupLayoutCount = 1,
             .bindGroupLayouts = &layout,
         });
-        defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+        defer pipeline_share.releasePipelineLayout(pipeline_layout);
         const trace_targets = [_]wgpu.WGPUTextureFormat{ picture_format, reach_format };
         return .{
             .device = device,
@@ -210,10 +211,10 @@ pub const Reflections = struct {
         if (self.sized) |*sized| sized.deinit();
         self.placeholder.deinit();
         self.surfaces.deinit();
-        inline for (@typeInfo(Pipelines).@"struct".field_names) |name| wgpu.wgpuRenderPipelineRelease(@field(self.pipelines, name));
+        inline for (@typeInfo(Pipelines).@"struct".field_names) |name| pipeline_share.releaseRenderPipeline(@field(self.pipelines, name));
         wgpu.wgpuBufferRelease(self.uniform_buffer);
         wgpu.wgpuSamplerRelease(self.sampler);
-        wgpu.wgpuBindGroupLayoutRelease(self.layout);
+        pipeline_share.releaseBindGroupLayout(self.layout);
         self.* = undefined;
     }
 
@@ -429,7 +430,7 @@ fn createLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
     entries[6].texture.sampleType = wgpu.WGPUTextureSampleType_UnfilterableFloat;
     entries[9].texture = none;
     entries[9].sampler = .{ .nextInChain = null, .type = wgpu.WGPUSamplerBindingType_Filtering };
-    return wgpu.wgpuDeviceCreateBindGroupLayout(device, &.{
+    return pipeline_share.bindGroupLayout(device, &.{
         .nextInChain = null,
         .label = label("reflections_bgl"),
         .entryCount = entries.len,
@@ -440,7 +441,7 @@ fn createLayout(device: wgpu.WGPUDevice) wgpu.WGPUBindGroupLayout {
 fn createPipeline(device: wgpu.WGPUDevice, shader: wgpu.WGPUShaderModule, layout: wgpu.WGPUPipelineLayout, formats: []const wgpu.WGPUTextureFormat, fragment_entry: []const u8) wgpu.WGPURenderPipeline {
     var targets: [2]wgpu.WGPUColorTargetState = undefined;
     for (targets[0..formats.len], formats) |*target, format| target.* = .{ .nextInChain = null, .format = format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &.{
+    return pipeline_share.renderPipeline(device, &.{
         .nextInChain = null,
         .label = label("reflections"),
         .layout = layout,

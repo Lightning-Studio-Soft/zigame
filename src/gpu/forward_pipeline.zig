@@ -46,6 +46,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const gpu_types = @import("gpu_types.zig");
 const texture_mod = @import("../assets/texture.zig");
@@ -207,8 +208,8 @@ pub const CustomPipelines = struct {
     skinned: bool,
 
     pub fn deinit(self: *CustomPipelines) void {
-        wgpu.wgpuRenderPipelineRelease(self.ldr);
-        wgpu.wgpuRenderPipelineRelease(self.hdr);
+        pipeline_share.releaseRenderPipeline(self.ldr);
+        pipeline_share.releaseRenderPipeline(self.hdr);
         self.* = undefined;
     }
 };
@@ -369,9 +370,9 @@ pub const LitPipelines = struct {
 
     fn deinit(self: *LitPipelines) void {
         for (self.table) |built| {
-            if (built) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
+            if (built) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         }
-        for (self.modules) |made| if (made) |module| wgpu.wgpuShaderModuleRelease(module);
+        for (self.modules) |made| if (made) |module| pipeline_share.releaseShaderModule(module);
         self.* = .{};
     }
 };
@@ -649,7 +650,7 @@ pub const ForwardPipeline = struct {
             .entryCount = scene_bgl_entries.len,
             .entries = &scene_bgl_entries,
         };
-        const scene_bind_group_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &scene_bgl_desc);
+        const scene_bind_group_layout = pipeline_share.bindGroupLayout(device, &scene_bgl_desc);
 
         // Scene bind group
         const scene_bg_entries = [_]wgpu.WGPUBindGroupEntry{
@@ -688,7 +689,7 @@ pub const ForwardPipeline = struct {
             .entryCount = shadow_bgl_entries.len,
             .entries = &shadow_bgl_entries,
         };
-        const shadow_bind_group_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &shadow_bgl_desc);
+        const shadow_bind_group_layout = pipeline_share.bindGroupLayout(device, &shadow_bgl_desc);
 
         const shadow_bg_entries = [_]wgpu.WGPUBindGroupEntry{
             bindGroupEntry(0, .{ .buffer = .{ .buffer = shadow_pass_uniform_buffer, .offset = 0, .size = 64 } }),
@@ -721,7 +722,7 @@ pub const ForwardPipeline = struct {
             .entryCount = material_bgl_entries.len,
             .entries = &material_bgl_entries,
         };
-        const material_bind_group_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &material_bgl_desc);
+        const material_bind_group_layout = pipeline_share.bindGroupLayout(device, &material_bgl_desc);
         const material_sampler = texture_mod.createSampler(device, .linear);
         const material_sampler_nearest = texture_mod.createSampler(device, .nearest);
         // White works for base colour, metallic-roughness and emissive alike: all
@@ -751,7 +752,7 @@ pub const ForwardPipeline = struct {
             .entryCount = joint_bgl_entries.len,
             .entries = &joint_bgl_entries,
         };
-        const joint_bind_group_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &joint_bgl_desc);
+        const joint_bind_group_layout = pipeline_share.bindGroupLayout(device, &joint_bgl_desc);
         const joint_buffer = createBuffer(device, "joints_storage", wgpu.WGPUBufferUsage_Storage | wgpu.WGPUBufferUsage_CopyDst, @as(u64, INITIAL_JOINT_DRAW_CAPACITY) * JOINT_DRAW_STRIDE_BYTES);
         const joint_bind_group = createJointBindGroup(device, joint_bind_group_layout, joint_buffer);
 
@@ -1696,13 +1697,13 @@ pub const ForwardPipeline = struct {
         defer allocator.free(module_source);
         var scope = ShaderScope.push(self.device, instance);
         const shader = createShaderModule(self.device, "custom_material", module_source);
-        defer wgpu.wgpuShaderModuleRelease(shader);
+        defer pipeline_share.releaseShaderModule(shader);
         const ldr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.surface_format, skinned, "fs_custom");
         const hdr = createCustomPipeline(self.device, shader, self.scene_bind_group_layout, self.material_bind_group_layout, self.joint_bind_group_layout, self.hdr_format, skinned, "fs_custom_hdr");
         const failed = scope.pop(message);
         if (failed) |text| {
-            wgpu.wgpuRenderPipelineRelease(ldr);
-            wgpu.wgpuRenderPipelineRelease(hdr);
+            pipeline_share.releaseRenderPipeline(ldr);
+            pipeline_share.releaseRenderPipeline(hdr);
             return .{ .failed = text };
         }
         return .{ .built = .{ .ldr = ldr, .hdr = hdr, .skinned = skinned } };
@@ -1827,29 +1828,29 @@ pub const ForwardPipeline = struct {
     pub fn deinit(self: *ForwardPipeline) void {
         self.lit.deinit();
         self.layered.deinit();
-        wgpu.wgpuRenderPipelineRelease(self.shadow_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.cutout_shadow_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.skin_cutout_shadow_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.skin_shadow_pipeline);
-        wgpu.wgpuRenderPipelineRelease(self.sky_pipeline);
-        if (self.sky_pipeline_hdr) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
+        pipeline_share.releaseRenderPipeline(self.shadow_pipeline);
+        pipeline_share.releaseRenderPipeline(self.cutout_shadow_pipeline);
+        pipeline_share.releaseRenderPipeline(self.skin_cutout_shadow_pipeline);
+        pipeline_share.releaseRenderPipeline(self.skin_shadow_pipeline);
+        pipeline_share.releaseRenderPipeline(self.sky_pipeline);
+        if (self.sky_pipeline_hdr) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         for (self.outline_pipelines) |variants| {
-            for (variants) |pipeline| if (pipeline) |built| wgpu.wgpuRenderPipelineRelease(built);
+            for (variants) |pipeline| if (pipeline) |built| pipeline_share.releaseRenderPipeline(built);
         }
         wgpu.wgpuBufferRelease(self.style_buffer);
         wgpu.wgpuBindGroupRelease(self.joint_bind_group);
-        wgpu.wgpuBindGroupLayoutRelease(self.joint_bind_group_layout);
+        pipeline_share.releaseBindGroupLayout(self.joint_bind_group_layout);
         wgpu.wgpuBufferRelease(self.joint_buffer);
         wgpu.wgpuBindGroupRelease(self.default_material_bind_group);
         self.white_texture.deinit();
         self.flat_normal_texture.deinit();
         wgpu.wgpuSamplerRelease(self.material_sampler);
         wgpu.wgpuSamplerRelease(self.material_sampler_nearest);
-        wgpu.wgpuBindGroupLayoutRelease(self.material_bind_group_layout);
+        pipeline_share.releaseBindGroupLayout(self.material_bind_group_layout);
         wgpu.wgpuBindGroupRelease(self.scene_bind_group);
-        wgpu.wgpuBindGroupLayoutRelease(self.scene_bind_group_layout);
+        pipeline_share.releaseBindGroupLayout(self.scene_bind_group_layout);
         wgpu.wgpuBindGroupRelease(self.shadow_bind_group);
-        wgpu.wgpuBindGroupLayoutRelease(self.shadow_bind_group_layout);
+        pipeline_share.releaseBindGroupLayout(self.shadow_bind_group_layout);
         wgpu.wgpuBufferRelease(self.uniform_buffer);
         wgpu.wgpuBufferRelease(self.light_buffer);
         wgpu.wgpuBufferRelease(self.cluster_indices_buffer);
@@ -2051,7 +2052,7 @@ fn createOutlinePipeline(
     fragment_entry: []const u8,
 ) wgpu.WGPURenderPipeline {
     const shader = createShaderModule(device, "outline_shader", outline_shader_src);
-    defer wgpu.wgpuShaderModuleRelease(shader);
+    defer pipeline_share.releaseShaderModule(shader);
     // The mesh's position alone: the hull is pushed along the SMOOTHED
     // normals of slot 3, never the shading normals.
     const vertex_attrs = [_]wgpu.WGPUVertexAttribute{
@@ -2092,8 +2093,8 @@ fn createOutlinePipeline(
         .bindGroupLayoutCount = layouts_used.len,
         .bindGroupLayouts = layouts_used.ptr,
     };
-    const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
-    defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
+    defer pipeline_share.releasePipelineLayout(pipeline_layout);
     const blend_state = wgpu.WGPUBlendState{
         .color = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_Zero, .operation = wgpu.WGPUBlendOperation_Add },
         .alpha = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_Zero, .operation = wgpu.WGPUBlendOperation_Add },
@@ -2148,7 +2149,7 @@ fn createOutlinePipeline(
             .targets = &color_target,
         },
     };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+    return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
 /// A custom material's pipeline (docs/RENDERING.md → "Custom materials"):
@@ -2210,8 +2211,8 @@ fn createCustomPipeline(
         .bindGroupLayoutCount = layouts_used.len,
         .bindGroupLayouts = layouts_used.ptr,
     };
-    const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
-    defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
+    defer pipeline_share.releasePipelineLayout(pipeline_layout);
     const blend_state = wgpu.WGPUBlendState{
         .color = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_Zero, .operation = wgpu.WGPUBlendOperation_Add },
         .alpha = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_Zero, .operation = wgpu.WGPUBlendOperation_Add },
@@ -2266,7 +2267,7 @@ fn createCustomPipeline(
             .targets = &color_target,
         },
     };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+    return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
 /// Which curve `shaders/postprocess.wgsl`'s composite pass will apply, for
@@ -2633,8 +2634,8 @@ fn createMainPipeline(
         .bindGroupLayoutCount = group_count,
         .bindGroupLayouts = &bind_group_layouts,
     };
-    const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
-    defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
+    defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
     // Opaque writes the fragment as-is; translucent is the classic
     // src.a * src + (1 - src.a) * dst, which is only correct back-to-front.
@@ -2703,7 +2704,7 @@ fn createMainPipeline(
         },
     };
 
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+    return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
 /// The skinned main pipeline (docs/RENDERING.md → "Animation"): opaque,
@@ -2762,8 +2763,8 @@ fn createSkinMainPipeline(
         .bindGroupLayoutCount = group_count,
         .bindGroupLayouts = &bind_group_layouts,
     };
-    const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
-    defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
+    defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
     const blend_state = if (variant.translucent)
         wgpu.WGPUBlendState{
@@ -2830,7 +2831,7 @@ fn createSkinMainPipeline(
         },
     };
 
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+    return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
 /// The sky pass pipeline (docs/RENDERING.md → "Environment"): no vertex
@@ -2845,7 +2846,7 @@ fn createSkyPipeline(
     fragment_entry: []const u8,
 ) wgpu.WGPURenderPipeline {
     const shader = createShaderModule(device, "sky_shader", shader_src);
-    defer wgpu.wgpuShaderModuleRelease(shader);
+    defer pipeline_share.releaseShaderModule(shader);
     const bind_group_layouts = [_]wgpu.WGPUBindGroupLayout{scene_bgl};
     const pl_desc = wgpu.WGPUPipelineLayoutDescriptor{
         .nextInChain = null,
@@ -2853,8 +2854,8 @@ fn createSkyPipeline(
         .bindGroupLayoutCount = bind_group_layouts.len,
         .bindGroupLayouts = &bind_group_layouts,
     };
-    const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
-    defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
+    defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
     const blend_state = wgpu.WGPUBlendState{
         .color = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_Zero, .operation = wgpu.WGPUBlendOperation_Add },
@@ -2912,7 +2913,7 @@ fn createSkyPipeline(
             .targets = &color_target,
         },
     };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+    return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
 /// The unskinned shadow pipeline. `material_bgl` null builds the plain,
@@ -2921,7 +2922,7 @@ fn createSkyPipeline(
 /// samples the base colour and discards below the instance's alpha cutoff.
 fn createShadowPipeline(device: wgpu.WGPUDevice, bgl: wgpu.WGPUBindGroupLayout, material_bgl: ?wgpu.WGPUBindGroupLayout, shader_src: []const u8, _: u32) wgpu.WGPURenderPipeline {
     const shader = createShaderModule(device, "shadow_shader", shader_src);
-    defer wgpu.wgpuShaderModuleRelease(shader);
+    defer pipeline_share.releaseShaderModule(shader);
 
     // Same vertex layouts as main pipeline
     const vertex_attrs = [_]wgpu.WGPUVertexAttribute{
@@ -2958,8 +2959,8 @@ fn createShadowPipeline(device: wgpu.WGPUDevice, bgl: wgpu.WGPUBindGroupLayout, 
         .bindGroupLayoutCount = layouts_used.len,
         .bindGroupLayouts = layouts_used.ptr,
     };
-    const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
-    defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
+    defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
     const depth_stencil = wgpu.WGPUDepthStencilState{
         .nextInChain = null,
@@ -3009,7 +3010,7 @@ fn createShadowPipeline(device: wgpu.WGPUDevice, bgl: wgpu.WGPUBindGroupLayout, 
         .fragment = if (material_bgl == null) null else &cutout_fragment_state(shader),
     };
 
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+    return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
 /// The fragment state of a cutout shadow pipeline: `fs_shadow_cutout`, zero
@@ -3031,7 +3032,7 @@ fn cutout_fragment_state(shader: wgpu.WGPUShaderModule) wgpu.WGPUFragmentState {
 /// pass has no material bind group to make it group 2).
 fn createSkinShadowPipeline(device: wgpu.WGPUDevice, shadow_bgl: wgpu.WGPUBindGroupLayout, joint_bgl: wgpu.WGPUBindGroupLayout, material_bgl: ?wgpu.WGPUBindGroupLayout, shader_src: []const u8) wgpu.WGPURenderPipeline {
     const shader = createShaderModule(device, "skin_shadow_shader", shader_src);
-    defer wgpu.wgpuShaderModuleRelease(shader);
+    defer pipeline_share.releaseShaderModule(shader);
 
     const vertex_attrs = [_]wgpu.WGPUVertexAttribute{
         .{ .format = wgpu.WGPUVertexFormat_Float32x3, .offset = 0, .shaderLocation = 0 },
@@ -3071,8 +3072,8 @@ fn createSkinShadowPipeline(device: wgpu.WGPUDevice, shadow_bgl: wgpu.WGPUBindGr
         .bindGroupLayoutCount = layouts_used.len,
         .bindGroupLayouts = layouts_used.ptr,
     };
-    const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
-    defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+    const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
+    defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
     const depth_stencil = wgpu.WGPUDepthStencilState{
         .nextInChain = null,
@@ -3115,7 +3116,7 @@ fn createSkinShadowPipeline(device: wgpu.WGPUDevice, shadow_bgl: wgpu.WGPUBindGr
         .fragment = if (material_bgl == null) null else &cutout_fragment_state(shader),
     };
 
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+    return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
 pub fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []const u8) wgpu.WGPUShaderModule {
@@ -3127,7 +3128,7 @@ pub fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []
         .nextInChain = @ptrCast(&wgsl),
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
     };
-    return wgpu.wgpuDeviceCreateShaderModule(device, &desc);
+    return pipeline_share.shaderModule(device, &desc);
 }
 
 // Helper for creating bind group layout entries with different binding types

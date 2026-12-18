@@ -2,6 +2,7 @@
 //! The scene depth is sampled without copying it or changing the game pipeline.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 
 /// Core WebGPU supports four samples for the editor's RGBA/BGRA8 colour target.
@@ -61,16 +62,16 @@ pub const OverlaySurface = struct {
             .chain = .{ .sType = wgpu.WGPUSType_ShaderSourceWGSL },
             .code = .{ .data = source.ptr, .length = source.len },
         };
-        const shader = wgpu.wgpuDeviceCreateShaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl) });
-        defer wgpu.wgpuShaderModuleRelease(shader);
-        const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &.{ .bindGroupLayoutCount = 1, .bindGroupLayouts = &composite_layout });
-        defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+        const shader = pipeline_share.shaderModule(device, &.{ .nextInChain = @ptrCast(&wgsl) });
+        defer pipeline_share.releaseShaderModule(shader);
+        const pipeline_layout = pipeline_share.pipelineLayout(device, &.{ .bindGroupLayoutCount = 1, .bindGroupLayouts = &composite_layout });
+        defer pipeline_share.releasePipelineLayout(pipeline_layout);
         const blend: wgpu.WGPUBlendState = .{
             .color = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_OneMinusSrcAlpha, .operation = wgpu.WGPUBlendOperation_Add },
             .alpha = .{ .srcFactor = wgpu.WGPUBlendFactor_One, .dstFactor = wgpu.WGPUBlendFactor_OneMinusSrcAlpha, .operation = wgpu.WGPUBlendOperation_Add },
         };
         const target: wgpu.WGPUColorTargetState = .{ .format = format, .blend = &blend, .writeMask = wgpu.WGPUColorWriteMask_All };
-        const pipeline = wgpu.wgpuDeviceCreateRenderPipeline(device, &.{
+        const pipeline = pipeline_share.renderPipeline(device, &.{
             .layout = pipeline_layout,
             .vertex = .{ .module = shader, .entryPoint = .{ .data = "vs_main", .length = 7 } },
             .primitive = .{ .topology = wgpu.WGPUPrimitiveTopology_TriangleList, .frontFace = wgpu.WGPUFrontFace_CCW, .cullMode = wgpu.WGPUCullMode_None },
@@ -84,9 +85,9 @@ pub const OverlaySurface = struct {
     pub fn deinit(self: *OverlaySurface) void {
         self.releaseTargets();
         if (self.depth_group) |group| wgpu.wgpuBindGroupRelease(group);
-        wgpu.wgpuBindGroupLayoutRelease(self.depth_layout);
-        wgpu.wgpuBindGroupLayoutRelease(self.composite_layout);
-        wgpu.wgpuRenderPipelineRelease(self.composite_pipeline);
+        pipeline_share.releaseBindGroupLayout(self.depth_layout);
+        pipeline_share.releaseBindGroupLayout(self.composite_layout);
+        pipeline_share.releaseRenderPipeline(self.composite_pipeline);
     }
 
     fn releaseTargets(self: *OverlaySurface) void {
@@ -145,7 +146,7 @@ fn textureLayout(device: wgpu.WGPUDevice, sample_type: wgpu.WGPUTextureSampleTyp
     var entry = std.mem.zeroes(wgpu.WGPUBindGroupLayoutEntry);
     entry.visibility = wgpu.WGPUShaderStage_Fragment;
     entry.texture = .{ .sampleType = sample_type, .viewDimension = wgpu.WGPUTextureViewDimension_2D };
-    return wgpu.wgpuDeviceCreateBindGroupLayout(device, &.{ .entryCount = 1, .entries = &entry });
+    return pipeline_share.bindGroupLayout(device, &.{ .entryCount = 1, .entries = &entry });
 }
 
 fn textureGroup(device: wgpu.WGPUDevice, layout: wgpu.WGPUBindGroupLayout, view: wgpu.WGPUTextureView) wgpu.WGPUBindGroup {

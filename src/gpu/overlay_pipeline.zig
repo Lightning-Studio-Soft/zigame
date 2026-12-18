@@ -24,6 +24,7 @@
 //! nothing, so a `Vertex.color` lands as itself.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
 const overlay_surface = @import("overlay_surface.zig");
@@ -72,7 +73,7 @@ pub const OverlayPipeline = struct {
 
     pub fn init(device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, color_format: wgpu.WGPUTextureFormat) OverlayPipeline {
         const shader = createShaderModule(device, "overlay_shader", @embedFile("../shaders/overlay.wgsl"));
-        defer wgpu.wgpuShaderModuleRelease(shader);
+        defer pipeline_share.releaseShaderModule(shader);
 
         const layout_entry = wgpu.WGPUBindGroupLayoutEntry{
             .nextInChain = null,
@@ -97,7 +98,7 @@ pub const OverlayPipeline = struct {
             .entryCount = 1,
             .entries = &layout_entry,
         };
-        const bind_group_layout = wgpu.wgpuDeviceCreateBindGroupLayout(device, &bgl_desc);
+        const bind_group_layout = pipeline_share.bindGroupLayout(device, &bgl_desc);
 
         const uniform_buffer = createBuffer(
             device,
@@ -131,8 +132,8 @@ pub const OverlayPipeline = struct {
             .bindGroupLayoutCount = layouts.len,
             .bindGroupLayouts = &layouts,
         };
-        const pipeline_layout = wgpu.wgpuDeviceCreatePipelineLayout(device, &pl_desc);
-        defer wgpu.wgpuPipelineLayoutRelease(pipeline_layout);
+        const pipeline_layout = pipeline_share.pipelineLayout(device, &pl_desc);
+        defer pipeline_share.releasePipelineLayout(pipeline_layout);
 
         var pipelines: [2][2]wgpu.WGPURenderPipeline = undefined;
         inline for ([_]Depth{ .in_front, .behind }, 0..) |depth, depth_index| {
@@ -156,10 +157,10 @@ pub const OverlayPipeline = struct {
     pub fn deinit(self: *OverlayPipeline) void {
         self.surface.deinit();
         for (self.pipelines) |row| {
-            for (row) |pipeline| wgpu.wgpuRenderPipelineRelease(pipeline);
+            for (row) |pipeline| pipeline_share.releaseRenderPipeline(pipeline);
         }
         wgpu.wgpuBindGroupRelease(self.bind_group);
-        wgpu.wgpuBindGroupLayoutRelease(self.bind_group_layout);
+        pipeline_share.releaseBindGroupLayout(self.bind_group_layout);
         wgpu.wgpuBufferRelease(self.uniform_buffer);
         wgpu.wgpuBufferRelease(self.vertex_buffer);
     }
@@ -343,7 +344,7 @@ fn createPipeline(
             .targets = &color_target,
         },
     };
-    return wgpu.wgpuDeviceCreateRenderPipeline(device, &pipeline_desc);
+    return pipeline_share.renderPipeline(device, &pipeline_desc);
 }
 
 fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []const u8) wgpu.WGPUShaderModule {
@@ -355,7 +356,7 @@ fn createShaderModule(device: wgpu.WGPUDevice, label: []const u8, source: []cons
         .nextInChain = @ptrCast(&wgsl),
         .label = wgpu.WGPUStringView{ .data = label.ptr, .length = label.len },
     };
-    return wgpu.wgpuDeviceCreateShaderModule(device, &desc);
+    return pipeline_share.shaderModule(device, &desc);
 }
 
 fn createBuffer(device: wgpu.WGPUDevice, label: []const u8, usage: u32, size: u64) wgpu.WGPUBuffer {

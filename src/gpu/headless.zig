@@ -18,6 +18,7 @@ const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const perf_mod = @import("../harness/perf.zig");
 const passes = @import("passes.zig");
+const pipeline_share = @import("pipeline_share.zig");
 
 const WorldRenderer = world_renderer.WorldRenderer;
 const ColorTarget = world_renderer.ColorTarget;
@@ -147,6 +148,9 @@ pub const Census = struct {
     buffers: usize,
     bind_groups: usize,
     render_pipelines: usize,
+    /// Render pipelines and shader modules leave out what `pipeline_share`
+    /// keeps that no caller holds, so a test counts what its code holds, as
+    /// it would on a device without the share.
     shader_modules: usize,
     /// Command encoders and the command buffers they finish into: wgpu-native
     /// keeps both in one registry, and each handle is the caller's to release
@@ -160,14 +164,15 @@ pub fn census(instance: wgpu.WGPUInstance) Census {
     var report: wgpu.WGPUGlobalReport = .{};
     wgpu.wgpuGenerateReport(instance, &report);
     const hub = report.hub;
+    const idle = pipeline_share.countsOn(instance).idle;
     return .{
         .devices = hub.devices.numAllocated,
         .textures = hub.textures.numAllocated,
         .texture_views = hub.textureViews.numAllocated,
         .buffers = hub.buffers.numAllocated,
         .bind_groups = hub.bindGroups.numAllocated,
-        .render_pipelines = hub.renderPipelines.numAllocated,
-        .shader_modules = hub.shaderModules.numAllocated,
+        .render_pipelines = hub.renderPipelines.numAllocated -| idle.get(.render_pipeline),
+        .shader_modules = hub.shaderModules.numAllocated -| idle.get(.shader_module),
         .command_buffers = hub.commandBuffers.numAllocated,
     };
 }
@@ -255,6 +260,9 @@ pub fn sharedDevice() !*HeadlessDevice {
             shared_device_failed = true;
             return error.SkipZigTest;
         };
+        // Every renderer a test builds on it compiles only what no earlier
+        // one did (docs/RENDERING.md -> "Pipelines made once a device").
+        try pipeline_share.enable(shared_device.?.device, shared_device.?.instance);
     }
     return &shared_device.?;
 }
