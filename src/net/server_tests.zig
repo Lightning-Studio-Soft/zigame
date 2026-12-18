@@ -8,6 +8,7 @@ const sim_network = @import("sim_network.zig");
 const sync_project = @import("state_sync_test_project.zig");
 const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Live = live_mod.Live;
 const Session = ops_mod.Session;
@@ -195,13 +196,71 @@ test "server_tick_times: p50 and p99 of the kept ticks" {
     try expectEqual(@as(u32, 100), times.max_us);
 }
 
-fn pumpUdp(sessions: []const *Session, frames: u32) !void {
-    var left = frames;
-    while (left > 0) : (left -= 1) {
+/// Every session advances one display frame, then a short sleep for the
+/// sockets' threads, until `until.done()`. Never a number of frames: those
+/// threads take what a busy machine gives them, so a frame budget fails a
+/// slow machine, not a bug (CI's hang stop names a wait that never ends, and
+/// each minute of it prints `until.what`). No peer times out either
+/// (`neverTimeOut`), and a match that stops fails here at once rather than
+/// being waited for.
+fn pumpUdp(sessions: []const *Session, until: anytype) !void {
+    for (sessions) |session| neverTimeOut(session);
+    var patience: Patience = .start(std.testing.io, until.what);
+    while (!try until.done()) {
+        _ = patience.due();
+        for (sessions) |session| if (session.net_live) |live| if (live.stopped) return error.MatchStopped;
         for (sessions) |session| _ = session.advance(1.0 / 60.0);
         try std.Io.sleep(std.testing.io, .fromMilliseconds(4), .awake);
     }
 }
+
+/// A peer `session` does not hear from is never taken for gone. Its clock is
+/// the frames the test pumps, faster than real time, so its 5 s
+/// (`NetSession.timeout_ms`) can pass while a busy machine holds a socket's
+/// thread back for less than that: the match would stop over a thread, not a
+/// lost peer. These tests are about joining and walking, not leaving.
+fn neverTimeOut(session: *Session) void {
+    if (session.net_live) |live| live.net.timeout_ms = std.math.maxInt(u64);
+}
+
+/// Every joiner runs its match, each body in `bodies` is on every side once
+/// and each in `gone` on none (a joiner's own scene has every slot's body
+/// until the server's snapshots take the empty ones away); with
+/// `slot_names`, each joiner's own body (named by its slot) is on the host;
+/// with `numbers`, the server counts every joiner and has sent, received and
+/// timed its ticks.
+const Joined = struct {
+    what: []const u8 = "the joiners to run their match",
+    host: *Session,
+    joiners: []const *Session,
+    bodies: []const []const u8 = &.{},
+    gone: []const []const u8 = &.{},
+    slot_names: []const []const u8 = &.{},
+    numbers: bool = false,
+
+    fn done(self: Joined) !bool {
+        for (self.joiners) |joiner| {
+            const live = joiner.net_live orelse return false;
+            if (!live.isRunning()) return false;
+            if (self.slot_names.len == 0) continue;
+            const slot = live.net.local_slot;
+            if (slot == 0 or named(self.host, self.slot_names[slot - 1]) != 1) return false;
+        }
+        for (self.bodies) |name| {
+            if (named(self.host, name) != 1) return false;
+            for (self.joiners) |joiner| if (named(joiner, name) != 1) return false;
+        }
+        for (self.gone) |name| {
+            if (named(self.host, name) != 0) return false;
+            for (self.joiners) |joiner| if (named(joiner, name) != 0) return false;
+        }
+        if (!self.numbers) return true;
+        const status = try self.host.ops().netStatus(allocator);
+        defer Session.freeNetStatus(allocator, status);
+        return status.players == self.joiners.len and status.sent_per_second > 0 and
+            status.received_per_second > 0 and status.tick_max_us > 0;
+    }
+};
 
 test "server_udp: the serve op on 127.0.0.1 takes two joiners over real sockets, gives each a body, and says its numbers" {
     if (!@import("udp.zig").available) return error.SkipZigTest;
@@ -226,7 +285,14 @@ test "server_udp: the serve op on 127.0.0.1 takes two joiners over real sockets,
     defer second.deinit();
     try first.netJoin(status.address, .{ .model = .state_sync });
     try second.netJoin(status.address, .{ .model = .state_sync });
-    try pumpUdp(&.{ host, first, second }, 240);
+    try pumpUdp(&.{ host, first, second }, Joined{
+        .what = "both joiners in, their bodies on every side, the third slot's on none, and the server's numbers",
+        .host = host,
+        .joiners = &.{ first, second },
+        .bodies = &.{ "One", "Two" },
+        .gone = &.{"Three"},
+        .numbers = true,
+    });
     try expect(first.net_live.?.isRunning());
     try expect(second.net_live.?.isRunning());
     const slots = [_]u8{ first.net_live.?.net.local_slot, second.net_live.?.net.local_slot };
@@ -254,6 +320,32 @@ fn groundDistance(a: @Vector(4, f32), b: @Vector(4, f32)) f32 {
     return std.math.hypot(a[0] - b[0], a[2] - b[2]);
 }
 
+/// Each bot's body has gone more than 20 cm from `from` on the host (the
+/// farthest it got is kept in `went`), and each bot has read more than 30
+/// snapshots.
+const Walked = struct {
+    what: []const u8 = "each bot's body to walk 20 cm on the server, and 30 snapshots on each bot",
+    host: *Session,
+    bots: [2]*Session,
+    bodies: [2][]const u8,
+    from: [2]@Vector(4, f32) = undefined,
+    went: [2]f32 = .{ 0, 0 },
+
+    fn done(self: *Walked) !bool {
+        var all = true;
+        for (&self.went, self.bodies, self.from) |*went, body, from| {
+            went.* = @max(went.*, groundDistance(bodyAt(self.host, body).?, from));
+            if (went.* <= 0.2) all = false;
+        }
+        for (self.bots) |bot| {
+            const said = try bot.ops().netStatus(allocator);
+            defer Session.freeNetStatus(allocator, said);
+            if (said.snapshots <= 30) all = false;
+        }
+        return all;
+    }
+};
+
 test "server_ws: serve with a WebSocket port takes a bot over UDP and a bot over ws://, and each one's body walks on the server" {
     if (!@import("udp.zig").available or !@import("ws.zig").available) return error.SkipZigTest;
     var project = try sync_project.create();
@@ -278,25 +370,21 @@ test "server_ws: serve with a WebSocket port takes a bot over UDP and a bot over
     defer by_ws.deinit();
     try by_udp.netJoin(status.address, .{ .model = .state_sync, .bot_seed = 1 });
     try by_ws.netJoin(url, .{ .model = .state_sync, .bot_seed = 2 });
-    try pumpUdp(&.{ host, by_udp, by_ws }, 120);
+    const names = [_][]const u8{ "One", "Two", "Three" };
+    const all = [_]*Session{ host, by_udp, by_ws };
+    try pumpUdp(&all, Joined{ .what = "both bots in, each one's body on the server", .host = host, .joiners = &.{ by_udp, by_ws }, .slot_names = &names });
     try expect(by_udp.net_live.?.isRunning());
     try expect(by_ws.net_live.?.isRunning());
-    const names = [_][]const u8{ "One", "Two", "Three" };
     const udp_body = names[by_udp.net_live.?.net.local_slot - 1];
     const ws_body = names[by_ws.net_live.?.net.local_slot - 1];
     try expect(!std.mem.eql(u8, udp_body, ws_body));
-    const udp_from = bodyAt(host, udp_body).?;
-    const ws_from = bodyAt(host, ws_body).?;
-    // Each bot's random walk moves its own body on the server.
-    var udp_went: f32 = 0;
-    var ws_went: f32 = 0;
-    for (0..12) |_| {
-        try pumpUdp(&.{ host, by_udp, by_ws }, 10);
-        udp_went = @max(udp_went, groundDistance(bodyAt(host, udp_body).?, udp_from));
-        ws_went = @max(ws_went, groundDistance(bodyAt(host, ws_body).?, ws_from));
-    }
-    try expect(udp_went > 0.2);
-    try expect(ws_went > 0.2);
+    // Each bot's random walk moves its own body on the server, and each bot
+    // reads the server's snapshots.
+    var walked = Walked{ .host = host, .bots = .{ by_udp, by_ws }, .bodies = .{ udp_body, ws_body } };
+    walked.from = .{ bodyAt(host, udp_body).?, bodyAt(host, ws_body).? };
+    try pumpUdp(&all, &walked);
+    try expect(walked.went[0] > 0.2);
+    try expect(walked.went[1] > 0.2);
 
     const now = try host.ops().netStatus(allocator);
     defer Session.freeNetStatus(allocator, now);

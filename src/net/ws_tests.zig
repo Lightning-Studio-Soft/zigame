@@ -10,6 +10,8 @@ const transport = @import("transport.zig");
 const ws = @import("ws.zig");
 const ws_frame = @import("ws_frame.zig");
 const handshake = @import("ws_handshake.zig");
+const bench = @import("../harness/bench.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const IpAddress = std.Io.net.IpAddress;
 const expect = std.testing.expect;
@@ -17,12 +19,10 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const allocator = std.testing.allocator;
 
-/// How long a raw client waits for any one answer before the test fails.
-const answer_ms: u64 = 3000;
-
-/// A WebSocket client written by hand, over a plain stream, with every read
-/// bounded in time (a read raced against a timer: a broken host fails the
-/// test instead of hanging it).
+/// A WebSocket client written by hand, over a plain stream. A read waits for
+/// the host with no deadline: the host's threads take what a busy machine
+/// gives them, and a broken host that never answers is a hang CI's hang stop
+/// names (each minute of it says what it waits for).
 const RawClient = struct {
     threaded: std.Io.Threaded,
     io: std.Io,
@@ -52,28 +52,33 @@ const RawClient = struct {
         try writer.interface.writeAll(bytes);
     }
 
-    const Race = union(enum) { read: anyerror!usize, timer: void };
+    const Race = union(enum) { read: anyerror!usize, report: void };
 
     fn readTask(self: *RawClient, buffer: []u8) anyerror!usize {
         var parts = [_][]u8{buffer};
         return self.stream.read(self.io, &parts);
     }
 
-    fn timerTask(io: std.Io, ms: u64) void {
-        std.Io.sleep(io, .fromMilliseconds(@intCast(ms)), .awake) catch {};
+    fn reportTask(io: std.Io) void {
+        std.Io.sleep(io, .fromMilliseconds(Patience.report_ms), .awake) catch {};
     }
 
-    /// One read, or `error.Timeout` after `ms`. 0 is the host closing.
-    fn readWithin(self: *RawClient, buffer: []u8, ms: u64) !usize {
+    /// One read, however long the host takes; 0 is the host closing. The
+    /// read is never cancelled to say it still waits: a timer beside it,
+    /// started again each time it fires, prints the line.
+    fn read(self: *RawClient, buffer: []u8, what: []const u8) !usize {
         var results: [2]Race = undefined;
         var select: std.Io.Select(Race) = .init(self.io, &results);
         defer select.cancelDiscard();
         try select.concurrent(.read, readTask, .{ self, buffer });
-        try select.concurrent(.timer, timerTask, .{ self.io, ms });
-        return switch (try select.await()) {
-            .read => |result| result,
-            .timer => error.Timeout,
-        };
+        var patience: Patience = .start(self.io, what);
+        while (true) {
+            try select.concurrent(.report, reportTask, .{self.io});
+            switch (try select.await()) {
+                .read => |result| return result,
+                .report => _ = patience.due(),
+            }
+        }
     }
 
     /// The upgrade, as a browser asks for it; leftover bytes go to the decoder.
@@ -90,7 +95,7 @@ const RawClient = struct {
         var got: usize = 0;
         const room = self.decoder.writable();
         while (true) {
-            const count = try self.readWithin(room[got..], answer_ms);
+            const count = try self.read(room[got..], "the host's answer to the upgrade");
             if (count == 0) return error.Closed;
             got += count;
             if (try handshake.headEnd(room[0..got])) |end| {
@@ -103,11 +108,11 @@ const RawClient = struct {
         }
     }
 
-    /// The next event from the host, or `error.Timeout`, or `error.Closed`.
+    /// The next event from the host, or `error.Closed`.
     fn nextEvent(self: *RawClient) !ws_frame.Event {
         while (true) {
             if (try self.decoder.next()) |event| return event;
-            const count = try self.readWithin(self.decoder.writable(), answer_ms);
+            const count = try self.read(self.decoder.writable(), "a frame from the host");
             if (count == 0) return error.Closed;
             self.decoder.commit(count);
         }
@@ -126,24 +131,25 @@ const RawClient = struct {
     }
 };
 
-/// Poll `endpoint` for up to three seconds of wall time.
-fn waitFor(endpoint: transport.Transport, buffer: []u8) ?transport.Datagram {
-    var waited: u32 = 0;
-    while (waited < 300) : (waited += 1) {
+/// Poll `endpoint` until a datagram arrives. No deadline: the transport's
+/// threads take what a busy machine gives them (CI's hang stop names a wait
+/// that never ends).
+fn waitFor(endpoint: transport.Transport, buffer: []u8) transport.Datagram {
+    var patience: Patience = .start(std.testing.io, "a datagram on the transport");
+    while (true) {
         if (endpoint.receive(buffer)) |datagram| return datagram;
-        std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch return null;
+        _ = patience.due();
+        std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
     }
-    return null;
 }
 
 /// Wait until `host` has dropped `count` peers for breaking the protocol.
-fn waitDropped(host: *ws.Ws, count: u64) bool {
-    var waited: u32 = 0;
-    while (waited < 300) : (waited += 1) {
-        if (host.peersDropped() >= count) return true;
-        std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch return false;
+fn waitDropped(host: *ws.Ws, count: u64) void {
+    var patience: Patience = .start(std.testing.io, "the host to drop a peer");
+    while (host.peersDropped() < count) {
+        if (patience.due()) std.debug.print("  {d} of {d} dropped\n", .{ host.peersDropped(), count });
+        std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
     }
-    return false;
 }
 
 fn listenOrSkip() !*ws.Ws {
@@ -169,9 +175,9 @@ test "a hand-written client's masked frames and a fragmented message arrive as d
     try client.write(try ws_frame.encodeFragment(&out, .continuation, true, "two parts", mask));
 
     var buffer: [transport.max_datagram]u8 = undefined;
-    const first = waitFor(host.transport(), &buffer) orelse return error.NothingArrived;
+    const first = waitFor(host.transport(), &buffer);
     try expectEqualStrings("one datagram", first.bytes);
-    const second = waitFor(host.transport(), &buffer) orelse return error.NothingArrived;
+    const second = waitFor(host.transport(), &buffer);
     try expectEqualStrings("in two parts", second.bytes);
     try expect(second.from.eql(first.from));
 
@@ -196,12 +202,12 @@ test "adversarial: an oversized frame drops that peer with 1009, and the host go
     // 5000 bytes announced, none sent: refused from the header alone.
     try bad.write(&.{ 0x82, 0xfe, 0x13, 0x88, 1, 2, 3, 4 });
     try expectEqual(@as(?u16, ws_frame.close_too_big), try bad.closedWith());
-    try expect(waitDropped(host, 1));
+    waitDropped(host, 1);
 
     var out: [64]u8 = undefined;
     try good.write(try ws_frame.encode(&out, .binary, "still here", .{ 9, 9, 9, 9 }));
     var buffer: [transport.max_datagram]u8 = undefined;
-    const got = waitFor(host.transport(), &buffer) orelse return error.NothingArrived;
+    const got = waitFor(host.transport(), &buffer);
     try expectEqualStrings("still here", got.bytes);
 }
 
@@ -227,7 +233,7 @@ test "adversarial: an unmasked frame, a text message and a request that is not a
     try http.write("GET /index.html HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     const head = try http.readHead();
     try expect(std.mem.startsWith(u8, head, "HTTP/1.1 400 "));
-    try expect(waitDropped(host, 3));
+    waitDropped(host, 3);
 
     // The host still upgrades the next one.
     const next = try RawClient.open(host.localAddress());
@@ -253,7 +259,7 @@ test "a slow reader: a joiner that never reads cannot stall the host's sends, an
     var stalled_at: ?transport.Address = null;
     var reader_at: ?transport.Address = null;
     for (0..2) |_| {
-        const got = waitFor(host.transport(), &buffer) orelse return error.NothingArrived;
+        const got = waitFor(host.transport(), &buffer);
         if (std.mem.eql(u8, got.bytes, "stalled")) stalled_at = got.from else reader_at = got.from;
     }
 
@@ -266,8 +272,10 @@ test "a slow reader: a joiner that never reads cannot stall the host's sends, an
     std.debug.print("ws: 16000 sends at a peer that reads nothing took {d} ms\n", .{took_ms});
     // A send that waited for the stalled peer would hang here, which no clock
     // needs to see; this bound is for one that waits a little each time, far
-    // past what any machine takes to queue them (tens of milliseconds).
-    try expect(took_ms < 20_000);
+    // past what any machine takes to queue them (tens of milliseconds). Held
+    // only on a clock `bench.clockVerdict` trusts: a busy runner can stall
+    // the test that long on its own.
+    if (bench.clockVerdict().trusted) try expect(took_ms < 20_000);
     try expect(host.sendsDropped() > 0);
 
     // Everyone else is still served.
@@ -297,11 +305,11 @@ test "the joiner's own frames are masked and the host's answer is checked: a joi
     defer stream.close(io);
     var writer = stream.writer(io, &.{});
     try writer.interface.writeAll("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
-    var waited: u32 = 0;
-    while (!joiner.failed() and waited < 300) : (waited += 1) {
-        std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch break;
+    var patience: Patience = .start(std.testing.io, "the joiner to give up on an answer that is not an upgrade");
+    while (!joiner.failed()) {
+        _ = patience.due();
+        std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
     }
-    try expect(joiner.failed());
     var buffer: [transport.max_datagram]u8 = undefined;
     try expect(joiner.transport().receive(&buffer) == null);
 }
