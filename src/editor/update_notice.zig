@@ -53,6 +53,9 @@ pub const question_no_tag = "update.question.no";
 pub const line_tag = "update.line";
 pub const download_tag = "update.line.download";
 pub const dismiss_tag = "update.line.dismiss";
+/// While a download runs: how much has arrived, as a bar, and Cancel.
+pub const progress_tag = "update.line.progress";
+pub const cancel_tag = "update.line.cancel";
 /// Settings → General → Privacy: the switch, the check, its words, the links.
 pub const daily_tag = "settings.update_daily";
 pub const check_now_tag = "settings.update_check";
@@ -305,7 +308,19 @@ pub fn drawLine(self: *ChatPane) void {
     const state = self.update_check.?;
     var line = lineBox();
     defer line.deinit();
-    var buffer: [64]u8 = undefined;
+    var buffer: [96]u8 = undefined;
+    if (installer.downloading()) {
+        // How much has arrived, of how much, and Cancel: nothing else while
+        // it runs.
+        const progress = installer.watch.progress();
+        // A version number and two sizes in a short line: cut, if ever, at the end.
+        theme_dvui.oneLine(@src(), downloadWords(&buffer, newest, progress), .{}, lineWords());
+        drawProgress(progress);
+        if (layout.button(@src(), "Cancel", .outlined).tag(cancel_tag).gravityY(0.5).draw()) installer.cancel();
+        // The bar moves while nothing else does.
+        dvui.refresh(null, @src(), null);
+        return;
+    }
     const said = installer.words();
     // A version number in a short line: cut, if ever, at the end.
     theme_dvui.oneLine(@src(), if (said.len > 0) said else engine_release.Verdict.newer.sentence(&buffer, version.engine, newest), .{}, lineWords());
@@ -347,6 +362,57 @@ fn drawStartNote(note: []const u8) void {
     var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .tag = start_note_tag });
     theme_dvui.oneLine(@src(), note, .{}, lineWords());
     cell.deinit();
+}
+
+/// "Downloading zigame 1.2.0: 12.3 MB of 48.0 MB"; before the signed list
+/// gives the size, "Downloading zigame 1.2.0…".
+pub fn downloadWords(buffer: []u8, newest: []const u8, progress: update.Watch.Progress) []const u8 {
+    if (progress.total == 0) return std.fmt.bufPrint(buffer, "Downloading zigame {s}…", .{newest}) catch buffer[0..0];
+    return std.fmt.bufPrint(buffer, "Downloading zigame {s}: {d:.1} MB of {d:.1} MB", .{ newest, megabytes(@min(progress.received, progress.total)), megabytes(progress.total) }) catch buffer[0..0];
+}
+
+fn megabytes(bytes: u64) f64 {
+    return @as(f64, @floatFromInt(bytes)) / 1_000_000;
+}
+
+/// How much of the download has arrived, as a bar the width of a button: the
+/// part arrived, then the rest of the track, side by side.
+fn drawProgress(progress: update.Watch.Progress) void {
+    const theme = ds.tokens.current;
+    const fraction: f32 = if (progress.total == 0) 0 else @floatCast(@min(1, @as(f64, @floatFromInt(progress.received)) / @as(f64, @floatFromInt(progress.total))));
+    const width = layout.snap(96);
+    const height = layout.snap(theme.space_2xs);
+    const radius: dvui.Corner = .round(height / 2);
+    var bar = dvui.box(@src(), .{ .dir = .horizontal }, .{
+        .gravity_y = 0.5,
+        .min_size_content = .{ .w = width, .h = height },
+        .max_size_content = .{ .w = width, .h = height },
+        .tag = progress_tag,
+    });
+    defer bar.deinit();
+    const filled = if (fraction <= 0) 0 else @min(width, @max(height, width * fraction));
+    if (filled > 0) {
+        const whole = filled >= width;
+        var arrived = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .min_size_content = .{ .w = filled, .h = height },
+            .max_size_content = .{ .w = filled, .h = height },
+            .background = true,
+            .color_fill = .{ .color = theme.accent },
+            .corners = .{ .tl = radius, .bl = radius, .tr = if (whole) radius else .square, .br = if (whole) radius else .square },
+        });
+        arrived.deinit();
+    }
+    if (filled < width) {
+        var rest = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .expand = .horizontal,
+            .min_size_content = .{ .h = height },
+            .max_size_content = .{ .w = width - filled, .h = height },
+            .background = true,
+            .color_fill = .{ .color = theme.surface_3 },
+            .corners = .{ .tl = if (filled > 0) .square else radius, .bl = if (filled > 0) .square else radius, .tr = radius, .br = radius },
+        });
+        rest.deinit();
+    }
 }
 
 fn lineBox() *dvui.BoxWidget {
@@ -564,6 +630,8 @@ pub const Installer = struct {
     app_check: ?update_engine.AppCheck = null,
     /// A test's window: counts the closes instead of closing.
     closes: ?*usize = null,
+    /// How much of the download has arrived, and its Cancel (reset for each).
+    watch: update.Watch = .{},
 
     fn edgeOf(self: *const Installer) ?*update_run.Edge {
         return self.edge orelse update_run.Edge.current;
@@ -588,6 +656,14 @@ pub const Installer = struct {
     /// A download is under way.
     pub fn downloading(self: *const Installer) bool {
         return self.work.load(.acquire) == @backingInt(Work.downloading);
+    }
+
+    /// **Cancel** on the line: the download stops at its next write and what
+    /// arrived is deleted; the line says the version is out again.
+    pub fn cancel(self: *Installer) void {
+        if (!self.downloading()) return;
+        self.restart_after = false;
+        self.watch.cancel();
     }
 
     /// The words about the last attempt ("" when none).
@@ -681,6 +757,7 @@ pub const Installer = struct {
             .auto = !restart_after,
         };
         self.restart_after = restart_after;
+        self.watch = .{};
         self.say("Downloading zigame…", .{});
         self.work.store(@backingInt(Work.downloading), .release);
         if (comptime builtin.single_threaded) {
@@ -734,6 +811,7 @@ pub const Installer = struct {
             .current_version = self.current_version,
             .skip = skip.slice(),
             .app_check = self.app_check,
+            .watch = &self.watch,
         });
     }
 
@@ -795,6 +873,8 @@ pub const Installer = struct {
                 }
             },
             .up_to_date => self.say("zigame {s} is the newest release with a download for this install.", .{self.current_version}),
+            // The line is back to what it said before: the version is out.
+            .cancelled => self.words_len = 0,
             else => self.say("zigame was not updated: {s}.", .{staged.outcome.describe()}),
         }
         log.info("update: {s}", .{@tagName(staged.outcome)});

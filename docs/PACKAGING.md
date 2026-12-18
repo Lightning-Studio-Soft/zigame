@@ -1142,14 +1142,16 @@ out (and beside **Check for updates**' answer in Settings → General → Privac
 apply`, or the agent's `apply_engine_update`, which asks on the approval card every time (no
 Always allow). **Install updates automatically** in the same Settings section (off by default,
 and only with the daily check on) downloads a newer version in the background; it goes in the
-next time zigame starts.
+next time zigame starts. While a download runs, the line says how much has arrived and of how much
+(the signed list's size), with a bar and **Cancel**, which stops it at its next write and deletes
+what arrived (`update.Watch`).
 
 **What it trusts.** Every release carries `zigame-update.json`, a list in the games' manifest
 format (below, "The manifest") with `"product": "zigame"`, the version, and one target per kind
 of install, each with its URL, size and SHA-256, signed with zigame's release key (Ed25519). The
-public half is built into the program (`src/package/update_release_key.zig`); a build without
-one (a build from source) never updates itself. The list's signature is checked before anything
-in it is read, and a list without `"product": "zigame"` (a game's) is refused, as is one past its
+public half is built into the program (`src/package/update_release_key.zig`); a build whose key
+is left empty never updates itself. The list's signature is checked before anything in it is
+read, and a list without `"product": "zigame"` (a game's) is refused, as is one past its
 signed `expires` (`zigame update sign` writes 180 days from signing), so an old list cannot be
 served again to hold an install back. The download must be `https://`, exactly the listed size
 (longer or shorter is refused while it arrives), and match the digest; the program inside must be

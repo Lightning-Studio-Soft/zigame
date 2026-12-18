@@ -705,6 +705,82 @@ test "the update rows lint clean at 1.0 and 1.75" {
     }
 }
 
+/// Wait until the fake network has written part of the download and holds.
+fn waitPaused(net: *update_testing.FakeNet) !void {
+    var waited: usize = 0;
+    while (!net.paused.load(.acquire)) : (waited += 1) {
+        if (waited > 5000) return error.DownloadNeverPaused;
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    }
+}
+
+test "a download under way shows how much has arrived with Cancel, which stops it and brings the line back" {
+    defer update_notice.shared = .{};
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        resetChecker(null, null, start);
+        var world: SelfUpdate = undefined;
+        try world.init();
+        defer world.deinit();
+        world.net.pause_after = 10;
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(560 * scale), @intFromFloat(720 * scale));
+        defer harness.deinit();
+        harness.scale = scale;
+        var fixture: Fixture = undefined;
+        try fixture.init(.{ .choice = .on, .checked_at = start, .newest = .of(far_version), .page = .of(far_page) });
+        defer fixture.deinit();
+        try harness.settle(&fixture, 4);
+        try fixture.click(&harness, update_notice.update_restart_tag);
+
+        // Part way: the bar, the words and Cancel, and nothing else.
+        try waitPaused(&world.net);
+        try harness.settle(&fixture, 4);
+        const progress = update_notice.installer.watch.progress();
+        try expectEqual(@as(u64, 10), progress.received);
+        try expectEqual(@as(u64, world.net.download.len), progress.total);
+        try expect(shown(&harness, update_notice.progress_tag));
+        try expect(shown(&harness, update_notice.cancel_tag));
+        try expect(!shown(&harness, update_notice.update_restart_tag));
+        try expect(!shown(&harness, update_notice.download_tag));
+        var lint = try harness.lintUi(&fixture, allocator);
+        defer lint.findings.deinit();
+        defer lint.dump.deinit();
+        for (lint.findings.items) |finding| {
+            std.debug.print("downloading @{d}: {s}:{d} {s}: {s} ({s} in {s})\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message, finding.widget, finding.parent });
+        }
+        try expectEqual(@as(usize, 0), lint.findings.items.len);
+        // The fixture's download is a few bytes; the picture shows sizes a
+        // real one has, while the download stays paused.
+        update_notice.installer.watch.tellTotal(48_000_000);
+        update_notice.installer.watch.tellReceived(12_345_678);
+        try harness.settle(&fixture, 4);
+        const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        defer allocator.free(pixels);
+        var path_buffer: [96]u8 = undefined;
+        try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/update-downloading@{d}.png", .{scale}));
+
+        // Cancel: it stops at its next write, nothing waits, nothing closes,
+        // and the line offers Update and restart again.
+        try fixture.click(&harness, update_notice.cancel_tag);
+        world.net.go_on.store(true, .release);
+        try finishDownload(&fixture.state);
+        try expectEqual(@as(usize, 0), world.closes);
+        try expect(!update_run.restart.isRequested());
+        try expect(!world.has(update_engine.pending_name));
+        try expectEqualStrings("", update_notice.installer.words());
+        try harness.settle(&fixture, 4);
+        try expect(shown(&harness, update_notice.update_restart_tag));
+        try expect(!shown(&harness, update_notice.cancel_tag));
+    }
+}
+
+test "the download's words say how much of how much, once the size is known" {
+    var buffer: [96]u8 = undefined;
+    try expectEqualStrings("Downloading zigame 1.2.0…", update_notice.downloadWords(&buffer, "1.2.0", .{ .received = 0, .total = 0 }));
+    try expectEqualStrings("Downloading zigame 1.2.0: 12.3 MB of 48.0 MB", update_notice.downloadWords(&buffer, "1.2.0", .{ .received = 12_345_678, .total = 48_000_000 }));
+    // Never more than the whole.
+    try expectEqualStrings("Downloading zigame 1.2.0: 1.0 MB of 1.0 MB", update_notice.downloadWords(&buffer, "1.2.0", .{ .received = 2_000_000, .total = 1_000_000 }));
+}
+
 test "a download under way finishes on its own copy of the install after the editor's window closed" {
     var world: SelfUpdate = undefined;
     try world.init();
