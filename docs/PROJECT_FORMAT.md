@@ -2134,12 +2134,14 @@ lives).
 - **Loading applies onto the live world**: if the save was written from another scene,
   `load_game` switches back to that scene (preserving `.playing` state) and restores
   simulation `elapsed` time and physics state. Every entity in the document is matched
-  first by live id (if unclaimed and key-compatible), falling back to a unique `Persist.key`
-  match (never overwriting unrelated non-`Persist` entities), or created with a remapped id;
-  the row's `key` becomes the entity's `Persist.key`, whatever the row's `Persist` component
-  says (a key longer than the 31 bytes `Persist` holds refuses the save), so the next load
-  matches the entity the same way; parent-child hierarchy links are restored in a second
-  pass after all entities exist; a
+  first by live id (if unclaimed and its `Persist.key` is the row's, so no key matches only
+  no key: an entity that took a destroyed one's id is not that entity), falling back to a
+  unique `Persist.key` match (never overwriting unrelated non-`Persist` entities), or
+  created at its id, or at an id no entity has had when that one is taken; every row's
+  entity comes back an active `Persist` carrying the row's `key`, whatever the row's
+  `Persist` component says (a key longer than the 31 bytes `Persist` holds refuses the
+  save), so the next load matches the entity the same way; parent-child hierarchy links
+  are restored in a second pass after all entities exist; a
   `Persist` entity the save does **not** mention is destroyed, because it did not exist when
   the player saved. An entity marked `Persist.active = false` is out of both halves — the
   file and the sweep. Optional `"script_states"`, `"procgen"` (edit logs), and `"crowds"`

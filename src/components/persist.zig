@@ -27,8 +27,9 @@ pub const max_key_len: usize = 31;
 pub const Persist = struct {
     /// A label for this entity in the save file, so a person reading one can
     /// tell what a row is. Empty is fine: a load matches a saved entity by its
-    /// id (stable across save and load, like a scene file's), then by this key
-    /// when that is unique, and the entity carries the saved key afterwards.
+    /// id (stable across save and load, like a scene file's) when this key is
+    /// the same (empty only matches empty), then by this key when that is
+    /// unique, and the entity carries the saved key afterwards.
     key: [max_key_len + 1]u8 = @splat(0),
     key_len: u8 = 0,
     /// Off leaves the entity out of the save entirely — a decoration that

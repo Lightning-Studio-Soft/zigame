@@ -33,9 +33,10 @@
 //! still loads in an older build.
 //!
 //! Loading applies the document onto the LIVE world: every entity in the save
-//! is found by id (or created with that id), each of its components applied as
-//! a partial update; a `Persist` entity the save does not mention is destroyed,
-//! because it did not exist when the player saved.
+//! is found by id and the same `Persist.key`, or by a key only it has (or
+//! created with that id), each of its components applied as a partial update;
+//! a `Persist` entity the save does not mention is destroyed, because it did
+//! not exist when the player saved.
 const std = @import("std");
 const world_mod = @import("../ecs/world.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
@@ -413,9 +414,10 @@ pub const Applied = struct {
 pub const max_scene_len: usize = 127;
 
 /// **Apply a save onto the live world.** Variables come back, every entity in
-/// the document is restored (matched by `Persist.key` when present, else by id
-/// without overwriting unrelated non-Persist entities), parent links are
-/// restored, and a `Persist` entity the document does not mention is destroyed.
+/// the document is restored (matched by id when its `Persist.key` is the same,
+/// else by a key only it has, else re-created, never overwriting an unrelated
+/// non-Persist entity), parent links are restored, and a `Persist` entity the
+/// document does not mention is destroyed.
 pub fn read(
     allocator: std.mem.Allocator,
     world: *World,
@@ -528,15 +530,19 @@ pub fn readWith(
         const saved_key = entityKey(entity_object);
 
         // Resolve target entity:
-        // 1. Exact ID match on an unclaimed live `Persist` entity (compatible key).
+        // 1. Exact ID match on an unclaimed live `Persist` entity with the same key.
         // 2. Unique `Persist.key` match on an unclaimed live `Persist` entity (survives scene renumbering).
         // 3. Re-create at `saved_id` if free, else allocate a fresh ID (never stomp a non-Persist entity).
+        //
+        // The same key, not a "compatible" one: an id is recycled, so a row
+        // with no key at a keyed entity's id is most often a new entity that
+        // took the id of one the game destroyed. Matched, it kept that
+        // entity's name and components under its own (fuzz `save`).
         var live_id: Entity = undefined;
         var created_now = false;
         const exact_ok = world.isAlive(saved_id) and !matcher.claimed.contains(saved_id) and blk: {
             const mark = world.getComponent(saved_id, components.Persist) orelse break :blk false;
-            if (saved_key.len > 0 and mark.getKey().len > 0 and !std.mem.eql(u8, saved_key, mark.getKey())) break :blk false;
-            break :blk true;
+            break :blk std.mem.eql(u8, saved_key, mark.getKey());
         };
         if (exact_ok) {
             live_id = saved_id;
@@ -573,18 +579,23 @@ pub fn readWith(
 
         applied.restored += 1;
         try applyComponents(world, registry, live_id, entity_object);
-        // The row's `key` is the key the entity carries after the load: it is
-        // what the row was matched by, and the writer writes `Persist.key`
-        // as the row's key. A file whose `Persist` says another key (the
-        // engine never writes one) matched by one key here and by the other
-        // on the next load, which found the scene's entity where this load
-        // had re-created it: its name and components came back with it, and
-        // saving after the load wrote different bytes (fuzz `save`).
-        if (world.getComponentMut(live_id, components.Persist)) |mark| {
-            mark.key = @splat(0);
-            @memcpy(mark.key[0..saved_key.len], saved_key);
-            mark.key_len = @intCast(saved_key.len);
-        }
+        // Every row's entity ends the load as an active `Persist` carrying
+        // the row's `key`: that is what the row was matched by, and what the
+        // writer writes the row from. A file whose `Persist` says another
+        // key, says `active: false` or is missing (the engine writes none of
+        // them) matched by one key here and by another on the next load, or
+        // dropped the row from the next save so that a key once shared was
+        // unique there: the next load found the scene's entity where this
+        // one had re-created the row, its name and components came back with
+        // it, and saving after the load wrote different bytes (fuzz `save`).
+        const mark = world.getComponentMut(live_id, components.Persist) orelse blk: {
+            world.setComponent(live_id, components.Persist, .{}) catch return error.OutOfMemory;
+            break :blk world.getComponentMut(live_id, components.Persist) orelse unreachable;
+        };
+        mark.key = @splat(0);
+        @memcpy(mark.key[0..saved_key.len], saved_key);
+        mark.key_len = @intCast(saved_key.len);
+        mark.active = true;
     }
 
     // Second pass: restore parent-child hierarchy links now that all entities exist.
@@ -728,6 +739,10 @@ fn applyComponents(world: *World, registry: *const ComponentRegistry, entity: En
     }
 }
 
+/// The row's own id when it is free, else an id no entity has had yet. Not a
+/// recycled one: that can be the id of an entity this load just destroyed,
+/// and the next load, finding the row's key at that entity's id, kept the
+/// scene's entity for the row instead of re-creating it (fuzz `save`).
 fn createOrAlloc(world: *World, wanted: Entity) Error!Entity {
     if (!world.isAlive(wanted)) {
         if (world.createEntityWithId(wanted)) |_| {
@@ -737,6 +752,16 @@ fn createOrAlloc(world: *World, wanted: Entity) Error!Entity {
             else => {},
         }
     }
+    const unused = world.entities.next;
+    if (unused <= serialization.max_entity_id) {
+        if (world.createEntityWithId(unused)) |_| {
+            return unused;
+        } else |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {},
+        }
+    }
+    // Past the bound a save can name, a recycled id is the one that loads.
     return world.createEntity() catch return error.OutOfMemory;
 }
 
@@ -838,11 +863,13 @@ const Matcher = struct {
         return self.saved_keys.get(key) orelse 0;
     }
 
-    /// Whether the save carries the live `entity`: a row with its id and a
-    /// compatible key, or its key is the only one of its kind on both sides.
+    /// Whether the save carries the live `entity`: a row with its id and the
+    /// same key (no key only for no key), or its key is the only one of its
+    /// kind on both sides.
     fn mentions(self: *const Matcher, entity: Entity, live_key: []const u8) bool {
         if (self.saved_ids.get(entity)) |has_unkeyed| {
-            if (live_key.len == 0 or has_unkeyed or self.saved_pairs.contains(.{ .id = entity, .key = live_key })) return true;
+            const same_key = if (live_key.len == 0) has_unkeyed else self.saved_pairs.contains(.{ .id = entity, .key = live_key });
+            if (same_key) return true;
         }
         return live_key.len > 0 and self.savedKeyCount(live_key) == 1 and (self.live_keys.get(live_key) orelse 0) == 1;
     }
