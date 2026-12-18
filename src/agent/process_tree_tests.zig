@@ -1,6 +1,10 @@
 //! `ProcessTree` against a child that starts another process: a `sh` script
-//! whose `sleep` runs in a process of its own on POSIX; on Windows PowerShell
-//! run by a `.cmd`, as npm's shims run node.
+//! whose subshell runs in a process of its own on POSIX; on Windows
+//! PowerShell run by a `.cmd`, as npm's shims run node.
+//!
+//! No clock: the process the child started says `started` on the stdout the
+//! whole tree shares and waits for the test's `go` before it writes
+//! `survived`, and that stdout ends only once every process holding it has.
 const std = @import("std");
 const builtin = @import("builtin");
 const process_tree = @import("process_tree.zig");
@@ -9,28 +13,36 @@ const testing = std.testing;
 const expect = testing.expect;
 const is_windows = builtin.os.tag == .windows;
 
-/// A child in a scratch folder that, unless its whole tree ends first,
-/// writes `survived` there `seconds` later from a process it started.
+/// A child in a scratch folder that starts another process. That process
+/// says `started`, then, unless its tree ends first, waits for `release`,
+/// writes `survived` there and ends.
 const StandIn = struct {
     tmp: testing.TmpDir,
     child: std.process.Child,
     tree: process_tree.ProcessTree,
+    /// The read end of the stdout every process of the tree holds, taken
+    /// from `child` so that its `wait` does not close it.
+    stdout: ?std.Io.File,
+    /// What the tree has said on it so far.
+    said: std.ArrayList(u8) = .empty,
 
     /// Whether the child waits for the process it started, or ends at once.
     const Shape = enum { waits, leaves };
 
-    fn start(comptime seconds: []const u8, comptime shape: Shape) !StandIn {
+    fn start(comptime shape: Shape) !StandIn {
         var tmp = testing.tmpDir(.{});
         errdefer tmp.cleanup();
         const name = if (is_windows) "stand-in.cmd" else "stand-in";
         if (is_windows) {
-            try tmp.dir.writeFile(testing.io, .{ .sub_path = "stand-in.ps1", .data = "Start-Sleep -Seconds " ++ seconds ++ "\r\nSet-Content -Path survived -Value x\r\n" });
+            try tmp.dir.writeFile(testing.io, .{ .sub_path = "stand-in.ps1", .data = "[Console]::Out.WriteLine('started'); [Console]::Out.Flush()\r\n" ++
+                "while (-not (Test-Path -LiteralPath 'go')) { Start-Sleep -Milliseconds 50 }\r\n" ++
+                "Set-Content -Path survived -Value x\r\n" });
             try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = switch (shape) {
                 .waits => "@powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0stand-in.ps1\"\r\n",
                 .leaves => "@start \"\" /b powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0stand-in.ps1\"\r\n",
             } });
         } else {
-            try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "#!/bin/sh\n(sleep " ++ seconds ++ "; echo > survived) &\n" ++ switch (shape) {
+            try tmp.dir.writeFile(testing.io, .{ .sub_path = name, .data = "#!/bin/sh\n(echo started; while [ ! -e go ]; do sleep 0.05; done; echo > survived) &\n" ++ switch (shape) {
                 .waits => "wait\n",
                 .leaves => "",
             } });
@@ -44,14 +56,47 @@ const StandIn = struct {
             .argv = &.{path_buffer[0..path_len]},
             .cwd = .{ .path = cwd_buffer[0..cwd_len] },
             .stdin = .ignore,
-            .stdout = .ignore,
+            .stdout = .pipe,
             .stderr = .ignore,
             .create_no_window = true,
             .pgid = process_tree.spawn_pgid,
             .start_suspended = process_tree.start_suspended,
         });
         const tree = process_tree.ProcessTree.adopt(&child, "the stand-in");
-        return .{ .tmp = tmp, .child = child, .tree = tree };
+        const stdout = child.stdout;
+        child.stdout = null;
+        return .{ .tmp = tmp, .child = child, .tree = tree, .stdout = stdout };
+    }
+
+    /// Reads what the tree says next; false once no process holds its stdout.
+    fn readSome(self: *StandIn) !bool {
+        var buffer: [256]u8 = undefined;
+        const count = self.stdout.?.readStreaming(testing.io, &.{&buffer}) catch |err| switch (err) {
+            error.EndOfStream => return false,
+            else => return err,
+        };
+        try self.said.appendSlice(testing.allocator, buffer[0..count]);
+        return true;
+    }
+
+    /// Waits until the process the child started has said `started`.
+    fn awaitStarted(self: *StandIn) !void {
+        while (std.mem.indexOf(u8, self.said.items, "started") == null) {
+            if (!try self.readSome()) {
+                std.debug.print("the stand-in ended before what it started said so\n", .{});
+                return error.TestUnexpectedResult;
+            }
+        }
+    }
+
+    /// Waits until every process of the tree has ended: their stdout ends.
+    fn awaitEnded(self: *StandIn) !void {
+        while (try self.readSome()) {}
+    }
+
+    /// Lets what the child started go on to write `survived`.
+    fn release(self: *StandIn) !void {
+        try self.tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
     }
 
     fn survived(self: *StandIn) bool {
@@ -62,18 +107,25 @@ const StandIn = struct {
     fn deinit(self: *StandIn) void {
         self.tree.kill(&self.child, true);
         if (self.child.id != null) _ = self.child.wait(testing.io) catch {};
+        // A test that failed must not leave what the child started waiting.
+        self.release() catch {};
         self.tree.release();
+        if (self.stdout) |stdout| stdout.close(testing.io);
+        self.said.deinit(testing.allocator);
         self.tmp.cleanup();
     }
 };
 
 test "a kill of a child's tree ends what the child started too" {
-    var stand_in = try StandIn.start("3", .waits);
+    var stand_in = try StandIn.start(.waits);
     defer stand_in.deinit();
-    try std.Io.sleep(testing.io, .fromMilliseconds(1_000), .awake);
+    try stand_in.awaitStarted();
     stand_in.tree.kill(&stand_in.child, true);
     _ = try stand_in.child.wait(testing.io);
-    try std.Io.sleep(testing.io, .fromMilliseconds(4_000), .awake);
+    // A process the kill missed writes `survived` once told to, before its
+    // end ends the stdout.
+    try stand_in.release();
+    try stand_in.awaitEnded();
     try expect(!stand_in.survived());
 }
 
@@ -81,36 +133,33 @@ test "a tree whose job is closed ends with it, what it started too, as when the 
     // POSIX has no job: a child the editor leaves behind ends when its stdin
     // closes, or not at all (`ProcessTree`).
     if (!is_windows) return error.SkipZigTest;
-    var stand_in = try StandIn.start("3", .waits);
+    var stand_in = try StandIn.start(.waits);
     defer stand_in.deinit();
     try expect(stand_in.tree.job != null);
-    try std.Io.sleep(testing.io, .fromMilliseconds(1_000), .awake);
+    try stand_in.awaitStarted();
     // What the system does with the editor's handles when it ends, by a
     // crash too (the host's own close, `release`, is for a child done).
     std.os.windows.CloseHandle(stand_in.tree.job.?);
     stand_in.tree = .{};
-    const started = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
+    // No clock: the child waits for what it started, which goes on only
+    // once released below, so a child the close missed never ends here.
     _ = try stand_in.child.wait(testing.io);
-    const waited = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds() - started;
-    if (waited >= 1_000) std.debug.print("the child ran on {d} ms after its job was closed\n", .{waited});
-    try expect(waited < 1_000);
-    try std.Io.sleep(testing.io, .fromMilliseconds(3_000), .awake);
+    try stand_in.release();
+    try stand_in.awaitEnded();
     try expect(!stand_in.survived());
 }
 
 test "a child that ends by itself leaves what it started running, on every system" {
     // A server a tool started outlives the turn, as on POSIX: the host's own
     // close of a done child's job (`release`) ends nothing.
-    var stand_in = try StandIn.start("2", .leaves);
+    var stand_in = try StandIn.start(.leaves);
     defer stand_in.deinit();
     _ = try stand_in.child.wait(testing.io);
     stand_in.tree.release();
-    const started = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
-    while (!stand_in.survived()) {
-        if (std.Io.Timestamp.now(testing.io, .awake).toMilliseconds() - started > 10_000) {
-            std.debug.print("what the child started never wrote its file\n", .{});
-            return error.TestUnexpectedResult;
-        }
-        try std.Io.sleep(testing.io, .fromMilliseconds(100), .awake);
-    }
+    // Still running, it writes `survived` once told to, then ends.
+    try stand_in.release();
+    try stand_in.awaitEnded();
+    try expect(std.mem.indexOf(u8, stand_in.said.items, "started") != null);
+    if (!stand_in.survived()) std.debug.print("what the child started never wrote its file\n", .{});
+    try expect(stand_in.survived());
 }
