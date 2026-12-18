@@ -5,6 +5,7 @@
 //! here is a counter and a gate.
 const std = @import("std");
 const loader_mod = @import("loader.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Loader = loader_mod.Loader;
 const Job = loader_mod.Job;
@@ -29,11 +30,13 @@ const Probe = struct {
     }
 };
 
-/// Spin (yielding) until `condition` holds or a generous deadline passes.
-fn waitFor(context: anytype, comptime condition: fn (@TypeOf(context)) bool) !void {
-    var spins: usize = 0;
-    while (!condition(context)) : (spins += 1) {
-        if (spins > 50_000_000) return error.TimedOut;
+/// Spin (yielding) until `condition` holds, however long the loader's threads
+/// take: no deadline and no count of spins, which is a clock too (CI's hang
+/// stop names a wait that never ends).
+fn waitFor(context: anytype, comptime condition: fn (@TypeOf(context)) bool, what: []const u8) void {
+    var patience: Patience = .start(std.testing.io, what);
+    while (!condition(context)) {
+        _ = patience.due();
         std.Thread.yield() catch {};
     }
 }
@@ -53,14 +56,14 @@ test "a submitted job runs on the loader's thread and comes back through takeDon
     for (&probes) |*probe| loader.submit(&probe.job);
 
     var taken: usize = 0;
-    var spins: usize = 0;
-    while (taken < probes.len) : (spins += 1) {
+    var patience: Patience = .start(std.testing.io, "every job back through takeDone");
+    while (taken < probes.len) {
         if (loader.takeDone()) |job| {
             try std.testing.expectEqual(Job.State.idle, job.state);
             taken += 1;
             continue;
         }
-        if (spins > 50_000_000) return error.TimedOut;
+        if (patience.due()) std.debug.print("  {d} of {d} back\n", .{ taken, probes.len });
         std.Thread.yield() catch {};
     }
     for (&probes) |*probe| {
@@ -83,7 +86,7 @@ test "claim runs a queued job on the caller's thread, and waits for a running on
     var blocker = Probe{ .gate = &held };
     var queued = Probe{ .gate = &open };
     loader.submit(&blocker.job);
-    try waitFor(&blocker, hasStarted);
+    waitFor(&blocker, hasStarted, "the blocker to start");
     loader.submit(&queued.job);
 
     loader.claim(&queued.job, std.testing.io);
@@ -119,7 +122,7 @@ test "cancel takes back a job that has not started, and only such a job" {
     var blocker = Probe{ .gate = &held };
     var queued = Probe{ .gate = &open };
     loader.submit(&blocker.job);
-    try waitFor(&blocker, hasStarted);
+    waitFor(&blocker, hasStarted, "the blocker to start");
     loader.submit(&queued.job);
     // Queued: taken back, never runs.
     try std.testing.expect(loader.cancel(&queued.job));
@@ -141,7 +144,7 @@ test "stop leaves queued jobs untouched for their owner to take back" {
     var blocker = Probe{ .gate = &held };
     var never = Probe{ .gate = &open };
     loader.submit(&blocker.job);
-    try waitFor(&blocker, hasStarted);
+    waitFor(&blocker, hasStarted, "the blocker to start");
     loader.submit(&never.job);
     // Ask to stop BEFORE releasing the blocker: released first, the worker
     // could take the queued job in the gap before `stop` — a crash under load
@@ -170,8 +173,9 @@ test "a loader with several workers runs that many jobs at once, each once" {
     for (&probes) |*probe| loader.submit(&probe.job);
     defer held.store(true, .release);
     var at_once: usize = 0;
-    var spins: usize = 0;
-    while (at_once < 4 and spins < 2_000_000) : (spins += 1) {
+    var patience: Patience = .start(std.testing.io, "four jobs running at once");
+    while (at_once < 4) {
+        if (patience.due()) std.debug.print("  {d} running\n", .{at_once});
         at_once = 0;
         for (&probes) |*probe| at_once += @intFromBool(hasStarted(probe));
         std.Thread.yield() catch {};

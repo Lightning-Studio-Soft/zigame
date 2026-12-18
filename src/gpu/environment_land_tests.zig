@@ -26,16 +26,18 @@ const World = @import("../ecs/world.zig").World;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const allocator = std.testing.allocator;
 const size: u32 = 96;
 const Environment = components.Environment;
 
-/// A disk whose every read waits until `open` (or `timeout_ms` passes, so a
-/// broken test fails in seconds rather than hanging).
+/// A disk whose every read waits until `open`, however long the test takes
+/// to get there: no deadline, so a busy machine never lets through a read the
+/// test holds to land the maps on the frame it chooses (`Rig.deinit` opens it
+/// on every path before the renderer goes).
 const Gate = struct {
     opened: std.atomic.Value(bool) = .init(false),
-    timeout_ms: i64 = 4000,
 
     fn reader(self: *Gate) decode.Reader {
         return .{ .ctx = self, .readFn = read };
@@ -47,9 +49,9 @@ const Gate = struct {
 
     fn read(ctx: ?*anyopaque, io: std.Io, alloc: std.mem.Allocator, path: []const u8, limit: usize) anyerror![]u8 {
         const self: *Gate = @ptrCast(@alignCast(ctx.?));
-        const began = std.Io.Timestamp.now(io, .awake).toMilliseconds();
+        var patience: Patience = .start(io, "the test to open the gate");
         while (!self.opened.load(.acquire)) {
-            if (std.Io.Timestamp.now(io, .awake).toMilliseconds() - began > self.timeout_ms) break;
+            _ = patience.due();
             std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
         }
         return std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(limit));

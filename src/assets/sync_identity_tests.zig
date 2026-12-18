@@ -20,6 +20,7 @@ const World = @import("../ecs/world.zig").World;
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const allocator = std.testing.allocator;
 
@@ -190,9 +191,11 @@ fn draw(device: *headless.HeadlessDevice, root: []const u8, scene: Scene, backgr
         try renderer.render(&world, camera.camera(), &target, 0);
         // The premise: the first frame did not wait for its files.
         try std.testing.expect(renderer.assets.pendingCount() > 0);
-        var attempts: usize = 0;
-        while (renderer.assets.pendingCount() > 0) : (attempts += 1) {
-            if (attempts > 2000) return error.NeverLoaded;
+        // However long the loader's threads take: no deadline, no count of
+        // frames (CI's hang stop names a wait that never ends).
+        var patience: Patience = .start(std.testing.io, "the scene's files to land");
+        while (renderer.assets.pendingCount() > 0) {
+            if (patience.due()) std.debug.print("  {t}: {d} still loading\n", .{ scene, renderer.assets.pendingCount() });
             std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
             try renderer.render(&world, camera.camera(), &target, 0);
         }

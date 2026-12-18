@@ -6,10 +6,10 @@
 //! an asset loaded (assets are not world state).
 //!
 //! Every test hands the cache a `SlowDisk` — a `Reader` that holds each read
-//! until the test opens its gate (or a timeout passes, so a broken build
-//! fails in seconds rather than hanging) — which is how "the frame never
-//! blocks on a file" is proved rather than hoped: the frames render while not
-//! one read has completed.
+//! until the test opens its gate, however long that takes — which is how "the
+//! frame never blocks on a file" is proved rather than hoped: the frames
+//! render while not one read has completed, and a frame that waited on a held
+//! read would never return (CI's hang stop names it).
 const std = @import("std");
 const headless = @import("../gpu/headless.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
@@ -24,16 +24,25 @@ const digest = @import("../harness/digest.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
 const reference_picture = @import("../gpu/reference_picture.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const allocator = std.testing.allocator;
 const size: u32 = 96;
 
-/// A disk whose every read waits until `open` (or `timeout_ms` passes).
+/// A disk whose every read waits until `open`, however long the test takes
+/// to get there: no deadline, so a busy machine never lets through a read the
+/// test means to hold (every test opens it on every path before its renderer
+/// goes). `slow` makes a disk whose every read takes a while and then goes.
 const SlowDisk = struct {
     opened: std.atomic.Value(bool) = .init(false),
     started: std.atomic.Value(u32) = .init(0),
     completed: std.atomic.Value(u32) = .init(0),
-    timeout_ms: i64 = 4000,
+    delay_ms: u32 = 0,
+
+    /// Open from the start, every read `ms` long.
+    fn slow(ms: u32) SlowDisk {
+        return .{ .opened = .init(true), .delay_ms = ms };
+    }
 
     fn reader(self: *SlowDisk) decode.Reader {
         return .{ .ctx = self, .readFn = read };
@@ -46,9 +55,10 @@ const SlowDisk = struct {
     fn read(ctx: ?*anyopaque, io: std.Io, alloc: std.mem.Allocator, path: []const u8, limit: usize) anyerror![]u8 {
         const self: *SlowDisk = @ptrCast(@alignCast(ctx.?));
         _ = self.started.fetchAdd(1, .acq_rel);
-        const began = std.Io.Timestamp.now(io, .awake).toMilliseconds();
+        if (self.delay_ms > 0) std.Io.sleep(io, .fromMilliseconds(self.delay_ms), .awake) catch {};
+        var patience: Patience = .start(io, "the test to open the slow disk");
         while (!self.opened.load(.acquire)) {
-            if (std.Io.Timestamp.now(io, .awake).toMilliseconds() - began > self.timeout_ms) break;
+            _ = patience.due();
             std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
         }
         defer _ = self.completed.fetchAdd(1, .acq_rel);
@@ -127,11 +137,13 @@ fn frame(device: *headless.HeadlessDevice, renderer: *world_renderer.WorldRender
     return headless.readback(allocator, device.instance, device.device, device.queue, target);
 }
 
-/// Render until nothing is loading any more (or give up after a few seconds).
+/// Render until nothing is loading any more, however long the loader's
+/// threads take: no deadline and no count of frames (CI's hang stop names a
+/// wait that never ends).
 fn renderUntilLoaded(renderer: *world_renderer.WorldRenderer, world: *const World, target: *const world_renderer.ColorTarget) !void {
-    var attempts: usize = 0;
-    while (renderer.assets.pendingCount() > 0) : (attempts += 1) {
-        if (attempts > 2000) return error.NeverLoaded;
+    var patience: Patience = .start(std.testing.io, "the background loads to land");
+    while (renderer.assets.pendingCount() > 0) {
+        if (patience.due()) std.debug.print("  {d} still loading\n", .{renderer.assets.pendingCount()});
         std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
         try renderer.render(world, camera.camera(), target, 0);
     }
@@ -295,15 +307,9 @@ test "no frame waits on a slow file: models, textures, a tile map and a material
     var target = try world_renderer.ColorTarget.create(device.device, size, size);
     defer target.deinit();
 
-    // Three frames while every read is held. A frame that waited on a file
-    // would take the disk's whole timeout (4 s); these take what drawing takes.
-    for (0..3) |index| {
-        const began = std.Io.Timestamp.now(std.testing.io, .awake).toMilliseconds();
-        try renderer.render(&world, camera.camera(), &target, 0);
-        const took = std.Io.Timestamp.now(std.testing.io, .awake).toMilliseconds() - began;
-        if (took >= 2000) std.debug.print("\nframe {d} took {d} ms: it waited on a file\n", .{ index, took });
-        try std.testing.expect(took < 2000);
-    }
+    // Three frames while every read is held: the disk opens only after them,
+    // so a frame that waited on a file would never return.
+    for (0..3) |_| try renderer.render(&world, camera.camera(), &target, 0);
     // Not one read has completed, and all five files are on their way.
     try std.testing.expectEqual(@as(u32, 0), disk.completed.load(.acquire));
     try std.testing.expectEqual(@as(usize, 5), renderer.assets.pendingCount());
@@ -324,7 +330,7 @@ test "a readback on a background renderer resolves every asset first" {
     const device = try headless.sharedDevice();
     var project = try Project.init();
     defer project.deinit();
-    var disk = SlowDisk{ .timeout_ms = 30 };
+    var disk = SlowDisk.slow(30);
     var world = try sunWorld();
     defer world.deinit();
     _ = try addModel(&world, "assets/cube.glb", "assets/paint.png");
@@ -332,7 +338,7 @@ test "a readback on a background renderer resolves every asset first" {
     var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
     defer renderer.deinit();
     renderer.setAssetRoot(project.root());
-    // Every read takes its 30 ms timeout: slow, but it finishes.
+    // Every read takes 30 ms: slow, but it finishes.
     renderer.assets.reader = disk.reader();
     renderer.setAssetLoading(.background);
     var target = try world_renderer.ColorTarget.create(device.device, size, size);
@@ -435,7 +441,9 @@ test "the state digest never depends on when an asset loaded" {
             // The background run's model lands mid-way.
             if (background and step == 4) {
                 disk.open();
+                var patience: Patience = .start(std.testing.io, "the beam to land");
                 while (renderer.assets.pendingCount() > 0) {
+                    _ = patience.due();
                     std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
                     renderer.assets.pump();
                 }

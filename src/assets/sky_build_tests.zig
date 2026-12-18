@@ -13,18 +13,27 @@ const ibl = @import("../environment/ibl.zig");
 const sky = @import("../environment/sky.zig");
 const uniforms = @import("../environment/uniforms.zig");
 const components = @import("../components/mod.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const allocator = std.testing.allocator;
 const Environment = components.Environment;
 const Key = sky_build.Key;
 
-/// A disk whose every read waits until `open` (or `timeout_ms` passes), and
-/// counts what it was asked.
+/// A disk whose every read waits until `open`, however long the test takes
+/// to get there: no deadline, so a busy machine never lets through a read the
+/// test means to hold (every test opens it on every path before its worker
+/// goes), and counts what it was asked. `slow` makes a disk whose every read
+/// takes a while and then goes.
 const SlowDisk = struct {
     opened: std.atomic.Value(bool) = .init(false),
     started: std.atomic.Value(u32) = .init(0),
     completed: std.atomic.Value(u32) = .init(0),
-    timeout_ms: i64 = 4000,
+    delay_ms: u32 = 0,
+
+    /// Open from the start, every read `ms` long.
+    fn slow(ms: u32) SlowDisk {
+        return .{ .opened = .init(true), .delay_ms = ms };
+    }
 
     fn reader(self: *SlowDisk) decode.Reader {
         return .{ .ctx = self, .readFn = read };
@@ -37,9 +46,10 @@ const SlowDisk = struct {
     fn read(ctx: ?*anyopaque, io: std.Io, alloc: std.mem.Allocator, path: []const u8, limit: usize) anyerror![]u8 {
         const self: *SlowDisk = @ptrCast(@alignCast(ctx.?));
         _ = self.started.fetchAdd(1, .acq_rel);
-        const began = std.Io.Timestamp.now(io, .awake).toMilliseconds();
+        if (self.delay_ms > 0) std.Io.sleep(io, .fromMilliseconds(self.delay_ms), .awake) catch {};
+        var patience: Patience = .start(io, "the test to open the slow disk");
         while (!self.opened.load(.acquire)) {
-            if (std.Io.Timestamp.now(io, .awake).toMilliseconds() - began > self.timeout_ms) break;
+            _ = patience.due();
             std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
         }
         defer _ = self.completed.fetchAdd(1, .acq_rel);
@@ -166,26 +176,26 @@ test "a background build never makes the caller wait on the file, and lands equa
     var folder = try SkyFolder.init();
     defer folder.deinit();
     var disk = SlowDisk{};
-    defer disk.open();
     var background = sky_build.Background.init(allocator);
     defer background.deinit();
+    // Opened before the worker stops, on every path: `deinit` waits for the
+    // build it is running.
+    defer disk.open();
     const value = hdriEnvironment("assets/sky.hdr");
     const key = Key.of(&value, 0);
 
-    // Queued and back in well under the disk's hold: the caller did not read.
-    const began = std.Io.Timestamp.now(std.testing.io, .awake).toMilliseconds();
+    // Queued and back while the disk holds every read: the caller did not
+    // read (a caller that did would never come back, the disk opens after).
     try std.testing.expect(background.submit(key, hdriRequest(&folder), disk.reader()));
     for (0..20) |_| try std.testing.expect(background.takeFinished() == null);
-    const took = std.Io.Timestamp.now(std.testing.io, .awake).toMilliseconds() - began;
-    try std.testing.expect(took < 2000);
     try std.testing.expectEqual(@as(u32, 0), disk.completed.load(.acquire));
     try std.testing.expect(background.pendingKey().?.eql(key));
 
     disk.open();
-    var spins: usize = 0;
-    const finished = while (true) : (spins += 1) {
+    var patience: Patience = .start(std.testing.io, "the background build to finish");
+    const finished = while (true) {
         if (background.takeFinished()) |done| break done;
-        if (spins > 5000) return error.NeverFinished;
+        _ = patience.due();
         std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
     };
     var built = finished.built orelse return error.TestExpectedEqual;
@@ -204,8 +214,8 @@ test "finishNow hands back the build on its way at once: never a fallback in a p
     if (!loader_mod.available) return error.SkipZigTest;
     var folder = try SkyFolder.init();
     defer folder.deinit();
-    // Every read is slow (its 30 ms hold) but finishes.
-    var disk = SlowDisk{ .timeout_ms = 30 };
+    // Every read is slow (30 ms) but finishes.
+    var disk = SlowDisk.slow(30);
     var background = sky_build.Background.init(allocator);
     defer background.deinit();
     const value = hdriEnvironment("assets/sky.hdr");
@@ -224,15 +234,16 @@ test "an abandoned build is thrown away when it comes back, never handed over" {
     var folder = try SkyFolder.init();
     defer folder.deinit();
     var disk = SlowDisk{};
-    defer disk.open();
     var background = sky_build.Background.init(allocator);
     defer background.deinit();
+    // Opened before the worker stops, on every path (see above).
+    defer disk.open();
     const value = hdriEnvironment("assets/sky.hdr");
     try std.testing.expect(background.submit(Key.of(&value, 0), hdriRequest(&folder), disk.reader()));
     // Wait until the worker holds it (reading), so it cannot be cancelled.
-    var spins: usize = 0;
-    while (disk.started.load(.acquire) == 0) : (spins += 1) {
-        if (spins > 5000) return error.NeverStarted;
+    var reading: Patience = .start(std.testing.io, "the worker to start reading");
+    while (disk.started.load(.acquire) == 0) {
+        _ = reading.due();
         std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
     }
     background.abandon();
@@ -241,11 +252,11 @@ test "an abandoned build is thrown away when it comes back, never handed over" {
     // Until the worker has finished it and it has been taken off the done
     // list: it is never handed over (and the testing allocator proves it was
     // freed).
-    spins = 0;
-    while (true) : (spins += 1) {
+    var landing: Patience = .start(std.testing.io, "the abandoned build to come back");
+    while (true) {
         try std.testing.expect(background.takeFinished() == null);
         if (background.loader.?.outstanding() == 0) break;
-        if (spins > 5000) return error.NeverFinished;
+        _ = landing.due();
         std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
     }
     try std.testing.expectEqual(@as(u32, 0), background.landed);
