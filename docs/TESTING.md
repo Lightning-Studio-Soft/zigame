@@ -2017,11 +2017,12 @@ A times file also names each test as it starts (`# started <name>`), so a shard 
 mid-run, as by a CI time-out, says which test it was in: the last `# started` line with no
 time after it.
 `-Dtest-weights=<file>` deals by another such file: CI's Linux GPU jobs pass
-`tools/test_runner/slow-tests-lavapipe.tsv` and its full Windows run
+`tools/test_runner/slow-tests-lavapipe.tsv` and its nightly Windows ones
 `tools/test_runner/slow-tests-warp.tsv`, the same recipe over their own times, since a file's
 cost on a software GPU is not its cost on a GPU (the Direct3D 12 and Blender files, heavy there, cost
-nothing on Linux, and the render tests cost several times more). A file a run cut short, or never
-reached, weighs its weight in another list times that run's ratio to it in the file's module.
+nothing on Linux, and the render tests cost several times more). A file a crash cut short keeps the
+more of its time there and its earlier weight; a file a run never reached weighs its weight in
+another list times that run's ratio to it in the file's module.
 
 **What a test costs besides its time:** next to each `<shard>.tsv`, `-Dtest-times` writes
 `<shard>.tsv.cpu`, a line a test: `<wall ns>`, `<CPU ns>` (the test process's and every
@@ -2550,12 +2551,12 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   `tools/ci/gpu-windows-queue.txt` as `-Dtest-filter` words: the device and its surfaces on
   Direct3D 12, the window code (`platform.`), the game window (`runtime.`), packaging
   (`package.`) and the window icon, in Windows' own windows (`tools/ci/gpu_windows_queue_test.sh`
-  checks every word names a module or a test file), and so does the nightly run. All of the tier
-  runs there only by hand, with `-f windows_full=true`, until it passes on WARP: ten jobs of three
-  shards, dealt by WARP's own weights. Its slowest job holds `editor.chrome_tests`, one file of
-  nearly two hours on WARP.
+  checks every word names a module or a test file). The nightly run runs all of the tier there in
+  ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
+  `-f windows_full=true`. Its slowest jobs hold `editor.gate16_tests` and `editor.chrome_tests`,
+  single files of nearly two hours on WARP.
 - `-j4` runs a Linux job's four shards at once (unasked, `zig build` runs one step fewer than the
-  machine's cores); the full Windows run's jobs pass `-j3`, since four shards at once on WARP ran a
+  machine's cores); the nightly Windows jobs pass `-j3`, since four shards at once on WARP ran a
   runner out of memory.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
