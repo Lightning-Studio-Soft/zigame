@@ -103,8 +103,8 @@ test "a weights file names a test it does not know without harm, keeps a name's 
     try expectError(error.InvalidWeights, Weights.parse(testing.allocator, "4\t\n"));
 }
 
-test "the checked-in weights parse, and split the tests they name evenly: a GPU machine's and lavapipe's" {
-    for ([_][]const u8{ @embedFile("slow-tests.tsv"), @embedFile("slow-tests-lavapipe.tsv") }) |bytes| {
+test "the checked-in weights parse, and split the tests they name evenly: a GPU machine's, lavapipe's and WARP's" {
+    for ([_][]const u8{ @embedFile("slow-tests.tsv"), @embedFile("slow-tests-lavapipe.tsv"), @embedFile("slow-tests-warp.tsv") }) |bytes| {
         try expectEvenSplit(bytes);
     }
 }

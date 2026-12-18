@@ -337,18 +337,20 @@ jobs:
   # WARP draws about eight times slower than lavapipe, so on Windows the merge queue, an untested
   # push to main and a run by hand run one job of the tier's tests whose code is Windows' own
   # (tools/ci/gpu-windows-queue.txt), in Windows' own windows; the nightly run, and a run by hand
-  # with `windows_full`, run all of the tier in six jobs of four shards, with SDL's offscreen
-  # driver, as on Linux.
+  # with `windows_full`, run all of the tier in ten jobs of three shards, dealt by what each file
+  # costs on WARP (tools/test_runner/slow-tests-warp.tsv), with SDL's offscreen driver, as on
+  # Linux. Three shards, not four: four ran a runner out of memory. The slowest job is the one
+  # with editor.chrome_tests, a single file of about 110 minutes there.
   gpu-windows:
     name: gpu windows ${{ matrix.part }}
     needs: changes
     if: needs.changes.outputs.gpu == 'true'
     runs-on: windows-latest
-    timeout-minutes: ${{ matrix.part == 'queue' && 45 || 160 }}
+    timeout-minutes: ${{ matrix.part == 'queue' && 45 || 200 }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.event_name == 'schedule' || inputs.windows_full) && '[{"part":"1/6","step":"test:all"},{"part":"2/6","step":"test:engine"},{"part":"3/6","step":"test:engine"},{"part":"4/6","step":"test:engine"},{"part":"5/6","step":"test:engine"},{"part":"6/6","step":"test:engine"}]' || '[{"part":"queue","step":"test:engine"}]') }}
+        include: ${{ fromJSON((github.event_name == 'schedule' || inputs.windows_full) && '[{"part":"1/10","step":"test:all"},{"part":"2/10","step":"test:engine"},{"part":"3/10","step":"test:engine"},{"part":"4/10","step":"test:engine"},{"part":"5/10","step":"test:engine"},{"part":"6/10","step":"test:engine"},{"part":"7/10","step":"test:engine"},{"part":"8/10","step":"test:engine"},{"part":"9/10","step":"test:engine"},{"part":"10/10","step":"test:engine"}]' || '[{"part":"queue","step":"test:engine"}]') }}
     env:
       ZIGAME_ADAPTER: software
       ZIGAME_BACKEND: d3d12
@@ -376,7 +378,7 @@ jobs:
           cache: checks
 
       - name: GPU tests, ${{ matrix.part == 'queue' && 'the Windows set' || format('part {0}', matrix.part) }}
-        timeout-minutes: ${{ matrix.part == 'queue' && 35 || 145 }}
+        timeout-minutes: ${{ matrix.part == 'queue' && 35 || 185 }}
         shell: bash
         env:
           STEP: ${{ matrix.step }}
@@ -384,14 +386,14 @@ jobs:
         run: |
           if [ "$PART" = queue ]; then
             mapfile -t chosen < <(grep -v '^#' tools/ci/gpu-windows-queue.txt | grep . | sed 's/^/-Dtest-filter=/')
-            set -- -Dtest-jobs=4 "${chosen[@]}"
+            set -- -j4 -Dtest-jobs=4 "${chosen[@]}"
             hang=1800
           else
             export SDL_VIDEO_DRIVER=offscreen
-            set -- -Dtest-jobs=24 -Dtest-part="$PART"
-            hang=8400
+            set -- -j3 -Dtest-jobs=30 -Dtest-part="$PART" -Dtest-weights=tools/test_runner/slow-tests-warp.tsv
+            hang=10800
           fi
-          bash tools/ci/retry.sh --hang-after "$hang" zig build "$STEP" --summary new -j4 "$@" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after "$hang" zig build "$STEP" --summary new "$@" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       - name: Test times
         if: ${{ !cancelled() }}
