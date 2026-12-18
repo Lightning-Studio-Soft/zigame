@@ -98,6 +98,10 @@ Each one cost a bug; the doc in brackets has the story and the detail.
   its sendfile path keeps a failed write's error where `copyFile` does not look, so a copy onto
   a full disk panics ("attempt to use null value") instead of failing (`copy_file_tests.zig`
   scans src/ for it).
+- ⚠ **A vector narrowed to unsigned lanes starts from unsigned lanes.** The pinned Zig's LLVM
+  backend (Windows, macOS, the fuzz tests) makes a Debug `@intCast` from signed lanes a
+  `trunc nsw`, which x86 packs with signed saturation: a PNG mean of 150 read 127. Linux's own
+  backend hides it (`image/png.zig`'s average filter).
 - ⚠ **The World's revision.** A new `World` method joins a table in
   `ecs/world_revision_tests.zig`; never write straight into `world.names`/`parents`/
   `children`. A new built-in component registers after every existing one: a scene file's
