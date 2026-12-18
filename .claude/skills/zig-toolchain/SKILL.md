@@ -85,3 +85,6 @@ pinned Zig with those fixes, each with a test; it is never sent upstream.
   Debug build; `llvm` is the default. Its `.exe`s carry DWARF, not a `.pdb`: `std.debug`'s traces
   read it, a debugger that reads only PDBs sees no symbols.
 - Use its own `lib/` with its `zig.exe` (one fix is in `std`).
+- Its binaries are about ten times LLVM's (the test binary is about 1.5 GB), so tests that copy or
+  scan a binary run slower, and the icon test that reads its own binary up to 1 GiB fails
+  (`error.StreamTooLong`).
