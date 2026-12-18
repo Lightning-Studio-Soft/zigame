@@ -2481,7 +2481,7 @@ each a list of `-Dtest-filter` words; `tools/ci/plan.sh` turns that into each ru
 its words (`--summary new` prints each step it built or ran and how long that took), and one more
 job runs `zig build test:rest` (the release tools', perf-check's and the server's tests). A
 job splits its share again, into a process per core of its runner ("Shards: one test binary on
-every core" above: `-Dtest-jobs` is the cores unless given, and the slowest tests are dealt out
+every core" above: `-Dtest-jobs` is the cores unless given, and the heaviest files are dealt out
 first), so its steps are `run core tests, shard 3/4`. That is why a runner needs no more than
 two jobs (`--shards 2`), and a change that reaches half the tier or less one (`--shard-tests
 2700`): each job more is one more setup and one more compile of the same binary. The

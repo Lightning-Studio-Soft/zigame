@@ -4,7 +4,7 @@
 //! (docs/TESTING.md -> "Shards"):
 //!
 //!   --shard=i/n       run only shard i of n (`shard.zig` says which tests)
-//!   --weights=<file>  the slowest tests' times, dealt out first
+//!   --weights=<file>  what the heaviest files (or tests) cost, dealt out first
 //!   --world=<dir>     this process's own temp folder, home, app-data and XDG
 //!                     in a new folder of a random name under <dir>, removed
 //!                     at the end, so no two processes share one; settings
