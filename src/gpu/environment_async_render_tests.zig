@@ -8,10 +8,15 @@
 //! depends on when the maps landed.
 //!
 //! Every test hands the renderer a `SlowDisk` (the asset cache's `reader`,
-//! which the sky reads through too) that holds each read until the test opens
-//! it — or a timeout passes, so a broken build fails in seconds rather than
-//! hanging. That is how "no frame waits on the file" is proved rather than
-//! hoped: the frames render while not one read has completed.
+//! which the sky reads through too) that holds a worker's read until the test
+//! opens it, and refuses at once (and counts) a read made on the frame's own
+//! thread while it is held. That is how "no frame waits on the file" is
+//! proved rather than timed: the frames render while not one read has
+//! completed, and none was made on their thread.
+//!
+//! No wait here has a deadline. A frame takes what the machine takes (on a
+//! busy software adapter, over a minute), so a clock could only fail a slow
+//! machine; a build that never ends is named by CI's hang stop.
 const std = @import("std");
 const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
@@ -29,12 +34,22 @@ const allocator = std.testing.allocator;
 const size: u32 = 96;
 const Environment = components.Environment;
 
-/// A disk whose every read waits until `open` (or `timeout_ms` passes).
+/// A disk whose every read waits until `open`, except one on the thread that
+/// made it (the test's, where every frame runs): that one would hold the
+/// frame, so while the disk is held it is refused at once and counted in
+/// `frame_reads`. With `hold_ms`, every read instead waits that long and
+/// goes through, on any thread.
 const SlowDisk = struct {
     opened: std.atomic.Value(bool) = .init(false),
     started: std.atomic.Value(u32) = .init(0),
     completed: std.atomic.Value(u32) = .init(0),
-    timeout_ms: i64 = 4000,
+    frame_reads: std.atomic.Value(u32) = .init(0),
+    frame_thread: std.Thread.Id,
+    hold_ms: ?i64 = null,
+
+    fn init() SlowDisk {
+        return .{ .frame_thread = std.Thread.getCurrentId() };
+    }
 
     fn reader(self: *SlowDisk) decode.Reader {
         return .{ .ctx = self, .readFn = read };
@@ -51,10 +66,14 @@ const SlowDisk = struct {
     fn read(ctx: ?*anyopaque, io: std.Io, alloc: std.mem.Allocator, path: []const u8, limit: usize) anyerror![]u8 {
         const self: *SlowDisk = @ptrCast(@alignCast(ctx.?));
         _ = self.started.fetchAdd(1, .acq_rel);
-        const began = std.Io.Timestamp.now(io, .awake).toMilliseconds();
-        while (!self.opened.load(.acquire)) {
-            if (std.Io.Timestamp.now(io, .awake).toMilliseconds() - began > self.timeout_ms) break;
-            std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+        if (self.hold_ms) |ms| {
+            std.Io.sleep(io, .fromMilliseconds(ms), .awake) catch {};
+        } else if (!self.opened.load(.acquire)) {
+            if (std.Thread.getCurrentId() == self.frame_thread) {
+                _ = self.frame_reads.fetchAdd(1, .acq_rel);
+                return error.FrameWouldWaitOnTheFile;
+            }
+            while (!self.opened.load(.acquire)) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
         }
         defer _ = self.completed.fetchAdd(1, .acq_rel);
         return std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(limit));
@@ -159,14 +178,13 @@ fn frame(device: *headless.HeadlessDevice, renderer: *world_renderer.WorldRender
     return headless.readback(allocator, device.instance, device.device, device.queue, target);
 }
 
-/// Render until the sky's maps have landed (or give up after a few seconds).
+/// Wait until the worker has built the sky's maps, however long that takes,
+/// then render the one frame that lands them: its first `pump` takes the
+/// build and its `prepare` uploads it.
 fn renderUntilLanded(renderer: *world_renderer.WorldRenderer, world: *const World, target: *const world_renderer.ColorTarget) !void {
-    var attempts: usize = 0;
-    while (renderer.environment_maps.isPending()) : (attempts += 1) {
-        if (attempts > 3000) return error.NeverLanded;
-        std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
-        try renderer.render(world, camera.camera(), target, 0);
-    }
+    renderer.environment_maps.building.waitBuilt();
+    try renderer.render(world, camera.camera(), target, 0);
+    if (renderer.environment_maps.isPending()) return error.NotLandedByTheNextFrame;
 }
 
 /// `world` from a fresh synchronous renderer on `root`: the picture a
@@ -196,7 +214,7 @@ test "no frame waits on a slow HDR read: the sky draws its gradient until the ma
     var project = try Project.init();
     defer project.deinit();
     try project.writeSky(red, blue);
-    var disk = SlowDisk{};
+    var disk = SlowDisk.init();
     var world = try skyWorld();
     defer world.deinit();
 
@@ -206,19 +224,19 @@ test "no frame waits on a slow HDR read: the sky draws its gradient until the ma
     var target = try world_renderer.ColorTarget.create(device.device, size, size);
     defer target.deinit();
 
-    // Three frames while the read is held. A frame that waited on the file
-    // would take the disk's whole hold (4 s); these take what drawing takes.
+    // Three frames while the read is held. A frame that read the file itself
+    // would be refused (and counted); one that waited for the worker's read
+    // would never end.
     var early: ?[]u8 = null;
     defer if (early) |pixels| allocator.free(pixels);
-    for (0..3) |index| {
-        const began = std.Io.Timestamp.now(std.testing.io, .awake).toMilliseconds();
+    for (0..3) |_| {
         const pixels = try frame(device, &renderer, &world, &target);
-        const took = std.Io.Timestamp.now(std.testing.io, .awake).toMilliseconds() - began;
-        if (took >= 2000) std.debug.print("\nframe {d} took {d} ms: it waited on the HDR file\n", .{ index, took });
-        try std.testing.expect(took < 2000);
         if (early) |old| allocator.free(old);
         early = pixels;
     }
+    const frame_reads = disk.frame_reads.load(.acquire);
+    if (frame_reads > 0) std.debug.print("\na frame read the HDR file itself {d} time(s): it would have waited on it\n", .{frame_reads});
+    try std.testing.expectEqual(@as(u32, 0), frame_reads);
     try std.testing.expectEqual(@as(u32, 0), disk.completed.load(.acquire));
     try std.testing.expect(renderer.environment_maps.isPending());
     try std.testing.expect(!renderer.environment_maps.hdri_ready);
@@ -252,7 +270,7 @@ test "a hot-reloaded HDRI keeps the old sky on screen until the new one lands" {
     var project = try Project.init();
     defer project.deinit();
     try project.writeSky(red, blue);
-    var disk = SlowDisk{};
+    var disk = SlowDisk.init();
     disk.open();
     var world = try skyWorld();
     defer world.deinit();
@@ -295,8 +313,10 @@ test "a readback on a background renderer finishes the HDRI first: a screenshot 
     var project = try Project.init();
     defer project.deinit();
     try project.writeSky(red, blue);
-    // Every read takes its 30 ms hold: slow, but it finishes.
-    var disk = SlowDisk{ .timeout_ms = 30 };
+    // Every read takes a 30 ms hold: slow, but it finishes, on whatever thread
+    // the screenshot makes it.
+    var disk = SlowDisk.init();
+    disk.hold_ms = 30;
     var world = try skyWorld();
     defer world.deinit();
 
@@ -323,7 +343,7 @@ test "a sky changed while an HDRI builds throws that build away: it never lands 
     var project = try Project.init();
     defer project.deinit();
     try project.writeSky(red, blue);
-    var disk = SlowDisk{};
+    var disk = SlowDisk.init();
     var world = try skyWorld();
     defer world.deinit();
 
@@ -342,11 +362,10 @@ test "a sky changed while an HDRI builds throws that build away: it never lands 
     try std.testing.expect(!renderer.environment_maps.isPending());
 
     // The read finishes and the worker builds it anyway; frames go on and
-    // the gradient stays.
+    // the gradient stays, until a frame has taken the thrown-away build back
+    // (however long the worker takes).
     disk.open();
-    var attempts: usize = 0;
-    while (renderer.environment_maps.building.loader.?.outstanding() > 0) : (attempts += 1) {
-        if (attempts > 3000) return error.NeverFinished;
+    while (renderer.environment_maps.building.loader.?.outstanding() > 0) {
         std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake) catch {};
         try renderer.render(&world, camera.camera(), &target, 0);
     }
@@ -373,7 +392,7 @@ test "the state digest never depends on when the sky's maps landed" {
     var runs: [2]Run = undefined;
     for (&runs, 0..) |*run, index| {
         const background = index == 1;
-        var disk = SlowDisk{};
+        var disk = SlowDisk.init();
         var world = try skyWorld();
         defer world.deinit();
         var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
