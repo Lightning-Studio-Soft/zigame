@@ -22,6 +22,7 @@ const conversation = @import("conversation.zig");
 const mentions = @import("mentions.zig");
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const ui_lint = @import("ui_lint.zig");
 
 const ChatPane = chat_pane.ChatPane;
@@ -157,16 +158,16 @@ const Fixture = struct {
         self.pane.draw(&self.ctx);
     }
 
-    /// Draw frames until `ready` says so, or fail naming `what`.
+    /// Draw frames until `ready` says so, however long the stand-in takes;
+    /// each minute it is still waiting it names `what`.
     fn waitFor(self: *Fixture, harness: *Harness, what: []const u8, comptime ready: fn (*Fixture) bool) !void {
-        var waited: usize = 0;
-        while (waited < 3000) : (waited += 1) {
+        var patience: Patience = .start(std.testing.io, what);
+        while (true) {
             try harness.settle(self, 1);
             if (ready(self)) return;
+            if (patience.due()) std.debug.print("  at scale {d}\n", .{harness.scale});
             try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
         }
-        std.debug.print("@{d}: gave up waiting for {s}\n", .{ harness.scale, what });
-        return error.TestTimedOut;
     }
 
     /// Press and release on the middle of a tagged widget, in one frame.

@@ -9,6 +9,7 @@ const agent_session = @import("agent_session.zig");
 const agent = @import("../agent/agent.zig");
 const stream = agent.stream;
 const Project = @import("../project/project.zig").Project;
+const Patience = @import("../harness/patience.zig").Patience;
 
 const AgentSession = agent_session.AgentSession;
 const api = agent.api;
@@ -80,13 +81,13 @@ const init_line =
     \\{"type":"system","subtype":"init","session_id":"trust-session-1","model":"fake-model","mcp_servers":[{"name":"zigame","status":"connected"}],"tools":["Read"]}
 ;
 
-/// The first `ARGS …` stderr line of a run, polled until the stand-in exits
-/// (or, for a CLI that stays open, until `until_args`). Caller frees.
+/// The first `ARGS …` stderr line of a run, polled with no deadline until the
+/// stand-in exits (Codex: until the line). Caller frees.
 fn argsOf(live: *AgentSession) ![]u8 {
-    var waited: usize = 0;
     var found: ?[]u8 = null;
     errdefer if (found) |text| allocator.free(text);
-    while (waited < 1500) : (waited += 1) {
+    var patience: Patience = .start(std.testing.io, "the stand-in's ARGS line");
+    while (true) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         var exited = false;
@@ -99,10 +100,10 @@ fn argsOf(live: *AgentSession) ![]u8 {
             else => {},
         };
         if (found != null and (exited or live.provider == .codex)) return found.?;
-        if (exited) break;
+        if (exited) return error.NoArgv;
+        _ = patience.due();
         try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
     }
-    return found orelse error.NoArgv;
 }
 
 test "while the trust card waits for the person, no agent CLI starts at all" {

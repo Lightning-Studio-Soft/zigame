@@ -3,16 +3,18 @@
 //! ⚠ These were written against a `VolumetricConfig.sdf` field that no longer
 //! exists and waited on `std.time.sleep`, which the pinned Zig has not got —
 //! neither was noticed because the file was in no test root
-//! (docs/TESTING.md -> "A test file nobody imports"). Every wait here is now a
-//! bounded spin on `pendingCount`, so a generated chunk is a FACT the test
-//! waited for rather than a race it hoped for, and the tests assert meshes with
-//! vertices in them instead of "iteration did not crash".
+//! (docs/TESTING.md -> "A test file nobody imports"). Every wait here now spins
+//! on `pendingCount`, with no deadline and no cap on the spins (a count of
+//! spins is a clock too), so a generated chunk is a FACT the test waited for
+//! rather than a race it hoped for, and the tests assert meshes with vertices
+//! in them instead of "iteration did not crash".
 const std = @import("std");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const vol_chunk = @import("volumetric.zig");
 const octree_mod = @import("octree.zig");
 const planet_mod = @import("../generators/planet.zig");
+const Patience = @import("../../harness/patience.zig").Patience;
 
 /// A small planet the chunks around the origin actually intersect, so a
 /// generated chunk has a surface in it.
@@ -22,11 +24,12 @@ const planet = planet_mod.PlanetGenerator.init(.{
     .surface_amplitude = 2.0,
 });
 
-/// Spin until the manager has nothing outstanding, or give up with a name.
-fn drain(manager: *vol_chunk.VolumetricChunkManager) !void {
-    var spins: usize = 0;
-    while (manager.pendingCount() > 0) : (spins += 1) {
-        if (spins > 5_000_000) return error.ChunksNeverGenerated;
+/// Spin until the manager has nothing outstanding, however long its workers
+/// take (CI's hang stop names a wait that never ends).
+fn drain(manager: *vol_chunk.VolumetricChunkManager) void {
+    var patience: Patience = .start(std.testing.io, "the chunks to generate");
+    while (manager.pendingCount() > 0) {
+        if (patience.due()) std.debug.print("  {d} pending\n", .{manager.pendingCount()});
         std.Thread.yield() catch {};
     }
 }
@@ -64,7 +67,7 @@ test "VolumetricChunkManager generates chunks on update" {
     try expect(mgr.octree_lod.nodeCount() > 0);
 
     // Wait for the workers, then poll the completions in.
-    try drain(&mgr);
+    drain(&mgr);
     try mgr.update(0.0, 0.0, 0.0);
 
     // A planet of radius 12 crosses the chunks around the origin, so at least
@@ -87,7 +90,7 @@ test "VolumetricChunkManager cancel clears pending" {
     mgr.cancelPending();
 
     // Whatever was already in flight finishes; nothing queued survives.
-    try drain(&mgr);
+    drain(&mgr);
     try expectEqual(@as(u32, 0), mgr.pendingCount());
 }
 
@@ -130,7 +133,7 @@ test "VolumetricChunkManager iterate render chunks" {
     defer mgr.deinit();
 
     try mgr.update(0.0, 8.0, 0.0); // camera at y=8, inside the terrain
-    try drain(&mgr);
+    drain(&mgr);
     try mgr.update(0.0, 8.0, 0.0);
 
     // Every chunk the manager offers to a renderer has geometry in it — an

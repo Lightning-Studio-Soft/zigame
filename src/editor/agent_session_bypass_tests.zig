@@ -15,6 +15,7 @@ const agent = @import("../agent/agent.zig");
 const stream = agent.stream;
 const permissions = @import("../project/permissions.zig");
 const Project = @import("../project/project.zig").Project;
+const Patience = @import("../harness/patience.zig").Patience;
 
 const AgentSession = agent_session.AgentSession;
 const api = agent.api;
@@ -109,25 +110,26 @@ const init_line =
     \\{"type":"system","subtype":"init","session_id":"bypass-session-1","model":"fake-model","mcp_servers":[{"name":"zigame","status":"connected"}],"tools":["Read"]}
 ;
 
-/// The first `ARGS …` stderr line of a run. Caller frees.
 /// Poll until a Codex turn's process has been reaped (its host's `child` is
-/// gone), so the next `send` may start one.
+/// gone), so the next `send` may start one. No deadline.
 fn untilTurnEnds(live: *AgentSession) !void {
-    var waited: usize = 0;
-    while (waited < 1500) : (waited += 1) {
+    var patience: Patience = .start(io, "the stand-in Codex's turn to end");
+    while (true) {
         const events = try live.poll(allocator);
         live.freeEvents(allocator, events);
         if (live.host.codex.child == null) return;
+        _ = patience.due();
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
     }
-    return error.TurnNeverEnded;
 }
 
+/// The first `ARGS …` stderr line of a run, polled with no deadline until the
+/// stand-in exits (Codex: until the line). Caller frees.
 fn argsOf(live: *AgentSession) ![]u8 {
-    var waited: usize = 0;
     var found: ?[]u8 = null;
     errdefer if (found) |text| allocator.free(text);
-    while (waited < 1500) : (waited += 1) {
+    var patience: Patience = .start(io, "the stand-in's ARGS line");
+    while (true) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         var exited = false;
@@ -140,10 +142,10 @@ fn argsOf(live: *AgentSession) ![]u8 {
             else => {},
         };
         if (found != null and (exited or live.provider == .codex)) return found.?;
-        if (exited) break;
+        if (exited) return error.NoArgv;
+        _ = patience.due();
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
     }
-    return found orelse error.NoArgv;
 }
 
 /// The bridge's reply for a prompt that must NOT raise a card: a watcher

@@ -7,6 +7,7 @@ const transport = @import("transport.zig");
 const sim_network = @import("sim_network.zig");
 const udp = @import("udp.zig");
 const ws = @import("ws.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const SimNetwork = sim_network.SimNetwork;
 const expect = std.testing.expect;
@@ -191,14 +192,16 @@ test "conditions no wire could have are refused" {
     try expectError(error.NoEndpoints, SimNetwork.create(allocator, 0, .{}, 1));
 }
 
-/// Poll `endpoint` for up to two seconds of wall time.
-fn waitFor(endpoint: transport.Transport, buffer: []u8) ?transport.Datagram {
-    var waited: u32 = 0;
-    while (waited < 200) : (waited += 1) {
+/// Poll `endpoint` until a datagram arrives. No deadline: the socket's
+/// threads take what a busy machine gives them (CI's hang stop names a wait
+/// that never ends).
+fn waitFor(endpoint: transport.Transport, buffer: []u8) transport.Datagram {
+    var patience: Patience = .start(std.testing.io, "a datagram on the transport");
+    while (true) {
         if (endpoint.receive(buffer)) |datagram| return datagram;
-        std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch return null;
+        _ = patience.due();
+        std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
     }
-    return null;
 }
 
 test "UDP: two sockets on this machine exchange datagrams both ways" {
@@ -215,12 +218,12 @@ test "UDP: two sockets on this machine exchange datagrams both ways" {
 
     var buffer: [transport.max_datagram]u8 = undefined;
     try alice.transport().send(bob.transport().address(), "hello bob");
-    const to_bob = waitFor(bob.transport(), &buffer) orelse return error.NothingArrived;
+    const to_bob = waitFor(bob.transport(), &buffer);
     try std.testing.expectEqualStrings("hello bob", to_bob.bytes);
     try expect(to_bob.from.eql(alice.transport().address()));
 
     try bob.transport().send(to_bob.from, "hello alice");
-    const to_alice = waitFor(alice.transport(), &buffer) orelse return error.NothingArrived;
+    const to_alice = waitFor(alice.transport(), &buffer);
     try std.testing.expectEqualStrings("hello alice", to_alice.bytes);
     try expect(alice.transport().receive(&buffer) == null);
     try expectError(error.NoSuchPeer, alice.transport().send(.{ .hub = 0 }, "nowhere"));
@@ -247,7 +250,7 @@ test "adversarial: an oversized UDP datagram is dropped without stopping the rea
 
     try alice.transport().send(bob.transport().address(), "after oversize");
     var buffer: [transport.max_datagram]u8 = undefined;
-    const got = waitFor(bob.transport(), &buffer) orelse return error.NothingArrived;
+    const got = waitFor(bob.transport(), &buffer);
     try std.testing.expectEqualStrings("after oversize", got.bytes);
     try expectEqual(@as(u64, 1), bob.received);
 }
@@ -336,17 +339,17 @@ test "WebSocket: a host and a joiner on this machine exchange datagrams both way
     var buffer: [transport.max_datagram]u8 = undefined;
     // Sent before the connection is up: it waits, then goes.
     try joiner.transport().send(host_address, "hello host");
-    const to_host = waitFor(host.transport(), &buffer) orelse return error.NothingArrived;
+    const to_host = waitFor(host.transport(), &buffer);
     try std.testing.expectEqualStrings("hello host", to_host.bytes);
     try expect(to_host.from == .ws);
 
     const full: [transport.max_datagram]u8 = @splat(0xab);
     try host.transport().send(to_host.from, &full);
     try host.transport().send(to_host.from, "hello joiner");
-    const first = waitFor(joiner.transport(), &buffer) orelse return error.NothingArrived;
+    const first = waitFor(joiner.transport(), &buffer);
     try std.testing.expectEqualSlices(u8, &full, first.bytes);
     try expect(first.from.eql(host_address));
-    const second = waitFor(joiner.transport(), &buffer) orelse return error.NothingArrived;
+    const second = waitFor(joiner.transport(), &buffer);
     try std.testing.expectEqualStrings("hello joiner", second.bytes);
     try expect(joiner.transport().receive(&buffer) == null);
     try expectError(error.NoSuchPeer, host.transport().send(.{ .hub = 0 }, "nowhere"));

@@ -22,6 +22,7 @@ const decode = @import("../assets/decode.zig");
 const compute = @import("../gpu/compute.zig");
 const gpu_errors = @import("../gpu/gpu_errors.zig");
 const api = @import("../ops/api.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -30,7 +31,9 @@ const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
-/// A disk whose every read waits until `open` (or 4 s pass).
+/// A disk whose every read waits until the test opens it, however long that
+/// takes on a busy machine: the sky's maps land on the frame the test
+/// chooses. `Rig.deinit` opens it, so no read is left waiting on any path.
 const Gate = struct {
     opened: std.atomic.Value(bool) = .init(false),
 
@@ -40,9 +43,9 @@ const Gate = struct {
 
     fn read(ctx: ?*anyopaque, io: std.Io, alloc: std.mem.Allocator, path: []const u8, limit: usize) anyerror![]u8 {
         const self: *Gate = @ptrCast(@alignCast(ctx.?));
-        const began = std.Io.Timestamp.now(io, .awake).toMilliseconds();
+        var patience: Patience = .start(io, "the test to open the sky's file");
         while (!self.opened.load(.acquire)) {
-            if (std.Io.Timestamp.now(io, .awake).toMilliseconds() - began > 4000) break;
+            _ = patience.due();
             std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
         }
         return std.Io.Dir.cwd().readFileAlloc(io, path, alloc, .limited(limit));
@@ -195,12 +198,16 @@ fn agentScript(landing: Landing) !void {
     _ = try ops.aim(.{ .entity = sun, .at = .{ 5.6, 0, -3.8 } });
     try rig.frame();
     if (landing == .with_light) {
+        // Still held: the sky lands on the frame the test chooses.
+        try expect(rig.maps().isPending());
         gate.opened.store(true, .release);
         rig.maps().building.waitBuilt();
     }
     try ops.setComponent(.{ .entity = sun, .component = "Light", .fields_json = "{\"intensity\":2.28,\"color\":[1,0.925,0.81,1],\"shadow_distance\":29,\"shadow_cascades\":2,\"shadow_softness\":1.8}" });
     try rig.frame();
     if (landing == .with_post) {
+        // Still held: the sky lands on the frame the test chooses.
+        try expect(rig.maps().isPending());
         gate.opened.store(true, .release);
         rig.maps().building.waitBuilt();
     }
@@ -211,9 +218,9 @@ fn agentScript(landing: Landing) !void {
     try rig.frame();
 
     // Frames go on until the sky is up, then the agent's screenshot.
-    var attempts: usize = 0;
-    while (rig.maps().isPending()) : (attempts += 1) {
-        if (attempts > 600) return error.SkyNeverLanded;
+    var patience: Patience = .start(std.testing.io, "the sky's maps to land");
+    while (rig.maps().isPending()) {
+        _ = patience.due();
         std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake) catch {};
         try rig.frame();
     }

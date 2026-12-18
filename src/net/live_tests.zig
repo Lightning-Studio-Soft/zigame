@@ -9,6 +9,7 @@ const test_project = @import("test_project.zig");
 const sync_project = @import("state_sync_test_project.zig");
 const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Live = live_mod.Live;
 const Session = ops_mod.Session;
@@ -255,14 +256,34 @@ test "a join nobody answers says so after ten seconds: another game's host is no
     try expectEqual(@as(u8, 1), host_session.net_live.?.net.playerCount());
 }
 
-/// Poll both sides for up to `frames` display frames of wall time.
-fn pumpUdp(host_session: *Session, client_session: *Session, frames: u32) !void {
-    var left = frames;
-    while (left > 0) : (left -= 1) {
+/// Both sides advance one display frame, then a short sleep for the sockets'
+/// threads, until both run their match past frame `frames`. Never a number
+/// of frames: those threads take what a busy machine gives them, so a frame
+/// budget fails a slow machine, not a bug (CI's hang stop names a wait that
+/// never ends). Neither side takes the other for gone when it hears nothing:
+/// the sessions' clock is these frames, faster than real time, so their 5 s
+/// (`NetSession.timeout_ms`) can pass while a busy machine holds a socket's
+/// thread back for less; a match that stops fails here at once.
+fn pumpUdp(host_session: *Session, client_session: *Session, frames: u64) !void {
+    for ([_]*Session{ host_session, client_session }) |session| {
+        if (session.net_live) |live| live.net.timeout_ms = std.math.maxInt(u64);
+    }
+    var patience: Patience = .start(std.testing.io, "both sides to run their match over UDP");
+    while (!playingPast(host_session, frames) or !playingPast(client_session, frames)) {
+        if (patience.due()) std.debug.print("  host at frame {d}, client at frame {d} of {d}\n", .{ host_session.frame, client_session.frame, frames });
+        for ([_]*Session{ host_session, client_session }) |session| {
+            if (session.net_live) |live| if (live.stopped) return error.MatchStopped;
+        }
         _ = host_session.advance(1.0 / 60.0);
         _ = client_session.advance(1.0 / 60.0);
         try std.Io.sleep(std.testing.io, .fromMilliseconds(4), .awake);
     }
+}
+
+/// `session` runs its live match and has played more than `frames` frames.
+fn playingPast(session: *Session, frames: u64) bool {
+    const live = session.net_live orelse return false;
+    return live.isRunning() and session.frame > frames;
 }
 
 test "UDP live: a host and a client on this machine join over a real socket and tick in sync" {
@@ -285,12 +306,13 @@ test "UDP live: a host and a client on this machine join over a real socket and 
     const host_status = try host_session.ops().netStatus(allocator);
     defer Session.freeNetStatus(allocator, host_status);
     try client_session.netJoin(host_status.address, .{ .model = .lockstep, .expected_players = 2, .input_delay = 3, .digest_interval = 30 });
-    try pumpUdp(host_session, client_session, 240);
+    try pumpUdp(host_session, client_session, 60);
     try expect(host_session.net_live.?.isRunning());
     try expect(client_session.net_live.?.isRunning());
     try expect(host_session.frame > 60);
-    // Same tick, same world — over a wire this machine really has.
-    try pumpUdp(host_session, client_session, 30);
+    // Same tick, same world — over a wire this machine really has: thirty
+    // frames more on both sides, a digest exchanged on the way.
+    try pumpUdp(host_session, client_session, @max(host_session.frame, client_session.frame) + 30);
     const shared = @min(host_session.frame, client_session.frame);
     try expect(shared > 60);
     try expect(host_session.net_live.?.driver.?.desync() == null);

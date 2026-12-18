@@ -14,6 +14,7 @@ const lane_route = @import("../mcp/lane_route.zig");
 const agent_api = @import("../agent/api.zig");
 const codex = @import("../agent/codex.zig");
 const stream = @import("../agent/stream.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const CodexLanes = codex_lanes.CodexLanes;
 const Event = agent_api.Event;
@@ -242,22 +243,28 @@ const Fixture = struct {
         return events;
     }
 
-    /// Frames until no session works, or 10 s.
-    fn untilEnded(self: *Fixture) !void {
-        var frames: u32 = 0;
-        while (self.lanes.working() > 0) : (frames += 1) {
-            if (frames > 1000) return error.SessionNeverEnded;
+    /// Frames until no more than `working` sessions work, however long the
+    /// stand-ins take to end.
+    fn untilWorking(self: *Fixture, working: u32) !void {
+        var patience: Patience = .start(io, "the lane sessions to end");
+        while (self.lanes.working() > working) {
+            if (patience.due()) std.debug.print("  {d} still working\n", .{self.lanes.working()});
             try self.frame();
             io.sleep(.fromMilliseconds(10), .awake) catch {};
         }
+    }
+
+    /// Frames until no session works.
+    fn untilEnded(self: *Fixture) !void {
+        try self.untilWorking(0);
         try self.frame();
     }
 
-    /// Frames until the stand-in for `lane` has started, or 10 s.
+    /// Frames until the stand-in for `lane` has started, however late.
     fn untilStarted(self: *Fixture, lane: []const u8) !void {
-        var frames: u32 = 0;
-        while (self.recorded(lane, "prompt") == null) : (frames += 1) {
-            if (frames > 1000) return error.SessionNeverStarted;
+        var patience: Patience = .start(io, "the lane's stand-in to start");
+        while (self.recorded(lane, "prompt") == null) {
+            _ = patience.due();
             try self.frame();
             io.sleep(.fromMilliseconds(10), .awake) catch {};
         }
@@ -409,12 +416,7 @@ test "a Turbo run holds the sessions started in it to what it has left, and its 
     try f.untilStarted("outside");
 
     f.lanes.stopRun();
-    var frames: u32 = 0;
-    while (f.lanes.working() > 1) : (frames += 1) {
-        if (frames > 1000) return error.SessionNeverEnded;
-        try f.frame();
-        io.sleep(.fromMilliseconds(10), .awake) catch {};
-    }
+    try f.untilWorking(1);
     try expect(std.mem.startsWith(u8, f.group(.failed).?.text, "stopped: the Turbo run it was part of ended"));
     try expect(std.mem.indexOf(u8, (try f.lanes.wait(f.arena(), "outside", 0)).text, "still working") != null);
     try f.cliFile("outside.out.jsonl", try turnLines(f.arena(), "Done.", 10));
@@ -422,13 +424,14 @@ test "a Turbo run holds the sessions started in it to what it has left, and its 
 }
 
 /// How long the ended sessions' turn waits for others ending close by, in
-/// the test below.
-const settle_ms = 20_000;
+/// the test below: an hour, which the test's clock moves past.
+const settle_ms = 60 * 60 * 1000;
 
 test "sessions that ended make one turn of the main agent's: not while a turn runs, not for the person's own Stop, not for news already told" {
     var f: Fixture = undefined;
-    // Twenty seconds to settle, and the test's clock moved past them: a slow
-    // machine between a session's end and the next look never reaches them.
+    // An hour to settle, and the test's clock moved past it: a busy machine
+    // between a session's end and the next look never reaches it (twenty
+    // seconds could be).
     try f.init(.{ .end_settle_ms = settle_ms });
     defer f.deinit();
 

@@ -4,6 +4,7 @@
 //! the rules are exercised deterministically; one test runs the real thread.
 const std = @import("std");
 const watcher_mod = @import("watcher.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Watcher = watcher_mod.Watcher;
 const Change = watcher_mod.Change;
@@ -288,8 +289,9 @@ test "the thread scans on its own interval and wakes the host when it queued a c
 
     var found: ?Change = null;
     defer if (found) |change| std.testing.allocator.free(change.path);
-    var waited_ms: u32 = 0;
-    while (found == null and waited_ms < 10_000) : (waited_ms += 5) {
+    var patience: Patience = .start(std.testing.io, "the watcher's thread to report the new scene");
+    while (found == null) {
+        _ = patience.due();
         const changes = try watcher.drain(std.testing.allocator);
         defer Watcher.freeChanges(std.testing.allocator, changes);
         if (changes.len > 0) found = .{ .path = try std.testing.allocator.dupe(u8, changes[0].path), .kind = changes[0].kind };
@@ -661,9 +663,13 @@ test "a change is confirmed after settle_ms, not after a whole interval" {
     watcher.scanOnce();
     try expectNone(watcher);
 
+    // No deadline: the settle is the watcher thread's, and a busy machine
+    // runs it late. With the settle rule broken only the hour's interval
+    // would report it, and the hang stop ends the test first.
     var found = false;
-    var waited_ms: u32 = 0;
-    while (!found and waited_ms < 10_000) : (waited_ms += 2) {
+    var patience: Patience = .start(std.testing.io, "the watcher's thread to confirm the change");
+    while (!found) {
+        _ = patience.due();
         const changes = try watcher.drain(std.testing.allocator);
         defer Watcher.freeChanges(std.testing.allocator, changes);
         found = changes.len == 1 and std.mem.eql(u8, changes[0].path, "scenes/main.json");

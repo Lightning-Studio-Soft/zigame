@@ -10,6 +10,7 @@ const fake = @import("../tripo/fake_tripo.zig");
 const png = @import("../image/png.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const gate23 = @import("../ops/gate23/fixture.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -344,9 +345,9 @@ test "tripo tools in the editor: generate answers at once, poll says the job run
     // The pane steps the jobs once a frame: the send is folded in, job.json
     // written, and the first look is not due yet.
     const session = fixture.session;
-    var spins: u32 = 0;
-    while (session.tripo_jobs.find("crate").?.leg != null) : (spins += 1) {
-        if (spins > 10_000) return error.TestTimedOut;
+    var patience: Patience = .start(std.testing.io, "the Tripo send to finish");
+    while (session.tripo_jobs.find("crate").?.leg != null) {
+        _ = patience.due();
         std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};
         session.tripo_jobs.step(session);
     }

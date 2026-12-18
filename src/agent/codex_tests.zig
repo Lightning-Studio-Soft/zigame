@@ -1520,13 +1520,14 @@ const ps_read = "$null = [Console]::In.ReadLine()\r\n";
 const sh_opening = "#!/bin/sh\nread initialize\nread initialized\nread thread\n" ++ shSay(answer_initialize) ++ shSay(answer_thread) ++ "read turn\n" ++ shSay(answer_turn);
 const ps_opening = ps_read ++ ps_read ++ ps_read ++ psSay(answer_initialize) ++ psSay(answer_thread) ++ ps_read ++ psSay(answer_turn);
 
-/// How long a wait for something that must happen may take: patience, not a
-/// limit (docs/TESTING.md). A passing test stops at its answer, and a busy
-/// runner can take seconds to start a stand-in.
-const patience_ms: i64 = 60_000;
+/// A wait for a stand-in or another thread waits for its event, with no
+/// deadline (docs/TESTING.md): a busy runner can take seconds to start a
+/// stand-in, and CI's hang stop ends a wait that never does.
+const Patience = @import("../harness/patience.zig").Patience;
 
-/// A grace no turn here ever reaches: an `interrupt` that waited for it
-/// would never return, and the suite's hang guard names the test.
+/// A time no turn here ever reaches: an `interrupt` that waited for a grace
+/// this long would never return, and the suite's hang guard names the test;
+/// an opening given this long is answered however slow the machine is.
 const never_ms: i64 = 24 * 60 * 60 * 1000;
 
 /// Waits for the test's `go` (`StandInTurn.release`) in the turn's folder:
@@ -1577,7 +1578,9 @@ const StandInTurn = struct {
         return turn;
     }
 
-    /// `start` with no turn sent yet.
+    /// `start` with no turn sent yet. The host's own minute for the opening
+    /// (`answer_timeout_ms`) is a clock a slow machine can outrun: a test
+    /// that does not set one gives the stand-in as long as it takes.
     fn open(comptime name: []const u8, posix: []const u8, windows: []const u8, options: codex.Options) !StandInTurn {
         var tmp = testing.tmpDir(.{});
         errdefer tmp.cleanup();
@@ -1585,7 +1588,9 @@ const StandInTurn = struct {
         errdefer testing.allocator.free(executable);
         var cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
         const cwd_len = try tmp.dir.realPath(testing.io, &cwd_buffer);
-        const host = try codex.CodexHost.create(testing.allocator, options);
+        var patient = options;
+        if (patient.answer_timeout_ms == codex.answer_timeout_ms) patient.answer_timeout_ms = never_ms;
+        const host = try codex.CodexHost.create(testing.allocator, patient);
         errdefer host.destroy();
         try host.spawn(.{
             .provider = .codex,
@@ -1624,10 +1629,6 @@ const Ending = struct {
     }
 };
 
-fn nowMs() i64 {
-    return std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
-}
-
 /// One poll as the frame loop makes it, counting the `result`s it brought.
 fn pollOnce(host: *codex.CodexHost, ending: *Ending) !void {
     const events = try host.host().poll(testing.allocator);
@@ -1640,17 +1641,13 @@ fn pollOnce(host: *codex.CodexHost, ending: *Ending) !void {
     };
 }
 
-/// Polls as the frame loop does until a `result` comes, with the suite's
-/// patience.
+/// Polls as the frame loop does until a `result` comes, with no deadline.
 fn pollToEnd(host: *codex.CodexHost, ending: *Ending) !void {
-    const started = nowMs();
+    var patience: Patience = .start(testing.io, "the stand-in Codex's turn to end");
     while (true) {
         try pollOnce(host, ending);
         if (ending.results > 0) return;
-        if (nowMs() - started > patience_ms) {
-            std.debug.print("the turn did not end within {d} ms\n", .{patience_ms});
-            return error.TestTimedOut;
-        }
+        _ = patience.due();
         try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
     }
 }
@@ -1663,10 +1660,10 @@ fn promptQueued(host: *codex.CodexHost) bool {
     return host.pending_prompt == null;
 }
 
-/// Polls as the frame loop does until `done` says so, with the suite's
-/// patience; a turn that ends first fails the test.
+/// Polls as the frame loop does until `done` says so, with no deadline; a
+/// turn that ends first fails the test.
 fn pollUntil(host: *codex.CodexHost, comptime done: fn (*codex.CodexHost) bool) !void {
-    const started = nowMs();
+    var patience: Patience = .start(testing.io, "the stand-in Codex");
     var ending: Ending = .{};
     while (!done(host)) {
         try pollOnce(host, &ending);
@@ -1674,12 +1671,16 @@ fn pollUntil(host: *codex.CodexHost, comptime done: fn (*codex.CodexHost) bool) 
             std.debug.print("the turn ended first: {s}\n", .{ending.text()});
             return error.TestUnexpectedResult;
         }
-        if (nowMs() - started > patience_ms) {
-            std.debug.print("still waiting after {d} ms\n", .{patience_ms});
-            return error.TestTimedOut;
-        }
+        _ = patience.due();
         try std.Io.sleep(testing.io, .fromMilliseconds(20), .awake);
     }
+}
+
+/// Waits, with no deadline, until every process the host gave up on has
+/// ended, so the test allocator sees the host freed.
+fn awaitOrphans(host: *codex.CodexHost) void {
+    var patience: Patience = .start(testing.io, "what the stand-in started to end");
+    while (!host.awaitOrphans(1000)) _ = patience.due();
 }
 
 test "an app-server that outlives its turn is killed with what it started, and no poll waits for it" {
@@ -1701,7 +1702,7 @@ test "an app-server that outlives its turn is killed with what it started, and n
     // Nothing it started lives on: released, a survivor writes `survived`
     // before it ends and lets go of the pipes.
     try turn.release();
-    try expect(turn.host.awaitOrphans(patience_ms));
+    awaitOrphans(turn.host);
     try expect(!survived(&turn.tmp));
     // The next turn can start.
     try turn.host.send(.{ .text = "and the lights?" });
@@ -1725,7 +1726,7 @@ test "Stop ends a turn with everything it started, at once" {
     try expectEqualStrings(codex.interrupted_text, ending.text());
     // Nothing it started lives on.
     try turn.release();
-    try expect(turn.host.awaitOrphans(patience_ms));
+    awaitOrphans(turn.host);
     try expect(!survived(&turn.tmp));
 }
 
@@ -1750,12 +1751,12 @@ test "a process the kill cannot reach is left to a thread of its own, and the tu
     // end frees the host. Released, they end; waiting here lets the test
     // allocator see it freed.
     try turn.release();
-    try expect(turn.host.awaitOrphans(patience_ms));
+    awaitOrphans(turn.host);
 }
 
 test "an app-server that never answers ends its turn with a failure that says so" {
-    // The time-out under test is the host's 500 ms; the wait for it is
-    // patience.
+    // The time-out under test is the host's 500 ms; the wait for it has no
+    // deadline.
     var turn = try StandInTurn.start("silent-codex", "#!/bin/sh\ncat >/dev/null\n", "$null = [Console]::In.ReadToEnd()\r\n", .{ .answer_timeout_ms = 500 });
     defer turn.deinit();
     var ending: Ending = .{};

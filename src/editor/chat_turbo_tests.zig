@@ -25,6 +25,7 @@ const chat_turbo = @import("chat_turbo.zig");
 const driver_chat = @import("driver_chat.zig");
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const ChatPane = chat_pane.ChatPane;
 const AgentSession = session_mod.AgentSession;
@@ -181,21 +182,23 @@ const Fixture = struct {
         try harness.settle(self, frames);
     }
 
+    /// Draw frames until `ready`, however long the stand-in takes; each
+    /// minute it is still waiting it says where things stand.
     fn waitFor(self: *Fixture, harness: *Harness, what: []const u8, comptime ready: fn (*Fixture) bool) !void {
-        var waited: usize = 0;
-        while (waited < 1500) : (waited += 1) {
+        var patience: Patience = .start(io, what);
+        while (true) {
             try self.settle(harness, 1);
             if (ready(self)) return;
+            if (patience.due()) {
+                self.printNotes();
+                printStandInLog();
+            }
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
         }
-        std.debug.print("gave up waiting for {s}\n", .{what});
-        self.printNotes();
-        printStandInLog();
-        return error.TestTimedOut;
     }
 
     /// The log's last lines about the stand-in's starts and money limit,
-    /// so a timeout says whether the CLI was started again and with what.
+    /// so a long wait says whether the CLI was started again and with what.
     fn printStandInLog() void {
         const snapshot = log_buffer.lock();
         defer snapshot.unlock();
@@ -297,9 +300,20 @@ const Fixture = struct {
         };
     }
 
+    /// How many approval, question and plan cards the chat has shown.
+    fn cardCount(self: *const Fixture) usize {
+        var count: usize = 0;
+        for (self.pane.convo.entries.items) |entry| switch (entry) {
+            .approval, .question, .plan => count += 1,
+            else => {},
+        };
+        return count;
+    }
+
     /// The approve bridge called the way the CLI's MCP call does, off the
-    /// frame thread, while the pane keeps drawing; a card that came up
-    /// instead is cancelled and fails the test rather than hanging it.
+    /// frame thread, while the pane keeps drawing, until Turbo answers it
+    /// however long that takes; a card that came up instead is cancelled
+    /// and fails the test rather than hanging it.
     fn bridge(self: *Fixture, harness: *Harness, tool_name: []const u8, input_json: []const u8) ![]u8 {
         const Call = struct {
             agent: *AgentSession,
@@ -315,16 +329,18 @@ const Fixture = struct {
             }
         };
         var call: Call = .{ .agent = self.agent, .tool_name = tool_name, .input_json = input_json };
+        const cards = self.cardCount();
         const thread = try std.Thread.spawn(.{}, Call.run, .{&call});
-        var waited: usize = 0;
-        while (!call.finished.load(.acquire)) : (waited += 1) {
-            if (waited > 400) {
+        var patience: Patience = .start(io, "Turbo's answer on the approve bridge");
+        while (!call.finished.load(.acquire)) {
+            if (self.cardCount() > cards) {
                 self.agent.host.claude.pending.cancelAll();
                 thread.join();
                 if (call.reply) |reply| allocator.free(reply);
-                std.debug.print("{s} was not answered at once: a card came up\n", .{tool_name});
+                std.debug.print("{s} was not answered by Turbo: a card came up\n", .{tool_name});
                 return error.CardRaised;
             }
+            _ = patience.due();
             self.settle(harness, 1) catch {};
             std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
         }

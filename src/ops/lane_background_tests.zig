@@ -3,8 +3,9 @@
 //! go: the editor's frames (`Session.pump`) keep coming while the agent's call
 //! waits, and the call is answered only once the copy exists. The direct door
 //! (`session.ops()`) still runs start to end with no frame at all, and closing
-//! fails a waiting call while git finishes alone. No check reads a clock: a
-//! frame that waited for git would wait for a hook only the test can end.
+//! fails a waiting call while git finishes alone. No check reads a clock and
+//! no wait has a deadline: a frame that waited for git would wait for a hook
+//! only the test can end, and the hang stop names the wait.
 const std = @import("std");
 const test_project = @import("../project/test_project.zig");
 const builtin = @import("builtin");
@@ -12,6 +13,7 @@ const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const Project = @import("../project/project.zig").Project;
 const git_mod = @import("../history/git.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops_mod.Session;
 const Dir = std.Io.Dir;
@@ -25,13 +27,13 @@ const expectEqualStrings = std.testing.expectEqualStrings;
 /// a look at the agent's call, which must still be waiting.
 const frames_while_held = 30;
 /// The `post-checkout` hook: it marks that it holds git, then waits for the
-/// test's file, two minutes at most, a bound only a frame that waited for git
-/// reaches. Its two paths have `/` for separators, which every `sh` reads.
+/// test's file with no time limit (`Machine.deinit` lets it go on every
+/// path), or until its mark is gone with the test's folder. Its two paths
+/// have `/` for separators, which every `sh` reads.
 const hold_hook =
     \\#!/bin/sh
     \\: > "{s}"
-    \\tries=0
-    \\while [ ! -e "{s}" ] && [ "$tries" -lt 12000 ]; do sleep 0.01; tries=$((tries + 1)); done
+    \\while [ ! -e "{s}" ] && [ -e "{s}" ]; do sleep 0.01; done
     \\
 ;
 
@@ -72,7 +74,7 @@ const Machine = struct {
         errdefer allocator.free(held);
         const release = try std.fs.path.join(allocator, &.{ base, "release" });
         errdefer allocator.free(release);
-        const script = try std.fmt.allocPrint(allocator, hold_hook, .{ held, release });
+        const script = try std.fmt.allocPrint(allocator, hold_hook, .{ held, release, held });
         defer allocator.free(script);
         if (builtin.os.tag == .windows) std.mem.replaceScalar(u8, script, '\\', '/');
         const hooks = try std.fs.path.join(allocator, &.{ root, ".git", "hooks" });
@@ -86,7 +88,7 @@ const Machine = struct {
     }
 
     fn deinit(self: *Machine) void {
-        // A test that failed early must not leave git held for the hook's minutes.
+        // A test that failed early must not leave git held.
         self.letGo() catch {};
         self.session.deinit();
         allocator.free(self.held);
@@ -106,13 +108,13 @@ const Machine = struct {
         try Dir.cwd().writeFile(io, .{ .sub_path = self.release, .data = "" });
     }
 
-    /// Pump frames until `done` says so; past two minutes, a git that never
-    /// came back.
-    fn pumpUntil(self: *Machine, context: anytype, comptime done: fn (@TypeOf(context)) bool) !void {
-        const started = std.Io.Clock.awake.now(io);
+    /// Pump frames until `done` says so, with no deadline: what it waits for
+    /// is git's, on a thread of its own, and a busy machine runs it late.
+    fn pumpUntil(self: *Machine, what: []const u8, context: anytype, comptime done: fn (@TypeOf(context)) bool) void {
+        var patience: Patience = .start(io, what);
         while (!done(context)) {
+            _ = patience.due();
             _ = self.session.pump();
-            if (nanosSince(started) > 120 * std.time.ns_per_s) return error.TestTimedOut;
             std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
         }
     }
@@ -159,22 +161,22 @@ test "lane_new through the mailbox: the editor's frames go on while git makes th
 
     var agent: Agent = .{ .ops = session.threadSafeOps(), .name = "slow", .root = machine.root };
     const thread = try std.Thread.spawn(.{}, Agent.main, .{&agent});
-    // While the hook holds git, frame after frame comes back, and the call waits.
-    const started = std.Io.Clock.awake.now(io);
+    // While the hook holds git, frame after frame comes back, and the call
+    // waits. A git that runs no hook answers the call: the count below says so.
     var frames: u32 = 0;
     var longest: u64 = 0;
+    var patience: Patience = .start(io, "the hook to hold git");
     while (frames < frames_while_held and !agent.finished.load(.acquire)) {
+        if (patience.due()) std.debug.print("  frames while held: {d}\n", .{frames});
         const frame_start = std.Io.Clock.awake.now(io);
         _ = session.pump();
         longest = @max(longest, nanosSince(frame_start));
         if (machine.holding()) frames += 1;
-        // A git that runs no hook: the count below says so.
-        if (nanosSince(started) > 120 * std.time.ns_per_s) break;
         std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
     }
     const answered_while_held = agent.finished.load(.acquire);
     try machine.letGo();
-    try machine.pumpUntil(&agent, agentDone);
+    machine.pumpUntil("the lane to be answered", &agent, agentDone);
     thread.join();
     var answer = try agent.result;
     defer answer.deinit();
@@ -193,7 +195,7 @@ test "lane_new through the mailbox: the editor's frames go on while git makes th
     // Asked again, the same lane is found, not made: off the frame too.
     var again: Agent = .{ .ops = session.threadSafeOps(), .name = "slow", .root = machine.root };
     const second = try std.Thread.spawn(.{}, Agent.main, .{&again});
-    try machine.pumpUntil(&again, agentDone);
+    machine.pumpUntil("the lane to be found again", &again, agentDone);
     second.join();
     var found = try again.result;
     defer found.deinit();
@@ -212,7 +214,7 @@ test "lane_new through the mailbox: two at once are made one after the other, ea
     var threads: [2]std.Thread = undefined;
     for (&agents, &threads) |*agent, *thread| thread.* = try std.Thread.spawn(.{}, Agent.main, .{agent});
     // The first is held in git, so the second waits its turn.
-    try machine.pumpUntil(session, struct {
+    machine.pumpUntil("the second lane to wait its turn", session, struct {
         fn queued(s: *Session) bool {
             return s.lanes.jobs.waiting.items.len == 1;
         }
@@ -220,7 +222,7 @@ test "lane_new through the mailbox: two at once are made one after the other, ea
     try expect(session.lanes.jobs.running != null);
     try expect(!agents[0].finished.load(.acquire) and !agents[1].finished.load(.acquire));
     try machine.letGo();
-    for (&agents) |*agent| try machine.pumpUntil(agent, agentDone);
+    for (&agents) |*agent| machine.pumpUntil("each lane to be answered", agent, agentDone);
     for (threads) |thread| thread.join();
     for (&agents) |*agent| {
         var answer = try agent.result;
@@ -236,7 +238,7 @@ test "lane_new through the mailbox: closing while git works fails the waiting ca
     const session = machine.session;
     var agent: Agent = .{ .ops = session.threadSafeOps(), .name = "late", .root = machine.root };
     const thread = try std.Thread.spawn(.{}, Agent.main, .{&agent});
-    try machine.pumpUntil(&machine, struct {
+    machine.pumpUntil("the hook to hold the lane's git", &machine, struct {
         fn held(m: *Machine) bool {
             return m.session.lanes.jobs.running != null and m.holding();
         }
@@ -248,8 +250,9 @@ test "lane_new through the mailbox: closing while git works fails the waiting ca
     // git goes on alone once the hook lets it go and makes the copy, its record
     // written last; then a moment for the thread's last `git status`.
     try machine.letGo();
-    const started = std.Io.Clock.awake.now(io);
-    while (!recorded(machine.root, "late") and nanosSince(started) < 120 * std.time.ns_per_s) {
+    var patience: Patience = .start(io, "the let-go git to write the lane's record");
+    while (!recorded(machine.root, "late")) {
+        _ = patience.due();
         std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
     }
     try expect(exists(machine.root, "late"));

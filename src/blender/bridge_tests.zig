@@ -266,22 +266,29 @@ test "adversarial: bridge.request honours budget_ms when a socket accepts and st
     const arena = arena_state.allocator();
 
     // The server holds the connection, reading nothing, until the test lets it
-    // go (a minute at most): a request that ignored its budget would come back
-    // only after `closed`. No clock is read.
+    // go, however long that takes: a request that ignored its budget would
+    // come back only after `closed`. No clock is read, and the server has
+    // none either (one that gave up on its own could close before a busy
+    // machine's request did).
     const Stalled = struct {
         server: std.Io.net.Server,
         threaded: std.Io.Threaded,
+        port: u16 = 0,
         let_go: std.atomic.Value(bool) = .init(false),
         closed: std.atomic.Value(bool) = .init(false),
         fn serve(self: *@This()) void {
             const server_io = self.threaded.io();
             const stream = self.server.accept(server_io) catch return;
             defer stream.close(server_io);
-            var waits: u32 = 0;
-            while (!self.let_go.load(.acquire) and waits < 6000) : (waits += 1) {
-                std.Io.sleep(server_io, .fromMilliseconds(10), .awake) catch {};
-            }
+            while (!self.let_go.load(.acquire)) std.Io.sleep(server_io, .fromMilliseconds(10), .awake) catch {};
             self.closed.store(true, .release);
+        }
+        /// Let the connection go, and wake an accept still waiting for a
+        /// request that never connected, so the thread ends on every path.
+        fn release(self: *@This()) void {
+            self.let_go.store(true, .release);
+            const address = std.Io.net.IpAddress.parse("127.0.0.1", self.port) catch unreachable;
+            if (address.connect(io, .{ .mode = .stream })) |stream| stream.close(io) else |_| {}
         }
     };
     var stalled: Stalled = .{ .server = undefined, .threaded = .init(std.heap.page_allocator, .{}) };
@@ -289,13 +296,13 @@ test "adversarial: bridge.request honours budget_ms when a socket accepts and st
     const listen_addr = try std.Io.net.IpAddress.parse("127.0.0.1", 0);
     stalled.server = try listen_addr.listen(stalled.threaded.io(), .{});
     defer stalled.server.deinit(stalled.threaded.io());
-    const port = stalled.server.socket.address.getPort();
+    stalled.port = stalled.server.socket.address.getPort();
     const thread = try std.Thread.spawn(.{}, Stalled.serve, .{&stalled});
     defer thread.join();
-    defer stalled.let_go.store(true, .release);
+    defer stalled.release();
 
     var json_buf: [128]u8 = undefined;
-    const json = try std.fmt.bufPrint(&json_buf, "{{\"port\": {d}, \"token\": \"tok\"}}", .{port});
+    const json = try std.fmt.bufPrint(&json_buf, "{{\"port\": {d}, \"token\": \"tok\"}}", .{stalled.port});
     const session = bridge.parseSession(allocator, json).?;
     const outcome = bridge.request(arena, io, &session, "ping", "", 60);
     const still_held = !stalled.closed.load(.acquire);

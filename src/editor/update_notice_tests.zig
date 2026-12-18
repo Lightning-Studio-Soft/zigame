@@ -23,6 +23,7 @@ const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const headless = @import("../gpu/headless.zig");
 const ui_dump = @import("ui_dump.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const ChatPane = chat_pane.ChatPane;
 const Harness = harness_mod.Harness;
@@ -147,11 +148,12 @@ fn resetChecker(github: ?*FakeGitHub, links: ?*update_notice.LinkRecorder, now: 
     update_notice.shared = .{ .fetcher = if (github) |fake| fake.fetcher() else null, .links = links, .now = now };
 }
 
-/// Wait for the worker (it answers from a fake, at once) and keep what it found.
+/// Wait for the worker (it answers from a fake, as soon as its thread runs)
+/// and keep what it found.
 fn finish(state: *engine_release.State) !void {
-    var waited: usize = 0;
-    while (update_notice.shared.running()) : (waited += 1) {
-        if (waited > 2000) return error.CheckNeverFinished;
+    var patience: Patience = .start(io, "the update check's worker");
+    while (update_notice.shared.running()) {
+        _ = patience.due();
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
     }
     try expect(update_notice.shared.poll(state, io));
@@ -475,11 +477,12 @@ const SelfUpdate = struct {
     }
 };
 
-/// Wait for the installer's download (a fake answers at once) and keep it.
+/// Wait for the installer's download (a fake answers as soon as its thread
+/// runs) and keep it.
 fn finishDownload(state: *engine_release.State) !void {
-    var waited: usize = 0;
-    while (update_notice.installer.downloading()) : (waited += 1) {
-        if (waited > 5000) return error.DownloadNeverFinished;
+    var patience: Patience = .start(io, "the installer's download");
+    while (update_notice.installer.downloading()) {
+        _ = patience.due();
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
     }
     update_notice.installer.poll(state);
@@ -705,11 +708,16 @@ test "the update rows lint clean at 1.0 and 1.75" {
     }
 }
 
-/// Wait until the fake network has written part of the download and holds.
+/// Wait until the fake network has written part of the download and holds,
+/// however long the installer's worker takes to get there; a download that
+/// ended without pausing fails.
 fn waitPaused(net: *update_testing.FakeNet) !void {
-    var waited: usize = 0;
-    while (!net.paused.load(.acquire)) : (waited += 1) {
-        if (waited > 5000) return error.DownloadNeverPaused;
+    var patience: Patience = .start(io, "the download to pause part way");
+    while (true) {
+        const ended = !update_notice.installer.downloading();
+        if (net.paused.load(.acquire)) return;
+        if (ended) return error.DownloadEndedWithoutPausing;
+        _ = patience.due();
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
     }
 }
@@ -730,6 +738,11 @@ test "a download under way shows how much has arrived with Cancel, which stops i
         defer fixture.deinit();
         try harness.settle(&fixture, 4);
         try fixture.click(&harness, update_notice.update_restart_tag);
+        // A failed check never leaves the worker held on the fake network.
+        errdefer {
+            world.net.go_on.store(true, .release);
+            finishDownload(&fixture.state) catch {};
+        }
 
         // Part way: the bar, the words and Cancel, and nothing else.
         try waitPaused(&world.net);
@@ -793,9 +806,9 @@ test "a download under way finishes on its own copy of the install after the edi
     // frees its edge (`Edge.deinit`) and stops polling.
     world.edge.deinit();
     hold.store(false, .release);
-    var waited: usize = 0;
-    while (update_notice.installer.downloading()) : (waited += 1) {
-        if (waited > 5000) return error.DownloadNeverFinished;
+    var patience: Patience = .start(io, "the download on its own copy of the install");
+    while (update_notice.installer.downloading()) {
+        _ = patience.due();
         try std.Io.sleep(io, .fromMilliseconds(1), .awake);
     }
     try expectEqual(update_engine.Outcome.staged, update_notice.installer.staged.outcome);

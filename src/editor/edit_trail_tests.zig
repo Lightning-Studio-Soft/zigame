@@ -29,6 +29,7 @@ const components = @import("../components/mod.zig");
 const edit_trail = @import("../ops/edit_trail.zig");
 const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -41,7 +42,6 @@ const allocator = std.testing.allocator;
 const io = std.testing.io;
 const expect = std.testing.expect;
 
-const wait_limit_ms: i64 = 60 * 1000;
 /// Longer than the trail's slack around the agent's acts, so the person's
 /// file is not taken for the agent's (`EditTrail.window_slack_ms`).
 const person_pause_ms: i64 = edit_trail.EditTrail.window_slack_ms + 300;
@@ -183,13 +183,14 @@ const Editor = struct {
         try self.harness.close();
     }
 
+    /// Frames until `ready`, however long the stand-in takes; each minute it
+    /// is still waiting it says where the trail stands.
     fn waitFor(self: *Editor, what: []const u8, comptime ready: fn (*Editor) bool) !void {
-        const start = nowMs();
+        var patience: Patience = .start(io, what);
         while (!ready(self)) {
-            if (nowMs() - start > wait_limit_ms) {
+            if (patience.due()) {
                 const trail = &self.session.edit_trail;
-                std.debug.print("edit trail: gave up waiting for {s} ({d} entries, {d} acts open, {d} closed, watcher {s})\n", .{
-                    what,
+                std.debug.print("  edit trail: {d} entries, {d} acts open, {d} closed, watcher {s}\n", .{
                     trail.len,
                     trail.open_len,
                     trail.closed_len,
@@ -199,7 +200,6 @@ const Editor = struct {
                     defer allocator.free(json);
                     std.debug.print("{s}\n", .{json});
                 } else |_| {}
-                return error.TestTimedOut;
             }
             try self.frame();
             std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};

@@ -19,6 +19,7 @@ const harness_mod = @import("pane_test_harness.zig");
 const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
 const headless = @import("../gpu/headless.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const mcp = struct {
     const Server = @import("../mcp/server.zig").Server;
     const StubOps = @import("../mcp/stub_ops.zig").StubOps;
@@ -88,8 +89,11 @@ const AskCall = struct {
     port: u16,
     reply: ?[]u8 = null,
     failure: ?anyerror = null,
+    /// The call has its answer, or failed.
+    done: std.atomic.Value(bool) = .init(false),
 
     fn run(self: *AskCall) void {
+        defer self.done.store(true, .release);
         self.post() catch |err| {
             self.failure = err;
         };
@@ -216,13 +220,25 @@ test "a Codex session's ask_person is the question card, and the person's clicks
         };
 
         // HTTP -> ask_person -> the approve bridge -> CodexHost -> the frame
-        // loop's poll: a question card, not an approval card.
-        var waited: usize = 0;
-        while (waited < 400) : (waited += 1) {
+        // loop's poll: a question card, not an approval card, however long
+        // that takes, or the call's end without one.
+        var patience: Patience = .start(std.testing.io, "ask_person's question card");
+        while (true) {
+            const ended = call.done.load(.acquire);
             fixture.pane.pumpAgent();
             const count = fixture.pane.convo.count();
-            if (count > 0 and fixture.pane.convo.entries.items[count - 1] == .question) break;
-            if (count > 0 and fixture.pane.convo.entries.items[count - 1] == .approval) return error.ApprovalCardInsteadOfQuestion;
+            if (count > 0) switch (fixture.pane.convo.entries.items[count - 1]) {
+                .question => |question| if (!question.submitted) break,
+                .approval => return error.ApprovalCardInsteadOfQuestion,
+                else => {},
+            };
+            if (ended) {
+                thread.join();
+                joined = true;
+                if (call.failure) |err| return err;
+                return error.AnsweredWithoutACard;
+            }
+            _ = patience.due();
             std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake) catch {};
         }
         const tree = try dumpText(&harness, &fixture);

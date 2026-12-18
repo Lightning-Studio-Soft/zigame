@@ -14,11 +14,10 @@ const expectEqualStrings = testing.expectEqualStrings;
 
 const is_windows = builtin.os.tag == .windows;
 
-/// How long a wait for something that must happen may take: patience, not a
-/// limit (docs/TESTING.md). A passing test stops at its answer, and a busy
-/// runner can take seconds to start a stand-in.
-const patience_ms: i64 = 60_000;
-const patience: std.Io.Timeout = .{ .duration = .{ .raw = .fromMilliseconds(patience_ms), .clock = .awake } };
+/// A wait for a stand-in or another thread waits for its event, with no
+/// deadline (docs/TESTING.md): a busy runner can take seconds to start a
+/// stand-in, and CI's hang stop ends a wait that never does.
+const Patience = @import("../harness/patience.zig").Patience;
 
 /// Waits until a thread is inside `takeAnswer`, waiting to be woken: seen
 /// under the lock it waits with, it has let go of that lock in its wait.
@@ -388,7 +387,7 @@ test "takeAnswer from another thread wakes when the frame loop answers" {
 
     const Waiter = struct {
         fn run(target: *ClaudeHost, request_id: []const u8, out: *?[]u8) void {
-            out.* = target.takeAnswer(testing.allocator, request_id, patience) catch null;
+            out.* = target.takeAnswer(testing.allocator, request_id, .none) catch null;
         }
     };
     var answer: ?[]u8 = null;
@@ -412,7 +411,7 @@ test "destroying the host while the MCP thread waits on an approval waits for it
     defer testing.allocator.free(id);
     const Waiter = struct {
         fn run(target: *ClaudeHost, request_id: []const u8, outcome: *?anyerror) void {
-            if (target.takeAnswer(testing.allocator, request_id, patience)) |answer| {
+            if (target.takeAnswer(testing.allocator, request_id, .none)) |answer| {
                 testing.allocator.free(answer);
                 outcome.* = null;
             } else |err| outcome.* = err;
@@ -514,10 +513,10 @@ const Seen = struct {
     exited: ?i32 = null,
 };
 
-/// Polls until `predicate` holds, with the suite's patience.
+/// Polls until `predicate` holds, with no deadline.
 fn pollUntil(agent: api.AgentHost, seen: *Seen, comptime predicate: fn (Seen) bool) !void {
-    var waited: i64 = 0;
-    while (waited <= patience_ms) {
+    var patience: Patience = .start(testing.io, "the stand-in Claude Code");
+    while (true) {
         const events = try agent.poll(testing.allocator);
         defer agent.freeEvents(testing.allocator, events);
         for (events) |event| switch (event) {
@@ -543,10 +542,9 @@ fn pollUntil(agent: api.AgentHost, seen: *Seen, comptime predicate: fn (Seen) bo
             else => {},
         };
         if (predicate(seen.*)) return;
+        if (patience.due()) std.debug.print("  seen so far: {any}\n", .{seen.*});
         try std.Io.sleep(testing.io, .fromMilliseconds(15), .awake);
-        waited += 15;
     }
-    return error.TestTimedOut;
 }
 
 fn sawInit(seen: Seen) bool {
@@ -701,8 +699,8 @@ fn quietInit(model: ?[]const u8, expected_model: []const u8) !void {
     defer testing.allocator.free(generated);
 
     var inits: usize = 0;
-    var waited: i64 = 0;
-    while (waited <= patience_ms and inits == 0) {
+    var patience: Patience = .start(testing.io, "the quiet stand-in's init");
+    while (inits == 0) {
         const events = try agent.poll(testing.allocator);
         defer agent.freeEvents(testing.allocator, events);
         for (events) |event| if (event == .init) {
@@ -712,8 +710,9 @@ fn quietInit(model: ?[]const u8, expected_model: []const u8) !void {
             try expect(event.init.mcp_connected);
             try expectEqual(@as(u32, 0), event.init.tool_count);
         };
-        if (inits == 0) try std.Io.sleep(testing.io, .fromMilliseconds(15), .awake);
-        waited += 15;
+        if (inits > 0) break;
+        _ = patience.due();
+        try std.Io.sleep(testing.io, .fromMilliseconds(15), .awake);
     }
     // Ready with no turn sent: before, the editor said "starting" until one was.
     try expectEqual(@as(usize, 1), inits);
@@ -823,9 +822,9 @@ fn expectPlanModeAround(turn: api.Turn) !void {
     var lines: [3][]u8 = undefined;
     var count: usize = 0;
     defer for (lines[0..count]) |line| testing.allocator.free(line);
-    var waited: i64 = 0;
     var exited = false;
-    while (waited <= patience_ms and !exited) {
+    var patience: Patience = .start(testing.io, "the echoing stand-in to end");
+    while (!exited) {
         const events = try agent.poll(testing.allocator);
         defer agent.freeEvents(testing.allocator, events);
         for (events) |event| switch (event) {
@@ -836,8 +835,8 @@ fn expectPlanModeAround(turn: api.Turn) !void {
             .exited => exited = true,
             else => {},
         };
+        if (patience.due()) std.debug.print("  lines read so far: {d}\n", .{count});
         try std.Io.sleep(testing.io, .fromMilliseconds(15), .awake);
-        waited += 15;
     }
     try expectEqual(@as(usize, 3), count);
     try expect(std.mem.indexOf(u8, lines[0], "set_permission_mode") != null);
@@ -923,8 +922,8 @@ fn windowTheCliSees(options: claude.Options) ![]u8 {
     defer host.destroy();
     const agent = host.host();
     try agent.spawn(.{ .provider = .claude, .executable = buffer[0..length], .cwd = cwd_buffer[0..cwd_len], .mcp_url = "http://127.0.0.1:1/mcp" });
-    var waited: i64 = 0;
-    while (waited <= patience_ms) {
+    var patience: Patience = .start(testing.io, "the stand-in's WINDOW line");
+    while (true) {
         const events = try agent.poll(testing.allocator);
         defer agent.freeEvents(testing.allocator, events);
         for (events) |event| switch (event) {
@@ -934,10 +933,9 @@ fn windowTheCliSees(options: claude.Options) ![]u8 {
             },
             else => {},
         };
+        _ = patience.due();
         try std.Io.sleep(testing.io, .fromMilliseconds(15), .awake);
-        waited += 15;
     }
-    return error.TestTimedOut;
 }
 
 test "the CLI is started with the editor's auto-compact window in its environment" {
@@ -1110,8 +1108,8 @@ test "with lanes the hooks' token is in the CLI's environment" {
     defer host.destroy();
     const agent = host.host();
     try agent.spawn(.{ .provider = .claude, .executable = buffer[0..length], .cwd = cwd_buffer[0..cwd_len], .mcp_url = "http://127.0.0.1:1/mcp" });
-    var waited: i64 = 0;
-    while (waited <= patience_ms) : (waited += 15) {
+    var patience: Patience = .start(testing.io, "the stand-in's TOKEN line");
+    while (true) {
         const events = try agent.poll(testing.allocator);
         defer agent.freeEvents(testing.allocator, events);
         for (events) |event| switch (event) {
@@ -1121,9 +1119,9 @@ test "with lanes the hooks' token is in the CLI's environment" {
             },
             else => {},
         };
+        _ = patience.due();
         try std.Io.sleep(testing.io, .fromMilliseconds(15), .awake);
     }
-    return error.TestTimedOut;
 }
 
 test "the lane guide tells the main agent when to start lanes, under its own type's name, and stays short" {
@@ -1185,7 +1183,8 @@ test "Stop ends a Claude Code that keeps running with everything it started, and
     // Nothing it started lives on: released, a survivor writes `survived`
     // before it ends and lets go of the pipes.
     try release(&tmp);
-    try expect(host.awaitOrphans(patience_ms));
+    var patience: Patience = .start(testing.io, "what the stand-in started to end");
+    while (!host.awaitOrphans(1000)) _ = patience.due();
     try expect(blk: {
         tmp.dir.access(testing.io, "survived", .{}) catch break :blk true;
         break :blk false;

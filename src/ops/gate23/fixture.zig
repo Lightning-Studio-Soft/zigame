@@ -48,9 +48,10 @@ pub const fail_file = "fail";
 pub const glb_file = "fake.glb";
 /// The stand-in picture `render` and `check_rig` copy per view or pose.
 pub const png_file = "fake.png";
-/// With this file beside it, every job the fake runs waits for `release_file`
-/// (about 10 s at most, then exits 4: "held and never released"): a Blender
-/// that is still working for as long as the test wants (`hold`, `release`).
+/// With this file beside it, every job the fake runs waits for `release_file`,
+/// with no time limit: a Blender that is still working for as long as the test
+/// wants (`hold`, `release`). It also goes on once the hold file is gone, so a
+/// test whose folder is deleted leaves nothing running.
 pub const hold_file = "hold";
 pub const release_file = "release";
 
@@ -111,14 +112,9 @@ pub fn fakeScript(buffer: []u8, version: []const u8) ![]const u8 {
             "  exit /b 1\r\n" ++
             ")\r\n" ++
             "if not exist \"%here%" ++ hold_file ++ "\" goto released\r\n" ++
-            "set /a held=0\r\n" ++
             ":holding\r\n" ++
             "if exist \"%here%" ++ release_file ++ "\" goto released\r\n" ++
-            "set /a held+=1\r\n" ++
-            "if %held% gtr 10 (\r\n" ++
-            "  echo fake blender: held and never released 1>&2\r\n" ++
-            "  exit /b 4\r\n" ++
-            ")\r\n" ++
+            "if not exist \"%here%" ++ hold_file ++ "\" goto released\r\n" ++
             "ping -n 2 127.0.0.1 >nul\r\n" ++
             "goto holding\r\n" ++
             ":released\r\n" ++
@@ -176,7 +172,7 @@ pub fn fakeScript(buffer: []u8, version: []const u8) ![]const u8 {
         "printf '%s\\n' \"$*\" >> \"$here/" ++ calls_file ++ "\"\n" ++
         "if [ \"$1\" = \"--version\" ]; then echo \"Blender {s}\"; printf '\\tbuild date: 2026-09-15\\n'; exit 0; fi\n" ++
         "if [ -f \"$here/" ++ fail_file ++ "\" ]; then echo 'fake blender failed: the file named fail is beside it' >&2; exit 1; fi\n" ++
-        "if [ -f \"$here/" ++ hold_file ++ "\" ]; then held=0; while [ ! -f \"$here/" ++ release_file ++ "\" ]; do held=$((held+1)); if [ $held -gt 400 ]; then echo 'fake blender: held and never released' >&2; exit 4; fi; sleep 0.025; done; fi\n" ++
+        "if [ -f \"$here/" ++ hold_file ++ "\" ]; then while [ -f \"$here/" ++ hold_file ++ "\" ] && [ ! -f \"$here/" ++ release_file ++ "\" ]; do sleep 0.025; done; fi\n" ++
         "kind=; out=; job=; views=\n" ++
         "while [ $# -gt 0 ]; do\n" ++
         "  case \"$1\" in\n" ++

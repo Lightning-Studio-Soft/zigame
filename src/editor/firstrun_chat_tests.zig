@@ -17,6 +17,7 @@ const ops = @import("../ops/ops.zig");
 const chat_pane = @import("chat_pane.zig");
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const ChatPane = chat_pane.ChatPane;
 const AgentSession = session_mod.AgentSession;
@@ -34,7 +35,9 @@ const claude_index = @backingInt(agent_mod.Provider.claude);
 const Step = union(enum) {
     /// Print a stream-json line on stdout.
     out: []const u8,
-    /// Read one stdin line (a turn) and write the whole of it to this file.
+    /// Read one stdin line (a turn) and write the whole of it to this file:
+    /// written beside it and renamed, so once the file is there it is whole
+    /// (a test waits for it to appear).
     stdin_to_file: []const u8,
     /// Wait until this file exists (the test's "go on").
     wait_file: []const u8,
@@ -52,7 +55,7 @@ fn writeStandIn(dir: std.Io.Dir, dir_path: []const u8, name: []const u8, steps: 
             .out => |line| try writer.print("[Console]::Out.WriteLine('{s}'); [Console]::Out.Flush()\r\n", .{line}),
             .stdin_to_file => |path| {
                 try writer.writeAll(stream.fake_cli_read_ps);
-                try writer.print("[IO.File]::WriteAllText('{s}', $l)\r\n", .{path});
+                try writer.print("[IO.File]::WriteAllText('{s}.part', $l); Move-Item -Force -LiteralPath '{s}.part' -Destination '{s}'\r\n", .{ path, path, path });
             },
             .wait_file => |path| try writer.print("while (-not (Test-Path '{s}')) {{ Start-Sleep -Milliseconds 20 }}\r\n", .{path}),
         };
@@ -72,7 +75,7 @@ fn writeStandIn(dir: std.Io.Dir, dir_path: []const u8, name: []const u8, steps: 
         .out => |line| try writer.print("echo '{s}'\n", .{line}),
         .stdin_to_file => |path| {
             try writer.writeAll(stream.fake_cli_read_sh);
-            try writer.print("printf '%s' \"$l\" > '{s}'\n", .{path});
+            try writer.print("printf '%s' \"$l\" > '{s}.part' && mv '{s}.part' '{s}'\n", .{ path, path, path });
         },
         .wait_file => |path| try writer.print("while [ ! -f '{s}' ]; do sleep 0.05; done\n", .{path}),
     };
@@ -148,15 +151,15 @@ const Fixture = struct {
         self.pane.draw(&self.ctx);
     }
 
+    /// Draw frames until `ready`, however long the stand-in takes.
     fn waitFor(self: *Fixture, harness: *Harness, what: []const u8, comptime ready: fn (*Fixture) bool) !void {
-        var waited: usize = 0;
-        while (waited < 3000) : (waited += 1) {
+        var patience: Patience = .start(std.testing.io, what);
+        while (true) {
             try harness.settle(self, 1);
             if (ready(self)) return;
+            _ = patience.due();
             try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
         }
-        std.debug.print("gave up waiting for {s}\n", .{what});
-        return error.TestTimedOut;
     }
 
     fn clickTag(self: *Fixture, harness: *Harness, tag: []const u8) !void {

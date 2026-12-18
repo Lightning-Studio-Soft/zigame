@@ -22,6 +22,7 @@ const signing_support = @import("../package/signing_test_support.zig");
 const butler_install = @import("../package/butler_install.zig");
 const butler = @import("../package/publish_butler.zig");
 const ui_lint = @import("ui_lint.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -131,15 +132,16 @@ const Sheet = struct {
         return std.fs.path.join(allocator, &.{ self.tools, butler_install.install_dir_name });
     }
 
-    /// Frames until `done` says so (a child process answering), at most
-    /// `max_frames`, with a short rest between them.
-    fn settleUntil(self: *Sheet, comptime done: fn (*Sheet) bool, max_frames: usize) !void {
-        for (0..max_frames) |_| {
-            if (done(self)) return;
+    /// Frames until `done` says so (a child process answering), with a
+    /// short rest between them and no deadline: butler runs on its own, and
+    /// a busy machine starts it seconds late.
+    fn settleUntil(self: *Sheet, comptime done: fn (*Sheet) bool, what: []const u8) !void {
+        var patience: Patience = .start(io, what);
+        while (!done(self)) {
+            _ = patience.due();
             try self.settle(1);
             std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
         }
-        if (!done(self)) return error.NeverHappened;
     }
 
     fn deinit(self: *Sheet) void {
@@ -635,7 +637,7 @@ test "/publish: Connect itch.io installs butler from itch.io, shows the login li
         try expectEqual(@as(usize, 1), sheet.broth.archive_calls);
         if (butler_install.Channel.host().?.method() == .authenticode) try expectEqual(@as(usize, 3), sheet.windows.checked);
         try expect(sheet.sheet().loggingIn());
-        try sheet.settleUntil(hasLink, 2000);
+        try sheet.settleUntil(hasLink, "butler's login link");
         try expect(sheet.hasTag(publish_sheet.login_link_tag));
         var link_buffer: [butler.max_link_bytes]u8 = undefined;
         try expectEqualStrings(fixture.fake_login_link, sheet.sheet().loginLink(&link_buffer));
@@ -649,7 +651,7 @@ test "/publish: Connect itch.io installs butler from itch.io, shows the login li
         const installed = try sheet.installedDir();
         defer allocator.free(installed);
         try fixture.finishLogin(allocator, installed);
-        try sheet.settleUntil(loggedOut, 2000);
+        try sheet.settleUntil(loggedOut, "the login's key");
         try sheet.settle(2);
         try expect(sheet.hasTag(publish_sheet.connected_tag));
         try expect(std.mem.indexOf(u8, sheet.sheet().connectText(), "Connected") != null);
@@ -691,6 +693,10 @@ test "/publish: a download that is not itch corp.'s is refused in the sheet's ow
         try sheet.open();
         try sheet.click(publish_sheet.connect_tag);
         try expect(sheet.sheet().loggingIn());
+        // Cancel once butler's link is on the row: its line makes the row
+        // taller and moves the button, so a click aimed before the link
+        // came, which a slow butler brings mid-click, would miss it.
+        try sheet.settleUntil(hasLink, "butler's login link");
         try sheet.click(publish_sheet.connect_tag);
         try expect(!sheet.sheet().loggingIn());
         try expect(std.mem.indexOf(u8, sheet.sheet().connectText(), "cancelled") != null);
@@ -716,7 +722,7 @@ test "/publish: Upload shows each push's progress, then its build number" {
         // The push stops half way until the test lets it go on.
         try fixture.touch(allocator, sheet.bin, fixture.push_hold_file);
         try sheet.click(publish_sheet.upload_tag);
-        try sheet.settleUntil(halfUploaded, 2000);
+        try sheet.settleUntil(halfUploaded, "the push half way");
         try expect(sheet.hasTag(publish_sheet.progress_tag));
         var buffer: [240]u8 = undefined;
         const progress = sheet.sheet().uploadProgressText(&buffer);
@@ -724,7 +730,7 @@ test "/publish: Upload shows each push's progress, then its build number" {
         try expectEqual(@as(usize, 0), try sheet.lintFindings("upload half way"));
 
         try fixture.touch(allocator, sheet.bin, fixture.push_go_file);
-        try sheet.settleUntil(uploaded, 2000);
+        try sheet.settleUntil(uploaded, "the push's end");
         try sheet.settle(2);
         try expect(sheet.sheet().upload.?.ok());
         try expect(sheet.hasTag(publish_sheet.upload_result_tag));

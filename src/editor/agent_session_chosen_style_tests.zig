@@ -12,6 +12,7 @@ const agent = @import("../agent/agent.zig");
 const ask_ops = @import("../ops/ask_ops.zig");
 const permissions = @import("../project/permissions.zig");
 const Project = @import("../project/project.zig").Project;
+const Patience = @import("../harness/patience.zig").Patience;
 
 const AgentSession = agent_session.AgentSession;
 const api = agent.api;
@@ -90,6 +91,8 @@ const BridgeCall = struct {
     input_json: []const u8,
     reply: ?[]u8 = null,
     thread: ?std.Thread = null,
+    /// Set once the call returned (read on the test's thread).
+    done: std.atomic.Value(bool) = .init(false),
 
     fn start(self: *BridgeCall) !void {
         self.thread = try std.Thread.spawn(.{}, run, .{self});
@@ -98,6 +101,7 @@ const BridgeCall = struct {
     fn run(self: *BridgeCall) void {
         const handler = self.live.approveHandler();
         self.reply = handler.call(handler.ctx, allocator, .{ .tool_name = self.tool_name, .input_json = self.input_json, .tool_use_id = "toolu_style" }) catch null;
+        self.done.store(true, .release);
     }
 
     /// The reply (the caller frees), after the call returned.
@@ -120,12 +124,12 @@ const BridgeCall = struct {
 };
 
 /// The next card the session queues — a question's or a permission's — polled
-/// for up to two seconds; null when none came.
+/// with no deadline; null when `call` returned without one.
 const Card = union(enum) { question: []u8, permission: []u8 };
 
-fn nextCard(live: *AgentSession) !?Card {
-    var waited: usize = 0;
-    while (waited < 200) : (waited += 1) {
+fn nextCard(live: *AgentSession, call: *const BridgeCall) !?Card {
+    var patience: Patience = .start(io, "the bridge's card");
+    while (true) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         for (events) |event| switch (event) {
@@ -133,9 +137,11 @@ fn nextCard(live: *AgentSession) !?Card {
             .permission_request => |request| return .{ .permission = try allocator.dupe(u8, request.id) },
             else => {},
         };
+        // Answered without a card: none is coming.
+        if (call.done.load(.acquire)) return null;
+        _ = patience.due();
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
     }
-    return null;
 }
 
 /// The agent asks the journey's question (`tool_name`: Claude's own
@@ -145,7 +151,7 @@ fn askTheQuestion(live: *AgentSession, answers_json: []const u8) !void {
     var call: BridgeCall = .{ .live = live, .tool_name = ask_ops.card_tool_name, .input_json = card_input };
     try call.start();
     defer call.deinit();
-    const card = (try nextCard(live)) orelse return error.NoQuestionCard;
+    const card = (try nextCard(live, &call)) orelse return error.NoQuestionCard;
     switch (card) {
         .question => |id| {
             defer allocator.free(id);
@@ -167,7 +173,7 @@ fn askedOnCard(live: *AgentSession, tool_name: []const u8, input_json: []const u
     var call: BridgeCall = .{ .live = live, .tool_name = tool_name, .input_json = input_json };
     try call.start();
     defer call.deinit();
-    const card = (try nextCard(live)) orelse return error.NoCard;
+    const card = (try nextCard(live, &call)) orelse return error.NoCard;
     switch (card) {
         .permission => |id| {
             defer allocator.free(id);

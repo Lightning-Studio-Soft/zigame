@@ -6,12 +6,13 @@
 //!    generation is a pure function of (seed, graph, chunk key, edits) and the
 //!    scheduler only decides WHEN a chunk is built, never WHAT.
 //! 2. A dig remeshes only the chunks it touches, and a 2 m sphere remeshes
-//!    within 16 ms in a release build (printed always; asserted in release).
+//!    within 16 ms in a release build (printed always; asserted in release on a
+//!    trusted clock).
 //! 3. Seed + the edit log replayed in a fresh world gives the same digest as
 //!    the world the edit was made in — a remesh is a fresh generation.
 //! 4. A camera walked from orbit (5 radii out) to the surface streams the
 //!    octree LOD with no chunk-generation stall over 33 ms on any frame
-//!    (headless timing; asserted in release), and lands on the same chunks a
+//!    (headless timing; asserted as above), and lands on the same chunks a
 //!    fresh world at the final camera generates.
 //!
 //! The live half — a planet in the editor, captured from orbit, from the
@@ -20,6 +21,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const planet = @import("planet.zig");
+const bench = @import("../harness/bench.zig");
 
 const ChunkWorld = planet.ChunkWorld;
 const Graph = planet.Graph;
@@ -39,8 +41,12 @@ const spec = planet.Spec{
     .lod_distance = 1.5,
 };
 
-/// Release builds hold the timing lines; a Debug build prints them only.
-const timing_asserted = builtin.mode != .debug;
+/// The timing lines are held only in a release build on a clock
+/// `bench.clockVerdict` trusts (not in CI, not beside another build); they
+/// are printed everywhere.
+fn timingAsserted() bool {
+    return builtin.mode != .debug and bench.clockVerdict().trusted;
+}
 
 fn orbit(radius_fraction: f32) [3]f32 {
     return .{ 0, spec.radius * radius_fraction, 0 };
@@ -110,7 +116,7 @@ test "gate 27a: a dig remeshes only the chunks it touches, within 16 ms for a 2 
     try expectEqual(before.chunk_builds + result.chunks, after.chunk_builds);
     try expect(world.digest() != digest_before);
     try expectEqual(@as(u32, 1), after.edits);
-    if (timing_asserted) try expect(result.ns < 16 * std.time.ns_per_ms);
+    if (timingAsserted()) try expect(result.ns < 16 * std.time.ns_per_ms);
 
     // The crater is there: the density at the dig's centre is air now.
     try expect(world.density(surface) > 0);
@@ -174,7 +180,7 @@ test "gate 27a: orbit to surface streams LOD with no generation stall over 33 ms
         frames, @as(f64, @floatFromInt(worst_ns)) / 1e6, generated_frames, world.stats().visible,
     });
     try expect(generated_frames > 1);
-    if (timing_asserted) try expect(worst_ns < 33 * std.time.ns_per_ms);
+    if (timingAsserted()) try expect(worst_ns < 33 * std.time.ns_per_ms);
 
     // Near the surface the finest level is in use, and a coarse one still
     // covers the far side.

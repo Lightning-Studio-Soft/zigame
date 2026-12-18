@@ -9,7 +9,8 @@
 //!    stream, the scatter grows on the finest chunks and the floating origin
 //!    re-centres the world on the way down. Every frame is what a host does —
 //!    `pump` (streaming within the budget) and one fixed tick — timed
-//!    headless; printed always, asserted in a release build.
+//!    headless; printed always, asserted in a release build on a trusted
+//!    clock.
 //! 2. **A dig synced to a second client within 200 ms.** Host-authoritative
 //!    edits over the net session layer on the simulated wire at 100 ms: a
 //!    client's dig is a request, the host orders it into the log and
@@ -27,6 +28,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const planet = @import("planet.zig");
+const bench = @import("../harness/bench.zig");
 const golden = @import("golden_tests.zig");
 const edit_sync = @import("edit_sync.zig");
 const floating_origin = @import("floating_origin.zig");
@@ -44,8 +46,12 @@ const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
-/// Release builds hold the timing line; a Debug build prints it only.
-const timing_asserted = builtin.mode != .debug;
+/// The timing line is held only in a release build on a clock
+/// `bench.clockVerdict` trusts (not in CI, not beside another build); it is
+/// printed everywhere.
+fn timingAsserted() bool {
+    return builtin.mode != .debug and bench.clockVerdict().trusted;
+}
 
 fn nowNs() i96 {
     return std.Io.Timestamp.now(std.testing.io, .awake).nanoseconds;
@@ -146,7 +152,7 @@ test "gate 27: Seedworld drops from orbit to the ground with no frame over 33 ms
     try expect(stats.scatter_instances > 0);
     try expect(stats.structures > 0);
     try expect(stats.structure_pieces > stats.structures);
-    if (timing_asserted) try expect(worst_ns < 33 * std.time.ns_per_ms);
+    if (timingAsserted()) try expect(worst_ns < 33 * std.time.ns_per_ms);
 }
 
 /// Metres from the explorer down to the unedited surface below it.

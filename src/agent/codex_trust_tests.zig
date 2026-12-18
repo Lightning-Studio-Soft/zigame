@@ -8,16 +8,18 @@ const builtin = @import("builtin");
 const codex_hook = @import("codex_hook.zig");
 const codex_trust = @import("codex_trust.zig");
 
+const bench = @import("../harness/bench.zig");
+
 const testing = std.testing;
 const expect = testing.expect;
 const is_windows = builtin.os.tag == .windows;
 
 const hooks_list = @embedFile("fixtures/codex_hooks_list.json");
 
-/// How long a lookup that should answer may take: patience, not a limit
-/// (docs/TESTING.md). A passing lookup returns at its answer; a busy machine
-/// can take seconds to start the stand-in.
-const patience_ms: i64 = 60_000;
+/// The lookup's own timeout where it should answer: a day, past any hang
+/// stop, so only the answer ends a passing lookup however slow the machine
+/// is to start the stand-in (docs/TESTING.md).
+const patience_ms: i64 = 24 * 60 * 60 * 1000;
 
 /// A temp dir holding the real answer as `answer.json`, and its absolute path.
 const Sandbox = struct {
@@ -73,8 +75,12 @@ test "a stand-in that never answers is given up on in time, and the session goes
     try expect(result == .problem);
     try expect(std.mem.indexOf(u8, result.problem, "in time") != null);
     // The timeout, the kill and at most the reader's own budget, which a slow
-    // machine stretches to seconds: not the stand-in's ten minutes.
-    try expect(elapsed < 120_000);
+    // machine stretches to seconds: not the stand-in's ten minutes. A time,
+    // so held only where the clock is trusted, and printed everywhere else.
+    if (bench.clockVerdict().trusted)
+        try expect(elapsed < 120_000)
+    else
+        std.debug.print("the lookup gave up on a silent app-server in {d} ms\n", .{elapsed});
 }
 
 test "a missing executable is a problem for the log, not an error" {

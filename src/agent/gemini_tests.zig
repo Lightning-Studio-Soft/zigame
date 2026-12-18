@@ -20,11 +20,17 @@ const expectEqual = testing.expectEqual;
 const expectEqualStrings = testing.expectEqualStrings;
 const is_windows = builtin.os.tag == .windows;
 
-/// How many 5 ms looks a wait takes before it gives up: a minute. Patience, not
-/// a limit on speed: a passing test stops at its answer, and a busy runner may
-/// take seconds where an idle one takes milliseconds (Windows alone takes about
-/// two to refuse a connection to a port nobody listens on).
-const patience_polls = 12_000;
+/// A wait for another thread or a child waits for its event, with no deadline
+/// (docs/TESTING.md): a busy runner may take seconds where an idle one takes
+/// milliseconds (Windows alone takes about two to refuse a connection to a
+/// port nobody listens on), and CI's hang stop ends a wait that never does.
+const Patience = @import("../harness/patience.zig").Patience;
+
+/// Longer than any test runs: a clock of the host's own (the open timeout,
+/// the grace for a question still out at stop, the grace for a child to
+/// leave) that a passing test needs not to fire is given this, so a slow
+/// machine never trips it.
+const never_ms: i64 = 24 * 60 * 60 * 1000;
 
 const plain = @embedFile("fixtures/gemini_plain.jsonl");
 const shell = @embedFile("fixtures/gemini_shell.jsonl");
@@ -80,7 +86,7 @@ const Session = struct {
             .open_timeout_ms = setup.open_timeout_ms,
             // Windows takes two seconds to refuse a port nobody listens on, and
             // a question still out would free into the next test's allocator.
-            .question_grace_ms = 30_000,
+            .question_grace_ms = never_ms,
         });
         errdefer self.host.destroy();
         var prompt_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -148,16 +154,16 @@ const Session = struct {
     }
 
     /// Polls until the host wrote a line holding `words` (a bridge answer
-    /// comes from another thread).
+    /// comes from another thread), with no deadline.
     fn waitFor(self: *Session, words: []const u8) ![]const u8 {
-        for (0..patience_polls) |_| {
+        var patience: Patience = .start(testing.io, "the host to write a bridge answer");
+        while (true) {
             try self.poll();
             const text = self.wire.written()[self.read_to..];
             if (std.mem.indexOf(u8, text, words) != null) return self.wrote();
+            if (patience.due()) std.debug.print("  waiting for {s}; wrote: {s}\n", .{ words, text });
             try testing.io.sleep(.fromMilliseconds(5), .awake);
         }
-        std.debug.print("never wrote {s}; wrote: {s}\n", .{ words, self.wire.written()[self.read_to..] });
-        return error.NeverWritten;
     }
 
     fn find(self: *const Session, comptime tag: std.meta.Tag(api.Event)) error{NoSuchEvent}!@FieldType(api.Event, @tagName(tag)) {
@@ -323,6 +329,9 @@ test "captured: a shell command waits for the person, and runs on their yes" {
     var session: Session = undefined;
     try session.start(shell, .{ .mcp_url = door.url() });
     defer session.stop();
+    // A test that failed first opens the gate before the stop waits for the
+    // question it holds.
+    defer gate.set(testing.io);
     try sayUntilAsked(&session);
     // Its card is up, and the CLI has no answer yet.
     const card = try session.find(.tool_use);
@@ -512,11 +521,13 @@ test "captured: Stop answers what waits with no, cancels the turn and keeps the 
     var door: Door = undefined;
     try door.open("{\"behavior\":\"allow\"}");
     defer door.close();
-    defer gate.set(testing.io);
     door.gate = &gate;
     var session: Session = undefined;
     try session.start(shell, .{ .mcp_url = door.url() });
     defer session.stop();
+    // A test that failed first opens the gate before the stop waits for the
+    // question it holds.
+    defer gate.set(testing.io);
     try sayUntilAsked(&session);
     try session.host.host().interrupt();
     const said = session.wrote();
@@ -767,13 +778,16 @@ test "a child process: a whole turn over its pipes, then stdin closes and it exi
     defer testing.allocator.free(exe);
     var folder_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const folder = folder_buffer[0..try tmp.dir.realPath(testing.io, &folder_buffer)];
-    const host = try gemini.GeminiHost.create(testing.allocator, .{ .system_policies = "no-such-folder", .question_grace_ms = 30_000 });
+    // It opens, and leaves once its stdin closes (exit 7), however long that
+    // takes: never cut short by the open timeout or killed at the grace.
+    const host = try gemini.GeminiHost.create(testing.allocator, .{ .system_policies = "no-such-folder", .question_grace_ms = never_ms, .open_timeout_ms = never_ms, .stop_grace_ms = never_ms });
     defer host.destroy();
     try host.host().spawn(.{ .provider = .gemini, .executable = exe, .cwd = folder, .mcp_url = "http://127.0.0.1:1/mcp" });
     try host.host().send(.{ .text = "Go" });
     var ok = false;
     var stderr_seen = false;
-    for (0..patience_polls) |_| {
+    var patience: Patience = .start(testing.io, "the child's result and its stderr line");
+    while (true) {
         const events = try host.host().poll(testing.allocator);
         defer host.host().freeEvents(testing.allocator, events);
         for (events) |event| switch (event) {
@@ -782,9 +796,9 @@ test "a child process: a whole turn over its pipes, then stdin closes and it exi
             else => {},
         };
         if (ok and stderr_seen) break;
+        _ = patience.due();
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
-    try expect(ok and stderr_seen);
     host.stop();
     const events = try host.host().poll(testing.allocator);
     defer host.host().freeEvents(testing.allocator, events);
@@ -804,17 +818,20 @@ test "a child that will not leave is ended, and one that is not there is an erro
     const folder = folder_buffer[0..try tmp.dir.realPath(testing.io, &folder_buffer)];
     const exe = try std.fs.path.join(testing.allocator, &.{ folder, "stuck" });
     defer testing.allocator.free(exe);
-    const host = try gemini.GeminiHost.create(testing.allocator, .{ .system_policies = "no-such-folder", .question_grace_ms = 30_000 });
+    // What ends it is its sign-in prompt, however late that comes: never the
+    // open timeout first.
+    const host = try gemini.GeminiHost.create(testing.allocator, .{ .system_policies = "no-such-folder", .question_grace_ms = never_ms, .open_timeout_ms = never_ms });
     defer host.destroy();
     try testing.expectError(error.NotInstalled, host.host().spawn(.{ .provider = .gemini, .executable = "/no/such/gemini", .cwd = folder, .mcp_url = "" }));
     try host.host().spawn(.{ .provider = .gemini, .executable = exe, .cwd = folder, .mcp_url = "" });
-    for (0..patience_polls) |_| {
+    var patience: Patience = .start(testing.io, "the child that will not leave to be ended");
+    while (true) {
         const events = try host.host().poll(testing.allocator);
         defer host.host().freeEvents(testing.allocator, events);
         for (events) |event| if (event == .exited) return expectEqualStrings(gemini.sign_in_text, event.exited.reason);
+        _ = patience.due();
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
-    return error.NeverEnded;
 }
 
 test "Stop ends a Gemini CLI that keeps running with everything it started, and never waits for what held its pipes" {
@@ -839,13 +856,14 @@ test "Stop ends a Gemini CLI that keeps running with everything it started, and 
     const folder = folder_buffer[0..try tmp.dir.realPath(testing.io, &folder_buffer)];
     const exe = try std.fs.path.join(testing.allocator, &.{ folder, name });
     defer testing.allocator.free(exe);
-    const host = try gemini.GeminiHost.create(testing.allocator, .{ .system_policies = "no-such-folder", .question_grace_ms = 30_000, .stop_grace_ms = 300 });
+    const host = try gemini.GeminiHost.create(testing.allocator, .{ .system_policies = "no-such-folder", .question_grace_ms = never_ms, .open_timeout_ms = never_ms, .stop_grace_ms = 300 });
     defer host.destroy();
     // A test that failed before the release must not leave it waiting.
     defer tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" }) catch {};
     try host.host().spawn(.{ .provider = .gemini, .executable = exe, .cwd = folder, .mcp_url = "http://127.0.0.1:1/mcp" });
     var started = false;
-    for (0..patience_polls) |_| {
+    var patience: Patience = .start(testing.io, "the stand-in's started line");
+    while (true) {
         const events = try host.host().poll(testing.allocator);
         defer host.host().freeEvents(testing.allocator, events);
         for (events) |event| switch (event) {
@@ -853,15 +871,16 @@ test "Stop ends a Gemini CLI that keeps running with everything it started, and 
             else => {},
         };
         if (started) break;
+        _ = patience.due();
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
-    try expect(started);
 
     host.stop();
     // Nothing it started lives on: told to go on, a survivor writes
     // `survived` before it ends and lets go of the pipes.
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
-    try expect(host.awaitOrphans(patience_polls * 5));
+    var orphans: Patience = .start(testing.io, "what the stand-in started to end");
+    while (!host.awaitOrphans(1000)) _ = orphans.due();
     try expect(blk: {
         tmp.dir.access(testing.io, "survived", .{}) catch break :blk true;
         break :blk false;

@@ -16,6 +16,7 @@ const codex = @import("../agent/codex.zig");
 const Project = @import("../project/project.zig").Project;
 const ops = @import("../ops/ops.zig");
 const ChatPane = @import("chat_pane.zig").ChatPane;
+const Patience = @import("../harness/patience.zig").Patience;
 
 const AgentSession = agent_session.AgentSession;
 const api = agent.api;
@@ -116,32 +117,65 @@ const Start = struct {
     }
 };
 
-/// Poll until a stand-in has printed its argv and its window, or `budget_ms`
-/// passes: null when none started.
-fn nextStart(live: *AgentSession, budget_ms: usize) !?Start {
-    var args: ?[]u8 = null;
-    errdefer if (args) |text| allocator.free(text);
-    var window: ?[]u8 = null;
-    errdefer if (window) |text| allocator.free(text);
-    var ended = false;
-    var waited: usize = 0;
-    while (waited < budget_ms) : (waited += 10) {
+/// What a stand-in has said of its start so far.
+const Partial = struct {
+    args: ?[]u8 = null,
+    window: ?[]u8 = null,
+    ended: bool = false,
+
+    fn deinit(self: *Partial) void {
+        if (self.args) |text| allocator.free(text);
+        if (self.window) |text| allocator.free(text);
+        self.* = .{};
+    }
+
+    /// One poll; the start once both lines are in (the caller owns it then).
+    fn poll(self: *Partial, live: *AgentSession) !?Start {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         for (events) |event| switch (event) {
             .stderr_line => |line| {
                 const trimmed = std.mem.trim(u8, line, " \r\n");
-                if (args == null and std.mem.startsWith(u8, trimmed, "ARGS")) args = try allocator.dupe(u8, trimmed);
-                if (window == null and std.mem.startsWith(u8, trimmed, "WINDOW=")) window = try allocator.dupe(u8, trimmed["WINDOW=".len..]);
+                if (self.args == null and std.mem.startsWith(u8, trimmed, "ARGS")) self.args = try allocator.dupe(u8, trimmed);
+                if (self.window == null and std.mem.startsWith(u8, trimmed, "WINDOW=")) self.window = try allocator.dupe(u8, trimmed["WINDOW=".len..]);
             },
-            .result => ended = true,
+            .result => self.ended = true,
             else => {},
         };
-        if (args != null and window != null) return .{ .args = args.?, .window = window.?, .ended = ended };
+        if (self.args == null or self.window == null) return null;
+        const start: Start = .{ .args = self.args.?, .window = self.window.?, .ended = self.ended };
+        self.* = .{};
+        return start;
+    }
+};
+
+/// Poll until a stand-in has printed its argv and its window, with no
+/// deadline.
+fn nextStart(live: *AgentSession) !Start {
+    var partial: Partial = .{};
+    defer partial.deinit();
+    var patience: Patience = .start(std.testing.io, "a stand-in's argv and window");
+    while (true) {
+        if (try partial.poll(live)) |start| return start;
+        _ = patience.due();
         try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
     }
-    if (args != null or window != null) return error.HalfAStart;
-    return null;
+}
+
+/// Whether no stand-in started within `window_ms`: a check that something
+/// did NOT happen, whose fixed window a slow machine only makes easier.
+fn noStartWithin(live: *AgentSession, window_ms: usize) !bool {
+    var partial: Partial = .{};
+    defer partial.deinit();
+    var waited: usize = 0;
+    while (waited < window_ms) : (waited += 10) {
+        if (try partial.poll(live)) |start| {
+            start.deinit();
+            return false;
+        }
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
+    }
+    return partial.args == null and partial.window == null;
 }
 
 test "a session starts Claude Code with the 300k window by default, and with none on Auto" {
@@ -154,7 +188,7 @@ test "a session starts Claude Code with the 300k window by default, and with non
     defer live.destroy();
     try expectEqual(@as(?u32, settings.default_agent_compact_tokens), live.auto_compact_tokens);
     try live.spawn();
-    const first = (try nextStart(live, 8000)) orelse return error.NeverStarted;
+    const first = try nextStart(live);
     defer first.deinit();
     try expectEqualStrings("300000", first.window);
 
@@ -162,7 +196,7 @@ test "a session starts Claude Code with the 300k window by default, and with non
     live.stop();
     live.auto_compact_tokens = null;
     try live.spawn();
-    const auto = (try nextStart(live, 8000)) orelse return error.NeverStarted;
+    const auto = try nextStart(live);
     defer auto.deinit();
     try expectEqualStrings("", auto.window);
 }
@@ -178,37 +212,37 @@ test "a changed window restarts an idle running CLI on its own conversation; a b
     try live.rememberSessionId("fake-session-1");
     try live.saveState();
     try live.spawn();
-    const first = (try nextStart(live, 8000)) orelse return error.NeverStarted;
+    const first = try nextStart(live);
     first.deinit();
     // The init names the conversation the restart must resume.
-    var waited: usize = 0;
-    while (live.session_id == null or !std.mem.eql(u8, live.session_id.?, "fake-session-1")) : (waited += 10) {
-        if (waited > 8000) return error.NoInit;
+    var patience: Patience = .start(std.testing.io, "the stand-in's init");
+    while (live.session_id == null or !std.mem.eql(u8, live.session_id.?, "fake-session-1")) {
         const events = try live.poll(allocator);
         live.freeEvents(allocator, events);
+        _ = patience.due();
         try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
     }
 
     // The same window every frame: nothing happens.
     live.followAutoCompact(settings.default_agent_compact_tokens, false);
-    try expect((try nextStart(live, 300)) == null);
+    try expect(try noStartWithin(live, 300));
 
     // Changed mid-turn: kept for later, the turn is not cut short.
     live.followAutoCompact(400_000, true);
     try expectEqual(@as(?u32, 400_000), live.auto_compact_tokens);
-    try expect((try nextStart(live, 300)) == null);
+    try expect(try noStartWithin(live, 300));
     try expect(live.isRunning());
 
     // The turn ended: the CLI restarts on the same conversation with the new window.
     live.followAutoCompact(400_000, false);
-    const restarted = (try nextStart(live, 8000)) orelse return error.NotRestarted;
+    const restarted = try nextStart(live);
     defer restarted.deinit();
     try expectEqualStrings("400000", restarted.window);
     try expect(std.mem.indexOf(u8, restarted.args, "--resume fake-session-1") != null);
 
     // Once: the next frames see the window it already runs with.
     live.followAutoCompact(400_000, false);
-    try expect((try nextStart(live, 300)) == null);
+    try expect(try noStartWithin(live, 300));
 }
 
 test "a window set while no CLI runs waits for the next start" {
@@ -221,7 +255,7 @@ test "a window set while no CLI runs waits for the next start" {
     live.followAutoCompact(200_000, false);
     try expect(!live.isRunning());
     try live.spawn();
-    const start = (try nextStart(live, 8000)) orelse return error.NeverStarted;
+    const start = try nextStart(live);
     defer start.deinit();
     try expectEqualStrings("200000", start.window);
 }
@@ -235,7 +269,7 @@ test "a Codex turn passes the window as model_auto_compact_token_limit, and Auto
     defer live.destroy();
     try live.spawn();
     try live.send(.{ .text = "hello" });
-    const turn = (try nextStart(live, 8000)) orelse return error.NoTurn;
+    const turn = try nextStart(live);
     defer turn.deinit();
     try expect(std.mem.indexOf(u8, turn.args, codex.auto_compact_key ++ "=300000") != null);
 
@@ -244,24 +278,25 @@ test "a Codex turn passes the window as model_auto_compact_token_limit, and Auto
     if (!turn.ended) try drainUntilExited(live);
     live.followAutoCompact(null, false);
     try live.send(.{ .text = "again" });
-    const bare = (try nextStart(live, 8000)) orelse return error.NoTurn;
+    const bare = try nextStart(live);
     defer bare.deinit();
     try expect(std.mem.indexOf(u8, bare.args, codex.auto_compact_key) == null);
 }
 
-/// Poll until the running Codex turn has finished (its `result`).
+/// Poll until the running Codex turn has finished (its `result`), with no
+/// deadline.
 fn drainUntilExited(live: *AgentSession) !void {
-    var waited: usize = 0;
-    while (waited < 8000) : (waited += 10) {
+    var patience: Patience = .start(std.testing.io, "the stand-in Codex's turn to end");
+    while (true) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         for (events) |event| switch (event) {
             .result => return,
             else => {},
         };
+        _ = patience.due();
         try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
     }
-    return error.TurnNeverEnded;
 }
 
 test "the chat hands the person's compaction window to its agent every frame, so a change needs no editor restart" {

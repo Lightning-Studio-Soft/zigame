@@ -12,6 +12,7 @@ const agent = @import("../agent/agent.zig");
 const ask_ops = @import("../ops/ask_ops.zig");
 const permissions = @import("../project/permissions.zig");
 const Project = @import("../project/project.zig").Project;
+const Patience = @import("../harness/patience.zig").Patience;
 
 const AgentSession = agent_session.AgentSession;
 const allocator = std.testing.allocator;
@@ -66,8 +67,9 @@ fn askAndAnswer(session: *AgentSession) ![]u8 {
     };
     var question_id: ?[]u8 = null;
     defer if (question_id) |id| allocator.free(id);
-    var waited: usize = 0;
-    while (question_id == null and waited < 2000) : (waited += 1) {
+    // No deadline: the card comes, or the call returns without one.
+    var patience: Patience = .start(std.testing.io, "the bridge's question card");
+    while (question_id == null) {
         const events = try session.poll(allocator);
         defer session.freeEvents(allocator, events);
         for (events) |event| switch (event) {
@@ -79,7 +81,10 @@ fn askAndAnswer(session: *AgentSession) ![]u8 {
             else => {},
         };
         if (call.done.load(.acquire)) break;
-        if (question_id == null) try std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake);
+        if (question_id == null) {
+            _ = patience.due();
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(2), .awake);
+        }
     }
     const id = question_id orelse {
         thread.join();

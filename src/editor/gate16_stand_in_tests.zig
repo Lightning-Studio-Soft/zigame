@@ -35,19 +35,29 @@ test "the gate 16 stand-in prints a step its file was locked for a moment, rathe
     var held: ?std.Io.File = try tmp.dir.openFile(io, "t0-0.jsonl", .{ .lock = .exclusive });
     defer if (held) |file| file.close(io);
 
-    var child = try std.process.spawn(io, .{ .argv = &.{cli}, .stdin = .pipe, .stdout = .pipe, .stderr = .ignore, .create_no_window = true });
+    var child = try std.process.spawn(io, .{ .argv = &.{cli}, .stdin = .pipe, .stdout = .pipe, .stderr = .pipe, .create_no_window = true });
     var waited = false;
     defer if (!waited) {
         child.kill(io);
     };
     try child.stdin.?.writeStreamingAll(io, "{\"type\":\"user\"}\n");
-    // Long enough for the stand-in to start, read the message and meet the
-    // locked file; then the scan ends.
-    try std.Io.sleep(io, .fromMilliseconds(1500), .awake);
+    // Until the stand-in has met the locked file, however long a busy machine
+    // takes to start PowerShell: it says so on standard error each time it
+    // tries ("… not readable yet"). Then the scan ends.
+    var error_buffer: [4096]u8 = undefined;
+    var errors = child.stderr.?.readerStreaming(io, &error_buffer);
+    while (true) {
+        const line = (try errors.interface.takeDelimiter('\n')) orelse return error.StandInEnded;
+        if (std.mem.indexOf(u8, line, "not readable yet") != null) break;
+    }
     held.?.close(io);
     held = null;
     child.stdin.?.close(io);
     child.stdin = null;
+    // The rest of its standard error (a retry line or two written meanwhile),
+    // so a full pipe never holds it.
+    const said = try errors.interface.allocRemaining(allocator, .limited(1 << 20));
+    defer allocator.free(said);
 
     var read_buffer: [4096]u8 = undefined;
     var reader = child.stdout.?.readerStreaming(io, &read_buffer);

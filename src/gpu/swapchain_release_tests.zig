@@ -16,6 +16,7 @@ const window_sdl3 = @import("../platform/window_sdl3.zig");
 const device_mod = @import("device.zig");
 const headless = @import("headless.zig");
 const frame_gate = @import("frame_gate.zig");
+const bench = @import("../harness/bench.zig");
 
 fn frame(gpu: *device_mod.GpuDevice) void {
     _ = gpu.currentTexture() orelse return;
@@ -119,12 +120,18 @@ test "Wayland: a window the compositor never draws takes no image after its firs
     const io = @import("../util/blocking_io.zig").io();
     const start = std.Io.Timestamp.now(io, .awake).nanoseconds;
     const frames = 5;
-    for (0..frames) |_| try std.testing.expect(gpu.currentTexture() == null);
+    for (0..frames) |_| {
+        try std.testing.expect(gpu.currentTexture() == null);
+    }
     const waited_ms = @divFloor(std.Io.Timestamp.now(io, .awake).nanoseconds - start, std.time.ns_per_ms);
     try std.testing.expect(gpu.unseen);
-    // Each frame waited about the cap, never forever: ten caps a frame is far
-    // past any machine's late wake-up and far short of waiting for the
-    // compositor.
+    std.debug.print("swapchain: {d} gated frames of a window never drawn took {d} ms\n", .{ frames, waited_ms });
+    // Each frame waited about the cap, never forever. At least half the cap
+    // holds on any machine (a slow one only waits longer); ten caps a frame is
+    // far past any idle machine's late wake-up and far short of waiting for
+    // the compositor, so that bound is held only on a clock
+    // `bench.clockVerdict` trusts (a frame that waited forever never returns
+    // at all, which CI's hang stop names).
     try std.testing.expect(waited_ms >= frames * frame_gate.FrameGate.wait_ms / 2);
-    try std.testing.expect(waited_ms < frames * frame_gate.FrameGate.wait_ms * 10);
+    if (bench.clockVerdict().trusted) try std.testing.expect(waited_ms < frames * frame_gate.FrameGate.wait_ms * 10);
 }

@@ -31,6 +31,7 @@
 //! | `pacing.zig` | how evenly a window host's frames reach the screen: interval percentiles, steps per frame, judder |
 //! | `scale_scene.zig` | the generated 10,000 + 500 entity project Phase 18's targets are measured on |
 //! | `dense_scene.zig` | the generated town and forest (36 models, 3,900 placed) that drawing is measured on |
+//! | `patience.zig` | how a test waits for another thread: no deadline, a line every minute naming the wait |
 const std = @import("std");
 
 pub const digest = @import("digest.zig");
@@ -50,6 +51,7 @@ pub const gpu_timings = @import("gpu_timings.zig");
 pub const pacing = @import("pacing.zig");
 pub const scale_scene = @import("scale_scene.zig");
 pub const dense_scene = @import("dense_scene.zig");
+pub const patience = @import("patience.zig");
 
 pub const EventLog = events.EventLog;
 pub const EventKind = events.Kind;
@@ -69,6 +71,7 @@ test {
     _ = input;
     _ = replay;
     _ = bench;
+    _ = patience;
     _ = machine;
     _ = guards;
     _ = golden;

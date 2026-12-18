@@ -11,6 +11,7 @@ const zigame_exe: ?[]const u8 = if (@hasDecl(lane_paths, "zigame_exe")) lane_pat
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const test_children = @import("test_children.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -117,12 +118,14 @@ test "a suite played in several processes reports what one process does" {
     _ = session.pump();
     const all = test_children.started_count.load(.monotonic);
     try testing.expect(session.play_tests.jobs.startForPerson(session, .{ .dir = "suite" }) == .started);
-    const limit = std.Io.Timestamp.now(io, .awake).addDuration(.fromSeconds(120));
-    const answer = while (std.Io.Timestamp.now(io, .awake).nanoseconds < limit.nanoseconds) {
+    // No deadline: three real processes, which a busy machine starts late.
+    var patience: Patience = .start(io, "the person's suite in processes to be answered");
+    const answer = while (true) {
+        _ = patience.due();
         _ = session.pump();
         if (session.play_tests.jobs.takePerson()) |answer| break answer;
         std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
-    } else return error.NeverAnswered;
+    };
     defer answer.deinit(session);
     try testing.expectEqual(all + 3, test_children.started_count.load(.monotonic));
     try expectSame(alone, try answer.result);

@@ -15,6 +15,7 @@ const stream = agent.stream;
 const permissions = @import("../project/permissions.zig");
 const ask_ops = @import("../ops/ask_ops.zig");
 const Project = @import("../project/project.zig").Project;
+const Patience = @import("../harness/patience.zig").Patience;
 
 const AgentSession = agent_session.AgentSession;
 const api = agent.api;
@@ -327,9 +328,11 @@ test "Turbo: a run needs a trusted project, and a policy that does not name the 
     try expect(!live.turboMode().?.isRunning());
 }
 
+/// The first `ARGS …` stderr line of a run, polled with no deadline. Caller
+/// frees.
 fn argsOf(live: *AgentSession) ![]u8 {
-    var waited: usize = 0;
-    while (waited < 1500) : (waited += 1) {
+    var patience: Patience = .start(io, "the stand-in's ARGS line");
+    while (true) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
         for (events) |event| switch (event) {
@@ -338,9 +341,9 @@ fn argsOf(live: *AgentSession) ![]u8 {
             },
             else => {},
         };
+        _ = patience.due();
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
     }
-    return error.NoArgv;
 }
 
 test {

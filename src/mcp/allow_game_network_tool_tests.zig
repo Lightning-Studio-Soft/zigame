@@ -13,6 +13,7 @@ const tools = @import("tools.zig");
 const ops_mod = @import("../ops/ops.zig");
 const gameflow_ops = @import("../ops/gameflow_ops.zig");
 const udp = @import("../net/udp.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const agent_api = @import("../agent/api.zig");
 const codex = @import("../agent/codex.zig");
 const gemini = @import("../agent/gemini.zig");
@@ -179,9 +180,11 @@ test "agent_net_allow_once: the person's yes opens exactly the join the game ask
     try expect(!allowed.is_error);
     try expect(has(allowed.text, address));
     try expect(session.net_live != null);
-    // A real join on this machine: the host counts two players.
-    var frames: usize = 0;
-    while (frames < 600 and host.net_live.?.net.playerCount() < 2) : (frames += 1) {
+    // A real join on this machine: the host counts two players. No deadline:
+    // the join crosses a socket, and a busy machine delivers it late.
+    var patience: Patience = .start(std.testing.io, "the host to count the joined player");
+    while (host.net_live.?.net.playerCount() < 2) {
+        _ = patience.due();
         _ = host.advance(1.0 / 60.0);
         _ = session.advance(1.0 / 60.0);
         std.Io.sleep(std.testing.io, .fromMilliseconds(1), .awake) catch {};

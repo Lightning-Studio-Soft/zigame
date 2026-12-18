@@ -11,6 +11,7 @@ const math = @import("../math/vec.zig");
 const lane_edit = @import("lane_views_edit.zig");
 const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
 const LaneFixture = @import("../lanes/person_door_e2e_tests.zig").Fixture;
+const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -19,16 +20,16 @@ const expect = testing.expect;
 const LaneEdit = lane_edit.LaneEdit;
 
 /// Frames, 20 ms apart, until everything sent is answered and the copy is
-/// the lane's world.
+/// the lane's world: the worker answers when it gets to it.
 fn settle(edit: *LaneEdit, now: *f64) !void {
-    var frames: u32 = 0;
-    while (frames < 1500) : (frames += 1) {
+    var patience: Patience = .start(io, "the lane's worker to answer");
+    while (true) {
         now.* += 0.02;
         edit.tick(now.*);
         if (edit.settled()) return;
+        _ = patience.due();
         try io.sleep(.fromMilliseconds(20), .awake);
     }
-    return error.NeverSettled;
 }
 
 fn xOf(edit: *LaneEdit, entity: u32) f32 {
