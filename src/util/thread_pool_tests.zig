@@ -1,14 +1,16 @@
 //! The worker pool, exercised on real threads.
 //!
 //! ⚠ These waited on `std.time.sleep`, which the pinned Zig has not got (and a
-//! fixed sleep is a flake either way): every wait here is a bounded spin on the
-//! condition it actually cares about, so the tests are as fast as the machine
-//! and fail with a number rather than a hang.
+//! fixed sleep is a flake either way): every wait here spins on the condition
+//! it actually cares about, with no deadline and no cap on the spins (a count
+//! of spins is a clock too), so the tests are as fast as the machine and a
+//! wait that never ends is a hang CI's hang stop names.
 const std = @import("std");
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const thread_pool_mod = @import("thread_pool.zig");
 const blocking_io = @import("blocking_io.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const TestPool = thread_pool_mod.ThreadPool(u32, u64);
 
@@ -16,15 +18,15 @@ fn squareTask(x: u32) u64 {
     return @as(u64, x) * @as(u64, x);
 }
 
-/// Spin (yielding) until `pool` reports nothing pending, or give up.
+/// Spin (yielding) until `pool` reports nothing pending.
 ///
 /// A worker crossing from the task queue to the completion queue is counted in
 /// `in_flight` the whole way, so zero pending means every submitted task has
 /// landed — no sleep long enough to "probably" be done.
-fn drain(pool: *TestPool) !void {
-    var spins: usize = 0;
-    while (pool.pendingCount() > 0) : (spins += 1) {
-        if (spins > 5_000_000) return error.PoolNeverDrained;
+fn drain(pool: *TestPool) void {
+    var patience: Patience = .start(std.testing.io, "the pool to drain");
+    while (pool.pendingCount() > 0) {
+        if (patience.due()) std.debug.print("  {d} pending\n", .{pool.pendingCount()});
         std.Thread.yield() catch {};
     }
 }
@@ -35,7 +37,7 @@ test "thread pool basic submit and poll" {
 
     try expect(pool.submit(5, squareTask));
     try expect(pool.submit(7, squareTask));
-    try drain(&pool);
+    drain(&pool);
 
     var results: [2]u64 = .{ 0, 0 };
     var count: usize = 0;
@@ -69,7 +71,7 @@ test "a pool handed back by value still has live workers" {
     defer moved.deinit();
 
     try expect(moved.submit(9, squareTask));
-    try drain(&moved);
+    drain(&moved);
     const completion = moved.poll() orelse return error.NoCompletion;
     try expectEqual(@as(u64, 81), completion.result);
     try expect(moved.poll() == null);
@@ -90,7 +92,7 @@ test "thread pool cancel discards pending" {
 
     // Cancel all
     pool.cancelAll();
-    try drain(&pool);
+    drain(&pool);
 
     // Poll — at most the one that was already in flight when cancel happened
     // survives; the other nine were dropped from the queue.
@@ -113,7 +115,7 @@ test "thread pool pending count" {
     _ = pool.submit(3, squareTask);
     try expect(pool.pendingCount() > 0);
 
-    try drain(&pool);
+    drain(&pool);
     try expectEqual(@as(u32, 0), pool.pendingCount());
 
     var count: usize = 0;
@@ -134,9 +136,9 @@ test "a full queue refuses work rather than growing" {
     try expect(pool.submit(1, blockingTask));
 
     // Wait for the worker to have taken it, so the two queue slots are ours.
-    var spins: usize = 0;
-    while (started.load(.acquire) == 0) : (spins += 1) {
-        if (spins > 5_000_000) return error.WorkerNeverStarted;
+    var patience: Patience = .start(std.testing.io, "the worker to take the blocking task");
+    while (started.load(.acquire) == 0) {
+        _ = patience.due();
         std.Thread.yield() catch {};
     }
 
@@ -145,18 +147,16 @@ test "a full queue refuses work rather than growing" {
     try expect(!pool.submit(4, squareTask)); // full: refused, not grown
 
     blocked.store(false, .release);
-    try drain(&pool);
+    drain(&pool);
 }
 
 var blocked = std.atomic.Value(bool).init(false);
 var started = std.atomic.Value(u32).init(0);
 
+/// Held until the test lets it go (its `defer` does on every path): a task
+/// that gave up on its own could free the queue before the test filled it.
 fn blockingTask(x: u32) u64 {
     _ = started.fetchAdd(1, .release);
-    var spins: usize = 0;
-    while (blocked.load(.acquire)) : (spins += 1) {
-        if (spins > 5_000_000) break;
-        std.Thread.yield() catch {};
-    }
+    while (blocked.load(.acquire)) std.Thread.yield() catch {};
     return @as(u64, x) * @as(u64, x);
 }
