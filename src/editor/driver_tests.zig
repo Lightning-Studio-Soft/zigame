@@ -18,6 +18,7 @@ const answer_budget = @import("../mcp/answer_budget.zig");
 const drive = @import("../cli/drive_command.zig");
 const project_runtime = @import("project_runtime.zig");
 const tour_mod = @import("tour.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const ChatPane = chat_pane.ChatPane;
 const Driver = driver_mod.Driver;
 const mcp = struct {
@@ -104,6 +105,12 @@ const Sandbox = struct {
     }
 };
 
+/// How long a driver call waits for a frame before it is withdrawn, in the
+/// tests whose frame loop is the test thread: far past any gap a busy machine
+/// puts between two of its frames, so only a test that stopped drawing (a
+/// failed one) ever meets it.
+const frame_gap_ms: u32 = 60_000;
+
 /// One editor over the sandbox: the session, the agent, the chat pane, the
 /// project's MCP server (the agent's), and the driver — wired the way
 /// `ProjectRuntime.start` wires them.
@@ -136,7 +143,7 @@ const Editor = struct {
         const url = try server.url(allocator);
         defer allocator.free(url);
         try agent.setMcpUrl(url);
-        const driver = try Driver.start(.{ .allocator = allocator, .io = io, .file = sandbox.driver_file, .project_root = sandbox.root, .wait_ms = 5_000 });
+        const driver = try Driver.start(.{ .allocator = allocator, .io = io, .file = sandbox.driver_file, .project_root = sandbox.root, .wait_ms = frame_gap_ms });
         errdefer driver.stop();
         self.* = .{ .session = session, .agent = agent, .stub = stub, .server = server, .pane = ChatPane.initLive(allocator, session, agent), .driver = driver };
         try agent.spawn();
@@ -165,20 +172,20 @@ const Editor = struct {
         self.pane.pumpAgent();
         self.driver.pump(&self.pane);
     }
-
-    fn lastIs(self: *Editor, comptime tag: std.meta.Tag(@import("conversation.zig").Entry)) bool {
-        const count = self.pane.convo.count();
-        return count > 0 and self.pane.convo.entries.items[count - 1] == tag;
-    }
 };
 
-/// Frames until `done` or two seconds pass.
-fn framesUntil(editor: *Editor, comptime done: fn (*Editor) bool) void {
-    var waited: usize = 0;
-    while (waited < 400) : (waited += 1) {
+/// Frames while the stand-in starts, however long it takes; one that exits
+/// or stops instead fails at once.
+fn framesUntilReady(editor: *Editor) !void {
+    var patience: Patience = .start(io, "the stand-in's init");
+    while (editor.agent.status == .starting) {
         editor.frame();
-        if (done(editor)) return;
+        _ = patience.due();
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
+    }
+    if (!ready(editor)) {
+        std.debug.print("the stand-in did not start: {s}\n", .{@tagName(editor.agent.status)});
+        return error.StandInNotReady;
     }
 }
 
@@ -186,12 +193,24 @@ fn ready(editor: *Editor) bool {
     return editor.agent.status == .ready;
 }
 
+/// The newest entry is an approval card still waiting for its answer.
 fn approvalOpen(editor: *Editor) bool {
-    return editor.lastIs(.approval);
+    const count = editor.pane.convo.count();
+    if (count == 0) return false;
+    return switch (editor.pane.convo.entries.items[count - 1]) {
+        .approval => |approval| approval.choice == .none,
+        else => false,
+    };
 }
 
+/// The newest entry is a question card not yet submitted.
 fn questionOpen(editor: *Editor) bool {
-    return editor.lastIs(.question);
+    const count = editor.pane.convo.count();
+    if (count == 0) return false;
+    return switch (editor.pane.convo.entries.items[count - 1]) {
+        .question => |question| !question.submitted,
+        else => false,
+    };
 }
 
 /// `zigame drive <file> <tool>`, on its own thread: reads the driver file
@@ -226,11 +245,12 @@ const DriveCall = struct {
         };
     }
 
-    /// The frame loop runs until the call is answered (five seconds at most).
+    /// The frame loop runs until the call is answered, however long the
+    /// call's thread takes.
     fn finish(self: *DriveCall, editor: *Editor) !drive.Reply {
-        var waited: usize = 0;
-        while (!self.done.load(.acquire)) : (waited += 1) {
-            if (waited > 1000) return error.NoAnswerFromTheDriver;
+        var patience: Patience = .start(io, "the driver's answer");
+        while (!self.done.load(.acquire)) {
+            _ = patience.due();
             editor.frame();
             std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
         }
@@ -263,12 +283,15 @@ const AgentCall = struct {
     reply: ?[]u8 = null,
     failure: ?anyerror = null,
     thread: ?std.Thread = null,
+    /// The call has its answer, or failed.
+    done: std.atomic.Value(bool) = .init(false),
 
     fn start(self: *AgentCall) !void {
         self.thread = try std.Thread.spawn(.{}, run, .{self});
     }
 
     fn run(self: *AgentCall) void {
+        defer self.done.store(true, .release);
         self.post() catch |err| {
             self.failure = err;
         };
@@ -297,6 +320,24 @@ const AgentCall = struct {
             return;
         };
         self.reply = try allocator.dupe(u8, result.object.get("content").?.array.items[0].object.get("text").?.string);
+    }
+
+    /// Frames until the card this call raised is open, however long the
+    /// server's thread takes; a call that ends without one fails.
+    fn cardOpen(self: *AgentCall, editor: *Editor, what: []const u8, comptime open: fn (*Editor) bool) !void {
+        var patience: Patience = .start(io, what);
+        while (true) {
+            const ended = self.done.load(.acquire);
+            editor.frame();
+            if (open(editor)) return;
+            if (ended) {
+                if (self.failure) |err| return err;
+                std.debug.print("the call ended without {s}: {s}\n", .{ what, self.reply orelse "no reply" });
+                return error.AnsweredWithoutACard;
+            }
+            _ = patience.due();
+            std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
+        }
     }
 
     fn join(self: *AgentCall) !?[]const u8 {
@@ -352,8 +393,7 @@ test "editor_send types and sends a turn to the agent as Enter does, keeps the p
     defer allocator.free(cli);
     const editor = try Editor.open(&sandbox, .claude, cli);
     defer editor.close();
-    framesUntil(editor, ready);
-    try expect(ready(editor));
+    try framesUntilReady(editor);
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -376,14 +416,18 @@ test "editor_send types and sends a turn to the agent as Enter does, keeps the p
     // The transcript shows it as the person's own message…
     const read = try driveOnce(editor, &sandbox, "editor_transcript", "{\"since\":0}", arena);
     try expect(contains(read.text, "you: make the coin spin"));
-    // …and the CLI got it on its stdin, as a user turn.
-    var waited: usize = 0;
-    while (waited < 400) : (waited += 1) {
+    // …and the CLI got it on its stdin, as a user turn, however long the
+    // stand-in takes to write it down (one that exits fails at once).
+    var patience: Patience = .start(io, "the turn in the stand-in's received file");
+    while (true) {
         const got = try sandbox.received();
         defer allocator.free(got);
         if (contains(got, "make the coin spin")) break;
+        editor.frame();
+        if (editor.agent.status == .exited) return error.TheCliExited;
+        _ = patience.due();
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
-    } else return error.TheTurnNeverReachedTheCli;
+    }
 
     const again = try driveOnce(editor, &sandbox, "editor_send", "{\"text\":\"and a second one\"}", arena);
     try expect(again.is_error);
@@ -402,7 +446,7 @@ test "editor_decide approves the pending tool through the card's own click, and 
     defer allocator.free(cli);
     const editor = try Editor.open(&sandbox, .claude, cli);
     defer editor.close();
-    framesUntil(editor, ready);
+    try framesUntilReady(editor);
     var arena_state = std.heap.ArenaAllocator.init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -414,7 +458,7 @@ test "editor_decide approves the pending tool through the card's own click, and 
     };
     try call.start();
     defer call.abandon(editor);
-    framesUntil(editor, approvalOpen);
+    try call.cardOpen(editor, "the approval card", approvalOpen);
     try expect(approvalOpen(editor));
 
     // The agent tries to approve its own tool: on its own server there is
@@ -475,7 +519,7 @@ test "editor_status gives the whole approval card: what follows the 96th charact
         var call: AgentCall = .{ .port = editor.server.port(), .body = try bashPrompt(arena, command) };
         try call.start();
         defer call.abandon(editor);
-        framesUntil(editor, approvalOpen);
+        try call.cardOpen(editor, "the approval card", approvalOpen);
         const status = try driveOnce(editor, &sandbox, "editor_status", "{}", arena);
         if (!contains(status.text, danger)) {
             std.debug.print("editor_status hides part of the card: {s}\n", .{status.text});
@@ -500,7 +544,7 @@ test "editor_decide refuses to approve an approval card whose text was not given
     var call: AgentCall = .{ .port = editor.server.port(), .body = try bashPrompt(arena, comptime repeated("ls -la ./assets && ", 400) ++ danger) };
     try call.start();
     defer call.abandon(editor);
-    framesUntil(editor, approvalOpen);
+    try call.cardOpen(editor, "the approval card", approvalOpen);
     const index = editor.pane.convo.count() - 1;
     const read_all = try std.fmt.allocPrint(arena, "editor_transcript since={d} detail=true", .{index});
     const page = try std.fmt.allocPrint(arena, "{{\"since\":{d}}}", .{index});
@@ -541,7 +585,7 @@ test "editor_decide denies an approval card it has not read" {
     var call: AgentCall = .{ .port = editor.server.port(), .body = try bashPrompt(arena, "ls") };
     try call.start();
     defer call.abandon(editor);
-    framesUntil(editor, approvalOpen);
+    try call.cardOpen(editor, "the approval card", approvalOpen);
     const decided = try driveOnce(editor, &sandbox, "editor_decide", "{\"verdict\":\"deny\"}", arena);
     try expect(!decided.is_error);
     try expect(std.mem.startsWith(u8, decided.text, "decided: Denied"));
@@ -607,7 +651,7 @@ test "editor_answer answers the question card with the same message the person's
     };
     try call.start();
     defer call.abandon(editor);
-    framesUntil(editor, questionOpen);
+    try call.cardOpen(editor, "the question card", questionOpen);
     try expect(questionOpen(editor));
 
     const status = try driveOnce(editor, &sandbox, "editor_status", "{}", arena);
@@ -719,9 +763,9 @@ test "a call no frame runs is withdrawn and says how long the editor drew nothin
     var call: DriveCall = .{ .file = sandbox.driver_file, .tool = "editor_status", .arguments = "{}" };
     defer call.deinit();
     try call.start();
-    var waited: usize = 0;
-    while (!call.done.load(.acquire)) : (waited += 1) {
-        if (waited > 1000) return error.NeverWithdrawn;
+    var patience: Patience = .start(io, "the driver to withdraw the call");
+    while (!call.done.load(.acquire)) {
+        _ = patience.due();
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     }
     call.thread.?.join();
@@ -775,7 +819,8 @@ test "editor_status names the first-run tour over the chat, and editor_dismiss c
 
 /// The agent's side of a tool call: through the mailbox, as the project's MCP
 /// server makes it, waiting for the frame thread to run it.
-fn agentCallsBlender(mailbox: *ops.Mailbox) void {
+fn agentCallsBlender(mailbox: *ops.Mailbox, ended: *std.atomic.Value(bool)) void {
+    defer ended.store(true, .release);
     var result = mailbox.ops().blenderRun(allocator, .{ .stage = "island" }) catch return;
     result.deinit();
 }
@@ -800,25 +845,31 @@ test "a call the frame cannot take while a tool call holds it names the tool, no
     // about 16 s with the fox.
     stub.mutex.lockUncancelable(io);
     var held = true;
-    const agent = try std.Thread.spawn(.{}, agentCallsBlender, .{&mailbox});
+    var agent_ended: std.atomic.Value(bool) = .init(false);
+    const agent = try std.Thread.spawn(.{}, agentCallsBlender, .{ &mailbox, &agent_ended });
     const frame = try std.Thread.spawn(.{}, frameRunsTools, .{&mailbox});
     defer {
         if (held) stub.mutex.unlock(io);
+        // A frame thread still waiting for a call that never came stops here.
+        mailbox.close();
         frame.join();
         agent.join();
     }
-    var waited: usize = 0;
-    while (mailbox.running() == null) : (waited += 1) {
-        if (waited > 1000) return error.ToolNeverRan;
+    // The tool running, however long the agent's thread takes to call it; a
+    // call that ended without running fails at once.
+    var running: Patience = .start(io, "the agent's tool call to run on the frame thread");
+    while (mailbox.running() == null) {
+        if (agent_ended.load(.acquire)) return error.TheCallEndedWithoutRunning;
+        _ = running.due();
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     }
 
     var call: DriveCall = .{ .file = sandbox.driver_file, .tool = "editor_status", .arguments = "{}" };
     defer call.deinit();
     try call.start();
-    waited = 0;
-    while (!call.done.load(.acquire)) : (waited += 1) {
-        if (waited > 1000) return error.NeverWithdrawn;
+    var withdrawn: Patience = .start(io, "the driver to withdraw the call");
+    while (!call.done.load(.acquire)) {
+        _ = withdrawn.due();
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     }
     call.thread.?.join();
@@ -850,9 +901,15 @@ test "a capture waits for the frame's present, and one no frame presents is fail
     var call: DriveCall = .{ .file = sandbox.driver_file, .tool = "editor_capture", .arguments = arguments };
     defer call.deinit();
     try call.start();
-    var waited: usize = 0;
-    while (editor.driver.pendingCapture() == null) : (waited += 1) {
-        if (waited > 1000) return error.NoCaptureTaken;
+    // A call that ended without reaching a frame (refused, withdrawn) fails.
+    var patience: Patience = .start(io, "the capture call to reach a frame");
+    while (editor.driver.pendingCapture() == null) {
+        if (call.done.load(.acquire)) {
+            if (call.failure) |err| return err;
+            if (call.reply) |reply| std.debug.print("the capture was answered without a frame: {s}\n", .{reply.text});
+            return error.CaptureNeverReachedAFrame;
+        }
+        _ = patience.due();
         editor.frame();
         std.Io.sleep(io, .fromMilliseconds(5), .awake) catch {};
     }
