@@ -103,8 +103,16 @@ test "a weights file names a test it does not know without harm, keeps a name's 
     try expectError(error.InvalidWeights, Weights.parse(testing.allocator, "4\t\n"));
 }
 
-test "the checked-in weights parse, and split the tests they name evenly" {
-    var weights = try Weights.parse(testing.allocator, @embedFile("slow-tests.tsv"));
+test "the checked-in weights parse, and split the tests they name evenly: a GPU machine's and lavapipe's" {
+    for ([_][]const u8{ @embedFile("slow-tests.tsv"), @embedFile("slow-tests-lavapipe.tsv") }) |bytes| {
+        try expectEvenSplit(bytes);
+    }
+}
+
+/// `bytes` parses as weights, and its own names, dealt to four shards, leave
+/// no shard more than the heaviest file over an even share.
+fn expectEvenSplit(bytes: []const u8) !void {
+    var weights = try Weights.parse(testing.allocator, bytes);
     defer weights.deinit(testing.allocator);
     try testing.expect(weights.map.count() > 0);
 

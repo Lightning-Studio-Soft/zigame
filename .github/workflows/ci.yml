@@ -312,12 +312,14 @@ jobs:
         with:
           cache: checks
 
+      # The shards are dealt by what each file costs on lavapipe, not on a GPU machine
+      # (tools/test_runner/slow-tests-lavapipe.tsv).
       - name: GPU tests, part ${{ matrix.part }}
         timeout-minutes: 55
         env:
           STEP: ${{ matrix.step }}
           PART: ${{ matrix.part }}
-        run: bash tools/ci/retry.sh --hang-after 3000 zig build "$STEP" --summary new -j4 -Dtest-jobs=12 -Dtest-part="$PART" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+        run: bash tools/ci/retry.sh --hang-after 3000 zig build "$STEP" --summary new -j4 -Dtest-jobs=12 -Dtest-part="$PART" -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       # Every test's time, and the test a shard was in if it was stopped (tools/ci/test_times.sh).
       - name: Test times

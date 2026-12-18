@@ -1984,6 +1984,7 @@ tools/zig build test -Dtest-jobs=1              # one process, as Zig's own runn
 tools/zig build test -Dtest-jobs=8 -Dtest-shard=3   # shard 3 of 8 alone
 tools/zig build test:engine -Dtest-jobs=12 -Dtest-part=2/3   # shards 2, 5, 8 and 11 of 12: one of three machines
 tools/zig build test -Dtest-times=zig-out/times # every test's time, a file per shard
+tools/zig build test:engine -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv   # dealt by other weights
 ```
 
 **A failing test names its shard:** its step is `run core tests, shard 3/8` (`run all
@@ -2007,6 +2008,10 @@ header: `grep -hv "^#" <dir>/*.tsv | awk -F'\t' '{f=$2; i=index(f,".test."); if 
 A times file also names each test as it starts (`# started <name>`), so a shard killed
 mid-run, as by a CI time-out, says which test it was in: the last `# started` line with no
 time after it.
+`-Dtest-weights=<file>` deals by another such file: CI's Linux GPU jobs pass
+`tools/test_runner/slow-tests-lavapipe.tsv`, the same recipe over their own times, since a file's
+cost on lavapipe is not its cost on a GPU (the Direct3D 12 and Blender files, heavy there, cost
+nothing on Linux, and the render tests cost several times more).
 
 **What a test costs besides its time:** next to each `<shard>.tsv`, `-Dtest-times` writes
 `<shard>.tsv.cpu`, a line a test: `<wall ns>`, `<CPU ns>` (the test process's and every
@@ -2528,7 +2533,8 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
 
 - **Linux** runs all of `test:all` in three jobs that split the binary's 12 shards
   (`-Dtest-part`, "Shards" above): the first runs `zig build test:all`, which compiles the
-  browser game too, and the others `zig build test:engine`, the engine's test binary alone.
+  browser game too, and the others `zig build test:engine`, the engine's test binary alone. They
+  deal the shards by lavapipe's own weights (`-Dtest-weights`, "Shards" above).
 - **Windows:** WARP draws about eight times slower than lavapipe, so the merge queue, an untested
   push and a run by hand run one job of the tier's tests whose code is Windows' own, listed in
   `tools/ci/gpu-windows-queue.txt` as `-Dtest-filter` words: the device and its surfaces on
