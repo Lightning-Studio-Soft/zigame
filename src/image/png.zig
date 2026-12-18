@@ -149,7 +149,11 @@ inline fn predictBlock(comptime count: usize, filter: Filter, left: @Vector(coun
         .sub => return left,
         .up => return up,
         .average => {
-            const sum = @as(Wide, left) + @as(Wide, up);
+            // Unsigned lanes: the pinned Zig's LLVM backend turns a Debug
+            // `@intCast` from signed 16-bit lanes to unsigned bytes into a
+            // `trunc nsw`, which x86 lowers to a signed saturating pack, so a
+            // mean of 150 came out 127 (png_tests's per-byte comparisons).
+            const sum = @as(@Vector(count, u16), left) + @as(@Vector(count, u16), up);
             return @intCast(sum >> @splat(1));
         },
         .paeth => {
