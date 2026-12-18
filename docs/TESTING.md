@@ -2577,7 +2577,9 @@ A new push to a pull request cancels its running CI; no other run is ever cancel
 runs it again only when Zig's fetch printed a network failure at a `build.zig.zon` line (a
 dropped connection, a mirror's 502), with a `::warning::` that names it; a compile error or a
 failing test fails at once, even one that prints the same words, and so does a build that runs
-past its limit, after printing every process still alive (`bash tools/ci/retry_test.sh` tests
+past its limit, after printing every process still alive and stopping its own, each parent
+before what it started: a build runner whose test process ends first starts another, and the
+times files would show a test that ended its process (`bash tools/ci/retry_test.sh` tests
 it). No other failure in CI is ever run again. On
 Windows, Defender's real-time scanning is off for the job when it was on; a runner whose
 Defender is not running, or refuses, goes on with a warning (`bash tools/ci/defender_test.sh`,
