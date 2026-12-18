@@ -26,14 +26,68 @@ fn openPlaying(root: []const u8) !*Session {
     return session;
 }
 
-/// Every session advances one display frame, `frames` times, in wall time.
-fn pump(sessions: []const *Session, frames: u32) !void {
-    var left = frames;
-    while (left > 0) : (left -= 1) {
+/// Every session advances one display frame, then a short sleep for the
+/// sockets' threads, until `until.done()`. Never a number of frames: those
+/// threads take what a busy machine gives them, so a frame budget fails a
+/// slow machine, not a bug (CI's hang stop names a wait that never ends).
+fn pump(sessions: []const *Session, until: anytype) !void {
+    while (!try until.done()) {
         for (sessions) |session| _ = session.advance(1.0 / 60.0);
         try std.Io.sleep(std.testing.io, .fromMilliseconds(4), .awake);
     }
 }
+
+/// Every session runs its match and has played more than `frames` frames.
+const Playing = struct {
+    sessions: []const *Session,
+    frames: u64 = 60,
+
+    fn done(self: Playing) !bool {
+        for (self.sessions) |session| {
+            const live = session.net_live orelse return false;
+            if (!live.isRunning() or session.frame <= self.frames) return false;
+        }
+        return true;
+    }
+};
+
+/// Every session was turned away and stopped.
+const Refused = struct {
+    sessions: []const *Session,
+
+    fn done(self: Refused) !bool {
+        for (self.sessions) |session| {
+            const live = session.net_live orelse return false;
+            if (!live.refused or !live.stopped) return false;
+        }
+        return true;
+    }
+};
+
+/// On the host, each named body has gone more than `metres` its own way
+/// (`+` right, `-` left) from where it was, and each joiner has read more
+/// than `snapshots` of the host's snapshots.
+const Moved = struct {
+    host: *Session,
+    bodies: []const Body,
+    joiners: []const *Session,
+    snapshots: u64 = 30,
+
+    const Body = struct { name: []const u8, from: f32, by: f32 };
+
+    fn done(self: Moved) !bool {
+        for (self.bodies) |body| {
+            const now = bodyX(self.host, body.name);
+            if (!(if (body.by > 0) now > body.from + body.by else now < body.from + body.by)) return false;
+        }
+        for (self.joiners) |joiner| {
+            const said = try joiner.ops().netStatus(allocator);
+            defer Session.freeNetStatus(allocator, said);
+            if (said.snapshots <= self.snapshots) return false;
+        }
+        return true;
+    }
+};
 
 /// The host's `ws://127.0.0.1:<port>`, which a joiner on this machine joins.
 fn wsUrl(buffer: []u8, host: *Session) ![]const u8 {
@@ -59,7 +113,8 @@ test "WebSocket live: a joiner on ws:// starts with the host and ticks in sync, 
         };
         var url: [64]u8 = undefined;
         try joiner.netJoin(try wsUrl(&url, host), options);
-        try pump(&.{ host, joiner }, 240);
+        const both = [_]*Session{ host, joiner };
+        try pump(&both, Playing{ .sessions = &both });
         try expect(host.net_live.?.isRunning());
         try expect(joiner.net_live.?.isRunning());
         try expect(host.frame > 60);
@@ -104,7 +159,8 @@ test "one host takes a UDP joiner and a WebSocket joiner into the same match, an
     var url: [64]u8 = undefined;
     try by_ws.netJoin(try wsUrl(&url, host), options);
 
-    try pump(&.{ host, by_udp, by_ws }, 240);
+    const all = [_]*Session{ host, by_udp, by_ws };
+    try pump(&all, Playing{ .sessions = &all });
     for ([_]*Session{ host, by_udp, by_ws }) |session| {
         try expect(session.net_live.?.isRunning());
         try expect(session.frame > 60);
@@ -164,15 +220,16 @@ test "WebSocket live: state sync over ws:// — the joiner's keys move its own b
     };
     var url: [64]u8 = undefined;
     try joiner.netJoin(try wsUrl(&url, host), options);
-    try pump(&.{ host, joiner }, 120);
+    const both = [_]*Session{ host, joiner };
+    try pump(&both, Playing{ .sessions = &both, .frames = 0 });
     try expect(host.net_live.?.isRunning());
     try expect(joiner.net_live.?.isRunning());
     const mine = bodyOf(joiner.net_live.?.net.local_slot);
     const started = bodyX(host, mine);
 
     try joiner.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .hold });
-    try pump(&.{ host, joiner }, 120);
-    // 3 m/s for about two seconds of frames, on the host's authority.
+    // 3 m/s on the host's authority, until it has gone 2 m.
+    try pump(&both, Moved{ .host = host, .bodies = &.{.{ .name = mine, .from = started, .by = 2 }}, .joiners = &.{joiner} });
     try expect(bodyX(host, mine) > started + 2);
     const status = try joiner.ops().netStatus(allocator);
     defer Session.freeNetStatus(allocator, status);
@@ -205,7 +262,8 @@ test "one state-sync host takes a UDP joiner and a WebSocket joiner; each one's 
     try by_udp.netJoin(status.address, options);
     var url: [64]u8 = undefined;
     try by_ws.netJoin(try wsUrl(&url, host), options);
-    try pump(&.{ host, by_udp, by_ws }, 120);
+    const all = [_]*Session{ host, by_udp, by_ws };
+    try pump(&all, Playing{ .sessions = &all, .frames = 0 });
     for ([_]*Session{ host, by_udp, by_ws }) |session| try expect(session.net_live.?.isRunning());
     const udp_body = bodyOf(by_udp.net_live.?.net.local_slot);
     const ws_body = bodyOf(by_ws.net_live.?.net.local_slot);
@@ -215,7 +273,7 @@ test "one state-sync host takes a UDP joiner and a WebSocket joiner; each one's 
 
     try by_udp.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .hold });
     try by_ws.ops().injectInput(.{ .kind = .action, .name = "left", .phase = .hold });
-    try pump(&.{ host, by_udp, by_ws }, 120);
+    try pump(&all, Moved{ .host = host, .bodies = &.{ .{ .name = udp_body, .from = udp_from, .by = 2 }, .{ .name = ws_body, .from = ws_from, .by = -2 } }, .joiners = &.{ by_udp, by_ws } });
     try expect(bodyX(host, udp_body) > udp_from + 2);
     try expect(bodyX(host, ws_body) < ws_from - 2);
     for ([_]*Session{ by_udp, by_ws }) |client| {
@@ -249,7 +307,7 @@ test "a joiner on another sync model is refused over UDP and over ws://, each si
     const ws_url = try wsUrl(&url, host);
     try by_udp.netJoin(status.address, .{ .model = .lockstep });
     try by_ws.netJoin(ws_url, .{ .model = .rollback });
-    try pump(&.{ host, by_udp, by_ws }, 60);
+    try pump(&.{ host, by_udp, by_ws }, Refused{ .sessions = &.{ by_udp, by_ws } });
     for ([_]*Session{ by_udp, by_ws }) |refused| {
         const live = refused.net_live.?;
         try expect(live.refused and live.stopped and !live.isRunning());
@@ -261,7 +319,7 @@ test "a joiner on another sync model is refused over UDP and over ws://, each si
     try expectEqual(@as(u8, 1), host.net_live.?.net.playerCount());
 
     try matching.netJoin(ws_url, .{ .model = .state_sync });
-    try pump(&.{ host, matching }, 90);
+    try pump(&.{ host, matching }, Playing{ .sessions = &.{ host, matching }, .frames = 0 });
     try expect(host.net_live.?.isRunning());
     try expect(matching.net_live.?.isRunning());
     try expect(!matching.net_live.?.refused);
