@@ -46,6 +46,14 @@ fn budgetAsserted() bool {
     return builtin.mode == .fast and bench.clockVerdict().trusted;
 }
 
+/// How many frames a run of `count` draws. A software adapter (a machine with no graphics
+/// card, as CI's) draws a million instances at 1920x1080 in seconds a frame, so it times
+/// nothing: it draws two, all any check here needs (the occlusion pyramid is the frame
+/// before's), and the milliseconds it prints are a CPU's.
+fn frameCount(software: bool, count: u32) u32 {
+    return if (software) @min(count, 2) else count;
+}
+
 /// The gate's valley: ground, a sun that casts over all of it, a base far to the east and
 /// one crowd of `units` in the west with `followers` each.
 const Valley = struct {
@@ -137,14 +145,14 @@ test "gate 25b: 250,000 simulated and 1,000,000 drawn at 1920x1080 within 16.6 m
     const frame_dt: f32 = 1.0 / 60.0;
 
     // Warm up: pipelines compiled, buffers sized, the field built.
-    for (0..10) |_| {
+    for (0..frameCount(device.software, 10)) |_| {
         try valley.crowds.tick(&valley.world, frame_dt);
         try renderer.render(&valley.world, camera.camera(), &target, 0);
         const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
         allocator.free(pixels);
     }
 
-    const frames: u32 = 60;
+    const frames = frameCount(device.software, 60);
     var total_ns: u64 = 0;
     var worst_ns: u64 = 0;
     var tick_ns: u64 = 0;
@@ -172,11 +180,11 @@ test "gate 25b: 250,000 simulated and 1,000,000 drawn at 1920x1080 within 16.6 m
     }
     const settled = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
     allocator.free(settled);
-    const rate_ms = @as(f64, @floatFromInt(sustained.lap())) / @as(f64, frames) / 1e6;
+    const rate_ms = @as(f64, @floatFromInt(sustained.lap())) / @as(f64, @floatFromInt(frames)) / 1e6;
 
     const counts = try renderer.crowd_draw.readCountsNow(device.instance, valley.swarm);
-    const mean_ms = @as(f64, @floatFromInt(total_ns)) / @as(f64, frames) / 1e6;
-    const tick_ms = @as(f64, @floatFromInt(tick_ns)) / @as(f64, frames) / 1e6;
+    const mean_ms = @as(f64, @floatFromInt(total_ns)) / @as(f64, @floatFromInt(frames)) / 1e6;
+    const tick_ms = @as(f64, @floatFromInt(tick_ns)) / @as(f64, @floatFromInt(frames)) / 1e6;
     const share = orangeShare(last.?);
     // Every unit in the sun's reach casts, each into the cascades whose
     // receivers its shadow can land on (docs/SCALE.md -> "Drawing").
@@ -204,11 +212,12 @@ test "gate 25b: 250,000 simulated and 1,000,000 drawn at 1920x1080 within 16.6 m
     }
 }
 
-/// `frames` frames back to back, each the step it owes and its render, the
-/// GPU done with all of them at the one readback that ends the run: the mean
-/// milliseconds a frame.
-fn backToBack(renderer: *world_renderer.WorldRenderer, valley: *Valley, target: *world_renderer.ColorTarget, camera: world_renderer.EntityCamera, frames: u32) !f64 {
+/// `asked` frames back to back (`frameCount` of them), each the step it owes and
+/// its render, the GPU done with all of them at the one readback that ends the
+/// run: the mean milliseconds a frame.
+fn backToBack(renderer: *world_renderer.WorldRenderer, valley: *Valley, target: *world_renderer.ColorTarget, camera: world_renderer.EntityCamera, asked: u32) !f64 {
     const device = try headless.sharedDevice();
+    const frames = frameCount(device.software, asked);
     var clock = bench.Stopwatch.start(std.testing.io);
     for (0..frames) |frame| {
         try valley.crowds.tick(&valley.world, 1.0 / 60.0);
@@ -216,7 +225,7 @@ fn backToBack(renderer: *world_renderer.WorldRenderer, valley: *Valley, target: 
     }
     const settled = try headless.readback(allocator, device.instance, device.device, device.queue, target);
     allocator.free(settled);
-    return @as(f64, @floatFromInt(clock.lap())) / @as(f64, frames) / 1e6;
+    return @as(f64, @floatFromInt(clock.lap())) / @as(f64, @floatFromInt(frames)) / 1e6;
 }
 
 test "gate 25b: a wall before the million: the units it hides are not drawn, and the frame says what that saves" {
@@ -306,7 +315,7 @@ test "gate 25b, the swarmling: the million as Swarmfall draws its creature — v
     defer target.deinit();
     const camera = gateCamera();
     // Warm up: pipelines, the bake, the atlas, the field.
-    for (0..10) |_| {
+    for (0..frameCount(device.software, 10)) |_| {
         try valley.crowds.tick(&valley.world, 1.0 / 60.0);
         try renderer.render(&valley.world, camera.camera(), &target, 0);
         const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
@@ -325,7 +334,8 @@ test "gate 25b, the swarmling: the million as Swarmfall draws its creature — v
     var round_trip_ns: u64 = 0;
     var last: ?[]u8 = null;
     defer if (last) |pixels| allocator.free(pixels);
-    for (0..20) |frame| {
+    const round_trips = frameCount(device.software, 20);
+    for (0..round_trips) |frame| {
         var clock = bench.Stopwatch.start(std.testing.io);
         try valley.crowds.tick(&valley.world, 1.0 / 60.0);
         try renderer.render(&valley.world, camera.camera(), &target, @as(f32, @floatFromInt(frame)) / 60.0);
@@ -337,7 +347,7 @@ test "gate 25b, the swarmling: the million as Swarmfall draws its creature — v
     const counts = try renderer.crowd_draw.readCountsNow(device.instance, valley.swarm);
     const share = orangeShare(last.?);
     const glow = glowShare(last.?);
-    const round_trip_ms = @as(f64, @floatFromInt(round_trip_ns)) / 20 / 1e6;
+    const round_trip_ms = @as(f64, @floatFromInt(round_trip_ns)) / @as(f64, @floatFromInt(round_trips)) / 1e6;
     std.debug.print("\ngate 25b (the swarmling): {d} instances; cards past 180 m: {d} meshes + {d} cards, {d:.2} ms a frame back to back; past 140 m (Swarmfall's): {d} meshes + {d} cards, {d:.2} ms back to back ({d:.1} fps), round trip {d:.2} ms; {d} vertex-animation bake, {d} atlas bake; orange {d:.1}%, glowing {d:.2}% of the frame [{s}]\n", .{
         counts.considered, near.mesh, near.impostor, meshes_ms, counts.mesh, counts.impostor, rate_ms, 1000.0 / rate_ms, round_trip_ms, renderer.crowd_draw.vat_bakes, renderer.crowd_draw.atlas_bakes, share * 100, glow * 100, @tagName(builtin.mode),
     });
@@ -430,7 +440,7 @@ test "gate 25b, the swarmling up close: inside the million, the mid-distance mes
     var target = try world_renderer.ColorTarget.create(device.device, width, height);
     defer target.deinit();
     const camera = insideCamera();
-    for (0..10) |_| {
+    for (0..frameCount(device.software, 10)) |_| {
         try valley.crowds.tick(&valley.world, 1.0 / 60.0);
         try renderer.render(&valley.world, camera.camera(), &target, 0);
         const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
@@ -504,7 +514,7 @@ test "gate 25b, the swarmling at the gate's 180 m with its mid level past 24 m: 
     var target = try world_renderer.ColorTarget.create(device.device, width, height);
     defer target.deinit();
     const camera = gateCamera();
-    for (0..10) |_| {
+    for (0..frameCount(device.software, 10)) |_| {
         try valley.crowds.tick(&valley.world, 1.0 / 60.0);
         try renderer.render(&valley.world, camera.camera(), &target, 0);
         const pixels = try headless.readback(allocator, device.instance, device.device, device.queue, &target);
@@ -587,4 +597,11 @@ test "gate 25b: followers on and off keep one state digest" {
     const followed = try digestAfterPlay(sessionScene(3));
     std.debug.print("gate 25b: digest after 60 frames, no followers {x:0>16}, three each {x:0>16}\n", .{ alone, followed });
     try expectEqual(alone, followed);
+}
+
+test "gate 25b frameCount: a software adapter draws two frames where a GPU draws its run, never more than asked" {
+    try expectEqual(@as(u32, 60), frameCount(false, 60));
+    try expectEqual(@as(u32, 2), frameCount(true, 60));
+    try expectEqual(@as(u32, 2), frameCount(true, 5));
+    try expectEqual(@as(u32, 1), frameCount(true, 1));
 }
