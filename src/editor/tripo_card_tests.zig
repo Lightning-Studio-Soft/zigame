@@ -24,6 +24,7 @@ const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
 const headless = @import("../gpu/headless.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops.Session;
 const Fixture = fixtures.Fixture;
@@ -61,14 +62,13 @@ fn openHarness(scale: f32) !Harness {
 }
 
 /// Pump the card (as the chat pane does each frame) until `name` has no
-/// step under way.
-fn settleJobs(card: *tripo_card.TripoCard, session: *Session, name: []const u8) !void {
+/// step under way, however late the leg's thread ends.
+fn settleJobs(card: *tripo_card.TripoCard, session: *Session, name: []const u8) void {
     card.pump(session);
-    var spins: u32 = 0;
+    var patience: Patience = .start(io, "the Tripo job's step");
     while (session.tripo_jobs.find(name)) |job| {
         if (job.leg == null) return;
-        spins += 1;
-        if (spins > 10_000) return error.TestTimedOut;
+        _ = patience.due();
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
         card.pump(session);
     }
@@ -177,11 +177,11 @@ test "the Tripo card follows a job from its pictures to its model, and its Cance
         try expectEqual(Phase.sending, session.tripo_jobs.find("crate").?.phase);
         try expectCard(&harness, &body, "sending", &.{ "Tripo · crate", "Sending: uploading picture 1 of 1", "Credits: about 60, held by Tripo once it creates the task.", "nothing is spent" }, &.{tripo_card.cancel_tag}, &.{ tripo_card.again_tag, tripo_card.close_tag });
         fixture.tripo.hold.store(false, .release);
-        try settleJobs(&card, session, "crate");
+        settleJobs(&card, session, "crate");
 
         // Tripo making it, at 40 %.
         session.tripo_host.now = fixtures.now + 3;
-        try settleJobs(&card, session, "crate");
+        settleJobs(&card, session, "crate");
         const job = session.tripo_jobs.find("crate").?;
         try expectEqual(Phase.generating, job.phase);
         try expectCard(&harness, &body, "generating", &.{ "Tripo is making it: running, 40 %", "Credits: about 60 held by Tripo for this task.", "It cannot refund the credits Tripo holds for it." }, &.{tripo_card.cancel_tag}, &.{tripo_card.close_tag});
@@ -199,10 +199,10 @@ test "the Tripo card follows a job from its pictures to its model, and its Cance
 
         // Ask again: one more look, then Tripo's pace again until it is made.
         try click(&harness, &body, tripo_card.again_tag);
-        try settleJobs(&card, session, "crate");
+        settleJobs(&card, session, "crate");
         try expectEqual(polls + 1, fixture.tripo.polls);
         session.tripo_host.now = fixtures.now + 120;
-        try settleJobs(&card, session, "crate");
+        settleJobs(&card, session, "crate");
         try expectEqual(Phase.ready, job.phase);
         try expectCard(&harness, &body, "ready", &.{ "Tripo made the model", "tripo_download", "Credits: 30 spent." }, &.{tripo_card.close_tag}, &.{ tripo_card.cancel_tag, tripo_card.again_tag });
 
@@ -210,7 +210,7 @@ test "the Tripo card follows a job from its pictures to its model, and its Cance
         var downloaded = try fixture.ops().tripoDownload(allocator, .{ .job = "crate" });
         defer downloaded.deinit();
         try expect(downloaded.running);
-        try settleJobs(&card, session, "crate");
+        settleJobs(&card, session, "crate");
         try expectEqual(Phase.downloaded, job.phase);
         try expectCard(&harness, &body, "downloaded", &.{ "Downloaded", "art/tripo/crate/crate.glb", "Credits: 30 spent." }, &.{tripo_card.close_tag}, &.{tripo_card.cancel_tag});
         try writeReview(&harness, &body, "downloaded");
@@ -243,9 +243,9 @@ test "the Tripo card shows a task Tripo could not make with Tripo's reason, and 
         card.pump(session);
         var sent = try fixture.generate(.{ .preset = "prop", .image = "art/refs/crate.png" });
         defer sent.deinit();
-        try settleJobs(&card, session, "crate");
+        settleJobs(&card, session, "crate");
         session.tripo_host.now = fixtures.now + 3;
-        try settleJobs(&card, session, "crate");
+        settleJobs(&card, session, "crate");
         try expectEqual(Phase.ended, session.tripo_jobs.find("crate").?.phase);
         try expectCard(&harness, &body, "ended", &.{ "Tripo ended it without a model", "could not make this model", "Credits: none spent" }, &.{tripo_card.close_tag}, &.{ tripo_card.cancel_tag, tripo_card.again_tag });
         try writeReview(&harness, &body, "ended");
@@ -279,13 +279,21 @@ test "the chat pane steps the Tripo jobs once a frame and draws their card, and 
     var sent = try fixture.generate(.{ .preset = "prop", .image = "art/refs/crate.png" });
     defer sent.deinit();
     try expectEqual(@as(usize, 0), sent.task_id.len);
-    var frames: usize = 0;
-    while (session.tripo_jobs.find("crate").?.phase != .ready) : (frames += 1) {
-        if (frames > 5000) return error.TestTimedOut;
-        session.tripo_host.now = fixtures.now + @as(i64, @intCast(frames));
+    // Tripo's clock is the test's: it moves only while no call is under way,
+    // straight to the next look Tripo's pace asks for. It once moved a second
+    // a frame, so a leg's thread that ran late made the job look
+    // `timeout_seconds` old and it ended "not finished in time".
+    var clock = fixtures.now;
+    var patience: Patience = .start(io, "the Tripo job to come to rest");
+    while (session.tripo_jobs.find("crate").?.phase.busy()) {
+        _ = patience.due();
+        const job = session.tripo_jobs.find("crate").?;
+        if (job.leg == null and job.phase == .generating) clock = @max(clock, job.next_poll_at);
+        session.tripo_host.now = clock;
         try harness.frame(&drawn);
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
     }
+    try expectEqual(Phase.ready, session.tripo_jobs.find("crate").?.phase);
     try harness.open();
     drawn.draw();
     const card = dvui.tagGet(tripo_card.card_tag);

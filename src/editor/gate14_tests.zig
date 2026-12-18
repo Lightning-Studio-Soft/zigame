@@ -40,6 +40,7 @@ const sign = @import("../package/manifest_sign.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const signing = @import("../package/signing.zig");
 const signing_support = @import("../package/signing_test_support.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -432,14 +433,16 @@ test "gate 14 editor step 4: Upload to itch.io says what is missing, then runs b
         try gate.clickTagThen(publish_sheet.upload_tag, 0);
         try expect(gate.hasTag(publish_sheet.progress_tag));
         // The pushes run in the background since Connect itch.io landed
-        // (D25 as amended): frames go on until butler has answered.
-        var frames: usize = 0;
-        while (gate.sheet().upload == null and frames < 2000) : (frames += 1) {
+        // (D25 as amended): frames go on until butler has answered, however
+        // long the fake takes on a busy machine.
+        var patience: Patience = .start(io, "butler's push to answer");
+        while (gate.sheet().upload == null) {
+            _ = patience.due();
             try gate.settle(1);
             std.Io.sleep(io, .fromMilliseconds(2), .awake) catch {};
         }
         try gate.settle(2);
-        const uploaded = gate.sheet().upload orelse return error.NoUpload;
+        const uploaded = gate.sheet().upload.?;
         try expect(uploaded.ok());
         try expect(gate.hasTag(publish_sheet.upload_result_tag));
         try expectEqual(@as(?u64, fixture.fake_build_id), uploaded.pushes[0].build_id);

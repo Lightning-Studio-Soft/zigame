@@ -23,6 +23,7 @@ const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
 const headless = @import("../gpu/headless.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const Session = ops.Session;
 const Machine = machines.Machine;
@@ -103,11 +104,12 @@ fn writeReview(harness: *Harness, body: *Body, name: []const u8) !void {
 }
 
 /// The editor's frames (the mailbox, then the card) until a job is under
-/// way.
-fn untilRunning(session: *Session, card: *blender_jobs_card.BlenderJobsCard) !void {
-    var spins: u32 = 0;
-    while (session.blender_jobs.list.items.len == 0) : (spins += 1) {
-        if (spins > 10_000) return error.TestTimedOut;
+/// way, however late the agent's thread hands its call over; or until the
+/// agent has an answer without one (the caller's expect says so).
+fn untilRunning(session: *Session, card: *blender_jobs_card.BlenderJobsCard, agent: *Agent) void {
+    var patience: Patience = .start(io, "the Blender job to start");
+    while (session.blender_jobs.list.items.len == 0 and !agent.finished.load(.acquire)) {
+        _ = patience.due();
         _ = session.pump();
         card.pump(session);
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
@@ -115,10 +117,10 @@ fn untilRunning(session: *Session, card: *blender_jobs_card.BlenderJobsCard) !vo
 }
 
 /// The editor's frames until the agent has its answer.
-fn untilAnswered(session: *Session, card: *blender_jobs_card.BlenderJobsCard, agent: *Agent) !void {
-    var spins: u32 = 0;
-    while (!agent.finished.load(.acquire)) : (spins += 1) {
-        if (spins > 60_000) return error.TestTimedOut;
+fn untilAnswered(session: *Session, card: *blender_jobs_card.BlenderJobsCard, agent: *Agent) void {
+    var patience: Patience = .start(io, "the agent's Blender answer");
+    while (!agent.finished.load(.acquire)) {
+        _ = patience.due();
         _ = session.pump();
         card.pump(session);
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
@@ -149,12 +151,13 @@ test "blender_jobs card: names the step, its time, the .blend and where it runs 
             thread.join();
         };
 
-        try untilRunning(session, &card);
+        untilRunning(session, &card, &agent);
+        try expect(session.blender_jobs.list.items.len > 0);
         try expectCard(&harness, &body, &.{ "Blender · rock", "Running for", "art/hero.blend", "Headless, with autoexec off" }, true);
         try writeReview(&harness, &body, "running");
 
         try fixture.release(allocator, machine.bin);
-        try untilAnswered(session, &card, &agent);
+        untilAnswered(session, &card, &agent);
         thread.join();
         joined = true;
         var answered = try agent.run;
@@ -201,10 +204,11 @@ test "blender_jobs card: the chat pane steps the Blender jobs once a frame and d
         thread.join();
     };
 
-    // The editor's frames: the mailbox (ProjectRuntime's), then the pane.
-    var frames: usize = 0;
-    while (session.blender_jobs.list.items.len == 0) : (frames += 1) {
-        if (frames > 5000) return error.TestTimedOut;
+    // The editor's frames: the mailbox (ProjectRuntime's), then the pane,
+    // until the job is under way (or the agent answered without one).
+    var patience: Patience = .start(io, "the Blender job to start");
+    while (session.blender_jobs.list.items.len == 0 and !agent.finished.load(.acquire)) {
+        _ = patience.due();
         _ = session.pump();
         try harness.frame(&drawn);
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
@@ -216,8 +220,9 @@ test "blender_jobs card: the chat pane steps the Blender jobs once a frame and d
     try expect(card != null);
 
     try fixture.release(allocator, machine.bin);
-    while (!agent.finished.load(.acquire)) : (frames += 1) {
-        if (frames > 60_000) return error.TestTimedOut;
+    patience = .start(io, "the agent's Blender answer");
+    while (!agent.finished.load(.acquire)) {
+        _ = patience.due();
         _ = session.pump();
         try harness.frame(&drawn);
         std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};

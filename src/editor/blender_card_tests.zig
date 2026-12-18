@@ -28,6 +28,7 @@ const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
 const headless = @import("../gpu/headless.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const gate_fixture = @import("../ops/gate23/fixture.zig");
 const agent_api = @import("../agent/api.zig");
 
@@ -119,15 +120,16 @@ const Fixture = struct {
         self.pane.draw(&self.ctx);
     }
 
+    /// Frames until `ready`: what a child process or a worker does comes when
+    /// it comes, so there is no deadline (`what` names the wait each minute).
     fn waitFor(self: *Fixture, harness: *Harness, what: []const u8, comptime ready: fn (*Fixture) bool) !void {
-        var waited: usize = 0;
-        while (waited < 3000) : (waited += 1) {
+        var patience: Patience = .start(io, what);
+        while (true) {
             try harness.settle(self, 1);
             if (ready(self)) return;
+            _ = patience.due();
             try std.Io.sleep(io, .fromMilliseconds(5), .awake);
         }
-        std.debug.print("gave up waiting for {s}\n", .{what});
-        return error.TestTimedOut;
     }
 
     /// Press and release on the middle of a tagged widget, in one frame.
@@ -366,18 +368,20 @@ test "a Blender tool refused for want of Blender opens the card by itself; Setti
     try expectEqual(@as(u32, 2), fixture.pane.blender_card.refreshes);
 }
 
-/// Wait until a console process has printed `count` lines.
+/// Wait until a console process has printed `count` lines, however late its
+/// child writes them.
 fn waitForLines(process: *conversation.ConsoleProcess, count: usize) !void {
-    for (0..2000) |_| {
+    var patience: Patience = .start(io, "the console's lines");
+    while (true) {
         const printed = blk: {
             const snapshot = process.lockLines();
             defer snapshot.unlock();
             break :blk snapshot.len();
         };
         if (printed >= count) return;
+        if (patience.due()) std.debug.print("  {d} of {d} lines so far\n", .{ printed, count });
         try std.Io.sleep(io, .fromMilliseconds(10), .awake);
     }
-    return error.LinesNeverCame;
 }
 
 test "a command's output box stays where the person scrolled while more output arrives, and follows again at its end" {

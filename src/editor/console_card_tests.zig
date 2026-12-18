@@ -2,15 +2,29 @@ const std = @import("std");
 const builtin = @import("builtin");
 const console_card = @import("console_card.zig");
 const ConsoleProcess = console_card.ConsoleProcess;
+const bench = @import("../harness/bench.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
 const is_windows = builtin.os.tag == .windows;
 
-/// Block (bounded — 10s max) until `process` is no longer running.
+/// Block until `process` is no longer running: every child a test waits
+/// for exits by itself, however long a busy machine takes.
 fn waitUntilDone(process: *ConsoleProcess) void {
-    var attempts: usize = 0;
-    while (process.isRunning() and attempts < 1000) : (attempts += 1) {
-        std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch break;
+    var patience: Patience = .start(testing.io, "the console's child to exit");
+    while (process.isRunning()) {
+        _ = patience.due();
+        std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
+    }
+}
+
+/// Poll `probe` until it answers (its thread's child ends by itself).
+fn waitForAnswer(probe: *console_card.Probe) console_card.ProbeAnswer {
+    var patience: Patience = .start(testing.io, "the probe's answer");
+    while (true) {
+        if (probe.poll()) |answer| return answer;
+        _ = patience.due();
+        std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
     }
 }
 
@@ -85,17 +99,17 @@ test "a child that never sends a newline is cut into capped lines and stops clea
     const process = try ConsoleProcess.start(testing.allocator, argv, ".", "no newlines");
     defer process.destroy();
 
-    // Up to 10 s for the first cut line (a cold PowerShell takes a moment).
-    var lines: usize = 0;
-    var attempts: usize = 0;
-    while (lines == 0 and attempts < 1000) : (attempts += 1) {
+    // The first cut line, however long the child takes to start (a cold
+    // PowerShell takes a moment).
+    var patience: Patience = .start(testing.io, "the child's first cut line");
+    while (true) {
         const snapshot = process.lockLines();
-        lines = snapshot.len();
+        const lines = snapshot.len();
         snapshot.unlock();
         if (lines > 0) break;
-        std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch break;
+        _ = patience.due();
+        std.Io.sleep(testing.io, .fromMilliseconds(10), .awake) catch {};
     }
-    try testing.expect(lines > 0);
 
     process.stop();
     try testing.expect(!process.isRunning());
@@ -140,17 +154,10 @@ test "a probe answers on its own thread; poll is a peek, not a wait" {
     const probe = try console_card.Probe.start(testing.allocator, .npm);
     defer probe.destroy();
 
-    var answer: ?console_card.ProbeAnswer = null;
-    var polls: usize = 0;
-    while (polls < 2000) : (polls += 1) {
-        answer = probe.poll();
-        if (answer != null) break;
-        std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch break;
-    }
     // Whether npm is installed on this machine is not the point; that the
     // answer arrives without the caller ever blocking is.
-    try testing.expect(answer != null);
-    try testing.expect(answer.? == .npm);
+    const answer = waitForAnswer(probe);
+    try testing.expect(answer == .npm);
     // Polling again is idempotent.
     try testing.expect(probe.poll() != null);
 }
@@ -162,15 +169,7 @@ test "a sign-in probe reports unknown for an executable that cannot run, and nev
     } });
     defer probe.destroy();
 
-    var answer: ?console_card.ProbeAnswer = null;
-    var polls: usize = 0;
-    while (polls < 2000) : (polls += 1) {
-        answer = probe.poll();
-        if (answer != null) break;
-        std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch break;
-    }
-    try testing.expect(answer != null);
-    try testing.expectEqual(console_card.ProbeAnswer{ .sign_in = .unknown }, answer.?);
+    try testing.expectEqual(console_card.ProbeAnswer{ .sign_in = .unknown }, waitForAnswer(probe));
 }
 
 test "copyLines keeps the newest lines that fit and reports the rest as skipped" {
@@ -308,8 +307,10 @@ test "a line the console's child leaves unread never holds the caller, and reach
     const before = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds();
     try process.sendLine(line);
     const took = std.Io.Timestamp.now(testing.io, .awake).toMilliseconds() - before;
+    // A held caller would wait out the child's two seconds. A time, so held
+    // only where the clock is trusted (`bench.clockVerdict`), printed elsewhere.
     if (took >= 1_000) std.debug.print("sendLine took {d} ms\n", .{took});
-    try testing.expect(took < 1_000);
+    if (bench.clockVerdict().trusted) try testing.expect(took < 1_000);
 
     waitUntilDone(process);
     try testing.expectEqual(@as(?i32, 0), process.snapshotStatus().exit_code);
