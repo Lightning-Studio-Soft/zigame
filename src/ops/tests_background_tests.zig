@@ -6,6 +6,7 @@ const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
 const test_children = @import("test_children.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const Project = @import("../project/project.zig").Project;
 
 const testing = std.testing;
@@ -83,15 +84,16 @@ const Agent = struct {
 };
 
 /// Pump as the editor does, until the call is answered; opens the gate after
-/// `frames` of them. Answers how many frames ran before it was.
-fn frameLoop(session: *Session, agent: *Agent, frames: u32) !u32 {
+/// `frames` of them. Answers how many frames ran before it was. No deadline:
+/// the answer is the event.
+fn frameLoop(session: *Session, agent: *Agent, frames: u32) u32 {
     var ran: u32 = 0;
-    var spins: u32 = 0;
-    while (!agent.answered.load(.acquire)) : (spins += 1) {
+    var patience: Patience = .start(io, "the agent's run_tests to be answered");
+    while (!agent.answered.load(.acquire)) {
+        _ = patience.due();
         _ = session.pump();
         ran += 1;
         if (ran >= frames) gate.store(true, .release);
-        if (spins > 20_000_000) return error.NeverAnswered;
         std.Thread.yield() catch {};
     }
     return ran;
@@ -112,7 +114,7 @@ test "the agent's run_tests leaves the frames, the world and a running game alon
 
     var agent: Agent = .{ .ops = session.threadSafeOps(), .request = .{ .dir = "suite" } };
     const thread = try std.Thread.spawn(.{}, Agent.run, .{&agent});
-    const frames = try frameLoop(session, &agent, 200);
+    const frames = frameLoop(session, &agent, 200);
     thread.join();
     const result = try agent.result;
     defer Session.freeTestRunResult(std.heap.page_allocator, result);
@@ -140,7 +142,7 @@ test "a suite that cannot be shared out, and a process that dies, run in line" {
     {
         var agent: Agent = .{ .ops = session.threadSafeOps(), .request = .{ .dir = "suite" } };
         const thread = try std.Thread.spawn(.{}, Agent.run, .{&agent});
-        _ = try frameLoop(session, &agent, 1);
+        _ = frameLoop(session, &agent, 1);
         thread.join();
         const result = try agent.result;
         defer Session.freeTestRunResult(std.heap.page_allocator, result);
@@ -153,7 +155,7 @@ test "a suite that cannot be shared out, and a process that dies, run in line" {
     try fixture.writeTests("test(\"in line two\", function(t) t.step(1) end)");
     var agent: Agent = .{ .ops = session.threadSafeOps(), .request = .{ .dir = "suite", .filter = "dies" } };
     const thread = try std.Thread.spawn(.{}, Agent.run, .{&agent});
-    _ = try frameLoop(session, &agent, 1);
+    _ = frameLoop(session, &agent, 1);
     thread.join();
     const result = try agent.result;
     defer Session.freeTestRunResult(std.heap.page_allocator, result);
@@ -170,14 +172,17 @@ test "a closing session fails the waiting call and lets its processes finish" {
     const session = fixture.session;
     try fixture.writeTests("test(\"in line two\", function(t) t.step(1) end)");
     gate.store(false, .release);
+    // The stand-ins are let go on every path; on the passing one, only after
+    // the session has closed.
+    defer gate.store(true, .release);
     launched.store(0, .release);
     _ = session.pump();
     var agent: Agent = .{ .ops = session.threadSafeOps(), .request = .{ .dir = "suite" } };
     const thread = try std.Thread.spawn(.{}, Agent.run, .{&agent});
-    var spins: u32 = 0;
-    while (launched.load(.acquire) == 0) : (spins += 1) {
+    var launching: Patience = .start(io, "a stand-in process to be launched");
+    while (launched.load(.acquire) == 0) {
+        _ = launching.due();
         _ = session.pump();
-        if (spins > 20_000_000) return error.NeverLaunched;
         std.Thread.yield() catch {};
     }
     session.mailbox.close();
@@ -185,7 +190,6 @@ test "a closing session fails the waiting call and lets its processes finish" {
     try testing.expectError(error.NotSupported, agent.result);
     open = false;
     fixture.deinit();
-    gate.store(true, .release);
 }
 
 test "the person's suite runs off the frame as the agent's does, one at a time" {
@@ -206,12 +210,13 @@ test "the person's suite runs off the frame as the agent's does, one at a time" 
     _ = session.pump();
     try expect(jobs.takePerson() == null);
     gate.store(true, .release);
-    var spins: u32 = 0;
-    const answer = while (spins < 20_000_000) : (spins += 1) {
+    var patience: Patience = .start(io, "the person's suite to be answered");
+    const answer = while (true) {
+        _ = patience.due();
         _ = session.pump();
         if (jobs.takePerson()) |answer| break answer;
         std.Thread.yield() catch {};
-    } else return error.NeverAnswered;
+    };
     defer answer.deinit(session);
     try testing.expectEqualStrings("elsewhere", answer.filter);
     try expectEqual(@as(u32, 2), (try answer.result).passed);

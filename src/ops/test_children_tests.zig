@@ -2,6 +2,7 @@
 //! the run keeps, how a report becomes results, and what is never shared.
 const std = @import("std");
 const test_children = @import("test_children.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -49,15 +50,18 @@ var launched: std.atomic.Value(u32) = .init(0);
 var at_once: std.atomic.Value(u32) = .init(0);
 var most_at_once: std.atomic.Value(u32) = .init(0);
 
-fn fakeLaunch(gpa: std.mem.Allocator, _: std.Io, asked: test_children.Command, file: []const u8) anyerror![]u8 {
+fn fakeLaunch(gpa: std.mem.Allocator, child_io: std.Io, asked: test_children.Command, file: []const u8) anyerror![]u8 {
     _ = launched.fetchAdd(1, .acq_rel);
     const now = at_once.fetchAdd(1, .acq_rel) + 1;
     defer _ = at_once.fetchSub(1, .acq_rel);
     _ = most_at_once.fetchMax(now, .acq_rel);
-    // Hold each until three run together (or give up: a run that never gets
-    // there says so in the count).
-    var spins: u32 = 0;
-    while (most_at_once.load(.acquire) < 3 and spins < 2_000_000) : (spins += 1) std.Thread.yield() catch {};
+    // Hold each until three run together: no deadline, since the helpers
+    // are threads a busy machine starts late.
+    var patience: Patience = .start(child_io, "three helpers at work at once");
+    while (most_at_once.load(.acquire) < 3) {
+        _ = patience.due();
+        std.Io.sleep(child_io, .fromMilliseconds(1), .awake) catch {};
+    }
     if (std.mem.eql(u8, file, "dies.lua")) return error.Crashed;
     return std.fmt.allocPrint(gpa, "{{\"passed\":1,\"failed\":0,\"skipped\":0,\"cases\":[{{\"name\":\"{s}\",\"file\":\"{s}\",\"outcome\":\"passed\",\"duration_ms\":1,\"message\":\"\",\"frame\":0,\"events\":[]}}]}}", .{ asked.filter, file });
 }
@@ -79,8 +83,11 @@ test "the helpers take the files the run has not, several at once" {
     const names = [_][]const u8{ "a.lua", "b.lua", "dies.lua", "d.lua" };
     try testing.expect(helper.vtable.start(helper.ctx, &names));
     // The run's first file takes until the three helpers are all at work.
-    var spins: u32 = 0;
-    while (most_at_once.load(.acquire) < 3 and spins < 2_000_000) : (spins += 1) std.Thread.yield() catch {};
+    var patience: Patience = .start(io, "the three helpers to be at work");
+    while (most_at_once.load(.acquire) < 3) {
+        _ = patience.due();
+        std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+    }
     var own: u32 = 0;
     var given: u32 = 0;
     var died: u32 = 0;
@@ -110,7 +117,7 @@ test "a run that is over before the helpers' patience starts no process" {
     if (@import("builtin").single_threaded) return error.SkipZigTest;
     resetFake();
     {
-        var children: test_children.Children = .{ .io = io, .command = command, .launch = fakeLaunch, .helpers = 3, .patience_ms = 60_000 };
+        var children: test_children.Children = .{ .io = io, .command = command, .launch = fakeLaunch, .helpers = 3, .patience_ms = std.math.maxInt(u32) };
         defer children.deinit();
         const helper = children.helper();
         try testing.expect(helper.vtable.start(helper.ctx, &.{ "a.lua", "b.lua" }));
