@@ -222,6 +222,11 @@ test "the version that went back by itself is not downloaded again" {
 
 // ─── Staging: what it refuses ────────────────────────────────────────────────
 
+test "the built-in release key is a whole Ed25519 public key, so a release build updates itself" {
+    try expectEqual(sign.public_text_len, engine.public_key.len);
+    _ = try sign.parsePublic(engine.public_key);
+}
+
 test "a build without a key never fetches anything" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();
