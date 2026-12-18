@@ -2564,6 +2564,10 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
 - `-j4` runs a Linux job's four shards at once (unasked, `zig build` runs one step fewer than the
   machine's cores); the nightly Windows jobs pass `-j3`, since four shards at once on WARP ran a
   runner out of memory.
+- A pane test's frame waits for the GPU to finish the frame two before it (`pane_test_harness`'s
+  `close`), as a window's present does with two frames in flight: on a software adapter nothing
+  else holds a test back, and a test that recorded frames faster than they were drawn kept every
+  frame's capture targets alive until the runner ran out of memory.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
   The two window-icon tests and the window-surface test skip under it, since it has no window
