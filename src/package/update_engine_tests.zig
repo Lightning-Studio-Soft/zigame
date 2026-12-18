@@ -9,6 +9,7 @@ const testing_support = @import("update_engine_testing.zig");
 const Kind = engine.Kind;
 const Sandbox = testing_support.Sandbox;
 const FakeNet = testing_support.FakeNet;
+const Watch = @import("update.zig").Watch;
 const allocator = std.testing.allocator;
 const io = std.testing.io;
 const expect = std.testing.expect;
@@ -22,6 +23,7 @@ fn stageWith(net: *FakeNet, install: *const engine.Install, overrides: struct {
     current: []const u8 = "1.1.0",
     skip: []const u8 = "",
     app_check: ?engine.AppCheck = null,
+    watch: ?*Watch = null,
 }) !engine.Staged {
     const public = try testing_support.testPublic(overrides.key_seed);
     return engine.stage(.{
@@ -34,6 +36,7 @@ fn stageWith(net: *FakeNet, install: *const engine.Install, overrides: struct {
         .manifest_url = testing_support.list_url,
         .skip = overrides.skip,
         .app_check = overrides.app_check,
+        .watch = overrides.watch,
     });
 }
 
@@ -346,6 +349,41 @@ test "a download longer than the list says stops at the list's size" {
     const staged = try stageWith(&net, &install, .{});
     try expectEqual(engine.Outcome.size_mismatch, staged.outcome);
     try expectNothingStaged(&install);
+}
+
+test "a download tells how much of it has arrived, and ends at the signed list's size" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    var install = try testing_support.installed(&sandbox, .linux_appimage, "1.1.0");
+    defer install.deinit(allocator);
+    var net: FakeNet = .{};
+    defer net.deinit();
+    try testing_support.serveRelease(&net, &sandbox, .linux_appimage, "1.2.0", .{});
+    var watch: Watch = .{};
+    const staged = try stageWith(&net, &install, .{ .watch = &watch });
+    try expectEqual(engine.Outcome.staged, staged.outcome);
+    const progress = watch.progress();
+    try expectEqual(@as(u64, net.download.len), progress.total);
+    try expectEqual(progress.total, progress.received);
+}
+
+test "a download cancelled half way stops there, says so, and leaves nothing behind" {
+    for ([_]Kind{ .linux_appimage, .windows_folder }) |kind| {
+        var sandbox = try Sandbox.init();
+        defer sandbox.deinit();
+        var install = try testing_support.installed(&sandbox, kind, "1.1.0");
+        defer install.deinit(allocator);
+        var watch: Watch = .{};
+        var net: FakeNet = .{ .watch = &watch };
+        defer net.deinit();
+        try testing_support.serveRelease(&net, &sandbox, kind, "1.2.0", .{});
+        net.cancel_after = net.download.len / 2;
+        const staged = try stageWith(&net, &install, .{ .watch = &watch });
+        try expectEqual(engine.Outcome.cancelled, staged.outcome);
+        try expectEqualStrings("1.2.0", staged.version.slice());
+        try expect(watch.progress().received < net.download.len);
+        try expectNothingStaged(&install);
+    }
 }
 
 test "a disk that fills during the download leaves nothing behind" {

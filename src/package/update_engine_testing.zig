@@ -240,6 +240,10 @@ pub const FakeNet = struct {
     offline: bool = false,
     /// Write this many bytes of the download, then fail as a full disk does.
     fail_write_after: ?usize = null,
+    /// Write this many bytes of the download, then cancel `watch` (the
+    /// person's Cancel half way), then write the rest.
+    cancel_after: ?usize = null,
+    watch: ?*update.Watch = null,
     /// While it holds true, every request waits (a slow network).
     hold: ?*std.atomic.Value(bool) = null,
     /// Every URL asked for, in order.
@@ -266,6 +270,15 @@ pub const FakeNet = struct {
             if (self.fail_write_after) |count| {
                 sink.writeAll(self.download[0..@min(count, self.download.len)]) catch return error.WriteFailed;
                 return error.WriteFailed;
+            }
+            if (self.cancel_after) |count| {
+                const half = @min(count, self.download.len);
+                sink.writeAll(self.download[0..half]) catch return error.WriteFailed;
+                sink.flush() catch return error.WriteFailed;
+                if (self.watch) |watch| watch.cancel();
+                sink.writeAll(self.download[half..]) catch return error.WriteFailed;
+                sink.flush() catch return error.WriteFailed;
+                return;
             }
             sink.writeAll(self.download) catch return error.WriteFailed;
             return;

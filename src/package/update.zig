@@ -685,6 +685,34 @@ pub const HttpFetcher = struct {
     }
 };
 
+/// **A download another thread watches, and may stop**: the bytes so far, of
+/// how many, and a request to stop. The download's writer reads `stop` at
+/// every write and fails once it is set (zigame's own update line,
+/// docs/EDITOR.md → "A newer zigame").
+pub const Watch = struct {
+    received: std.atomic.Value(u64) = .init(0),
+    /// The size the signed list gives (0 before the list is read).
+    total: std.atomic.Value(u64) = .init(0),
+    stop: std.atomic.Value(bool) = .init(false),
+
+    /// Ask the download to stop: it ends at its next write.
+    pub fn cancel(self: *Watch) void {
+        self.stop.store(true, .release);
+    }
+
+    pub fn cancelled(self: *const Watch) bool {
+        return self.stop.load(.acquire);
+    }
+
+    /// Bytes so far, and of how many.
+    pub const Progress = struct { received: u64, total: u64 };
+
+    /// Bytes so far and of how many, read on another thread.
+    pub fn progress(self: *const Watch) Progress {
+        return .{ .received = self.received.load(.acquire), .total = self.total.load(.acquire) };
+    }
+};
+
 /// A writer that forwards to another and fails once more than `limit` bytes
 /// have passed through — so a server that streams forever cannot fill the disk.
 ///
@@ -705,6 +733,8 @@ pub const Guarded = struct {
     out: *std.Io.Writer,
     limit: u64,
     written: u64 = 0,
+    /// Told every byte that passes, and read for a stop request.
+    watch: ?*Watch = null,
     writer: std.Io.Writer,
 
     pub fn init(out: *std.Io.Writer, limit: u64, buffer: []u8) Guarded {
@@ -713,6 +743,8 @@ pub const Guarded = struct {
 
     fn drain(writer: *std.Io.Writer, data: []const []const u8, splat: usize) std.Io.Writer.Error!usize {
         const self: *Guarded = @alignCast(@fieldParentPtr("writer", writer));
+        // A stop request ends the download before another byte is written.
+        if (self.watch) |watch| if (watch.cancelled()) return error.WriteFailed;
         const aux = writer.buffered();
         const aux_n = try self.out.writeSplatHeader(aux, data, splat);
         if (aux_n < writer.end) {
@@ -744,6 +776,7 @@ pub const Guarded = struct {
     /// Add `bytes` to the running total; refuses once it exceeds `limit`.
     fn count(self: *Guarded, bytes: usize) std.Io.Writer.Error!void {
         self.written += bytes;
+        if (self.watch) |watch| watch.received.store(self.written, .release);
         if (self.written > self.limit) return error.WriteFailed;
     }
 };
@@ -1134,12 +1167,13 @@ pub fn download(
     path: []const u8,
 ) ![Sha256.digest_length * 2]u8 {
     var received: u64 = 0;
-    return downloadCounting(allocator, io, fetcher, target, path, &received);
+    return downloadCounting(allocator, io, fetcher, target, path, &received, null);
 }
 
 /// `download`, and `received` is how many bytes the server sent before it
 /// stopped or was stopped: more than `target.size` means the size guard cut a
 /// download longer than its manifest says (a failed write, not a full disk).
+/// `watch`, when given, is told the bytes as they arrive and can stop it.
 pub fn downloadCounting(
     allocator: Allocator,
     io: std.Io,
@@ -1147,6 +1181,7 @@ pub fn downloadCounting(
     target: Target,
     path: []const u8,
     received: *u64,
+    watch: ?*Watch,
 ) ![Sha256.digest_length * 2]u8 {
     const buffer = try allocator.alloc(u8, buffer_len);
     defer allocator.free(buffer);
@@ -1161,6 +1196,8 @@ pub fn downloadCounting(
     var hashed = std.Io.Writer.Hashed(Sha256).initHasher(&file_writer.interface, Sha256.init(.{}), hash_buffer);
     // One byte more than promised is already a broken download: stop there.
     var guard = Guarded.init(&hashed.writer, target.size, guard_buffer);
+    guard.watch = watch;
+    if (watch) |told| told.total.store(target.size, .release);
     defer received.* = guard.written + guard.writer.end;
 
     try fetcher.fetch(target.url, &guard.writer);

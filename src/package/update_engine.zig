@@ -700,6 +700,8 @@ pub const Outcome = enum {
     not_writable,
     /// The work folder is a link, or another user's.
     not_private,
+    /// The person cancelled the download (`StageOptions.watch`).
+    cancelled,
 
     pub fn describe(self: Outcome) []const u8 {
         return switch (self) {
@@ -723,6 +725,7 @@ pub const Outcome = enum {
             .expired => "the release's update list is past its expiry date, so nothing was downloaded (an old list may have been served again)",
             .not_writable => NotHere.not_writable.describe(),
             .not_private => "zigame's update folder is not yours alone (a link, or another user's), so nothing was downloaded",
+            .cancelled => "the download was cancelled, and what had arrived was deleted",
         };
     }
 };
@@ -750,6 +753,9 @@ pub const StageOptions = struct {
     /// Tests: the clock the list's `expires` is read against (Unix seconds);
     /// null is the real one.
     now_seconds: ?i64 = null,
+    /// The editor's update line: how much of the download has arrived, and
+    /// its Cancel. Null for none.
+    watch: ?*update.Watch = null,
 };
 
 /// **Download, check and stage** the newest release for this install. The
@@ -844,6 +850,7 @@ fn expiryOf(manifest: *const update.Manifest) ?i64 {
 fn outcomeOf(err: anyerror) Outcome {
     return switch (err) {
         error.Busy => .busy,
+        error.Cancelled => .cancelled,
         error.FetchFailed, error.Timeout, error.BadUrl => .download_failed,
         error.WriteFailed, error.NoSpaceLeft, error.DiskQuota => .write_failed,
         error.SizeMismatch => .size_mismatch,
@@ -855,7 +862,7 @@ fn outcomeOf(err: anyerror) Outcome {
     };
 }
 
-const StageError = error{ Busy, SizeMismatch, DigestMismatch, NotAProgram, InsecureUrl };
+const StageError = error{ Busy, SizeMismatch, DigestMismatch, NotAProgram, InsecureUrl, Cancelled };
 
 fn stageTarget(options: StageOptions, manifest: *const update.Manifest, target: update.Target, release: []const u8) !Outcome {
     const allocator = options.allocator;
@@ -882,12 +889,16 @@ fn stageTarget(options: StageOptions, manifest: *const update.Manifest, target: 
     const download_path = try std.fs.path.join(allocator, &.{ version_dir, install.kind.assetName() });
     defer allocator.free(download_path);
     var received: u64 = 0;
-    const digest = update.downloadCounting(allocator, io, options.fetcher, target, download_path, &received) catch |err| {
+    const digest = update.downloadCounting(allocator, io, options.fetcher, target, download_path, &received, options.watch) catch |err| {
+        // The person's Cancel stops the download with a failed write.
+        if (options.watch) |watch| if (watch.cancelled()) return error.Cancelled;
         // The size guard stops a download past the list's size with a failed
         // write: a download longer than the list says, not a full disk.
         if (received > target.size) return error.SizeMismatch;
         return err;
     };
+    // A Cancel that came as the last bytes did still keeps nothing.
+    if (options.watch) |watch| if (watch.cancelled()) return error.Cancelled;
     const stat = try Dir.cwd().statFile(io, download_path, .{});
     if (stat.size != target.size) {
         log.warn("{s}: {d} bytes, the signed list says {d}", .{ target.url, stat.size, target.size });
