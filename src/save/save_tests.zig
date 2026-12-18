@@ -200,6 +200,128 @@ test "a row's key is the key its entity carries after the load, so saving after 
     try expectEqualStrings("Hero", third_world.world.getName(third_world.hero().?).?);
 }
 
+/// A `Persist` carrying `key`.
+fn keyed(key: []const u8) components.Persist {
+    var mark = components.Persist{};
+    @memcpy(mark.key[0..key.len], key);
+    mark.key_len = @intCast(key.len);
+    return mark;
+}
+
+/// `text` loaded onto a fresh copy of the scene and saved, then that save
+/// loaded onto another fresh copy and saved: the same bytes, as the fuzz
+/// step's `save` target asks.
+fn expectSavedAfterLoadReadsBack(text: []const u8) !void {
+    var first_world = try Fixture.init();
+    defer first_world.deinit();
+    try first_world.build();
+    _ = try save.read(allocator, &first_world.world, &first_world.registry, text);
+    const first = try save.write(allocator, &first_world.world, &first_world.registry, .{});
+    defer allocator.free(first);
+
+    var second_world = try Fixture.init();
+    defer second_world.deinit();
+    try second_world.build();
+    _ = try save.read(allocator, &second_world.world, &second_world.registry, first);
+    const second = try save.write(allocator, &second_world.world, &second_world.registry, .{});
+    defer allocator.free(second);
+    try expectEqualStrings(first, second);
+}
+
+test "an entity that took a destroyed entity's id loads as itself, never into the scene's entity there" {
+    // A destroyed entity's id is the next one a new entity gets. The keyed
+    // hero is gone and a dropped coin, with no key, took its id: the save's
+    // row for that id is the coin. Matched to the scene's hero by id (an
+    // empty key matched any), the load kept the hero's name and Health under
+    // the coin's components, and saving after it wrote another file (the fuzz
+    // step's `save` finding: `tests/fuzz/save/repro-unkeyed-row-on-a-destroyed-keyed-id.json`).
+    var played = try Fixture.init();
+    defer played.deinit();
+    try played.build();
+    const hero = played.hero().?;
+    played.world.destroyEntity(hero);
+    const coin = try played.world.createNamedEntity("Dropped coin");
+    try expectEqual(hero, coin);
+    try played.world.setComponent(coin, Transform, .{ .position = math.vec3(5, 0, 0) });
+    try played.world.setComponent(coin, components.Persist, .{});
+    const text = try save.write(allocator, &played.world, &played.registry, .{});
+    defer allocator.free(text);
+
+    var loaded = try Fixture.init();
+    defer loaded.deinit();
+    try loaded.build();
+    _ = try save.read(allocator, &loaded.world, &loaded.registry, text);
+    try expect(loaded.hero() == null);
+    try expectEqualStrings("Dropped coin", loaded.world.getName(coin).?);
+    try expect(loaded.world.getComponent(coin, components.Health) == null);
+    const again = try save.write(allocator, &loaded.world, &loaded.registry, .{});
+    defer allocator.free(again);
+    try expectEqualStrings(text, again);
+
+    // The other way round: a keyed entity in a taken coin's place is not
+    // that coin either.
+    var replaced = try Fixture.init();
+    defer replaced.deinit();
+    try replaced.build();
+    const first_coin = hero + 1;
+    replaced.world.destroyEntity(first_coin);
+    const lever = try replaced.world.createNamedEntity("Lever");
+    try expectEqual(first_coin, lever);
+    try replaced.world.setComponent(lever, components.Persist, keyed("lever"));
+    const lever_text = try save.write(allocator, &replaced.world, &replaced.registry, .{});
+    defer allocator.free(lever_text);
+
+    var lever_loaded = try Fixture.init();
+    defer lever_loaded.deinit();
+    try lever_loaded.build();
+    _ = try save.read(allocator, &lever_loaded.world, &lever_loaded.registry, lever_text);
+    try expectEqualStrings("Lever", lever_loaded.world.getName(lever).?);
+    try expect(lever_loaded.world.getComponent(lever, Transform) == null);
+    try expectEqual(@as(usize, 2), lever_loaded.coins());
+    const lever_again = try save.write(allocator, &lever_loaded.world, &lever_loaded.registry, .{});
+    defer allocator.free(lever_again);
+    try expectEqualStrings(lever_text, lever_again);
+}
+
+test "a row a load re-creates under a new id never takes the id of an entity the same load destroyed" {
+    // Two rows keyed "hero", neither at the hero's id: the scene's hero is not
+    // in this save and is destroyed. The second row's id is the first's, so it
+    // took the next id the world handed out, which was the hero's freed one.
+    // The next load found "hero" at the hero's id, kept the scene's hero for
+    // it (its name and Health too) and saved another file.
+    try expectSavedAfterLoadReadsBack(
+        \\{"zigame_save":1,"entities":[
+        \\{"id":2,"key":"","name":"Coin","components":{"Persist":{}}},
+        \\{"id":3,"key":"","name":"Coin","components":{"Persist":{}}},
+        \\{"id":4,"key":"","name":"Coin","components":{"Persist":{}}},
+        \\{"id":5,"key":"hero","name":"Ghost","components":{"Persist":{"key":"hero"}}},
+        \\{"id":5,"key":"hero","name":"Ghost","components":{"Persist":{"key":"hero"}}}]}
+    );
+}
+
+test "every row a load applies comes back an active Persist with the row's key, so the next load counts the same keys" {
+    // Three rows keyed "hero": the scene's hero is not in the save. One row
+    // has no `Persist` and one turns it off, neither of which the engine
+    // writes; both were left out of the next save, whose one "hero" row then
+    // matched the scene's hero by its unique key.
+    const text =
+        \\{"zigame_save":1,"entities":[
+        \\{"id":5,"key":"hero","name":"Ghost","components":{"Persist":{"key":"hero"}}},
+        \\{"id":6,"key":"hero","name":"Ghost","components":{}},
+        \\{"id":7,"key":"hero","name":"Ghost","components":{"Persist":{"key":"hero","active":false}}}]}
+    ;
+    try expectSavedAfterLoadReadsBack(text);
+    var loaded = try Fixture.init();
+    defer loaded.deinit();
+    try loaded.build();
+    _ = try save.read(allocator, &loaded.world, &loaded.registry, text);
+    for ([_]u32{ 6, 7 }) |entity| {
+        const mark = loaded.world.getComponent(entity, components.Persist);
+        try expect(mark != null and mark.?.active);
+        try expectEqualStrings("hero", mark.?.getKey());
+    }
+}
+
 test "a marked entity the save does not know about is destroyed" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
