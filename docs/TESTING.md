@@ -2027,9 +2027,15 @@ another list times that run's ratio to it in the file's module.
 **What a test costs besides its time:** next to each `<shard>.tsv`, `-Dtest-times` writes
 `<shard>.tsv.cpu`, a line a test: `<wall ns>`, `<CPU ns>` (the test process's and every
 program's it started), `<programs started>` (Windows only; 0 elsewhere), `<cleanup ns>` (the
-allocator's leak check and the test's `io` after it returned) and the name; its last line,
-`(process)`, is the whole shard. A wall time far over the CPU time is a test that waited: on
-a sleep, the GPU, a disk or a program.
+allocator's leak check and the test's `io` after it returned), `<memory bytes>` and `<peak
+bytes>` (what the process held once the test had ended, and the most it had held by then:
+committed bytes on Windows, resident ones on Linux, 0 elsewhere) and the name; its last line,
+`(process)`, is the whole shard. A wall time far over the CPU time is a test that waited: on a
+sleep, the GPU, a disk or a program. On a GPU that runs on the CPU every texture is the
+process's memory, and the shards of a job share the machine's, so a shard that grows test after
+test, or one test that needs gigabytes, fails an allocation in whatever test runs next;
+`tools/ci/test_times.sh` names each shard's peak, the tests after which a shard held the most
+more, and the tests that raised its peak the most.
 
 **A shard's world is its environment.** Shards run at the same time, so two tests in two
 shards must never share a place. Each shard process makes a folder of its own, of a random
@@ -2564,7 +2570,8 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   icons and gives a window no native handles; the Windows set runs them.
 - Each job writes every test's time (`-Dtest-times`), prints `tools/ci/test_times.sh`'s summary
   even after a time-out (each shard finished or the test it stopped in, each test whose process
-  ended in it, then the slowest), and uploads the files as `gpu-test-times-<os>-<job>`.
+  ended in it, the slowest, then each shard's peak memory and the tests that added to it or raised
+  it the most), and uploads the files as `gpu-test-times-<os>-<job>`.
 - The pictures are held to the same tolerance as on a GPU ("Pictures"); there is no set of
   pictures per adapter. lavapipe runs with `GALLIVM_PERF=no_aos_sampling`: by default it filters
   an 8-bit texture in 8-bit fixed point, so a few of the comparisons FXAA's edge search makes

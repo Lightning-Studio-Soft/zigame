@@ -1,12 +1,15 @@
 #!/usr/bin/env bash
 # Says what the files `-Dtest-times=<dir>` wrote tell (docs/TESTING.md -> "Shards"): for each
 # shard, whether it finished, and if not, the test it was in when it stopped; each test that
-# ended its process (a crash the build runner restarted after); then the slowest tests.
+# ended its process (a crash the build runner restarted after); then the slowest tests; then the
+# most memory each shard held, and the tests that added to it or raised its peak the most.
 #
-#   tools/ci/test_times.sh <dir> [how many slowest, default 25]
+#   tools/ci/test_times.sh <dir> [how many slowest and memory, default 25]
 #
 # A times file has `# started <name>` as each test starts and `<nanoseconds>\t<name>` when it
-# ends. CI's GPU jobs run it after their tests, even after a time-out, and upload the files.
+# ends; next to it `<shard>.tsv.cpu` has a line a test, its fifth and sixth fields the bytes the
+# process held after it and the most it had held. CI's GPU jobs run it after their tests, even
+# after a time-out, and upload the files.
 set -uo pipefail
 
 dir="${1:?usage: tools/ci/test_times.sh <dir> [how many slowest]}"
@@ -39,3 +42,56 @@ echo "the slowest $slowest:"
 # under pipefail sort's SIGPIPE makes the step exit 141.
 grep -hv '^#' "${files[@]}" | sort -rn |
     awk -F'\t' -v slowest="$slowest" 'NR <= slowest { printf "  %.1f s  %s\n", $1 / 1e9, $2 }'
+
+# What each shard held (`<shard>.tsv.cpu`: the bytes the process held after each test, then the
+# most it had held by then), the tests after which it held the most more than before, and the
+# tests that raised its peak the most: on a GPU that runs on the CPU (WARP, lavapipe) a shard that
+# grows test after test, or one that needs gigabytes, runs the machine out of memory in whatever
+# test comes next. A file from before the memory fields has five fields and says nothing here.
+added=""
+raised=""
+for file in "$dir"/*.tsv.cpu; do
+    [ -f "$file" ] || continue
+    shard="$(basename "$file" .tsv.cpu)"
+    times="${file%.cpu}"
+    [ -f "$times" ] || times=/dev/null
+    # A process's first test is measured from nothing, so only a test after another in the
+    # same process is blamed: a `(process)` line ends one, and so does a test the times file
+    # shows started and never ended (a crash), whose restart begins at the next test.
+    result="$(awk -F'\t' -v shard="$shard" '
+        FNR == NR {
+            if (/^# started /) { name = substr($0, 11); if (crashed) fresh[name] = 1; crashed = 1 }
+            else if (/\t/) crashed = 0
+            next
+        }
+        NF < 7 { next }
+        $6 > most { most = $6 }
+        $7 == "(process)" { held = -1; next }
+        {
+            if ($7 in fresh) held = -1
+            if (held >= 0 && $5 > held) printf "added\t%d\t%s\n", $5 - held, $7
+            if (held >= 0 && $6 > peak) printf "raised\t%d\t%s\n", $6 - peak, $7
+            held = $5
+            peak = $6
+        }
+        END { if (most > 0) printf "%s: held at most %d MB\n", shard, most / 1048576 }
+    ' held=-1 "$times" held=-1 "$file")"
+    printf '%s\n' "$result" | grep -v '^added\|^raised' | grep . || true
+    added+="$(printf '%s\n' "$result" | grep '^added' || true)"$'\n'
+    raised+="$(printf '%s\n' "$result" | grep '^raised' || true)"$'\n'
+done
+# The largest first, in MB.
+largest() {
+    printf '%s' "$1" | grep . | cut -f2- | sort -rn |
+        awk -F'\t' -v many="$slowest" 'NR <= many { printf "  +%d MB  %s\n", $1 / 1048576, $2 }'
+}
+added="$(largest "$added")"
+raised="$(largest "$raised")"
+if [ -n "$added" ]; then
+    echo "the tests after which a shard held the most more:"
+    printf '%s\n' "$added"
+fi
+if [ -n "$raised" ]; then
+    echo "the tests that raised a shard's peak the most:"
+    printf '%s\n' "$raised"
+fi

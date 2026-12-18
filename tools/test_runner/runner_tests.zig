@@ -27,6 +27,11 @@ test {
 const fixture_test_count = 12;
 const fixture_skips: usize = if (builtin.os.tag == .windows) 1 else 2;
 
+/// Where the runner reads what its process holds in memory (`<file>.cpu`'s
+/// fifth and sixth fields): its committed bytes on Windows, its resident ones
+/// on Linux.
+const memory_read = builtin.os.tag == .windows or builtin.os.tag == .linux;
+
 /// How long the runner's output may stay open after it exits. The program the
 /// fixture leaves running lives about a minute.
 const output_ends_within_ms = 15_000;
@@ -284,7 +289,7 @@ test "a plain run of one shard runs only its tests, says which shard it is, and 
     try expect(world_ok);
 }
 
-test "--times writes each test's wall time, and next to it what each cost: CPU time, programs started and the cleanup, then the whole process" {
+test "--times writes each test's wall time, and next to it what each cost: CPU time, programs started, the cleanup and the memory held, then the whole process" {
     var rig = try Rig.init();
     defer rig.deinit();
     const world_arg = try rig.worldArg("times");
@@ -317,12 +322,13 @@ test "--times writes each test's wall time, and next to it what each cost: CPU t
     }
     try expectEqual(@as(usize, fixture_test_count), timed);
 
-    // `<wall>\t<cpu>\t<programs>\t<cleanup>\t<name>`, then `(process)`.
+    // `<wall>\t<cpu>\t<programs>\t<cleanup>\t<memory>\t<peak>\t<name>`, then `(process)`.
     const costs = try rig.tmp.dir.readFileAlloc(io, "times/all-1-of-1.tsv.cpu", allocator, .limited(1 << 20));
     defer allocator.free(costs);
     var costed: usize = 0;
     var process_line = false;
     var programs_started: u64 = 0;
+    var peak_so_far: u64 = 0;
     var cost_lines = std.mem.tokenizeScalar(u8, costs, '\n');
     while (cost_lines.next()) |line| {
         try expect(!process_line); // `(process)` is the last line
@@ -331,7 +337,18 @@ test "--times writes each test's wall time, and next to it what each cost: CPU t
         const cpu = try std.fmt.parseUnsigned(u64, fields.next().?, 10);
         const programs = try std.fmt.parseUnsigned(u64, fields.next().?, 10);
         _ = try std.fmt.parseUnsigned(u64, fields.next().?, 10);
+        const memory = try std.fmt.parseUnsigned(u64, fields.next().?, 10);
+        const peak = try std.fmt.parseUnsigned(u64, fields.next().?, 10);
         const name = fields.rest();
+        if (memory_read) {
+            // What the process held: a running program holds at least its
+            // own code and stack. The peak counts what it holds now, and
+            // never falls.
+            try expect(memory > 1 << 16);
+            try expect(peak >= memory);
+            try expect(peak >= peak_so_far);
+            peak_so_far = peak;
+        }
         if (std.mem.eql(u8, name, "(process)")) {
             process_line = true;
             try expect(wall > 0);
