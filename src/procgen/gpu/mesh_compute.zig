@@ -10,6 +10,7 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const compute = @import("../../gpu/compute.zig");
+const submit = @import("../../gpu/submit.zig");
 
 /// Mesh extraction parameters matching the GPU uniform layout.
 /// Must be kept in sync with `shaders/compute/surface_nets.wgsl`.
@@ -196,14 +197,8 @@ pub const MeshExtractor = struct {
             };
             const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &enc_desc);
             wgpu.wgpuCommandEncoderCopyBufferToBuffer(encoder, counters_buf, 0, counters_readback, 0, counters_size);
-            const cmd_desc = wgpu.WGPUCommandBufferDescriptor{
-                .nextInChain = null,
-                .label = wgpu.WGPUStringView{ .data = "copy_cmd", .length = 8 },
-            };
-            const cmd = wgpu.wgpuCommandEncoderFinish(encoder, &cmd_desc);
-            wgpu.wgpuQueueSubmit(self.queue, 1, &cmd);
-            wgpu.wgpuCommandBufferRelease(cmd);
-            wgpu.wgpuCommandEncoderRelease(encoder);
+            // A dropped copy (a GPU error, a lost device) has no counts to read.
+            if (!submit.submitEncoderChecked(self.queue, encoder, "copy_cmd")) return error.MapFailed;
         }
 
         // Map counters
@@ -242,14 +237,7 @@ pub const MeshExtractor = struct {
             const encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device, &enc_desc);
             wgpu.wgpuCommandEncoderCopyBufferToBuffer(encoder, vertices_buf, 0, vert_readback, 0, actual_vert_size);
             wgpu.wgpuCommandEncoderCopyBufferToBuffer(encoder, indices_buf, 0, idx_readback, 0, actual_idx_size);
-            const cmd_desc = wgpu.WGPUCommandBufferDescriptor{
-                .nextInChain = null,
-                .label = wgpu.WGPUStringView{ .data = "mesh_cmd", .length = 8 },
-            };
-            const cmd = wgpu.wgpuCommandEncoderFinish(encoder, &cmd_desc);
-            wgpu.wgpuQueueSubmit(self.queue, 1, &cmd);
-            wgpu.wgpuCommandBufferRelease(cmd);
-            wgpu.wgpuCommandEncoderRelease(encoder);
+            if (!submit.submitEncoderChecked(self.queue, encoder, "mesh_cmd")) return error.MapFailed;
         }
 
         // Map vertices

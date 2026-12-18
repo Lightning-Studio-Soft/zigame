@@ -76,10 +76,11 @@ Each one cost a bug; the doc in brackets has the story and the detail.
   `present_smoothly` on in a headless host, never let the simulation read it; a system that
   teleports inside the tick moves past the snap rule or calls `Motion.reset`
   [docs/RENDERING.md → "Smooth motion"].
-- ⚠ **GPU.** Submit an encoder through `gpu/submit.submitEncoder` and release it and its
-  command buffer; never assume a surface's format — build every pipeline of the frame for
-  `Presenter.renderFormat()`, never `surface_config.format`
-  [docs/RENDERING.md → "The swapchain"].
+- ⚠ **GPU.** Submit every encoder through `gpu/submit.submitEncoder` (it releases the encoder
+  and its command buffer, and drops them after a GPU error or a lost device;
+  `submit_scan_tests.zig` fails on any other `wgpuQueueSubmit`); never assume a surface's
+  format — build every pipeline of the frame for `Presenter.renderFormat()`, never
+  `surface_config.format` [docs/RENDERING.md → "GPU errors", "The swapchain"].
 - ⚠ **The browser build compiles the Session.** A thread or process spawn reachable from the
   Session fails `test:all`'s wasm32 compile and nowhere else; the core tier stays
   browser-clean (`web-check`) [docs/WEB.md].

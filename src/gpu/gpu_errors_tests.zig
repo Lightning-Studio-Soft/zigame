@@ -89,6 +89,28 @@ test "a device destroyed or released on purpose is not a lost one, and every lat
     try std.testing.expect(gpu_errors.deviceLost());
 }
 
+test "a reported error that says the device is lost is a lost device, and every later submit is dropped" {
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+
+    // What wgpu-native hands the uncaptured-error callback once memory ran
+    // short and the device was lost (a Windows CI runner under WARP): a
+    // validation error, never the device-lost callback with a real reason.
+    gpu_errors.report("validation", "Validation Error\n\nCaused by:\n  In wgpuQueueWriteBuffer\n    Parent device is lost\n");
+    try std.testing.expect(gpu_errors.deviceLost());
+    try std.testing.expect(gpu_errors.takeSuspect());
+    try std.testing.expect(gpu_errors.takeSuspect());
+
+    // Any other error is not a loss: the next frame draws.
+    gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    gpu_errors.report("validation", "a bind group names a released view");
+    try std.testing.expect(!gpu_errors.deviceLost());
+    try std.testing.expect(gpu_errors.takeSuspect());
+    try std.testing.expect(!gpu_errors.takeSuspect());
+}
+
 /// A folder under a temp dir for the crash reports, and the switch turned on
 /// with a project folder that must never appear in a note.
 const Reports = struct {

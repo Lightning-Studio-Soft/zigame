@@ -19,6 +19,7 @@
 //! browser build as it does natively.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const submit = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
@@ -169,10 +170,7 @@ pub const Prefilter = struct {
             wgpu.wgpuRenderPassEncoderDraw(pass, 3, 1, 0, 0);
             passes.endRender(pass);
         }
-        const commands = wgpu.wgpuCommandEncoderFinish(encoder, &.{ .label = .{ .data = "probe_prefilter", .length = 15 } });
-        wgpu.wgpuQueueSubmit(self.queue, 1, &commands);
-        wgpu.wgpuCommandBufferRelease(commands);
-        wgpu.wgpuCommandEncoderRelease(encoder);
+        submit.submitEncoder(self.queue, encoder, "probe_prefilter");
     }
 };
 

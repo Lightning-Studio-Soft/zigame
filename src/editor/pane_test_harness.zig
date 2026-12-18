@@ -24,6 +24,8 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const theme_dvui = @import("theme_dvui.zig");
 const headless = @import("../gpu/headless.zig");
+const submit = @import("../gpu/submit.zig");
+const gpu_errors = @import("../gpu/gpu_errors.zig");
 const hud_dvui = @import("../gpu/hud_dvui.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 
@@ -265,13 +267,7 @@ pub const Harness = struct {
             wgpu.wgpuRenderPassEncoderRelease(self.pass);
         }
         self.overlay.renderer.command_encoder = null;
-        const command = wgpu.wgpuCommandEncoderFinish(self.encoder, &wgpu.WGPUCommandBufferDescriptor{
-            .nextInChain = null,
-            .label = .{ .data = "pane-test", .length = 9 },
-        });
-        wgpu.wgpuQueueSubmit(self.device.queue, 1, &command);
-        wgpu.wgpuCommandBufferRelease(command);
-        wgpu.wgpuCommandEncoderRelease(self.encoder);
+        submit.submitEncoder(self.device.queue, self.encoder, "pane-test");
         self.pass = null;
         self.encoder = null;
         // ⚠ **Poll, or nothing the frame released is ever actually freed.**
@@ -284,8 +280,9 @@ pub const Harness = struct {
         // tracker that never runs. The gate-7 scenario died at
         // `wgpuDeviceCreateTexture 'dvui_target': Not enough memory left` a few
         // thousand frames in, the first time the blur was on by default
-        // (2026-09-05).
-        _ = wgpu.wgpuDevicePoll(self.device.device, 0, null);
+        // (2026-09-05). Never on a lost device: wgpu-native's poll is fatal when
+        // it fails, and it fails on a device the driver lost.
+        if (!gpu_errors.deviceLost()) _ = wgpu.wgpuDevicePoll(self.device.device, 0, null);
     }
 
     /// One whole frame drawn by `body.draw()` — the shape most tests want

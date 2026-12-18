@@ -24,6 +24,7 @@ const WorldRenderer = world_renderer.WorldRenderer;
 const ColorTarget = world_renderer.ColorTarget;
 const log = @import("../util/log.zig").scoped(.headless);
 const gpu_errors = @import("gpu_errors.zig");
+const submit = @import("submit.zig");
 
 /// Bytes-per-row alignment wgpu requires for texture→buffer copies.
 pub const copy_row_alignment: u32 = 256;
@@ -373,11 +374,16 @@ fn requestDevice(instance: wgpu.WGPUInstance, adapter: wgpu.WGPUAdapter) wgpu.WG
     return device;
 }
 
-pub const ReadbackError = error{ BufferCreate, MapFailed, OutOfMemory };
+/// What a readback can fail with. `DeviceLost`: the device is gone, and every
+/// later readback says so at once, never waiting on work that cannot run.
+/// `CopyDropped`: a GPU error since the last submit dropped the copy (the next
+/// frame draws), so the buffer holds nothing of `target`.
+pub const ReadbackError = error{ BufferCreate, MapFailed, OutOfMemory, DeviceLost, CopyDropped };
 
 /// Copy a rendered `target` into tightly packed RGBA8 bytes (rows top to bottom).
 /// Blocks until the GPU has finished the copy. Caller owns the result.
 pub fn readback(allocator: std.mem.Allocator, instance: wgpu.WGPUInstance, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, target: *const ColorTarget) ReadbackError![]u8 {
+    if (gpu_errors.deviceLost()) return error.DeviceLost;
     const row_bytes: u32 = target.width * 4;
     const padded_row: u32 = (row_bytes + copy_row_alignment - 1) / copy_row_alignment * copy_row_alignment;
     const buffer_size: u64 = @as(u64, padded_row) * target.height;
@@ -406,11 +412,9 @@ pub fn readback(allocator: std.mem.Allocator, instance: wgpu.WGPUInstance, devic
     };
     const extent = wgpu.WGPUExtent3D{ .width = target.width, .height = target.height, .depthOrArrayLayers = 1 };
     wgpu.wgpuCommandEncoderCopyTextureToBuffer(encoder, &source, &destination, &extent);
-    const cmd_desc = wgpu.WGPUCommandBufferDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "readback", .length = 8 } };
-    const cmd = wgpu.wgpuCommandEncoderFinish(encoder, &cmd_desc);
-    wgpu.wgpuQueueSubmit(queue, 1, &cmd);
-    wgpu.wgpuCommandBufferRelease(cmd);
-    wgpu.wgpuCommandEncoderRelease(encoder);
+    if (!submit.submitEncoderChecked(queue, encoder, "readback")) {
+        return if (gpu_errors.deviceLost()) error.DeviceLost else error.CopyDropped;
+    }
 
     // Map and wait: the callback fires from ProcessEvents once the copy is done.
     const MapState = enum(u8) { pending, ok, failed };

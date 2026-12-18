@@ -11,6 +11,8 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const pipeline_share = @import("pipeline_share.zig");
+const submit = @import("submit.zig");
+const gpu_errors = @import("gpu_errors.zig");
 
 /// A compiled compute pipeline ready for dispatch.
 pub const ComputePipeline = struct {
@@ -131,18 +133,13 @@ pub const ComputePass = struct {
         wgpu.wgpuComputePassEncoderEnd(pass);
         wgpu.wgpuComputePassEncoderRelease(pass);
 
-        const cmd_desc = wgpu.WGPUCommandBufferDescriptor{
-            .nextInChain = null,
-            .label = wgpu.WGPUStringView{ .data = "compute_cmd", .length = 11 },
-        };
-        const cmd_buffer = wgpu.wgpuCommandEncoderFinish(encoder, &cmd_desc);
-        wgpu.wgpuQueueSubmit(queue, 1, &cmd_buffer);
-        wgpu.wgpuCommandBufferRelease(cmd_buffer);
-        wgpu.wgpuCommandEncoderRelease(encoder);
+        submit.submitEncoder(queue, encoder, "compute_cmd");
     }
 
     /// Dispatch with a copy from a storage buffer to a mappable readback buffer.
     /// Returns after the copy is submitted (does not wait for GPU completion).
+    /// A copy dropped after a GPU error (`submit.submitEncoder`) leaves
+    /// `dst_buffer` as it was; after a lost device `mapBufferSync` gives null.
     pub fn dispatchAndCopy(
         device: wgpu.WGPUDevice,
         queue: wgpu.WGPUQueue,
@@ -177,14 +174,7 @@ pub const ComputePass = struct {
         // Copy storage → readback
         wgpu.wgpuCommandEncoderCopyBufferToBuffer(encoder, src_buffer, 0, dst_buffer, 0, copy_size);
 
-        const cmd_desc = wgpu.WGPUCommandBufferDescriptor{
-            .nextInChain = null,
-            .label = wgpu.WGPUStringView{ .data = "compute_cmd", .length = 11 },
-        };
-        const cmd_buffer = wgpu.wgpuCommandEncoderFinish(encoder, &cmd_desc);
-        wgpu.wgpuQueueSubmit(queue, 1, &cmd_buffer);
-        wgpu.wgpuCommandBufferRelease(cmd_buffer);
-        wgpu.wgpuCommandEncoderRelease(encoder);
+        submit.submitEncoder(queue, encoder, "compute_cmd");
     }
 };
 
@@ -233,30 +223,36 @@ pub fn createUniformBuffer(device: wgpu.WGPUDevice, label: []const u8, data: []c
 
 /// Map a buffer for reading and block until ready.
 /// Returns a slice of the mapped data. Caller must call `wgpuBufferUnmap` after reading.
+/// Null when the device was lost (nothing is waited on) or the map failed:
+/// wgpu-native's `wgpuBufferGetConstMappedRange` of a buffer that is not
+/// mapped is fatal, so it is asked only after a map that succeeded.
 pub fn mapBufferSync(instance: wgpu.WGPUInstance, buffer: wgpu.WGPUBuffer, size: u64) ?[*]const u8 {
-    var mapped = false;
+    if (gpu_errors.deviceLost()) return null;
+    const Mapping = struct { done: bool = false, status: wgpu.WGPUMapAsyncStatus = wgpu.WGPUMapAsyncStatus_Error };
+    var mapping: Mapping = .{};
     _ = wgpu.wgpuBufferMapAsync(buffer, wgpu.WGPUMapMode_Read, 0, size, .{
         .nextInChain = null,
         .mode = wgpu.WGPUCallbackMode_AllowProcessEvents,
         .callback = &struct {
             fn cb(
-                _: wgpu.WGPUMapAsyncStatus,
+                status: wgpu.WGPUMapAsyncStatus,
                 _: wgpu.WGPUStringView,
                 userdata1: ?*anyopaque,
                 _: ?*anyopaque,
             ) callconv(.c) void {
-                const flag: *bool = @ptrCast(@alignCast(userdata1));
-                flag.* = true;
+                const out: *Mapping = @ptrCast(@alignCast(userdata1));
+                out.* = .{ .done = true, .status = status };
             }
         }.cb,
-        .userdata1 = @ptrCast(&mapped),
+        .userdata1 = @ptrCast(&mapping),
         .userdata2 = null,
     });
 
     // Poll until mapping completes
-    while (!mapped) {
+    while (!mapping.done) {
         wgpu.wgpuInstanceProcessEvents(instance);
     }
+    if (mapping.status != wgpu.WGPUMapAsyncStatus_Success) return null;
 
     const ptr = wgpu.wgpuBufferGetConstMappedRange(buffer, 0, size);
     if (ptr) |p| {

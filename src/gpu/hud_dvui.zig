@@ -27,6 +27,7 @@
 //! handful of labels; `last_draw_ns` reports it. See `docs/HUD.md`.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const submit = @import("submit.zig");
 const passes = @import("passes.zig");
 const sdl3 = @import("sdl3");
 const platform = @import("../platform/window_sdl3.zig");
@@ -311,13 +312,7 @@ pub const HudOverlay = struct {
         self.renderer.command_encoder = null;
         if (timed) |*scope| scope.end(encoder, only_first);
 
-        const command = wgpu.wgpuCommandEncoderFinish(encoder, &wgpu.WGPUCommandBufferDescriptor{
-            .nextInChain = null,
-            .label = .{ .data = "hud", .length = 3 },
-        });
-        wgpu.wgpuQueueSubmit(self.queue, 1, &command);
-        wgpu.wgpuCommandBufferRelease(command);
-        wgpu.wgpuCommandEncoderRelease(encoder);
+        submit.submitEncoder(self.queue, encoder, "hud");
 
         const elapsed = self.platform.nanoTime() - started;
         self.last_draw_ns = if (elapsed > 0) @intCast(elapsed) else 0;

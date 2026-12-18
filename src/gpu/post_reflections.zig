@@ -19,6 +19,7 @@
 //! frame, for the reason `gpu/post_effects.zig` gives.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const submit_mod = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const zm = @import("zmath");
 const math = @import("../math/vec.zig");
@@ -396,10 +397,7 @@ const Recording = struct {
     }
 
     fn submit(self: *Recording) void {
-        const command = wgpu.wgpuCommandEncoderFinish(self.encoder, &.{ .nextInChain = null, .label = label("reflections") });
-        wgpu.wgpuQueueSubmit(self.owner.queue, 1, &command);
-        wgpu.wgpuCommandBufferRelease(command);
-        wgpu.wgpuCommandEncoderRelease(self.encoder);
+        submit_mod.submitEncoder(self.owner.queue, self.encoder, "reflections");
         for (self.groups[0..self.count]) |group| wgpu.wgpuBindGroupRelease(group);
         self.* = undefined;
     }

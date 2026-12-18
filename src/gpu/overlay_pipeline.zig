@@ -24,6 +24,7 @@
 //! nothing, so a `Vertex.color` lands as itself.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const submit = @import("submit.zig");
 const pipeline_share = @import("pipeline_share.zig");
 const passes = @import("passes.zig");
 const math = @import("../math/vec.zig");
@@ -242,11 +243,7 @@ pub const OverlayPipeline = struct {
         passes.endRender(pass);
         self.surface.composite(encoder, target_view);
 
-        const cmd_desc = wgpu.WGPUCommandBufferDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "overlay", .length = 7 } };
-        const cmd_buf = wgpu.wgpuCommandEncoderFinish(encoder, &cmd_desc);
-        wgpu.wgpuQueueSubmit(self.queue, 1, &cmd_buf);
-        wgpu.wgpuCommandBufferRelease(cmd_buf);
-        wgpu.wgpuCommandEncoderRelease(encoder);
+        submit.submitEncoder(self.queue, encoder, "overlay");
     }
 
     /// Grow the vertex buffer to hold `wanted`, doubling. Called before any

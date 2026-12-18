@@ -7,6 +7,7 @@ const std = @import("std");
 const wgpu = @import("wgpu");
 const dvui = @import("dvui");
 const headless = @import("../gpu/headless.zig");
+const submit = @import("../gpu/submit.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const png = @import("../image/png.zig");
 
@@ -129,11 +130,8 @@ pub fn capture(
     renderer.current_pass = null;
     renderer.command_encoder = null;
     pass_closed = true;
-    const command_desc = wgpu.WGPUCommandBufferDescriptor{ .nextInChain = null, .label = wgpu.WGPUStringView{ .data = "driver_capture", .length = 14 } };
-    const command = wgpu.wgpuCommandEncoderFinish(encoder, &command_desc);
-    wgpu.wgpuQueueSubmit(gpu.queue, 1, &command);
-    wgpu.wgpuCommandBufferRelease(command);
-    wgpu.wgpuCommandEncoderRelease(encoder);
+    // A dropped frame (a GPU error, a lost device) drew nothing to capture.
+    if (!submit.submitEncoderChecked(gpu.queue, encoder, "driver_capture")) return error.FrameDropped;
 
     const pixels = try headless.readback(allocator, gpu.instance, gpu.device, gpu.queue, &target);
     defer allocator.free(pixels);

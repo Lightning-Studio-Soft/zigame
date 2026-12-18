@@ -10,6 +10,7 @@
 /// keeps it that way.
 const std = @import("std");
 const wgpu = @import("wgpu");
+const submit_mod = @import("submit.zig");
 const headless = @import("headless.zig");
 const compute = @import("compute.zig");
 
@@ -189,14 +190,9 @@ pub const GpuTestDevice = struct {
         return wgpu.wgpuDeviceCreateCommandEncoder(self.device, &desc);
     }
 
-    /// Submit a command encoder.
+    /// Submit a command encoder, and release it (`submit.submitEncoder`).
     pub fn submit(self: *GpuTestDevice, encoder: wgpu.WGPUCommandEncoder) void {
-        const desc = wgpu.WGPUCommandBufferDescriptor{
-            .nextInChain = null,
-            .label = wgpu.WGPUStringView{ .data = "test_cmd", .length = 8 },
-        };
-        const cmd_buf = wgpu.wgpuCommandEncoderFinish(encoder, &desc);
-        wgpu.wgpuQueueSubmit(self.queue, 1, &cmd_buf);
+        submit_mod.submitEncoder(self.queue, encoder, "test_cmd");
     }
 };
 
