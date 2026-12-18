@@ -1127,7 +1127,10 @@ times or more what a busy machine took, so only a bug crosses it: a machine busy
 that no variable names is as likely as one that says so. A test that waits on another thread (a
 worker's build, a socket's, a stand-in model's turn, a thread it let go of) waits for that event
 itself, with no deadline: not a time, and not a number of frames, which is a clock too. A frame on
-a busy software adapter can take over a minute; the hang stop names a wait that never ends.
+a busy software adapter can take over a minute; the hang stop names a wait that never ends. Such a
+wait is a `Patience` (`harness/patience.zig`), which prints a line each minute naming what it still
+waits for, and it fails at once when its event can no longer come: the stand-in exited, or the call
+ended without it.
 
 **A baseline recorded from different content is not compared at all.** If the entity count
 differs from the baseline's, `--compare` says so and skips the timing comparison rather than
