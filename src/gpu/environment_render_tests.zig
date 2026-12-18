@@ -21,6 +21,7 @@ const particles = @import("../particles/particles.zig");
 const environment = @import("../environment/environment.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
+const bench = @import("../harness/bench.zig");
 
 const allocator = std.testing.allocator;
 
@@ -835,8 +836,10 @@ test "measured: what the sky, image-based lighting and fog cost a 1280x720 frame
     const plain_ms = @as(f64, @floatFromInt(best[0])) / 1e6;
     const lit_ms = @as(f64, @floatFromInt(best[1])) / 1e6;
     std.debug.print("\n[environment] 1280x720 frame (render + readback, best of 20): no Environment {d:.3} ms, sky + IBL + fog {d:.3} ms, delta {d:.3} ms\n", .{ plain_ms, lit_ms, lit_ms - plain_ms });
-    // Printed for the doc; asserted only against a catastrophe.
-    try std.testing.expect(lit_ms < plain_ms * 4 + 20);
+    // Printed for the doc; asserted only against a catastrophe, and only on a
+    // clock `bench.clockVerdict` trusts: a ratio of two clocks still fails
+    // when a busy machine stalls only one of them.
+    if (bench.clockVerdict().trusted) try std.testing.expect(lit_ms < plain_ms * 4 + 20);
 }
 
 test "a renderer that drew environments gives the device back" {

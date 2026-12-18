@@ -733,8 +733,10 @@ test "5000 rows build in under a millisecond, and the cost stays linear" {
     // ReleaseFast). `zig build test` is a Debug build of the same code and runs
     // ~27x slower (4.1 ms): nothing is inlined and every one of the four
     // sparse-set probes a row costs is bounds-checked. Asserting a wall-clock
-    // there would be asserting the speed of the CI runner.
-    if (builtin.mode != .debug) try std.testing.expect(big_ns < std.time.ns_per_ms);
+    // there would be asserting the speed of the CI runner, and so would one on
+    // an optimised build in CI or beside another build: held only on a clock
+    // `bench.clockVerdict` trusts.
+    if (builtin.mode != .debug and bench.clockVerdict().trusted) try std.testing.expect(big_ns < std.time.ns_per_ms);
 
     // What actually protects the budget, on every build mode and every machine:
     // ten times the rows must not cost much more than ten times the time. The
