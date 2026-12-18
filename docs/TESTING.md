@@ -2488,17 +2488,20 @@ cannot find" above).
 build web-check`, `zig build test:tools` when no `rest` job ran, and for a change to `src/` or
 everything, the binary with **`zigame test`** for every template and example, the Phase 13
 gate and a determinism check that replays the platformer twice and diffs the per-frame digests
-(`tools/ci/harness.sh`). The `fuzz` job runs **`zig build fuzz`** from a fresh seed each run
-(the run number, printed so a finding reproduces): 1,000 variants of each target that imports
-a changed file (`tools/ci/fuzz.sh`). The merge queue, `main` and the nightly run add the macOS
-compile check, 5,000 variants of every target, the benches (`tools/ci/bench.sh`: the counts
-and the report's shape gate, three timed samples are printed, then the same for the scale
-scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets" above), and the Windows
-binary with its play tests, gate, determinism check and benches. The nightly run adds the
-coverage-guided fuzzer, each target for its own number of inputs ("Fuzzing" above → "In CI"):
-only a finding fails it. The runners have no GPU adapter, so the pixel and golden assertions
-skip there with a reason — the same behaviour a developer gets on a machine without one — and
-`CI` being set turns frame budgets into measurements.
+(`tools/ci/harness.sh`). The `fuzz` job runs **`zig build fuzz`**: 1,000 variants of each target
+that imports a changed file (`tools/ci/fuzz.sh`). On a pull request, in the merge queue and on
+`main` the seed is fixed (`FUZZ_SEED`, the harness's default `0x2160F022`), so a run fails only
+for what its change brought and running it again gives the same answer; the nightly run takes
+its run number, so it reaches new variants every night, and what it finds becomes a fix with its
+repro. The seed is printed with the command that reproduces a finding. The merge queue, `main`
+and the nightly run add the macOS compile check, 5,000 variants of every target, the benches
+(`tools/ci/bench.sh`: the counts and the report's shape gate, three timed samples are printed,
+then the same for the scale scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets"
+above), and the Windows binary with its play tests, gate, determinism check and benches. The
+nightly run adds the coverage-guided fuzzer, each target for its own number of inputs
+("Fuzzing" above → "In CI"): only a finding fails it. The runners have no GPU adapter, so the
+pixel and golden assertions skip there with a reason — the same behaviour a developer gets on
+a machine without one — and `CI` being set turns frame budgets into measurements.
 
 **The two checks `main` requires**, `ubuntu-latest` and `windows-latest`, are one job each that
 passes when every job of its runner passed or had nothing to do, and fails when `changes` did
