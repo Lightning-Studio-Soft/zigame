@@ -269,7 +269,9 @@ jobs:
   # when there is none instead of skipping them; SDL's offscreen video gives the HUD and the
   # editor's panes the window they draw through. Three jobs split the binary's 12 shards, four
   # processes each (`-Dtest-part`); the first compiles the browser game too, so the three are
-  # all of `test:all`. They restore the checks job's build cache (Jolt, SDL, Lua) and save none.
+  # all of `test:all`. `-j4` runs a job's four shards at once: unasked, zig build runs one step
+  # fewer than the cores, and a four-core runner ran its fourth shard after the other three.
+  # They restore the checks job's build cache (Jolt, SDL, Lua) and save none.
   gpu-linux:
     name: gpu ubuntu ${{ matrix.part }}
     needs: changes
@@ -309,7 +311,7 @@ jobs:
         env:
           STEP: ${{ matrix.step }}
           PART: ${{ matrix.part }}
-        run: bash tools/ci/retry.sh --hang-after 3300 zig build "$STEP" --summary new -Dtest-jobs=12 -Dtest-part="$PART" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+        run: bash tools/ci/retry.sh --hang-after 3300 zig build "$STEP" --summary new -j4 -Dtest-jobs=12 -Dtest-part="$PART" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       # Every test's time, and the test a shard was in if it was stopped (tools/ci/test_times.sh).
       - name: Test times
@@ -370,7 +372,7 @@ jobs:
         env:
           STEP: ${{ matrix.step }}
           PART: ${{ matrix.part }}
-        run: bash tools/ci/retry.sh --hang-after 3300 zig build "$STEP" --summary new -Dtest-jobs=12 -Dtest-part="$PART" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+        run: bash tools/ci/retry.sh --hang-after 3300 zig build "$STEP" --summary new -j4 -Dtest-jobs=12 -Dtest-part="$PART" -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       - name: Test times
         if: ${{ !cancelled() }}

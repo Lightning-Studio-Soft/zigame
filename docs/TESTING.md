@@ -2527,7 +2527,8 @@ adapter" from a skip into a failure of every GPU test, so a runner whose driver 
 fails instead of passing on skips; an unknown value is refused (`gpu/headless.zig`). Each runner
 splits the binary's 12 shards between three jobs of four processes (`-Dtest-part`, "Shards"
 above): the first runs `zig build test:all`, which compiles the browser game too, and the others
-`zig build test:engine`, the engine's test binary alone. `SDL_VIDEO_DRIVER=offscreen` gives the
+`zig build test:engine`, the engine's test binary alone; `-j4` runs a job's four shards at once
+(unasked, `zig build` runs one step fewer than the machine's cores). `SDL_VIDEO_DRIVER=offscreen` gives the
 HUD and the editor's panes the hidden window they draw through: with no display and no such
 driver, the pane tests skip; the two window-icon tests and the window-surface test skip under it,
 since it has no window icons and gives a window no native handles. Each job writes every test's time (`-Dtest-times`), prints `tools/ci/test_times.sh`'s
