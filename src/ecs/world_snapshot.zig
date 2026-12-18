@@ -46,12 +46,14 @@ pub const WorldSnapshot = struct {
         try writer.int(u16, version);
         // The entity allocator.
         try writer.int(u32, world.entities.next);
-        try writer.int(u32, @intCast(world.entities.free.items.len));
-        for (world.entities.free.items) |entity| try writer.int(u32, entity);
-        // Who is alive.
-        try writer.int(u32, @intCast(world.alive.items.len));
-        try writer.int(u32, @intCast(world.alive_count));
-        for (world.alive.items) |alive| try writer.int(u8, @intFromBool(alive));
+        // The free list as the flat list of ids it stands for, bottom first.
+        try writer.int(u32, @intCast(world.entities.freeCount()));
+        var free = world.entities.freeIds();
+        while (free.next()) |entity| try writer.int(u32, entity);
+        // Who is alive: a byte per id below `idLimit`.
+        try writer.int(u32, @intCast(world.idLimit()));
+        try writer.int(u32, @intCast(world.entityCount()));
+        try world.entity_table.appendAliveBytes(allocator, &out);
         // Names, parents, children: entity + the plain struct's bytes.
         try writer.sparse(Name, &world.names);
         try writer.sparse(Parent, &world.parents);
@@ -100,15 +102,14 @@ pub const WorldSnapshot = struct {
         // The entity allocator.
         world.entities.next = try reader.int(u32);
         const free_len = try reader.int(u32);
-        try world.entities.free.ensureTotalCapacity(world.allocator, free_len);
+        var free = world.entities.freeBuilder();
         var index: u32 = 0;
-        while (index < free_len) : (index += 1) world.entities.free.appendAssumeCapacity(try reader.int(u32));
+        while (index < free_len) : (index += 1) try free.push(try reader.int(u32));
+        try free.finish();
         // Who is alive.
         const alive_len = try reader.int(u32);
         const alive_count = try reader.int(u32);
-        try world.alive.resize(world.allocator, alive_len);
-        for (world.alive.items) |*alive| alive.* = (try reader.int(u8)) != 0;
-        world.alive_count = alive_count;
+        try world.entity_table.restoreAliveBytes(world.allocator, try reader.take(alive_len), alive_count);
         try reader.sparse(Name, &world.names);
         try reader.sparse(Parent, &world.parents);
         try reader.sparse(Children, &world.children);

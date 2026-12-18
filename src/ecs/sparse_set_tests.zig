@@ -124,12 +124,12 @@ test "EntityAllocator reserve takes ids out of circulation" {
     // Reserve ahead: 0..4 go to the free list, next becomes 6.
     try alloc.reserve(5);
     try expect(alloc.next == 6);
-    try expect(alloc.free.items.len == 5);
+    try expect(alloc.freeCount() == 5);
     try std.testing.expectError(error.EntityInUse, alloc.reserve(5));
 
     // Reserve one of the skipped ids: it leaves the free list.
     try alloc.reserve(2);
-    try expect(alloc.free.items.len == 4);
+    try expect(alloc.freeCount() == 4);
     try std.testing.expectError(error.EntityInUse, alloc.reserve(2));
 
     // Fresh ids never collide with reserved ones.
@@ -161,4 +161,116 @@ test "SparseSet clear" {
     set.clear();
     try expect(set.len() == 0);
     try expect(!set.has(1));
+}
+
+/// The free list as a flat list of every free id, as it was before runs: what
+/// `EntityAllocator` must hand out exactly, since a world's ids are in every
+/// digest and every replay.
+const FlatAllocator = struct {
+    next: sparse_set.Entity = 0,
+    free: std.ArrayList(sparse_set.Entity) = .empty,
+
+    fn create(self: *FlatAllocator) sparse_set.Entity {
+        if (self.free.pop()) |recycled| return recycled;
+        self.next += 1;
+        return self.next - 1;
+    }
+
+    fn destroy(self: *FlatAllocator, entity: sparse_set.Entity) !void {
+        try self.free.append(std.testing.allocator, entity);
+    }
+
+    fn reserve(self: *FlatAllocator, entity: sparse_set.Entity) !void {
+        if (entity < self.next) {
+            const index = std.mem.indexOfScalar(sparse_set.Entity, self.free.items, entity) orelse return error.EntityInUse;
+            _ = self.free.swapRemove(index);
+            return;
+        }
+        var skipped = self.next;
+        while (skipped < entity) : (skipped += 1) try self.free.append(std.testing.allocator, skipped);
+        self.next = entity + 1;
+    }
+};
+
+fn expectSameFree(flat: *const FlatAllocator, runs: *const EntityAllocator) !void {
+    try std.testing.expectEqual(flat.next, runs.next);
+    try std.testing.expectEqual(flat.free.items.len, runs.freeCount());
+    var ids = runs.freeIds();
+    for (flat.free.items) |entity| try std.testing.expectEqual(@as(?sparse_set.Entity, entity), ids.next());
+    try std.testing.expectEqual(@as(?sparse_set.Entity, null), ids.next());
+}
+
+test "EntityAllocator hands out the ids a flat free list would, through any mix of creates, destroys, reserves and snapshots" {
+    var prng = std.Random.DefaultPrng.init(0x5EED_F1A7);
+    const random = prng.random();
+    for (0..40) |_| {
+        var flat: FlatAllocator = .{};
+        defer flat.free.deinit(std.testing.allocator);
+        var runs = EntityAllocator.init(std.testing.allocator);
+        defer runs.deinit();
+        var alive: std.ArrayList(sparse_set.Entity) = .empty;
+        defer alive.deinit(std.testing.allocator);
+
+        for (0..400) |_| {
+            switch (random.uintLessThan(u8, 20)) {
+                0...7 => {
+                    const made = flat.create();
+                    try std.testing.expectEqual(made, runs.create());
+                    try alive.append(std.testing.allocator, made);
+                },
+                8...13 => if (alive.items.len > 0) {
+                    const gone = alive.swapRemove(random.uintLessThan(usize, alive.items.len));
+                    try flat.destroy(gone);
+                    runs.destroy(gone);
+                },
+                19 => {
+                    // What a snapshot restore does: the same ids, one at a time, bottom first.
+                    var copy = EntityAllocator.init(std.testing.allocator);
+                    copy.next = runs.next;
+                    var builder = copy.freeBuilder();
+                    var ids = runs.freeIds();
+                    while (ids.next()) |entity| try builder.push(entity);
+                    try builder.finish();
+                    runs.deinit();
+                    runs = copy;
+                },
+                else => {
+                    // Below `next` (free or taken) or past it, by a few ids or by a run of them.
+                    const wanted: sparse_set.Entity = switch (random.uintLessThan(u8, 3)) {
+                        0 => random.uintLessThan(sparse_set.Entity, flat.next + 1),
+                        1 => flat.next + random.uintLessThan(sparse_set.Entity, 2 * EntityAllocator.min_run),
+                        else => flat.next + random.uintLessThan(sparse_set.Entity, 300),
+                    };
+                    const flat_result = flat.reserve(wanted);
+                    const runs_result = runs.reserve(wanted);
+                    if (flat_result) |_| {
+                        try runs_result;
+                        try alive.append(std.testing.allocator, wanted);
+                    } else |err| try std.testing.expectError(err, runs_result);
+                },
+            }
+            try expectSameFree(&flat, &runs);
+            try std.testing.expectEqual(alive.items.len, runs.alive());
+        }
+    }
+}
+
+test "EntityAllocator reserving a far id holds one run, and hands the skipped ids out highest first" {
+    var alloc = EntityAllocator.init(std.testing.allocator);
+    defer alloc.deinit();
+    const far: sparse_set.Entity = (1 << 20) - 1;
+    try alloc.reserve(far);
+    try expect(alloc.runs.items.len == 1);
+    try expect(alloc.freeCount() == far);
+    try expect(alloc.alive() == 1);
+    try expect(alloc.create() == far - 1);
+    // Taking one out of the middle puts the top, far - 2, in its place, as a flat list's
+    // swap-remove did: the next out is far - 3.
+    try alloc.reserve(10);
+    try expect(alloc.freeCount() == far - 2);
+    try expect(alloc.create() == far - 3);
+    alloc.destroy(far - 1);
+    try expect(alloc.create() == far - 1);
+    try expect(alloc.create() == far - 4);
+    try std.testing.expectError(error.EntityInUse, alloc.reserve(10));
 }

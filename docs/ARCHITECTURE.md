@@ -239,7 +239,10 @@ defaults, `getComponentByMeta[Mut]`, `removeComponentByMeta`, `hasComponentByMet
 `ecs/field_access.zig` reads and writes one field through its descriptor.
 `World.write_revision` is bumped by every call that writes or hands out a mutable pointer,
 never by a read, and is unique across worlds; `World.idLimit()` is one past the highest
-alive id in O(1). ⚠ A new `World` method must join a table in `ecs/world_revision_tests.zig`
+alive id in O(1). Ids are recycled through a free list kept as runs, and who is alive is a
+flat array for the dense ids a game uses and pages of 256 ids past them
+(`ecs/entity_table.zig`): an id a file names far past the rest costs its page, never a slot
+for every id below it. ⚠ A new `World` method must join a table in `ecs/world_revision_tests.zig`
 or that file fails to compile; never write straight into `world.names`/`parents`/`children`
 (it bypasses the revision the world-matrix pass skips on). `Spinner`
 (`components/spinner.zig`, `spinner.tick(&world, dt)`) was the first data-only behaviour.

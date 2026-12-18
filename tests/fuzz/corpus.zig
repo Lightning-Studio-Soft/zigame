@@ -149,6 +149,7 @@ pub const folders = [_]Folder{
     } },
     .{ .target = "save", .seeds = &.{
         seed("save", "repro-entity-id-16777217.json"),
+        seed("save", "repro-far-entity-id.json"),
         seed("save", "repro-number-9223372036854775807.json"),
         seed("save", "repro-row-key-not-its-persist-key.json"),
         seed("save", "repro-unkeyed-row-on-a-destroyed-keyed-id.json"),

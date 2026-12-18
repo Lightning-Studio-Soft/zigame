@@ -608,3 +608,32 @@ test "storageBytes counts every store by capacity, grows with the world and keep
     world.clear();
     try std.testing.expectEqual(grown, world.storageBytes());
 }
+
+test "an entity at a far id costs its page, not a slot for every id below it" {
+    // A scene or a save may name any id up to a million (`serialization.max_entity_id`): what the
+    // world keeps by id is what is there, so a 500-byte file cannot make it hold megabytes.
+    const buffer = try std.testing.allocator.alloc(u8, 256 * 1024);
+    defer std.testing.allocator.free(buffer);
+    var fixed = std.heap.FixedBufferAllocator.init(buffer);
+    var world = World.init(fixed.allocator());
+    defer world.deinit();
+
+    const far: Entity = (1 << 20) - 1;
+    try world.createEntityWithId(far);
+    try world.setComponent(far, Position, .{ .x = 1, .y = 2, .z = 3 });
+    try std.testing.expect(world.isAlive(far) and !world.isAlive(far - 1) and !world.isAlive(0));
+    try std.testing.expectEqual(@as(usize, far) + 1, world.idLimit());
+    try std.testing.expect(world.storageBytes() < 128 * 1024);
+
+    // The ids below it are free and come back highest first, as they always have.
+    try std.testing.expectEqual(far - 1, try world.createEntity());
+    try std.testing.expectEqual(far - 2, try world.createEntity());
+    world.destroyEntity(far);
+    try std.testing.expectEqual(@as(usize, far), world.idLimit());
+    world.destroyEntity(far - 1);
+    world.destroyEntity(far - 2);
+    try std.testing.expectEqual(@as(usize, 0), world.idLimit());
+    var iterator = world.entityIterator();
+    try std.testing.expectEqual(@as(?Entity, null), iterator.next());
+    try std.testing.expectEqual(far - 2, try world.createEntity());
+}
