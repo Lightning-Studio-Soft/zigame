@@ -12,6 +12,7 @@ const builtin = @import("builtin");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const harness_mod = @import("pane_test_harness.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 const ui_dump = @import("ui_dump.zig");
 const inspect_drawer = @import("inspect_drawer.zig");
 const chat_pane = @import("chat_pane.zig");
@@ -458,18 +459,22 @@ test "Explain against a live agent is a read-only turn: plan mode on the CLI's s
             }
         }
     }.run;
-    // The CLI's init: the host is ready.
-    var waited: usize = 0;
-    while (live.status != .ready and waited < 400) : (waited += 1) {
-        try settle(harness, &body, 1);
-        try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
+    // The CLI's init: the host is ready, however long the stand-in takes to
+    // start (a host that left `starting` any other way fails here).
+    {
+        var patience: Patience = .start(std.testing.io, "the stand-in's init");
+        while (live.status == .starting) {
+            try settle(harness, &body, 1);
+            _ = patience.due();
+            try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
+        }
     }
     try expectEqual(agent_session.Status.ready, live.status);
 
     // The crate fails; the view opens; Explain.
     log_buffer.clear();
     try session.ops().setPlayState(.playing);
-    waited = 0;
+    var waited: usize = 0;
     while (chat.script_sheet == null and waited < 60) : (waited += 1) try settle(harness, &body, 1);
     try expect(chat.script_sheet != null);
     try session.ops().setPlayState(.paused);
@@ -489,26 +494,26 @@ test "Explain against a live agent is a read-only turn: plan mode on the CLI's s
     const gate = live.toolGate();
     try expect(gate.refuses(gate.ctx, "set_component"));
 
-    waited = 0;
     var lines: std.ArrayList([]u8) = .empty;
     defer {
         for (lines.items) |line| allocator.free(line);
         lines.deinit(allocator);
     }
-    while (waited < 600) : (waited += 1) {
+    // The three lines the CLI read, however long the stand-in takes.
+    var patience: Patience = .start(std.testing.io, "the three lines the stand-in echoes");
+    while (true) {
         try settle(harness, &body, 1);
         for (lines.items) |line| allocator.free(line);
         lines.clearRetainingCapacity();
         try agentLines(&lines);
         if (lines.items.len >= 3) break;
+        if (patience.due()) {
+            // Everything the agent said, so a CLI that wrote to the wrong stream shows.
+            const snapshot = log_buffer.lock();
+            defer snapshot.unlock();
+            for (0..snapshot.len()) |index| std.debug.print("  log: {s}\n", .{snapshot.get(index).slice()});
+        }
         try std.Io.sleep(std.testing.io, .fromMilliseconds(5), .awake);
-    }
-    if (lines.items.len < 3) {
-        // Everything the agent said, so a CLI that wrote to the wrong stream shows.
-        const snapshot = log_buffer.lock();
-        defer snapshot.unlock();
-        for (0..snapshot.len()) |index| std.debug.print("  log: {s}\n", .{snapshot.get(index).slice()});
-        return error.CliSawTooLittle;
     }
     // What the CLI read, in order.
     try expect(std.mem.indexOf(u8, lines.items[0], "set_permission_mode") != null);

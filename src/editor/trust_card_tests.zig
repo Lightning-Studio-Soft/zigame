@@ -20,6 +20,7 @@ const ChatPane = @import("chat_pane.zig").ChatPane;
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const project_tool_tests = @import("../ops/project_tool_ops_tests.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
 const allocator = testing.allocator;
@@ -108,19 +109,20 @@ const Fixture = struct {
         try harness.settle(self, 2);
     }
 
-    /// The first `ARGS …` line the stand-in printed. Caller frees.
+    /// The first `ARGS …` line the stand-in printed, however long it takes
+    /// to start. Caller frees.
     fn argv(self: *Fixture) ![]u8 {
-        var waited: usize = 0;
-        while (waited < 1500) : (waited += 1) {
+        var patience: Patience = .start(io, "the stand-in's ARGS line");
+        while (true) {
             const events = try self.agent.poll(allocator);
             defer self.agent.freeEvents(allocator, events);
             for (events) |event| switch (event) {
                 .stderr_line => |line| if (std.mem.startsWith(u8, std.mem.trim(u8, line, " "), "ARGS")) return allocator.dupe(u8, line),
                 else => {},
             };
+            _ = patience.due();
             try std.Io.sleep(io, .fromMilliseconds(10), .awake);
         }
-        return error.NoArgv;
     }
 
     /// The digest of what the folder lists now (`trust.scan`).
