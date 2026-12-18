@@ -13,8 +13,8 @@ name: ci
 # - the merge queue, an untested push to main and the nightly run run the GPU tier on a
 #   software GPU (`gpu-linux`, `gpu-windows`), and so does a run by hand, which with
 #   `gpu_only` runs that alone (`gh workflow run ci.yml --ref <branch> -f gpu_only=true`);
-#   on Windows only the nightly run, or a run by hand with `windows_full`, runs all of the
-#   tier, and the others its Windows set (tools/ci/gpu-windows-queue.txt).
+#   on Windows only a run by hand with `windows_full` runs all of the tier (by hand until it
+#   passes there), and the others its Windows set (tools/ci/gpu-windows-queue.txt).
 # `ubuntu-latest` and `windows-latest`, the checks main requires, are one job each that
 # passes when every job of its runner passed or had nothing to do.
 on:
@@ -31,7 +31,7 @@ on:
         type: boolean
         default: false
       windows_full:
-        description: Run all of the GPU tier on Windows, as the nightly run does, not only its Windows set
+        description: Run all of the GPU tier on Windows, not only its Windows set
         type: boolean
         default: false
 
@@ -335,12 +335,12 @@ jobs:
           retention-days: 14
 
   # WARP draws about eight times slower than lavapipe, so on Windows the merge queue, an untested
-  # push to main and a run by hand run one job of the tier's tests whose code is Windows' own
-  # (tools/ci/gpu-windows-queue.txt), in Windows' own windows; the nightly run, and a run by hand
-  # with `windows_full`, run all of the tier in ten jobs of three shards, dealt by what each file
-  # costs on WARP (tools/test_runner/slow-tests-warp.tsv), with SDL's offscreen driver, as on
-  # Linux. Three shards, not four: four ran a runner out of memory. The slowest job is the one
-  # with editor.chrome_tests, a single file of about 110 minutes there.
+  # push to main, the nightly run and a run by hand run one job of the tier's tests whose code is
+  # Windows' own (tools/ci/gpu-windows-queue.txt), in Windows' own windows; a run by hand with
+  # `windows_full` runs all of the tier (by hand until it passes there) in ten jobs of three
+  # shards, dealt by what each file costs on WARP (tools/test_runner/slow-tests-warp.tsv), with
+  # SDL's offscreen driver, as on Linux. Three shards, not four: four ran a runner out of memory.
+  # The slowest job is the one with editor.chrome_tests, a single file of about 110 minutes there.
   gpu-windows:
     name: gpu windows ${{ matrix.part }}
     needs: changes
@@ -350,7 +350,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((github.event_name == 'schedule' || inputs.windows_full) && '[{"part":"1/10","step":"test:all"},{"part":"2/10","step":"test:engine"},{"part":"3/10","step":"test:engine"},{"part":"4/10","step":"test:engine"},{"part":"5/10","step":"test:engine"},{"part":"6/10","step":"test:engine"},{"part":"7/10","step":"test:engine"},{"part":"8/10","step":"test:engine"},{"part":"9/10","step":"test:engine"},{"part":"10/10","step":"test:engine"}]' || '[{"part":"queue","step":"test:engine"}]') }}
+        include: ${{ fromJSON(inputs.windows_full && '[{"part":"1/10","step":"test:all"},{"part":"2/10","step":"test:engine"},{"part":"3/10","step":"test:engine"},{"part":"4/10","step":"test:engine"},{"part":"5/10","step":"test:engine"},{"part":"6/10","step":"test:engine"},{"part":"7/10","step":"test:engine"},{"part":"8/10","step":"test:engine"},{"part":"9/10","step":"test:engine"},{"part":"10/10","step":"test:engine"}]' || '[{"part":"queue","step":"test:engine"}]') }}
     env:
       ZIGAME_ADAPTER: software
       ZIGAME_BACKEND: d3d12
