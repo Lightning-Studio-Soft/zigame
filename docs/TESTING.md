@@ -1682,7 +1682,9 @@ Three things make them reproducible, and all three were paid for:
 
 - **The harness clock is synthetic** (`Harness.fixed_clock`): dvui's own animations run on
   `Window.begin`'s timestamp, so with a real clock the same 25 frames land at a different
-  point of every fade on a busier machine — 42 differing pixels, from nothing that moved.
+  point of every fade on a busier machine — 42 differing pixels, from nothing that moved — and
+  a text field's caret, which blinks 500 ms on and 500 ms off, is on or off by the machine.
+  `blessTagged` refuses a harness without it.
 - **The fixture project has no git**, though the lint's does. A checkpoint row carries a
   commit sha and a relative time, neither of which is the same twice; the lint needs the
   strip (it is part of the layout), a picture cannot have it.

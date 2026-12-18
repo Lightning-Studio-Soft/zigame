@@ -606,6 +606,12 @@ pub fn blessTagged(
     own_files: []const []const u8,
     allowed: usize,
 ) !void {
+    // With a real clock a fade or a caret's blink is wherever a busier
+    // machine's frames left it (docs/TESTING.md → "The fixtures").
+    if (!harness.fixed_clock) {
+        std.debug.print("[pictures] {s}: the harness's clock is real; a picture needs `harness.fixed_clock = true`\n", .{key});
+        return error.PictureOnRealClock;
+    }
     var result = try harness.lintUi(body, allocator);
     defer result.dump.deinit();
     defer result.findings.deinit();

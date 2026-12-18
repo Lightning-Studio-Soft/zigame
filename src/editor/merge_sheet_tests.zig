@@ -35,6 +35,8 @@ const three = [_]demo_mod.Lane{
 fn openAt(scale: f32) !Harness {
     var harness = try harness_mod.openShared(allocator, @intFromFloat(1400 * scale), @intFromFloat(860 * scale));
     harness.scale = scale;
+    // Its picture's fades land at the same frame on any machine.
+    harness.fixed_clock = true;
     return harness;
 }
 
