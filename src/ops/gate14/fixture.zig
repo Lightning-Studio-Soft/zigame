@@ -50,6 +50,7 @@ const authenticode = @import("../../package/authenticode.zig");
 const png = @import("../../image/png.zig");
 const project_mod = @import("../../project/project.zig");
 const ops_mod = @import("../ops.zig");
+const api = @import("../api.zig");
 
 const Session = ops_mod.Session;
 const Allocator = std.mem.Allocator;
@@ -151,6 +152,22 @@ pub fn standInLauncher(allocator: Allocator, dir: []const u8, os: std.Target.Os.
     errdefer allocator.free(path);
     try Dir.cwd().writeFile(io, .{ .sub_path = path, .data = contents });
     return path;
+}
+
+/// The most any one artefact of a release made from stand-in launchers
+/// comes to: the game and a stand-in are a few megabytes, and a Debug test
+/// binary is hundreds.
+pub const stand_in_artefact_bytes: u64 = 16 * 1024 * 1024;
+
+/// Fails when an artefact is too big to carry only stand-ins
+/// (`stand_in_artefact_bytes`): the publish shipped this test binary, whose
+/// bundling, at each scale a test runs, is most of the test's time.
+pub fn expectOnlyStandIns(artefacts: []const api.PublishArtefact) !void {
+    for (artefacts) |artefact| {
+        if (artefact.size <= stand_in_artefact_bytes) continue;
+        std.debug.print("{s} is {d} bytes: it carries this test binary, not a stand-in launcher\n", .{ artefact.path, artefact.size });
+        return error.ShippedTheTestBinary;
+    }
 }
 
 /// The build number the fake butler's every push reports (`buildCreated`,

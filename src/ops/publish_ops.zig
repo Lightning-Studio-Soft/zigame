@@ -124,6 +124,11 @@ pub const Host = struct {
     env: ?butler.Env = null,
     /// This machine's own launcher; null is the running executable.
     launcher: ?[]const u8 = null,
+    /// Where the running executable is, when `launcher` is null; null asks
+    /// the system. A launcher from here is still this binary's own (its
+    /// build mode is reported), but a test names a stand-in: a Debug test
+    /// binary is hundreds of megabytes to bundle.
+    own_executable: ?[]const u8 = null,
     /// Launchers for other operating systems (and overrides for this one).
     runtimes: []const Runtime = &.{},
     /// Stamp the Windows launcher's icon and version resources (a real PE
@@ -506,6 +511,7 @@ fn resolveLauncher(session: *Session, scratch: Allocator, target: Target, how: R
     }
     if (is_host) {
         if (host.launcher) |path| return .{ .path = path, .host = true };
+        if (host.own_executable) |path| return .{ .path = path, .from_self = true, .host = true };
         var buffer: [Dir.max_path_bytes]u8 = undefined;
         const length = std.process.executablePath(session.io, &buffer) catch return .{ .reason = "this system does not let zigame find its own executable", .host = true };
         return .{ .path = try scratch.dupe(u8, buffer[0..length]), .from_self = true, .host = true };
