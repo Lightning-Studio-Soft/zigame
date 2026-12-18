@@ -7,6 +7,9 @@
 #                   each for the iterations tools/ci/fuzz_budgets.txt gives it
 #   GUIDED_MINUTES  minutes from this script's start after which no coverage-guided run goes on
 #                   (default 40); set it below the step's timeout, which is for a hang
+#   FUZZ_SEED       where corpus mode starts (decimal or 0x...); unset or empty, the run number.
+#                   ci.yml fixes it on a pull request, in the merge queue and on main, so a run
+#                   there fails only for what its change brought; the nightly run explores
 #
 # Only a finding fails: a crash, a failed check, an input over its memory or time, a hang (the
 # harness's watchdog ends a case after 60 s and names it). A coverage-guided run that ends its
@@ -14,15 +17,15 @@
 # names the targets that did not finish: a runner slower than the budgets assume is not a bug.
 # The budgets are measured (the header of tools/ci/fuzz_budgets.txt says how).
 #
-# The seed is the run number, printed with the command that reproduces a finding. Nothing is
-# discarded: a failing run's output is printed, with the input it failed on (a crash cannot report
-# its own input: corpus mode keeps it in ZIGAME_FUZZ_CURRENT, Zig's fuzzer in .zig-cache/f/crash),
-# and the command that runs that input again.
+# The seed is printed with the command that reproduces a finding. Nothing is discarded: a failing
+# run's output is printed, with the input it failed on (a crash cannot report its own input: corpus
+# mode keeps it in ZIGAME_FUZZ_CURRENT, Zig's fuzzer in .zig-cache/f/crash), and the command that
+# runs that input again.
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
 targets="${TARGETS:?TARGETS: all, or target names}"
 iterations="${ITERATIONS:?ITERATIONS: variants per target}"
-seed="${GITHUB_RUN_NUMBER:-1}"
+seed="${FUZZ_SEED:-${GITHUB_RUN_NUMBER:-1}}"
 script_started=$(date +%s)
 
 corpus() { # [target]

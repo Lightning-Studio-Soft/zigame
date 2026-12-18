@@ -349,10 +349,12 @@ jobs:
           fetched: ${{ steps.zig.outputs.fetched }}
 
   # Fuzzing (docs/TESTING.md -> "Fuzzing"). The core shards already run every parser of a
-  # stranger's file over its corpus at the defaults. Here, from a seed that changes every run
-  # (printed, so a finding is a (target, seed, iteration) triple anyone re-runs): on a pull
-  # request, 1,000 variants of each target whose files import a changed file; in the merge
-  # queue and on main, 5,000 of every target. The nightly run adds Zig's coverage-guided fuzzer
+  # stranger's file over its corpus at the defaults. Here, from a printed seed (a finding is a
+  # (target, seed, iteration) triple anyone re-runs): on a pull request, 1,000 variants of each
+  # target whose files import a changed file; in the merge queue and on main, 5,000 of every
+  # target. The seed is fixed there (FUZZ_SEED, the harness's default), so a run fails only for
+  # what its change brought and a re-run gives the same answer; the nightly run takes its run
+  # number to reach new variants. The nightly run adds Zig's coverage-guided fuzzer
   # (`--fuzz` exists only off Windows on this pin), each target for the inputs
   # tools/ci/fuzz_budgets.txt gives it: measured so a runner three times slower than the machine
   # they were measured on ends the step in a third of its limit. Only a finding fails; a run
@@ -382,6 +384,7 @@ jobs:
           TARGETS: ${{ needs.changes.outputs.extras == 'true' && 'all' || needs.changes.outputs.fuzz }}
           ITERATIONS: ${{ needs.changes.outputs.extras == 'true' && '5000' || '1000' }}
           GUIDED: ${{ github.event_name == 'schedule' }}
+          FUZZ_SEED: ${{ contains(fromJSON('["pull_request", "merge_group", "push"]'), github.event_name) && '0x2160F022' || '' }}
           GUIDED_MINUTES: 110
         run: bash tools/ci/fuzz.sh
 

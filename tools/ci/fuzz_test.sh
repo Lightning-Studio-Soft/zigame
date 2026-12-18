@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests for tools/ci/fuzz.sh's coverage-guided runs: each target runs for its own budget, a run that
-# ends its budget passes, one the clock stops passes with a warning that names it, and only a
-# finding fails, printing its input and the command that runs it again. Zig is a fake here.
+# Tests for tools/ci/fuzz.sh: its seed (FUZZ_SEED, else the run number), and its coverage-guided
+# runs: each target runs for its own budget, a run that ends its budget passes, one the clock stops
+# passes with a warning that names it, and only a finding fails, printing its input and the command
+# that runs it again. Zig is a fake here.
 #
 #   bash tools/ci/fuzz_test.sh
 set -uo pipefail
@@ -55,7 +56,7 @@ cat > "$scratch/bin/zig" <<'EOF'
 fuzz=""
 for arg in "$@"; do case "$arg" in --fuzz=*) fuzz="${arg#--fuzz=}" ;; esac; done
 echo "only=${ZIGAME_FUZZ_ONLY:-} fuzz=$fuzz" >> "$FAKE_LOG"
-[ -z "$fuzz" ] && { echo "fuzz: alpha: 10 cases (5 accepted, 5 refused)"; exit 0; }
+[ -z "$fuzz" ] && { echo "corpus seed=${ZIGAME_FUZZ_SEED:-}" >> "$FAKE_LOG"; echo "fuzz: alpha: 10 cases (5 accepted, 5 refused)"; exit 0; }
 [ "$fuzz" = 1 ] && exit 0
 for target in ${ZIGAME_FUZZ_ONLY:-}; do
     if [ "$target" = "${FAKE_FIND:-}" ]; then
@@ -116,6 +117,17 @@ if command -v timeout > /dev/null; then
     fi
 else
     echo "skip: no timeout command here, so the clock test does not run"
+fi
+
+# The seed: FUZZ_SEED when it is set (ci.yml fixes it on a pull request, in the merge queue and on
+# main), else the run number; the command that reproduces a finding names the one that ran.
+FUZZ_SEED=0x2160F022 GITHUB_RUN_NUMBER=77 run fixed-seed
+if [ "$code" = 0 ] && grep -qx "corpus seed=0x2160F022" "$FAKE_LOG" && grep -q "ZIGAME_FUZZ_SEED=0x2160F022 " "$out"; then ok; else
+    fail "a set FUZZ_SEED is the seed corpus mode runs and prints, not the run number" "$out"
+fi
+FUZZ_SEED= GITHUB_RUN_NUMBER=77 run run-number-seed
+if [ "$code" = 0 ] && grep -qx "corpus seed=77" "$FAKE_LOG" && grep -q "ZIGAME_FUZZ_SEED=77 " "$out"; then ok; else
+    fail "with FUZZ_SEED empty, the seed is the run number" "$out"
 fi
 
 printf 'alpha 5000\n' > "$tree/tools/ci/fuzz_budgets.txt"
