@@ -62,6 +62,16 @@ expect "the slowest come first, in seconds" "  95.0 s  a.slow picture"
 expect "the second slowest after it" "  61.0 s  b.after the crash"
 refuse "a test that ended is never named as cut short" "stopped in a."
 
+# A whole tier's times, more than a pipe holds, and a short list: the list stops early, and the
+# summary still exits 0 (a `sort | head` under pipefail exits 141 when head stops reading).
+mkdir -p "$scratch/many"
+awk -v tab="$tab" 'BEGIN { for (i = 1; i <= 20000; i++) printf "# started c.test number %d\n%d%sc.test number %d\n", i, i * 1000, tab, i }' > "$scratch/many/all-1-of-1.tsv"
+bash tools/ci/test_times.sh "$scratch/many" 3 > "$scratch/out" 2>&1
+code=$?
+if [ "$code" = 0 ]; then passed=$((passed + 1)); else echo "FAIL a summary of many tests exits 0, not $code"; failed=$((failed + 1)); fi
+expect "a long list's slowest" "  0.0 s  c.test number 20000"
+expect "a long list's shard finished" "all-1-of-1: finished, 20000 tests"
+
 # No folder (the step never got to the tests): it says so and fails nothing.
 bash tools/ci/test_times.sh "$scratch/none" > "$scratch/out" 2>&1
 code=$?

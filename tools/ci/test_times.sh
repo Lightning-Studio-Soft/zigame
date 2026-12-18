@@ -35,5 +35,7 @@ for file in "${files[@]}"; do
 done
 
 echo "the slowest $slowest:"
-grep -hv '^#' "${files[@]}" | sort -rn | head -n "$slowest" |
-    awk -F'\t' '{ printf "  %.1f s  %s\n", $1 / 1e9, $2 }'
+# awk reads all of sort's output and prints the first lines: `head` would stop reading, and
+# under pipefail sort's SIGPIPE makes the step exit 141.
+grep -hv '^#' "${files[@]}" | sort -rn |
+    awk -F'\t' -v slowest="$slowest" 'NR <= slowest { printf "  %.1f s  %s\n", $1 / 1e9, $2 }'
