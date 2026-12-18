@@ -12,7 +12,8 @@ const swap = @import("update_engine_swap.zig");
 const handover = @import("update_engine_handover.zig");
 const engine_release = @import("engine_release.zig");
 
-const Version = engine_release.Version;
+/// A version's text, kept by value.
+pub const Version = engine_release.Version;
 
 /// One step of what the window shows, in the order the work reaches them.
 pub const Step = enum {

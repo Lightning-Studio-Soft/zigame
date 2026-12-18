@@ -366,6 +366,10 @@ test {
         }
     }
     _ = @import("runtime/standalone.zig");
+    // The updater window (docs/PACKAGING.md -> "The updater window"): every
+    // state drawn on the CPU, and its door, which never opens in a test.
+    _ = @import("updater/view.zig");
+    _ = @import("updater/window.zig");
     // `zigame-server`'s dispatch (`src/server_main.zig` is its own binary): its
     // tests run in this one too, so the reachability scan finds them.
     _ = @import("cli/server_commands.zig");

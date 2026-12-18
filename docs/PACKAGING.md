@@ -1197,8 +1197,9 @@ first version with one by hand, once.
 shared. The swap needs it alone, so it happens only before the window opens (a staged version
 waits for the next start) or right after **Update and restart** closed the editor, which then
 starts the new program on the same project, and nothing else of its command line (a `--say` turn
-is never sent twice); a second editor of the same install still open holds it off (the button says
-to close it first). `zigame update apply` swaps at once when no editor of the install is open.
+is never sent twice), the updater window showing it (below); a second editor of the same install
+still open holds it off (the button says to close it first). `zigame update apply` swaps at once
+when no editor of the install is open.
 Whoever changes who holds the lock takes `gate.lock` first, so an editor starting during a swap
 waits for it rather than open without its lock. Each editor also holds a mark of its own in
 `editors/`; another tells whether it is open from that, never letting go of its own lock to look.
@@ -1227,6 +1228,38 @@ restart** still installs it.
 **Projects keep their engine.** Updating the editor changes no project: `project.json`'s
 `engine`, the runtimes a project packages with, and the runtimes pinned for older versions stay
 as they are.
+
+### The updater window
+
+Putting an update in place, a Go back, the return after failed starts and an MSI install show in a
+small window of their own (`src/updater/`), like Steam's updater: an ordinary window with the
+system's frame that never raises itself over another app. It is drawn on the CPU with the editor's
+colours and the design system's faces, and shown through SDL's software renderer, so it needs no
+GPU. It opens when a start puts a waiting update in place, after **Update and restart** closed the
+editor, and in the MSI helper (`update finish-msi`). It lists the steps (verifying the download,
+unpacking, checking the program, or on macOS the app's signature, putting it in place, starting
+zigame <version>; an MSI waits for zigame to close and runs Windows Installer instead), a bar, and
+**Release notes**, the version's release page. Nothing in it stops the work half way.
+
+**It stays until the new editor's window is up.** Before it starts the new program, the window
+makes a ticket in the work folder (`editors/<token>.start`) and names it to the program
+(`ZIGAME_UPDATE_SHOWN`). The new editor holds the ticket's lock from its start and marks it after
+its first frame is presented; the window closes then. A program that ends before that is told at
+once ("zigame 1.1.1 closed while starting"). One that has not shown a window after 2 minutes is
+told too ("zigame 1.1.1 has not opened yet"), and the window keeps watching and closes when it
+does. A program the window could not start says so as well.
+
+**A failure is said in plain words**, with **Go back to <version>** (when a version is kept),
+**Open release page** and **Close**. Go back puts the kept version in place in the same window
+and starts it. Close after a swap that did not go in opens the version still installed; after a
+start that did not show a window, it leaves the new version on trial, so the rule of two failed
+starts still applies. The return after two failed starts says why in its title ("zigame 1.1.1
+closed twice at start, so zigame is going back to 1.1.0"). The MSI helper offers no Go back:
+Settings or `zigame update rollback` goes back.
+
+With no display (on Linux, neither `WAYLAND_DISPLAY` nor `DISPLAY`; anywhere, a window SDL cannot
+open) there is no window and the update goes in as before. `zigame update apply` and `zigame
+update rollback` stay text only.
 
 ### The MSI
 

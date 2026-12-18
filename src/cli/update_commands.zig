@@ -6,6 +6,7 @@ const std = @import("std");
 const args_mod = @import("args.zig");
 const commands = @import("commands.zig");
 const package = @import("../package/package.zig");
+const updater_window = @import("../updater/window.zig");
 
 const Invocation = args_mod.Invocation;
 const Writer = std.Io.Writer;
@@ -37,6 +38,12 @@ pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
             return if (done) exit_ok else exit_failure;
         },
         .@"finish-msi" => {
+            // Windows Installer's progress, and the started zigame's first frame,
+            // in the updater window.
+            var updater = updater_window.UpdaterWindow.init(init.gpa, init.io);
+            defer updater.deinit();
+            updater_window.install(&updater);
+            defer package.update_engine_window.current = null;
             const start_after = rest.len > 1 and std.mem.eql(u8, rest[1], msi.start_word);
             const outcome = run_mod.finishMsi(.{
                 .allocator = init.gpa,
