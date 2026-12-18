@@ -9,6 +9,10 @@ const engine = @import("update_engine.zig");
 const publish = @import("update_engine_publish.zig");
 const targz = @import("targz.zig");
 const publish_zip = @import("publish_zip.zig");
+const window = @import("update_engine_window.zig");
+const handover = @import("update_engine_handover.zig");
+const run_mod = @import("update_engine_run.zig");
+const engine_release = @import("engine_release.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -240,6 +244,16 @@ pub const FakeNet = struct {
     offline: bool = false,
     /// Write this many bytes of the download, then fail as a full disk does.
     fail_write_after: ?usize = null,
+    /// Write this many bytes of the download, then cancel `watch` (the
+    /// person's Cancel half way), then write the rest.
+    cancel_after: ?usize = null,
+    watch: ?*update.Watch = null,
+    /// Write this many bytes of the download, say so in `paused`, then wait
+    /// until `go_on` is true before writing the rest: a download half way,
+    /// for a test that looks at it.
+    pause_after: ?usize = null,
+    paused: std.atomic.Value(bool) = .init(false),
+    go_on: std.atomic.Value(bool) = .init(false),
     /// While it holds true, every request waits (a slow network).
     hold: ?*std.atomic.Value(bool) = null,
     /// Every URL asked for, in order.
@@ -266,6 +280,25 @@ pub const FakeNet = struct {
             if (self.fail_write_after) |count| {
                 sink.writeAll(self.download[0..@min(count, self.download.len)]) catch return error.WriteFailed;
                 return error.WriteFailed;
+            }
+            if (self.pause_after) |count| {
+                const part = @min(count, self.download.len);
+                sink.writeAll(self.download[0..part]) catch return error.WriteFailed;
+                sink.flush() catch return error.WriteFailed;
+                self.paused.store(true, .release);
+                while (!self.go_on.load(.acquire)) std.Io.sleep(io, .fromMilliseconds(1), .awake) catch {};
+                sink.writeAll(self.download[part..]) catch return error.WriteFailed;
+                sink.flush() catch return error.WriteFailed;
+                return;
+            }
+            if (self.cancel_after) |count| {
+                const half = @min(count, self.download.len);
+                sink.writeAll(self.download[0..half]) catch return error.WriteFailed;
+                sink.flush() catch return error.WriteFailed;
+                if (self.watch) |watch| watch.cancel();
+                sink.writeAll(self.download[half..]) catch return error.WriteFailed;
+                sink.flush() catch return error.WriteFailed;
+                return;
             }
             sink.writeAll(self.download) catch return error.WriteFailed;
             return;
@@ -418,5 +451,139 @@ pub const FakeAppCheck = struct {
         self.calls += 1;
         if (!std.mem.endsWith(u8, staged_app, ".app")) return error.SignatureInvalid;
         if (self.refuse) |err| return err;
+    }
+};
+
+/// **A fake updater window** (`update_engine_window.Door`): it shows nothing,
+/// writes one line for every call into `log`, answers each failure from
+/// `answers` (then Close), and plays each program the window starts as
+/// `plays` says: a stand-in editor of the same install that takes the ticket
+/// and shows a frame, ends at start, or never gets that far. The window's
+/// wait is the real one (`handover.verdict` on the ticket) on a clock that
+/// jumps past `handover.wait_seconds` instead of waiting.
+pub const FakeDoor = struct {
+    log: std.ArrayList(u8) = .empty,
+    /// No display: `open` answers false and nothing else is asked.
+    no_display: bool = false,
+    answers: []const window.Choice = &.{},
+    answered: usize = 0,
+    /// What each program started does, in order (then `.shows`).
+    plays: []const EditorPlay = &.{},
+    played: usize = 0,
+    /// The install the program started runs from.
+    found: ?*const engine.Found = null,
+    key: ?[]const u8 = null,
+
+    pub const EditorPlay = enum { shows, ends_at_start, never_starts };
+
+    pub fn door(self: *FakeDoor) window.Door {
+        return .{ .context = self, .vtable = &vtable };
+    }
+
+    const vtable: window.Door.VTable = .{
+        .open = open,
+        .run = runWork,
+        .step = step,
+        .fail = fail,
+        .hand_over = handOver,
+        .close = close,
+    };
+
+    /// The lines so far.
+    pub fn said(self: *const FakeDoor) []const u8 {
+        return self.log.items;
+    }
+
+    fn line(self: *FakeDoor, comptime format: []const u8, arguments: anytype) void {
+        self.log.print(allocator, format ++ "\n", arguments) catch {};
+    }
+
+    fn of(context: *anyopaque) *FakeDoor {
+        return @ptrCast(@alignCast(context));
+    }
+
+    fn open(context: *anyopaque, opening: window.Opening) bool {
+        const self = of(context);
+        if (self.no_display) return false;
+        self.line("open {s} {s} -> {s}", .{ @tagName(opening.job), opening.from.slice(), opening.to.slice() });
+        return true;
+    }
+
+    fn runWork(context: *anyopaque, work: window.Work) void {
+        work.run_fn(work.context, io, .{ .context = context, .tell_fn = told });
+    }
+
+    fn told(context: *anyopaque, reached: window.Step) void {
+        of(context).line("step {s}", .{@tagName(reached)});
+    }
+
+    fn step(context: *anyopaque, reached: window.Step) void {
+        told(context, reached);
+    }
+
+    fn fail(context: *anyopaque, failure: window.Failure, kept: engine_release.Version) window.Choice {
+        const self = of(context);
+        switch (failure) {
+            .swap => |outcome| self.line("fail swap {s} (kept {s})", .{ @tagName(outcome), kept.slice() }),
+            else => self.line("fail {s} (kept {s})", .{ @tagName(failure), kept.slice() }),
+        }
+        const choice = if (self.answered < self.answers.len) self.answers[self.answered] else .close;
+        self.answered += 1;
+        self.line("chose {s}", .{@tagName(choice)});
+        return choice;
+    }
+
+    fn handOver(context: *anyopaque, ticket: *const handover.Ticket, kept: engine_release.Version) window.Handed {
+        const self = of(context);
+        self.playEditor(ticket);
+        // The window's wait: now, and again once the wait is over.
+        for ([_]i64{ 0, handover.wait_seconds }) |elapsed| {
+            switch (handover.verdict(ticket.check(allocator, io), elapsed)) {
+                .keep_waiting => continue,
+                .shown => {
+                    self.line("shown", .{});
+                    return .shown;
+                },
+                .exited => return .{ .chose = fail(context, .exited, kept) },
+                .too_long => return .{ .chose = fail(context, .too_long, kept) },
+            }
+        }
+        unreachable;
+    }
+
+    /// The program started: an editor of the same install, the version in
+    /// place, handed the ticket.
+    fn playEditor(self: *FakeDoor, ticket: *const handover.Ticket) void {
+        const play: EditorPlay = if (self.played < self.plays.len) self.plays[self.played] else .shows;
+        self.played += 1;
+        if (play == .never_starts) return;
+        const found = self.found orelse return;
+        const install = switch (found.*) {
+            .install => |*value| value,
+            .none => return,
+        };
+        const live = labelOf(install, install.parent) catch return;
+        defer allocator.free(live);
+        var edge: run_mod.Edge = .{
+            .allocator = allocator,
+            .io = io,
+            .found = found.*,
+            .current_version = live,
+            .launch_counted = true,
+            .shown_token = ticket.token,
+        };
+        if (self.key) |key| edge.public_key = key;
+        if (edge.begin() != .run) return;
+        if (play == .shows) edge.noteShown();
+        // Shown or not, this stand-in ends here (a crash lets go the same way).
+        edge.close();
+    }
+
+    fn close(context: *anyopaque) void {
+        of(context).line("close", .{});
+    }
+
+    pub fn deinit(self: *FakeDoor) void {
+        self.log.deinit(allocator);
     }
 };

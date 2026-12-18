@@ -179,7 +179,12 @@ is not asked again. Settings → General → Privacy turns the daily check on or
 
 With the daily check on, a newer version shows a line over the conversation: **Update and restart**
 downloads it, checks it, closes the editor and opens the new version; **Download** opens its
-release page in your browser; **Dismiss** hides that version. Nothing downloads before you click,
+release page in your browser; **Dismiss** hides that version. While it downloads, the line says how
+much has arrived ("Downloading zigame 1.0.1: 12.3 MB of 48.0 MB") with a bar, and **Cancel** stops
+it and deletes what arrived. Putting the new version in place shows in a small window of its own,
+with its steps, a bar and **Release notes**; it stays until the new editor's window is up, and if
+that never comes it says so, with **Go back to <version>**, **Open release page** and **Close**
+(docs/PACKAGING.md → "The updater window"). Nothing downloads before you click,
 unless you turned on **Install updates automatically** in Settings → General → Privacy: then a
 newer version downloads in the background and goes in the next time zigame starts. The version
 it replaced is kept, and **Go back to <version>** in the same place returns to it; the automatic

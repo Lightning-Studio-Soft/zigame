@@ -151,6 +151,7 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
     const user_paths = @import("editor/user_paths.zig");
     const crash_report = @import("util/crash_report.zig");
     const frame_phases = @import("editor/frame_phases.zig");
+    const update_edge = @import("package/update_engine_run.zig").Edge;
     const pacing_mod = @import("harness/pacing.zig");
     const frame_clock_mod = @import("runtime/frame_clock.zig");
     const has_game = @TypeOf(game) != void;
@@ -504,6 +505,8 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
         gpu_device.submit(encoder);
         gpu_device.present();
         _ = lapInto(&phases, .present, &window, lap);
+        // The updater window waiting for this editor closes once a frame is up.
+        update_edge.noteFrameShown();
 
         // The driver's `editor_capture`: the frame just shown, drawn
         // once more into a texture that can be read back (the swapchain

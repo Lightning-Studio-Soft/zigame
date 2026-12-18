@@ -155,6 +155,7 @@ zig-out/bin/zigame update apply                              # update this copy 
                                                # zigame-update.json, put it in place with no editor of it open (else at its next
                                                # start), keep the old one; an MSI install is upgraded by Windows Installer once the
                                                # command exits. A package manager's copy or a folder you cannot write: says so, exit 1
+                                               # Text only: the updater window shows only at the editor's own edges and in finish-msi
 zig-out/bin/zigame update rollback                           # go back to the version the last update replaced (kept on disk, no download)
 zig-out/bin/zigame update new-key <secret-key-file>          # maintainers: make the release key; the secret half to the file (never over one),
                                                # the public half printed, for src/package/update_release_key.zig
@@ -164,6 +165,8 @@ zig-out/bin/zigame update sign <downloads-dir> <version> <secret-key-file>   # m
 zig-out/bin/zigame update finish-msi <install-dir> [start [<project-dir>]]   # started by zigame itself from a copy outside the install:
                                                # waits for its editors to close, checks the .msi against its signed list again,
                                                # runs msiexec /qn on it, keeps it for rollback, and opens the project again
+                                               # The updater window shows its steps and stays until that editor is up (none
+                                               # without a display: PACKAGING.md -> "The updater window")
 zig-out/bin/zigame turbo ls | check <policy> | log [run-id]   # Turbo mode's own files, read-only: the policies and why one does not load,
                                                # what a run under one may do (exit 1 when it does not load), the run logs with
                                                # how each ended, or one run's log (per user, never in a project)

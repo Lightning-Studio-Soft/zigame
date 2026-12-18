@@ -28,6 +28,7 @@ const headless = @import("../gpu/headless.zig");
 const trusted_projects = @import("../editor/trusted_projects.zig");
 const editor_settings = @import("../editor/settings.zig");
 const package = @import("../package/package.zig");
+const updater_window = @import("../updater/window.zig");
 const mcp = @import("../mcp/server.zig");
 const components = @import("../components/mod.zig");
 const component_docs = @import("../components/docs.zig");
@@ -376,6 +377,12 @@ fn runEditor(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     // opens, and Update and restart starts the new program after it closed,
     // on the same project and nothing else of this command line.
     const own_args = init.minimal.args.toSlice(init.arena.allocator()) catch &.{};
+    // The updater window shows the swap and stays until the new editor is up
+    // (docs/PACKAGING.md -> "The updater window").
+    var updater = updater_window.UpdaterWindow.init(init.gpa, init.io);
+    defer updater.deinit();
+    updater_window.install(&updater);
+    defer package.update_engine_window.current = null;
     var edge = package.update_engine_run.edge(init.gpa, init.io, init.environ_map);
     defer edge.deinit();
     edge.project_dir = if (is_project) dir else null;

@@ -1142,14 +1142,16 @@ out (and beside **Check for updates**' answer in Settings → General → Privac
 apply`, or the agent's `apply_engine_update`, which asks on the approval card every time (no
 Always allow). **Install updates automatically** in the same Settings section (off by default,
 and only with the daily check on) downloads a newer version in the background; it goes in the
-next time zigame starts.
+next time zigame starts. While a download runs, the line says how much has arrived and of how much
+(the signed list's size), with a bar and **Cancel**, which stops it at its next write and deletes
+what arrived (`update.Watch`).
 
 **What it trusts.** Every release carries `zigame-update.json`, a list in the games' manifest
 format (below, "The manifest") with `"product": "zigame"`, the version, and one target per kind
 of install, each with its URL, size and SHA-256, signed with zigame's release key (Ed25519). The
-public half is built into the program (`src/package/update_release_key.zig`); a build without
-one (a build from source) never updates itself. The list's signature is checked before anything
-in it is read, and a list without `"product": "zigame"` (a game's) is refused, as is one past its
+public half is built into the program (`src/package/update_release_key.zig`); a build whose key
+is left empty never updates itself. The list's signature is checked before anything in it is
+read, and a list without `"product": "zigame"` (a game's) is refused, as is one past its
 signed `expires` (`zigame update sign` writes 180 days from signing), so an old list cannot be
 served again to hold an install back. The download must be `https://`, exactly the listed size
 (longer or shorter is refused while it arrives), and match the digest; the program inside must be
@@ -1165,7 +1167,8 @@ signature and the download's size and digest again, checks that the version is n
 running, unpacks the download afresh and checks it again (on macOS the whole app, with `codesign`
 and Gatekeeper). Going back, the kept version's digest (every file, its size, its executable bit
 and every link: `previous.json`) and, on macOS, the app's signature are checked again. A changed
-download is deleted; a changed kept version is deleted and Go back is gone.
+download is deleted; a kept version that is changed, or whose signature is refused, is deleted and
+Go back is gone (a check that could not run leaves it kept, to be asked again).
 
 **Where it keeps what.** The work folder (the download, its list, the markers, the locks) is the
 person's own, never in the install's folder: `%LOCALAPPDATA%\zigame\update\<id>` on Windows,
@@ -1195,8 +1198,9 @@ first version with one by hand, once.
 shared. The swap needs it alone, so it happens only before the window opens (a staged version
 waits for the next start) or right after **Update and restart** closed the editor, which then
 starts the new program on the same project, and nothing else of its command line (a `--say` turn
-is never sent twice); a second editor of the same install still open holds it off (the button says
-to close it first). `zigame update apply` swaps at once when no editor of the install is open.
+is never sent twice), the updater window showing it (below); a second editor of the same install
+still open holds it off (the button says to close it first). `zigame update apply` swaps at once
+when no editor of the install is open.
 Whoever changes who holds the lock takes `gate.lock` first, so an editor starting during a swap
 waits for it rather than open without its lock. Each editor also holds a mark of its own in
 `editors/`; another tells whether it is open from that, never letting go of its own lock to look.
@@ -1226,6 +1230,38 @@ restart** still installs it.
 `engine`, the runtimes a project packages with, and the runtimes pinned for older versions stay
 as they are.
 
+### The updater window
+
+Putting an update in place, a Go back, the return after failed starts and an MSI install show in a
+small window of their own (`src/updater/`), like Steam's updater: an ordinary window with the
+system's frame that never raises itself over another app. It is drawn on the CPU with the editor's
+colours and the design system's faces, and shown through SDL's software renderer, so it needs no
+GPU. It opens when a start puts a waiting update in place, after **Update and restart** closed the
+editor, and in the MSI helper (`update finish-msi`). It lists the steps (verifying the download,
+unpacking, checking the program, or on macOS the app's signature, putting it in place, starting
+zigame <version>; an MSI waits for zigame to close and runs Windows Installer instead), a bar, and
+**Release notes**, the version's release page. Nothing in it stops the work half way.
+
+**It stays until the new editor's window is up.** Before it starts the new program, the window
+makes a ticket in the work folder (`editors/<token>.start`) and names it to the program
+(`ZIGAME_UPDATE_SHOWN`). The new editor holds the ticket's lock from its start and marks it after
+its first frame is presented; the window closes then. A program that ends before that is told at
+once ("zigame 1.1.1 closed while starting"). One that has not shown a window after 2 minutes is
+told too ("zigame 1.1.1 has not opened yet"), and the window keeps watching and closes when it
+does. A program the window could not start says so as well.
+
+**A failure is said in plain words**, with **Go back to <version>** (when a version is kept),
+**Open release page** and **Close**. Go back puts the kept version in place in the same window
+and starts it. Close after a swap that did not go in opens the version still installed; after a
+start that did not show a window, it leaves the new version on trial, so the rule of two failed
+starts still applies. The return after two failed starts says why in its title ("zigame 1.1.1
+closed twice at start, so zigame is going back to 1.1.0"). The MSI helper offers no Go back:
+Settings or `zigame update rollback` goes back.
+
+With no display (on Linux, neither `WAYLAND_DISPLAY` nor `DISPLAY`; anywhere, a window SDL cannot
+open) there is no window and the update goes in as before. `zigame update apply` and `zigame
+update rollback` stay text only.
+
 ### The MSI
 
 `zigame-windows-x86_64.msi` installs zigame for one person, with no administrator prompt, into
@@ -1240,7 +1276,8 @@ It is built on Linux with wixl (msitools) from the release's Windows zip:
 and read back with `tools/release/check_msi.sh <msi> <version>`: per user, the folder, the four
 files, the Start-menu entry, and the upgrade rows. `tools/release/msi_test.sh` runs both on a
 stand-in zip, and checks that an installer for every user fails the check (it skips without
-msitools).
+msitools). `release.yml`'s `msi` job makes, checks and attaches it for each release tag; a
+pre-release (`v1.1.0-rc.1`) has none, as Windows Installer versions are numbers only.
 
 An MSI install updates through Windows Installer, not by moving files: a file swap would leave
 Settings → Apps naming the old version, and a repair would put the old files back. The editor
@@ -1259,12 +1296,14 @@ uninstall leaves `%LOCALAPPDATA%\zigame\update\` (the kept `.msi`s); delete it b
 
 The release key is made once, by its owner, outside any repository: `zigame update new-key
 <secret-key-file>` writes the secret half (never over an existing file, readable by its owner
-alone) and prints the public half for `src/package/update_release_key.zig`. Each release then
-runs `zigame update sign <downloads-dir> <version> <secret-key-file>` over the folder of its
-downloads and attaches the `zigame-update.json` it writes. A kind whose download is not in the
-folder is left out of the list, and those installs keep the Download link. The list is good for
-180 days (its signed `expires`): a release still the newest after that is signed again and its
-list replaced, or installs stop updating to it.
+alone) and prints the public half for `src/package/update_release_key.zig`; the maintainers
+keep the secret half off every repository. Each release gathers its downloads (`release.yml`
+attaches the Windows zip and MSI and both Linux files; `tools/mac/sign_release.sh` makes the
+signed `.dmg` and `.app.tar.gz`), then runs `zigame update sign <downloads-dir> <version>
+<secret-key-file>` over that folder and attaches the `zigame-update.json` it writes. A kind
+whose download is not in the folder is left out of the list, and those installs keep the
+Download link. The list is good for 180 days (its signed `expires`): a release still the newest
+after that is signed again and its list replaced, or installs stop updating to it.
 
 ## Platform tools
 

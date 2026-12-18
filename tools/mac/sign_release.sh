@@ -20,6 +20,8 @@
 #                              the runtime's own `zigame runtimes bundle`) signed, notarized
 #                              and stapled, beside a link to /Applications; the .dmg itself
 #                              signed, notarized and stapled
+#   zigame-macos-aarch64.app.tar.gz   the same stapled zigame.app alone, the download a Mac
+#                              install of zigame updates itself from
 #   runtimes.json              the release's pin with the macos-aarch64 size and sha256 of the
 #                              signed runtime (the signature changes the bytes the pin names)
 #   SHA256SUMS                 every file's digest
@@ -46,6 +48,7 @@ team="365XF65394"
 preferred="Developer ID Application: Lightning Studio LLC ($team)"
 asset="zigame-macos-aarch64"
 dmg="zigame-macos-aarch64.dmg"
+app_tar="zigame-macos-aarch64.app.tar.gz"
 target="macos-aarch64"
 identifier="dev.zigame"
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -271,10 +274,24 @@ if [ "$NOTARIZE" != 0 ]; then
 fi
 gatekeeper "$dmg" -t open --context context:primary-signature "$work/out/$dmg"
 
+# ── 5. The app for zigame's own updater: the stapled app alone, as a tarball ─────────────
+# A downloaded zigame updates itself from it (docs/PACKAGING.md -> "zigame updates itself"),
+# checking it the way the step above did. No AppleDouble files: macOS's tar leaves its
+# metadata out; another tar has none to write.
+tar_flags=()
+if tar --version 2>/dev/null | grep -q bsdtar; then tar_flags=(--no-mac-metadata); fi
+COPYFILE_DISABLE=1 tar ${tar_flags[@]+"${tar_flags[@]}"} -czf "$work/out/$app_tar" -C "$(dirname "$app")" zigame.app
+mkdir -p "$work/unpacked"
+tar -xzf "$work/out/$app_tar" -C "$work/unpacked"
+[ "$(ls -A "$work/unpacked")" = zigame.app ] || die "$app_tar holds more than zigame.app"
+codesign --verify --strict --deep --verbose=2 "$work/unpacked/zigame.app"
+gatekeeper "zigame.app from $app_tar" -t exec "$work/unpacked/zigame.app"
+
 # ── What to upload ───────────────────────────────────────────────────────────────────────
 mkdir -p "$OUT_DIR"
 cp "$signed" "$OUT_DIR/$asset"
 cp "$work/out/$dmg" "$OUT_DIR/$dmg"
+cp "$work/out/$app_tar" "$OUT_DIR/$app_tar"
 size="$(wc -c <"$OUT_DIR/$asset" | tr -d ' ')"
 sha="$(shasum -a 256 "$OUT_DIR/$asset" | cut -d' ' -f1)"
 rm -f "$OUT_DIR/runtimes.json"
@@ -283,17 +300,18 @@ if [ -f "$work/runtimes.json" ]; then
         '.targets[$t].size = $size | .targets[$t].sha256 = $sha' "$work/runtimes.json" >"$OUT_DIR/runtimes.json"
 fi
 if [ -f "$OUT_DIR/runtimes.json" ]; then
-    (cd "$OUT_DIR" && shasum -a 256 "$asset" "$dmg" runtimes.json >SHA256SUMS)
+    (cd "$OUT_DIR" && shasum -a 256 "$asset" "$dmg" "$app_tar" runtimes.json >SHA256SUMS)
 else
-    (cd "$OUT_DIR" && shasum -a 256 "$asset" "$dmg" >SHA256SUMS)
+    (cd "$OUT_DIR" && shasum -a 256 "$asset" "$dmg" "$app_tar" >SHA256SUMS)
 fi
 echo
 echo "signed: $OUT_DIR/$asset  ($size bytes, sha256 $sha)"
 echo "        $OUT_DIR/$dmg  (zigame.app $short_version, $identifier)"
+echo "        $OUT_DIR/$app_tar  (the same app, for zigame's updater)"
 [ -f "$OUT_DIR/runtimes.json" ] && echo "pin:    $OUT_DIR/runtimes.json  (macos-aarch64 now names the signed runtime)"
 [ "$NOTARIZE" != 0 ] || echo "NOTARIZE=0: a dry run; Gatekeeper refuses these files, do not upload them"
 [ -z "$fallback" ] || loud_warning
-uploads="$OUT_DIR/$asset $OUT_DIR/$dmg"
+uploads="$OUT_DIR/$asset $OUT_DIR/$dmg $OUT_DIR/$app_tar"
 [ -f "$OUT_DIR/runtimes.json" ] && uploads="$uploads $OUT_DIR/runtimes.json"
 echo "next:   gh release upload $tag $uploads --repo $repo --clobber"
 echo "        then \`zigame runtimes pin $tag\`"

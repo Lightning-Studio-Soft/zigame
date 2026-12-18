@@ -26,6 +26,8 @@ const builtin = @import("builtin");
 const engine = @import("update_engine.zig");
 const swap = @import("update_engine_swap.zig");
 const msi = @import("update_engine_msi.zig");
+const window = @import("update_engine_window.zig");
+const handover = @import("update_engine_handover.zig");
 const update = @import("update.zig");
 const engine_release = @import("engine_release.zig");
 const version_mod = @import("../version.zig");
@@ -97,6 +99,15 @@ pub const Edge = struct {
     /// The process's environment, which a program started again inherits;
     /// null in a test.
     environ: ?*const std.process.Environ.Map = null,
+    /// The updater window's door; null is `window.current` (none in a test).
+    door: ?window.Door = null,
+    /// The updater window shows (a swap, a Go back, a start being waited for).
+    window_open: bool = false,
+    /// The ticket of the updater window that started this program
+    /// (`handover.env_name`): taken at `begin`, given back after the first
+    /// frame (`noteShown`), passed on when this start starts another.
+    shown_token: ?handover.Token = null,
+    taken: ?handover.Taken = null,
 
     /// The editor's copy, while it runs; null in a test editor.
     pub var current: ?*Edge = null;
@@ -127,7 +138,98 @@ pub const Edge = struct {
         self.lock = engine.waitLock(allocator, io, install_ptr.work, engine.in_use_lock_name, .shared) catch null;
         if (self.lock != null) self.markOpen(install_ptr);
         self.opened_at = monotonicSeconds(io);
+        // The window opens: the updater window that started this program
+        // waits for its first frame (`noteShown`).
+        if (self.shown_token) |*token| self.taken = handover.Taken.take(allocator, io, install_ptr, token);
         return .run;
+    }
+
+    /// **The editor's first frame is on the screen**: the updater window
+    /// that started it closes (`update_engine_handover.zig`).
+    pub fn noteShown(self: *Edge) void {
+        if (self.taken) |*held| held.shown(self.allocator, self.io);
+        self.taken = null;
+    }
+
+    /// `noteShown` on the editor's edge, from its frame loop (after the
+    /// present); nothing once done, or with no edge.
+    pub fn noteFrameShown() void {
+        if (current) |open| if (open.taken != null) open.noteShown();
+    }
+
+    fn doorOf(self: *const Edge) ?window.Door {
+        return self.door orelse window.current;
+    }
+
+    fn openWindow(self: *Edge, opening: window.Opening) void {
+        const door = self.doorOf() orelse return;
+        self.window_open = door.open(opening);
+    }
+
+    fn closeWindow(self: *Edge) void {
+        if (!self.window_open) return;
+        self.window_open = false;
+        if (self.doorOf()) |door| door.close();
+    }
+
+    /// Open the updater window for what waits: an update going in, or a Go
+    /// back. An MSI install's waits for Windows Installer's helper, whose
+    /// own window shows it (`finishMsi`).
+    fn openForPending(self: *Edge, install_ptr: *const Install) void {
+        if (install_ptr.kind == .windows_msi) return;
+        const parsed = engine.readMarker(engine.Pending, self.allocator, self.io, install_ptr, engine.pending_name) orelse return;
+        defer parsed.deinit();
+        const pending = parsed.value;
+        if (!engine_release.validVersion(pending.version)) return;
+        self.openWindow(.{
+            .job = if (!pending.back) .update else if (pending.automatic) .went_back_by_itself else .go_back,
+            .kind = install_ptr.kind,
+            .from = .of(self.current_version),
+            .to = .of(pending.version),
+        });
+    }
+
+    /// The version kept for Go back ("" when none).
+    fn keptVersion(self: *Edge, install_ptr: *const Install) engine_release.Version {
+        return swap.readStatus(self.allocator, self.io, install_ptr).previous;
+    }
+
+    /// The swap (`applyPending`, or the return after failed starts), on the
+    /// window's worker while it draws the steps when it shows.
+    fn runSwap(self: *Edge, options: swap.Options, after_failed_starts: bool) swap.Result {
+        if (self.window_open) if (self.doorOf()) |door| {
+            var job: SwapJob = .{ .options = options, .after_failed_starts = after_failed_starts };
+            door.run(job.work());
+            return job.result;
+        };
+        return if (after_failed_starts) swap.goBackAfterFailedStarts(options) else swap.applyPending(options);
+    }
+
+    /// With the window showing: **Go back** after a failure, asked for and
+    /// put in place, the window showing it. Null when there is nothing to go
+    /// back to, or the person closed the window instead.
+    fn goBackShown(self: *Edge, install_ptr: *const Install, from: []const u8, lock_held: bool) ?swap.Result {
+        const door = self.doorOf() orelse return null;
+        while (true) {
+            const previous = (swap.requestGoBack(self.allocator, self.io, install_ptr) catch null) orelse return null;
+            self.window_open = door.open(.{ .job = .go_back, .kind = install_ptr.kind, .from = .of(from), .to = previous });
+            const back = self.runSwap(self.swapOptions(install_ptr, from, lock_held), false);
+            if (back.outcome == .went_back) return back;
+            if (!self.window_open) return null;
+            if (door.fail(.{ .swap = back.outcome }, self.keptVersion(install_ptr)) == .close) return null;
+        }
+    }
+
+    fn swapOptions(self: *Edge, install_ptr: *const Install, current_version: []const u8, lock_held: bool) swap.Options {
+        return .{
+            .allocator = self.allocator,
+            .io = self.io,
+            .install = install_ptr,
+            .current_version = current_version,
+            .lock_held = lock_held,
+            .public_key = self.public_key,
+            .app_check = self.app_check,
+        };
     }
 
     /// Under the gate: drop the marks of editors that ended without
@@ -163,35 +265,59 @@ pub const Edge = struct {
         const allocator = self.allocator;
         var exclusive = (engine.takeLock(allocator, io, install_ptr.work, engine.in_use_lock_name, .exclusive) catch null) orelse return null;
         defer exclusive.close(io);
-        const options: swap.Options = .{
-            .allocator = allocator,
-            .io = io,
-            .install = install_ptr,
-            .current_version = self.current_version,
-            .lock_held = true,
-            .public_key = self.public_key,
-            .app_check = self.app_check,
-        };
-        const applied = swap.applyPending(options);
+        const options = self.swapOptions(install_ptr, self.current_version, true);
+        // The updater window shows what waits (and stays, on a relaunch,
+        // until the new program's window is up).
+        self.openForPending(install_ptr);
+        const applied = self.runSwap(options, false);
         self.started = applied;
-        switch (applied.outcome) {
-            .swapped, .went_back => return .relaunch,
-            // The helper waits for this lock, let go when this process exits.
-            .msi_handoff => if (handOverMsi(allocator, io, install_ptr, true, self.project_dir)) return .handoff,
-            else => {},
-        }
+        if (self.afterStartSwap(install_ptr, applied)) |before| return before;
         switch (swap.noteStart(allocator, io, install_ptr, self.current_version, self.launch_counted)) {
             .normal, .on_trial => {},
             .go_back => {
-                const back = swap.goBackAfterFailedStarts(options);
+                if (install_ptr.kind != .windows_msi) self.openWindow(.{
+                    .job = .went_back_by_itself,
+                    .kind = install_ptr.kind,
+                    .from = .of(self.current_version),
+                    .to = self.keptVersion(install_ptr),
+                });
+                const back = self.runSwap(options, true);
                 self.started = back;
-                switch (back.outcome) {
-                    .went_back => return .relaunch,
-                    .msi_handoff => if (handOverMsi(allocator, io, install_ptr, true, self.project_dir)) return .handoff,
-                    else => {},
-                }
+                if (self.afterStartSwap(install_ptr, back)) |before| return before;
             },
         }
+        return null;
+    }
+
+    /// What a swap at start leads to: start the program put in place, hand
+    /// an MSI install's update over, or (on a failure the window shows, and
+    /// the person's Go back) go back and start that. Null: open this editor.
+    fn afterStartSwap(self: *Edge, install_ptr: *const Install, applied: swap.Result) ?Before {
+        switch (applied.outcome) {
+            // The window stays until the program started shows its own.
+            .swapped, .went_back => return .relaunch,
+            // The helper waits for this lock, let go when this process exits.
+            .msi_handoff => {
+                self.closeWindow();
+                if (handOverMsi(self.allocator, self.io, install_ptr, true, self.project_dir)) return .handoff;
+                return null;
+            },
+            .nothing => {
+                self.closeWindow();
+                return null;
+            },
+            else => {},
+        }
+        if (!self.window_open) return null;
+        const door = self.doorOf().?;
+        // The version that was in place still is: Close opens it.
+        if (door.fail(.{ .swap = applied.outcome }, self.keptVersion(install_ptr)) == .go_back) {
+            if (self.goBackShown(install_ptr, self.current_version, true)) |back| {
+                self.started = back;
+                return .relaunch;
+            }
+        }
+        self.closeWindow();
         return null;
     }
 
@@ -227,8 +353,11 @@ pub const Edge = struct {
         return false;
     }
 
-    /// Let go of the in-use lock and remove this editor's mark.
+    /// Let go of the in-use lock and remove this editor's mark. A ticket
+    /// still held is let go unshown: the window that waits says so.
     pub fn close(self: *Edge) void {
+        if (self.taken) |*held| held.release(self.allocator, self.io);
+        self.taken = null;
         if (self.lock) |*held| held.close(self.io);
         self.lock = null;
         const mark = if (self.mark) |*held| held else return;
@@ -245,41 +374,86 @@ pub const Edge = struct {
     /// After the window closed: end the trial, and on **Update and restart**
     /// put the update in place and start again, on the project that was open
     /// and nothing else. Returns true when a new program was started (or a
-    /// helper took over).
+    /// helper took over). The updater window shows it, from the swap until
+    /// the new program's window is up.
     pub fn end(self: *Edge) bool {
         const install_ptr = self.install() orelse return false;
         swap.confirmStart(self.allocator, self.io, install_ptr, self.current_version);
         if (!restart.isRequested()) return false;
         self.close();
-        const applied = swap.applyPending(.{
-            .allocator = self.allocator,
-            .io = self.io,
-            .install = install_ptr,
-            .current_version = self.current_version,
-            .public_key = self.public_key,
-            .app_check = self.app_check,
-        });
+        self.openForPending(install_ptr);
+        const applied = self.runSwap(self.swapOptions(install_ptr, self.current_version, false), false);
         log.info("Update and restart: {s}", .{applied.outcome.describe()});
-        if (applied.outcome == .msi_handoff) return handOverMsi(self.allocator, self.io, install_ptr, true, self.project_dir);
-        // Whatever happened, the person asked for zigame back.
-        const in_place = switch (applied.outcome) {
-            .swapped, .went_back => applied.version.slice(),
-            else => "",
-        };
+        if (applied.outcome == .msi_handoff) {
+            self.closeWindow();
+            return handOverMsi(self.allocator, self.io, install_ptr, true, self.project_dir);
+        }
         var argv_buffer: [2][]const u8 = .{ install_ptr.launch, self.project_dir orelse "" };
         const argv = if (self.project_dir != null) argv_buffer[0..2] else argv_buffer[0..1];
-        return self.startCounted(install_ptr, argv, in_place);
+        switch (applied.outcome) {
+            .swapped, .went_back => return self.startWatched(install_ptr, argv, applied.version.slice()),
+            .nothing => {},
+            else => if (self.window_open) {
+                // The version that was in place still is: Close opens it.
+                if (self.doorOf().?.fail(.{ .swap = applied.outcome }, self.keptVersion(install_ptr)) == .go_back) {
+                    if (self.goBackShown(install_ptr, self.current_version, false)) |back| {
+                        return self.startWatched(install_ptr, argv, back.version.slice());
+                    }
+                }
+            },
+        }
+        // Whatever happened, the person asked for zigame back.
+        self.closeWindow();
+        return self.startCounted(install_ptr, argv, "", null);
     }
 
     /// Start the program `begin` put in place (or back) instead of opening
     /// the window, with this command line: nothing in it has acted yet.
     pub fn relaunch(self: *Edge, own_args: []const []const u8) bool {
         const install_ptr = self.install() orelse return false;
-        return self.startCounted(install_ptr, own_args, self.started.version.slice());
+        return self.startWatched(install_ptr, own_args, self.started.version.slice());
     }
 
-    /// Count the start of `version` (when one is on trial) and start it.
-    fn startCounted(self: *Edge, install_ptr: *const Install, argv: []const []const u8, version: []const u8) bool {
+    /// Start `version`, just put in place. With the updater window showing,
+    /// it stays until that program's window is up; one that never shows is
+    /// told in the window, whose **Go back** puts the kept version back and
+    /// starts that. Without one, a window that started this program keeps
+    /// waiting for the program this one starts (its ticket is passed on).
+    fn startWatched(self: *Edge, install_ptr: *const Install, argv: []const []const u8, version: []const u8) bool {
+        const door = (if (self.window_open) self.doorOf() else null) orelse {
+            const passed: ?*const handover.Token = if (self.shown_token) |*token| token else null;
+            return self.startCounted(install_ptr, argv, version, passed);
+        };
+        var in_place: engine_release.Version = .of(version);
+        while (true) {
+            door.step(.start);
+            var ticket = handover.Ticket.create(self.allocator, self.io, install_ptr) catch |err| {
+                log.warn("the updater window cannot wait for the new window ({s}): it closes now", .{@errorName(err)});
+                self.closeWindow();
+                return self.startCounted(install_ptr, argv, in_place.slice(), null);
+            };
+            const started = self.startCounted(install_ptr, argv, in_place.slice(), &ticket.token);
+            const kept = self.keptVersion(install_ptr);
+            const choice: window.Choice = if (!started) door.fail(.not_started, kept) else switch (door.handOver(&ticket, kept)) {
+                .shown => {
+                    ticket.deinit(self.allocator, self.io);
+                    self.window_open = false;
+                    return true;
+                },
+                .chose => |chosen| chosen,
+            };
+            ticket.deinit(self.allocator, self.io);
+            if (choice == .close) break;
+            const back = self.goBackShown(install_ptr, in_place.slice(), false) orelse break;
+            in_place = back.version;
+        }
+        self.closeWindow();
+        return true;
+    }
+
+    /// Count the start of `version` (when one is on trial) and start it,
+    /// handing it the updater window's ticket when one waits for it.
+    fn startCounted(self: *Edge, install_ptr: *const Install, argv: []const []const u8, version: []const u8, ticket: ?*const handover.Token) bool {
         if (version.len > 0) swap.countLaunch(self.allocator, self.io, install_ptr, version);
         return startProgram(.{
             .allocator = self.allocator,
@@ -288,14 +462,36 @@ pub const Edge = struct {
             .argv = argv,
             .launch_version = version,
             .environ = self.environ,
+            .shown_token = ticket,
         });
     }
 
     pub fn deinit(self: *Edge) void {
+        self.closeWindow();
         self.close();
         self.found.deinit(self.allocator);
         if (current == self) current = null;
         self.* = undefined;
+    }
+};
+
+/// The swap on the updater window's worker: its own `Io`, and the window
+/// told each step.
+const SwapJob = struct {
+    options: swap.Options,
+    after_failed_starts: bool,
+    result: swap.Result = .{ .outcome = .failed },
+
+    fn work(self: *SwapJob) window.Work {
+        return .{ .context = self, .run_fn = runJob };
+    }
+
+    fn runJob(context: *anyopaque, io: std.Io, progress: window.Progress) void {
+        const self: *SwapJob = @ptrCast(@alignCast(context));
+        var options = self.options;
+        options.io = io;
+        options.progress = progress;
+        self.result = if (self.after_failed_starts) swap.goBackAfterFailedStarts(options) else swap.applyPending(options);
     }
 };
 
@@ -314,6 +510,7 @@ pub fn edge(allocator: Allocator, io: std.Io, environ: *const std.process.Enviro
         .found = found,
         .environ = environ,
         .launch_counted = std.mem.eql(u8, counted, version_mod.engine),
+        .shown_token = handover.parseToken(environ.get(handover.env_name) orelse ""),
     };
 }
 
@@ -351,6 +548,9 @@ pub const Start = struct {
     launch_version: []const u8 = "",
     /// The environment the program inherits; null is this process's own.
     environ: ?*const std.process.Environ.Map = null,
+    /// The updater window's ticket, handed over (`handover.env_name`); null
+    /// for none.
+    shown_token: ?*const handover.Token = null,
 };
 
 /// Start `program` with the rest of `argv` (past its first item), not
@@ -373,6 +573,8 @@ pub const Recorder = struct {
     len: usize = 0,
     version: [32]u8 = undefined,
     version_len: usize = 0,
+    /// The updater window's ticket the last start was handed, if any.
+    token: ?handover.Token = null,
 
     /// The last command line, one item a line.
     pub fn argv(self: *const Recorder) []const u8 {
@@ -403,8 +605,12 @@ pub var recorder: ?*Recorder = null;
 
 fn spawnDetached(start: Start) bool {
     if (builtin.is_test) {
-        if (recorder) |into| into.record(start.argv, start.launch_version);
-        return false;
+        if (recorder) |into| {
+            into.record(start.argv, start.launch_version);
+            into.token = if (start.shown_token) |token| token.* else null;
+        }
+        // A start a test records stands for one that began.
+        return recorder != null;
     }
     // The program started says whether its start is counted already, and
     // never passes on what this process was told.
@@ -417,6 +623,11 @@ fn spawnDetached(start: Start) bool {
                 map.put(engine.launch_env, start.launch_version) catch {};
             } else {
                 _ = map.swapRemove(engine.launch_env);
+            }
+            if (start.shown_token) |token| {
+                map.put(handover.env_name, token) catch {};
+            } else {
+                _ = map.swapRemove(handover.env_name);
             }
         }
     }
@@ -567,10 +778,14 @@ pub const FinishCommand = struct {
     public_key: []const u8 = engine.public_key,
     /// Tests: give up waiting for the editors at once.
     wait_ms: u64 = msi.wait_ms,
+    /// The updater window; null is `window.current` (none in a test).
+    door: ?window.Door = null,
 };
 
 /// `zigame update finish-msi <folder> [start [<project>]]`: the helper's
-/// whole run.
+/// whole run. The updater window shows it (waiting for the editors to close,
+/// the check, Windows Installer) and, when zigame starts again, stays until
+/// its window is up.
 pub fn finishMsi(command: FinishCommand) msi.Outcome {
     const allocator = command.allocator;
     const io = command.io;
@@ -583,14 +798,44 @@ pub fn finishMsi(command: FinishCommand) msi.Outcome {
         .none => return .nothing,
     };
     if (install_ptr.kind != .windows_msi) return .nothing;
-    const outcome = msi.finish(.{
+    const door = command.door orelse window.current;
+    var shown = false;
+    if (door) |opened| if (engine.readMarker(engine.Pending, allocator, io, install_ptr, engine.pending_name)) |parsed| {
+        defer parsed.deinit();
+        if (engine_release.validVersion(parsed.value.version)) shown = opened.open(.{
+            .job = if (parsed.value.back) .go_back else .msi_update,
+            .kind = .windows_msi,
+            .from = .of(version_mod.engine),
+            .to = .of(parsed.value.version),
+        });
+    };
+    var job: MsiJob = .{ .options = .{
         .allocator = allocator,
         .io = io,
         .install = install_ptr,
         .runner = command.runner,
         .public_key = command.public_key,
         .wait_ms = command.wait_ms,
-    });
+    } };
+    if (shown) door.?.run(job.work()) else job.outcome = msi.finish(job.options);
+    const outcome = job.outcome;
+    if (shown) switch (outcome) {
+        .installed => {},
+        .nothing => {
+            door.?.close();
+            shown = false;
+        },
+        // What was installed still is; Close goes on (and starts it again).
+        .still_open, .refused, .failed => _ = door.?.fail(.{ .swap = switch (outcome) {
+            .still_open => .msi_gave_up,
+            .refused => .refused,
+            else => .failed,
+        } }, .{}),
+    };
+    if (shown and (outcome != .installed or !command.start_after)) {
+        door.?.close();
+        shown = false;
+    }
     if (command.start_after) {
         // The version just installed is on trial: its start is counted here.
         var on_trial: engine_release.Version = .{};
@@ -601,17 +846,53 @@ pub fn finishMsi(command: FinishCommand) msi.Outcome {
         if (on_trial.slice().len > 0) swap.countLaunch(allocator, io, install_ptr, on_trial.slice());
         var argv_buffer: [2][]const u8 = .{ install_ptr.launch, command.project_dir orelse "" };
         const argv = if (command.project_dir != null) argv_buffer[0..2] else argv_buffer[0..1];
-        _ = startProgram(.{
+        var start: Start = .{
             .allocator = allocator,
             .io = io,
             .program = install_ptr.launch,
             .argv = argv,
             .launch_version = on_trial.slice(),
             .environ = command.environ,
-        });
+        };
+        if (!shown) {
+            _ = startProgram(start);
+        } else {
+            // The window stays until the new editor's is up; an MSI install
+            // goes back through the editor (or `zigame update rollback`).
+            door.?.step(.start);
+            var ticket = handover.Ticket.create(allocator, io, install_ptr) catch null;
+            defer if (ticket) |*made| made.deinit(allocator, io);
+            if (ticket) |*made| start.shown_token = &made.token;
+            const started = startProgram(start);
+            if (!started) {
+                _ = door.?.fail(.not_started, .{});
+            } else if (ticket) |*made| switch (door.?.handOver(made, .{})) {
+                .shown => shown = false,
+                .chose => {},
+            };
+            if (shown) door.?.close();
+        }
     }
     return outcome;
 }
+
+/// Windows Installer's part on the updater window's worker.
+const MsiJob = struct {
+    options: msi.FinishOptions,
+    outcome: msi.Outcome = .failed,
+
+    fn work(self: *MsiJob) window.Work {
+        return .{ .context = self, .run_fn = runJob };
+    }
+
+    fn runJob(context: *anyopaque, io: std.Io, progress: window.Progress) void {
+        const self: *MsiJob = @ptrCast(@alignCast(context));
+        var options = self.options;
+        options.io = io;
+        options.progress = progress;
+        self.outcome = msi.finish(options);
+    }
+};
 
 test {
     _ = @import("update_engine_run_tests.zig");

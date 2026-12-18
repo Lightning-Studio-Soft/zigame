@@ -358,10 +358,47 @@ test "the app is checked again at the swap, and the kept one again at Go back" {
         _ = (try swap.requestGoBack(allocator, io, &world.install)).?;
         world.app_check.refuse = error.SignatureInvalid;
         const result = swap.applyPending(world.options("1.2.0"));
-        try expectEqual(swap.Outcome.refused, result.outcome);
+        try expectEqual(swap.Outcome.kept_refused, result.outcome);
         var buffer: [64]u8 = undefined;
         try expectEqualStrings("1.2.0", try world.live(&buffer));
     }
+}
+
+test "a kept app whose signature is refused at Go back is deleted, so Go back is not offered again" {
+    for ([_]engine.AppCheckError{ error.SignatureInvalid, error.GatekeeperRefused, error.OtherTeam }) |refusal| {
+        var world: World = undefined;
+        try world.init(.macos_app);
+        defer world.deinit();
+        try expectEqual(swap.Outcome.swapped, swap.applyPending(world.options("1.1.0")).outcome);
+        _ = (try swap.requestGoBack(allocator, io, &world.install)).?;
+        world.app_check.refuse = refusal;
+        const result = swap.applyPending(world.options("1.2.0"));
+        try expectEqual(swap.Outcome.kept_refused, result.outcome);
+        var buffer: [64]u8 = undefined;
+        try expectEqualStrings("1.2.0", try world.live(&buffer));
+        // What the person is told ("so it was deleted") is true, and no Go
+        // back is offered that would be refused the same way.
+        try expectEqualStrings("", swap.readStatus(allocator, io, &world.install).previous.slice());
+        try expect(try swap.requestGoBack(allocator, io, &world.install) == null);
+    }
+}
+
+test "a Go back whose check could not run keeps the kept app, and says nothing was changed" {
+    var world: World = undefined;
+    try world.init(.macos_app);
+    defer world.deinit();
+    try expectEqual(swap.Outcome.swapped, swap.applyPending(world.options("1.1.0")).outcome);
+    _ = (try swap.requestGoBack(allocator, io, &world.install)).?;
+    world.app_check.refuse = error.ToolsMissing;
+    try expectEqual(swap.Outcome.failed, swap.applyPending(world.options("1.2.0")).outcome);
+    var buffer: [64]u8 = undefined;
+    try expectEqualStrings("1.2.0", try world.live(&buffer));
+    try expectEqualStrings("1.1.0", swap.readStatus(allocator, io, &world.install).previous.slice());
+    // Asked again once the check can run, it goes back.
+    _ = (try swap.requestGoBack(allocator, io, &world.install)).?;
+    world.app_check.refuse = null;
+    try expectEqual(swap.Outcome.went_back, swap.applyPending(world.options("1.2.0")).outcome);
+    try expectEqualStrings("1.1.0", try world.live(&buffer));
 }
 
 test "a file changed anywhere in the kept version stops Go back" {
@@ -380,7 +417,7 @@ test "a file changed anywhere in the kept version stops Go back" {
         try testing_support.writeFile(other, "changed by someone else");
         _ = (try swap.requestGoBack(allocator, io, &world.install)).?;
         const result = swap.applyPending(world.options("1.2.0"));
-        if (result.outcome != .refused) {
+        if (result.outcome != .kept_refused) {
             std.debug.print("{s}: Go back over a changed kept version ended {s}\n", .{ @tagName(kind), @tagName(result.outcome) });
             return error.TestUnexpectedResult;
         }

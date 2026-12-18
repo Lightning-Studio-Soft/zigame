@@ -10,4 +10,4 @@
 //! <downloads-dir> <version> <file>` (a signed list is good for 180 days:
 //! sign the release again before then). Changing this value orphans every
 //! copy built with the old one: they can no longer update themselves.
-pub const public_key: []const u8 = "";
+pub const public_key: []const u8 = "iAQJW6M3VO3ieyxW8ZbpkNIn/V7Tww+l4NLgHfjRa/o=";
