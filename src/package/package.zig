@@ -86,6 +86,10 @@ pub const update_engine_publish = @import("update_engine_publish.zig");
 pub const update_engine_msi = @import("update_engine_msi.zig");
 /// The edges of an editor session, and `zigame update apply|rollback`.
 pub const update_engine_run = @import("update_engine_run.zig");
+/// The updater window's door: what the swap and the handover ask of it.
+pub const update_engine_window = @import("update_engine_window.zig");
+/// The updater window stays until the editor it started shows a frame.
+pub const update_engine_handover = @import("update_engine_handover.zig");
 pub const platform_tools = @import("platform_tools.zig");
 pub const workflow = @import("workflow.zig");
 /// `game.tar`: the web build's copy of the game, in the single-file payload's layout.
@@ -116,6 +120,8 @@ test {
     _ = @import("update_engine_publish_tests.zig");
     _ = @import("update_engine_msi_tests.zig");
     _ = @import("update_engine_run_tests.zig");
+    _ = @import("update_engine_handover.zig");
+    _ = @import("update_engine_window_tests.zig");
     _ = @import("platform_tools_tests.zig");
     _ = @import("workflow_tests.zig");
     _ = @import("single_file_tests.zig");

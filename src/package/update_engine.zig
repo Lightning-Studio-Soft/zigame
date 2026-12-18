@@ -37,6 +37,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const update = @import("update.zig");
+const window = @import("update_engine_window.zig");
 const runtimes = @import("runtimes.zig");
 const engine_release = @import("engine_release.zig");
 const release_key = @import("update_release_key.zig");
@@ -923,7 +924,7 @@ fn stageTarget(options: StageOptions, manifest: *const update.Manifest, target: 
             const set = try std.fs.path.join(allocator, &.{ version_dir, "check" });
             defer allocator.free(set);
             defer Dir.cwd().deleteTree(io, set) catch {};
-            try unpackChecked(allocator, io, install, download_path, scratch, set, options.app_check);
+            try unpackChecked(allocator, io, install, download_path, scratch, set, options.app_check, null);
         },
     }
 
@@ -990,10 +991,13 @@ pub fn verifyStaged(allocator: Allocator, io: std.Io, install: *const Install, v
 /// Unpack the download at `archive_path` into `set` (the entries a swap puts
 /// in place; `scratch` is used and deleted) and check the program in it: its
 /// format and, on macOS, the whole app's signature, Gatekeeper and team.
-pub fn unpackChecked(allocator: Allocator, io: std.Io, install: *const Install, archive_path: []const u8, scratch: []const u8, set: []const u8, app_check: ?AppCheck) !void {
+/// `progress` is told `.unpack`, then `.check` (the updater window).
+pub fn unpackChecked(allocator: Allocator, io: std.Io, install: *const Install, archive_path: []const u8, scratch: []const u8, set: []const u8, app_check: ?AppCheck, progress: ?window.Progress) !void {
+    window.tell(progress, .unpack);
     try unpackSet(allocator, io, install, archive_path, scratch, set);
     const program = try install.programIn(allocator, set);
     defer allocator.free(program);
+    window.tell(progress, .check);
     try checkProgram(io, install.kind, program);
     if (install.kind == .macos_app) {
         const app = try std.fs.path.join(allocator, &.{ set, install.entry_name });

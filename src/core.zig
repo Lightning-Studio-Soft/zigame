@@ -346,6 +346,10 @@ test {
     // The startup timeline `zigame run` prints: pure, and only the window host
     // (not in this tier) marks it.
     _ = @import("runtime/startup.zig");
+    // The updater window's words and pixels (docs/PACKAGING.md -> "The
+    // updater window"): pure, and only the window (not in this tier) shows them.
+    _ = @import("updater/model.zig");
+    _ = @import("updater/raster.zig");
     // The swapchain format rule: pure, and only the window hosts (not in this
     // tier) call it — docs/RENDERING.md -> "The swapchain".
     _ = @import("gpu/surface_format.zig");

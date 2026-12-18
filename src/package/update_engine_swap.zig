@@ -37,6 +37,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const engine = @import("update_engine.zig");
 const update = @import("update.zig");
+const window = @import("update_engine_window.zig");
 const engine_release = @import("engine_release.zig");
 const rename_running = @import("rename_running.zig");
 const copy_file = @import("../util/copy_file.zig");
@@ -129,6 +130,8 @@ pub const Options = struct {
     fail_at: ?usize = null,
     /// Tests: and fail putting it back too.
     fail_undo: bool = false,
+    /// The updater window: the steps as they are reached.
+    progress: ?window.Progress = null,
 };
 
 /// The journal: what a swap in progress is doing.
@@ -251,6 +254,7 @@ pub fn applyPending(options: Options) Result {
     counted.attempts += 1;
     engine.writeMarker(allocator, io, install, engine.pending_name, counted) catch return .{ .outcome = .failed };
 
+    window.tell(options.progress, .place);
     const from: Version = .of(options.current_version);
     swap(options, &steps, source, .{
         .zigame_engine_swap = engine.format_version,
@@ -312,6 +316,7 @@ fn prepare(options: Options, pending: engine.Pending) ![]u8 {
     const source = try sourceOf(allocator, install, pending.back);
     errdefer allocator.free(source);
     if (pending.back) {
+        window.tell(options.progress, .check_kept);
         var kept = engine.previousVersion(allocator, io, install) orelse return error.KeptChanged;
         defer kept.deinit();
         if (!std.mem.eql(u8, kept.value.version, pending.version)) return error.KeptChanged;
@@ -320,17 +325,19 @@ fn prepare(options: Options, pending: engine.Pending) ![]u8 {
         if (install.kind == .macos_app) {
             const app = try std.fs.path.join(allocator, &.{ source, install.entry_name });
             defer allocator.free(app);
+            window.tell(options.progress, .check);
             engine.checkApp(allocator, io, install, app, options.app_check) catch return error.Refused;
         }
         return source;
     }
+    window.tell(options.progress, .verify);
     try engine.verifyStaged(allocator, io, install, pending.version, options.public_key);
     if (!update.isNewer(pending.version, options.current_version)) return error.Refused;
     const download = try install.stagedPath(allocator, pending.version, install.kind.assetName());
     defer allocator.free(download);
     const scratch = try install.sidePath(allocator, "unpacked");
     defer allocator.free(scratch);
-    engine.unpackChecked(allocator, io, install, download, scratch, source, options.app_check) catch |err| switch (err) {
+    engine.unpackChecked(allocator, io, install, download, scratch, source, options.app_check, options.progress) catch |err| switch (err) {
         error.OutOfMemory, error.NoSpaceLeft, error.DiskQuota, error.AccessDenied, error.PermissionDenied => return err,
         else => return error.Refused,
     };

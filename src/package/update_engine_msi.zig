@@ -22,6 +22,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const engine = @import("update_engine.zig");
 const update = @import("update.zig");
+const window = @import("update_engine_window.zig");
 const engine_release = @import("engine_release.zig");
 const copy_file = @import("../util/copy_file.zig");
 const swap_locks = @import("update_engine_swap.zig");
@@ -131,6 +132,8 @@ pub const FinishOptions = struct {
     public_key: []const u8 = engine.public_key,
     /// Tests: give up waiting at once.
     wait_ms: u64 = wait_ms,
+    /// The updater window: the steps as they are reached.
+    progress: ?window.Progress = null,
 };
 
 /// **The helper's job**: wait for the editors to close, install what waits
@@ -140,6 +143,7 @@ pub fn finish(options: FinishOptions) Outcome {
     const allocator = options.allocator;
     const io = options.io;
     const install = options.install;
+    window.tell(options.progress, .wait_close);
     var locks = waitForEditors(options) orelse return record(options, .still_open, "", 0);
     defer locks.release(io);
 
@@ -153,6 +157,7 @@ pub fn finish(options: FinishOptions) Outcome {
     defer allocator.free(folder);
     const msi = install.stagedProgram(allocator, folder) catch return .failed;
     defer allocator.free(msi);
+    window.tell(options.progress, if (pending.back) .check_kept else .verify);
     if (pending.zigame_engine_update != engine.format_version or !engine_release.validVersion(pending.version) or
         !std.mem.eql(u8, pending.kind, @tagName(Kind.windows_msi)) or !believed(options, pending, folder))
     {
@@ -166,6 +171,7 @@ pub fn finish(options: FinishOptions) Outcome {
     const log_path = install.workPath(allocator, log_name) catch return .failed;
     defer allocator.free(log_path);
     var argv_buffer: [7][]const u8 = undefined;
+    window.tell(options.progress, .msi_install);
     const code = options.runner.run(options.runner.context, allocator, io, installArgv(&argv_buffer, msiexec, msi, log_path)) catch |err| {
         log.err("msiexec could not run: {s}", .{@errorName(err)});
         engine.clearMarker(allocator, io, install, engine.pending_name);
