@@ -238,7 +238,22 @@ const memory = struct {
         peak: u64 = 0,
     };
 
+    /// The most any read has seen. Linux keeps the peak (`maxrss`) and the
+    /// pages resident now in separate counters that can disagree by a few
+    /// pages, so a peak taken from one read alone can fall from one line to
+    /// the next.
+    var highest: u64 = 0;
+
+    /// What the process holds, its peak never under an earlier one. Called
+    /// on the runner's own thread only.
     fn read() Held {
+        var held = readCounters();
+        highest = @max(highest, held.peak, held.now);
+        held.peak = highest;
+        return held;
+    }
+
+    fn readCounters() Held {
         switch (builtin.os.tag) {
             .windows => {
                 var counters: std.os.windows.PROCESS.VM_COUNTERS = undefined;
@@ -255,8 +270,7 @@ const memory = struct {
             },
             .linux => {
                 // `/proc/self/statm`: the size, then the resident pages. The
-                // peak (`maxrss`, in kilobytes) counts the pages resident now
-                // too, so it is never under them.
+                // peak is `maxrss`, in kilobytes.
                 const peak = @as(u64, @intCast(std.posix.getrusage(std.posix.rusage.SELF).maxrss)) * 1024;
                 var buffer: [256]u8 = undefined;
                 const text = Io.Dir.cwd().readFile(runner_threaded_io, "/proc/self/statm", &buffer) catch return .{ .peak = peak };
