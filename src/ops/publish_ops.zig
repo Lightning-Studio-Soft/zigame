@@ -1798,7 +1798,8 @@ pub fn startLogin(session: *Session, allocator: Allocator) error{OutOfMemory}!Lo
 pub const login_wait_ms: u64 = 10 * 60 * 1000;
 
 /// `connect_itch`, to the end (the CLI's door): install butler when none is
-/// found, then — unless it is logged in — run its login and wait for the key.
+/// found, then — unless it is logged in — run its login and wait for it to
+/// end, which it does once it has written the key.
 pub fn connect(session: *Session, allocator: Allocator, request: api.ConnectRequest) api.PublishError!api.ConnectReport {
     const arena = try newArena(allocator);
     errdefer destroyArena(arena);
@@ -1852,8 +1853,11 @@ pub fn connect(session: *Session, allocator: Allocator, request: api.ConnectRequ
     } else {
         const running = try butler.Running.start(allocator, argv);
         defer running.destroy();
+        // Wait for butler to end, not for the key: it writes the key, then
+        // ends, and only once it has ended is all it printed read, the link
+        // among it. A key seen first can leave the link in the pipe.
         var waited: u64 = 0;
-        while (waited < login_wait_ms and !butler.hasKey(session.io, credentials) and running.poll().status == .running) : (waited += 10) {
+        while (waited < login_wait_ms and running.poll().status == .running) : (waited += 10) {
             std.Io.sleep(session.io, .fromMilliseconds(10), .awake) catch break;
         }
         var link_buffer: [butler.max_link_bytes]u8 = undefined;
