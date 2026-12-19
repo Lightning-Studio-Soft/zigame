@@ -738,7 +738,10 @@ test "the glass surfaces cost less than a millisecond a frame" {
     // Both scales the editor is ever run at: the window is 1400 x 860 LOGICAL
     // either way, so 175 % is the same layout over 2.4 million more pixels —
     // and a capture is measured in pixels.
-    const frames: usize = 200;
+    // Two hundred frames an arm make a time worth judging; where the clock is
+    // not judged (`bench.clockVerdict`), a dozen still give the ring-slot
+    // counts, and on a GPU that runs on the CPU every frame is drawn there.
+    const frames: usize = if (bench.clockVerdict().trusted) 200 else 12;
     for ([_]f32{ 1.0, 1.75 }) |scale| {
         const pixels_w: u32 = @intFromFloat(@round(1400 * scale));
         const pixels_h: u32 = @intFromFloat(@round(860 * scale));
@@ -785,9 +788,10 @@ test "the glass surfaces cost less than a millisecond a frame" {
         // (`PreviewPane.glassWitness`).
         try std.testing.expect(glassSlotsOk(slots_cached, slots_capturing));
 
-        // ── The BUDGET, only where the clock means anything ────────────────
-        const verdict = clockTrust();
-        if (!verdict.trusted()) {
+        // ── The BUDGET, only where the clock means anything (`bench.clockVerdict`:
+        // not on CI, not with ZIGAME_NO_PERF_ASSERTS, not beside another build) ──
+        const verdict = bench.clockVerdict();
+        if (!verdict.trusted) {
             std.debug.print("glass budget not asserted at {d:.2}x: {s}\n", .{ scale, verdict.reason });
             continue;
         }
@@ -835,47 +839,6 @@ fn glassSlotsOk(cached: u32, capturing: u32) bool {
     return cached > 0 and capturing > 0 and cached < 256 and capturing < 256 and cached <= capturing;
 }
 
-/// Whether the wall clock here may be turned into a pass or a fail.
-///
-/// `bench.timingTrust` already knows about CI and about the explicit opt-out;
-/// this adds the case that bit this repository — **another build on the same
-/// machine**. A parallel `test:all` in a second worktree stalled the throttled
-/// arm past its budget on code that was under it minutes earlier (2026-09-05),
-/// and a perf assertion that fires at random is worse than no perf assertion,
-/// because people learn to re-run it. A stream running work in parallel sets
-/// `ZIGAME_BUSY` and gets the measurement printed without the verdict.
-fn clockTrust() Verdict {
-    const raw = std.c.getenv("ZIGAME_BUSY");
-    if (raw) |value| {
-        const text = std.mem.span(value);
-        const off = text.len == 0 or std.mem.eql(u8, text, "0") or std.ascii.eqlIgnoreCase(text, "false");
-        if (!off) return .{ .trust = .untrusted_disabled, .reason = busy_reason };
-    }
-    const trust = bench.timingTrust();
-    return .{ .trust = trust, .reason = if (trust == .trusted) "" else trust.reason() };
-}
-
-/// Whether the clock may be turned into a verdict, **and why not when it may
-/// not**.
-///
-/// The reason has to travel with the trust rather than be derived from it:
-/// `bench.TimingTrust` has one `untrusted_disabled` value and two things map
-/// onto it here — the explicit opt-out and `ZIGAME_BUSY` — so asking the enum
-/// afterwards blamed `ZIGAME_NO_PERF_ASSERTS` for a busy machine (2026-09-05).
-const Verdict = struct {
-    trust: bench.TimingTrust,
-    /// One line naming why the budget is not asserted; empty when it is.
-    reason: []const u8,
-
-    fn trusted(self: Verdict) bool {
-        return self.trust == .trusted;
-    }
-};
-
-/// Why a busy machine's clock is not a budget, in the words of the variable
-/// that says so.
-const busy_reason = "another build is running on this machine (ZIGAME_BUSY)";
-
 /// **A budget breached once may be a scheduling stall; breached twice, it is a
 /// budget breach.** The first measurement is already in hand; only a failing
 /// one pays for a second opinion, so the common case costs nothing and the
@@ -907,24 +870,14 @@ fn expectUnderBudget(
 }
 
 test "the glass budget is gated on the clock; the slot counts never are" {
-    // **The gate itself, as a test.** The budget assertion is skipped whenever
-    // the clock is not trusted — on CI, with the explicit opt-out, and with
-    // `ZIGAME_BUSY` — and the ring-slot rule is asserted in every one of those
-    // cases, because a count does not care what else the machine was doing.
-    try std.testing.expect(bench.TimingTrust.trusted == .trusted);
-    for ([_]bench.TimingTrust{ .untrusted_ci, .untrusted_disabled }) |untrusted| {
-        const verdict = Verdict{ .trust = untrusted, .reason = untrusted.reason() };
-        try std.testing.expect(!verdict.trusted());
-        // …and each one says why, so a skipped assertion is never silent.
-        try std.testing.expect(verdict.reason.len > 0);
-    }
-    // A busy machine says so in its OWN words: the two things that map onto
-    // `untrusted_disabled` must not blame each other.
-    const busy = Verdict{ .trust = .untrusted_disabled, .reason = busy_reason };
-    try std.testing.expect(!busy.trusted());
-    try std.testing.expect(std.mem.indexOf(u8, busy.reason, "ZIGAME_BUSY") != null);
-    try std.testing.expect(std.mem.indexOf(u8, bench.TimingTrust.untrusted_disabled.reason(), "ZIGAME_NO_PERF_ASSERTS") != null);
-    try std.testing.expect(Verdict.trusted(.{ .trust = .trusted, .reason = "" }));
+    // **The gate itself, as a test.** The budget is asserted only where
+    // `bench.clockVerdict` trusts the clock (not on CI, not with the explicit
+    // opt-out, not with `ZIGAME_BUSY`; `bench_tests` holds its rule), and a
+    // budget it skips says why, so a skipped assertion is never silent. The
+    // ring-slot rule is asserted in every case, because a count does not care
+    // what else the machine was doing.
+    const verdict = bench.clockVerdict();
+    try std.testing.expect(verdict.trusted or verdict.reason.len > 0);
 
     // The count rule can say yes and can say no, whatever the clock says.
     try std.testing.expect(glassSlotsOk(12, 12));
@@ -1072,6 +1025,52 @@ test "the render backend hands its views back: a capture a frame holds the same 
         "render views over 30 capturing frames: {d} render targets, {d} textures, flat\n",
         .{ targets, textures },
     );
+}
+
+test "headless frames are paced: each waits for the GPU to finish the one two before it, as a present does" {
+    // **Nothing else paces a test's frames.** A window's present waits for its
+    // swapchain, which keeps two frames in flight; the harness's offscreen
+    // frame only submitted and polled, so on a GPU that runs on the CPU (WARP,
+    // lavapipe) a test recorded frames far faster than they were drawn, and
+    // each frame's capture targets stayed alive until it was. The glass
+    // benchmark at 175 % grew its process by gigabytes that way, and a CI
+    // runner's next texture failed with "wgpuDeviceCreateTexture
+    // 'dvui_target': Not enough memory left".
+    //
+    // The witness is wgpu's own: a work-done callback asked for just before a
+    // frame covers every frame before it, and once the frame after that one
+    // has closed it has run. Capturing glass at 175 % is the heaviest frame
+    // this file draws.
+    var harness = try harness_mod.openShared(allocator, 2450, 1505);
+    defer harness.deinit();
+    harness.scale = 1.75;
+    var body: Surfaces = .{ .mode = .capturing };
+    try harness.settle(&body, 2);
+    for (0..8) |frame| {
+        const asked = frames_drawn.load(.acquire);
+        _ = wgpu.wgpuQueueOnSubmittedWorkDone(harness.device.queue, .{
+            .nextInChain = null,
+            .mode = wgpu.WGPUCallbackMode_AllowSpontaneous,
+            .callback = &countDrawn,
+            .userdata1 = null,
+            .userdata2 = null,
+        });
+        try harness.frame(&body);
+        try harness.frame(&body);
+        if (frames_drawn.load(.acquire) == asked) {
+            std.debug.print("frame {d}: the frames two before it were still being drawn when it ended\n", .{frame * 2 + 1});
+            return error.FramesNotPaced;
+        }
+    }
+}
+
+/// How many work-done callbacks have run (`headless frames are paced…`). A
+/// global, not the test's stack: a callback that runs after a failed test
+/// returned still has somewhere to write.
+var frames_drawn = std.atomic.Value(u32).init(0);
+
+fn countDrawn(_: wgpu.WGPUQueueWorkDoneStatus, _: wgpu.WGPUStringView, _: ?*anyopaque, _: ?*anyopaque) callconv(.c) void {
+    _ = frames_drawn.fetchAdd(1, .acq_rel);
 }
 
 test "fifty harness open/close cycles with glass leave the device exactly as they found it" {

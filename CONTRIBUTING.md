@@ -89,7 +89,7 @@ with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
   the merged commit's message, so keep it to about 100 words for a small change and 250 at most, and
   leave out how you found the problem and what the diff already shows. CI on a pull request runs
   the core tests and the templates' play tests; the merge queue adds `test:all` on a software GPU
-  (on Windows its Windows-specific tests), so running it yourself is optional but
+  (on Windows its Windows-specific tests, all of it nightly), so running it yourself is optional but
   finds a failure sooner. A pull request runs only what your
   change can affect: a docs change runs the docs checks, a code change the tests that import what it
   changed ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)).

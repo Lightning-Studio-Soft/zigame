@@ -13,7 +13,8 @@
 //!                     `<nanoseconds>\t<name>` when it ends, so a process
 //!                     killed mid-test leaves the name of the test it was in,
 //!                     and to `<file>.cpu` what each cost besides its wall
-//!                     time (`recordUsage`), then a line for the whole process
+//!                     time (CPU, programs, memory: `recordUsage`), then a
+//!                     line for the whole process
 //!
 //! Under `--listen=-` (how `zig build` runs it) a shard reports only its own
 //! tests and the build runner's indexes count within the shard, so the build's
@@ -192,20 +193,24 @@ fn appendTimes(line: []const u8) void {
     times_offset += line.len;
 }
 
-/// One line of `<times>.cpu`:
-/// `<wall ns>\t<cpu ns>\t<programs started>\t<cleanup ns>\t<name>`. The CPU
-/// time is this process's and every program's it started (`usage`); cleanup
-/// is what ending the test took after it returned (closing its `io`, the
-/// allocator's leak check). A wall time far over the CPU time is a test that
+/// One line of `<times>.cpu`: `<wall ns>\t<cpu ns>\t<programs started>\t<cleanup
+/// ns>\t<memory bytes>\t<peak bytes>\t<name>`. The CPU time is this process's
+/// and every program's it started (`usage`); cleanup is what ending the test
+/// took after it returned (closing its `io`, the allocator's leak check);
+/// memory is what the process held once the test had ended, and peak the most
+/// it had held by then (`memory`), so the test that raised it is the first
+/// line with the new peak. A wall time far over the CPU time is a test that
 /// waited: on a sleep, a GPU, a disk or another process.
-fn recordUsage(name: []const u8, wall_ns: u64, before: usage.Sample, after: usage.Sample, cleanup_ns: u64) void {
+fn recordUsage(name: []const u8, wall_ns: u64, before: usage.Sample, after: usage.Sample, cleanup_ns: u64, held: memory.Held) void {
     const file = usage_file orelse return;
     var line_buffer: [1100]u8 = undefined;
-    const line = std.fmt.bufPrint(&line_buffer, "{d}\t{d}\t{d}\t{d}\t{s}\n", .{
+    const line = std.fmt.bufPrint(&line_buffer, "{d}\t{d}\t{d}\t{d}\t{d}\t{d}\t{s}\n", .{
         wall_ns,
         after.cpu_ns -| before.cpu_ns,
         after.programs -| before.programs,
         cleanup_ns,
+        held.now,
+        held.peak,
         name,
     }) catch return;
     file.writePositionalAll(runner_threaded_io, line, usage_offset) catch return;
@@ -213,11 +218,72 @@ fn recordUsage(name: []const u8, wall_ns: u64, before: usage.Sample, after: usag
 }
 
 /// The last line of `<times>.cpu`: the whole process from its first test to
-/// its exit, named `(process)`.
+/// its exit, named `(process)`; its peak is the most the process held.
 fn recordProcessUsage() void {
     if (usage_file == null) return;
-    recordUsage("(process)", elapsedSince(process_started), process_usage, usage.sample(), 0);
+    recordUsage("(process)", elapsedSince(process_started), process_usage, usage.sample(), 0, memory.read());
 }
+
+/// **What the process holds in memory**, in bytes. On Windows its committed
+/// private bytes: what the machine's commit limit counts, and where a GPU that
+/// runs on the CPU (WARP) keeps every texture and buffer, so a shard that
+/// grows test after test, or one test that needs gigabytes, shows here before
+/// an allocation fails. On Linux its resident bytes. 0 where neither can be
+/// read.
+const memory = struct {
+    const Held = struct {
+        /// What the process holds now.
+        now: u64 = 0,
+        /// The most it has held since it started.
+        peak: u64 = 0,
+    };
+
+    /// The most any read has seen. Linux keeps the peak (`maxrss`) and the
+    /// pages resident now in separate counters that can disagree by a few
+    /// pages, so a peak taken from one read alone can fall from one line to
+    /// the next.
+    var highest: u64 = 0;
+
+    /// What the process holds, its peak never under an earlier one. Called
+    /// on the runner's own thread only.
+    fn read() Held {
+        var held = readCounters();
+        highest = @max(highest, held.peak, held.now);
+        held.peak = highest;
+        return held;
+    }
+
+    fn readCounters() Held {
+        switch (builtin.os.tag) {
+            .windows => {
+                var counters: std.os.windows.PROCESS.VM_COUNTERS = undefined;
+                return switch (std.os.windows.ntdll.NtQueryInformationProcess(
+                    std.os.windows.GetCurrentProcess(),
+                    .VmCounters,
+                    &counters,
+                    @sizeOf(std.os.windows.PROCESS.VM_COUNTERS),
+                    null,
+                )) {
+                    .SUCCESS => .{ .now = counters.PagefileUsage, .peak = counters.PeakPagefileUsage },
+                    else => .{},
+                };
+            },
+            .linux => {
+                // `/proc/self/statm`: the size, then the resident pages. The
+                // peak is `maxrss`, in kilobytes.
+                const peak = @as(u64, @intCast(std.posix.getrusage(std.posix.rusage.SELF).maxrss)) * 1024;
+                var buffer: [256]u8 = undefined;
+                const text = Io.Dir.cwd().readFile(runner_threaded_io, "/proc/self/statm", &buffer) catch return .{ .peak = peak };
+                var fields = std.mem.tokenizeScalar(u8, text, ' ');
+                _ = fields.next() orelse return .{ .peak = peak };
+                const pages = std.fmt.parseUnsigned(u64, fields.next() orelse return .{ .peak = peak }, 10) catch return .{ .peak = peak };
+                const resident = pages * std.heap.pageSize();
+                return .{ .now = resident, .peak = @max(peak, resident) };
+            },
+            else => return .{},
+        }
+    }
+};
 
 /// **What the process has spent so far**: CPU time, user and kernel, of this
 /// process and of every program it started, and how many it started. On
@@ -713,7 +779,7 @@ fn mainServer(init: std.process.Init.Minimal) !void {
                 const ended = now();
                 testing.io_instance.deinit();
                 const leak_count = testing.allocator_instance.deinit();
-                if (usage_file != null) recordUsage(test_fn.name, wall_ns, before, usage.sample(), elapsedSince(ended));
+                if (usage_file != null) recordUsage(test_fn.name, wall_ns, before, usage.sample(), elapsedSince(ended), memory.read());
                 try server.serveTestResults(.{
                     .index = index,
                     .flags = .{
@@ -862,7 +928,7 @@ fn mainTerminal(init: std.process.Init.Minimal) void {
         const wall_ns = elapsedSince(started);
         recordTime(test_fn.name, wall_ns);
         // The cleanup runs in the `defer` above, after this line: 0 here.
-        if (usage_file != null) recordUsage(test_fn.name, wall_ns, before, usage.sample(), 0);
+        if (usage_file != null) recordUsage(test_fn.name, wall_ns, before, usage.sample(), 0, memory.read());
         if (outcome) |_| {
             ok_count += 1;
             test_node.end();

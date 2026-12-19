@@ -3,6 +3,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const jobs = @import("jobs.zig");
+const Patience = @import("../harness/patience.zig").Patience;
 
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
@@ -16,6 +17,32 @@ const Fill = struct {
     fn run(self: *Fill, partition: u32, start: usize, end: usize) void {
         for (start..end) |index| self.out[index] = @as(u64, index) * 3 + partition;
         self.ran_by[partition] = std.Thread.getCurrentId();
+    }
+};
+
+/// Partition 0 keeps its thread until every other partition has finished, so
+/// those can only have run on other threads. Counting thread ids alone was a
+/// race: on a busy machine the caller can take every partition before a worker
+/// wakes.
+const HoldFirst = struct {
+    io: std.Io,
+    ran_by: []std.Thread.Id,
+    others_done: std.atomic.Value(u32) = .init(0),
+
+    fn run(self: *HoldFirst, partition: u32, start: usize, end: usize) void {
+        _ = start;
+        _ = end;
+        self.ran_by[partition] = std.Thread.getCurrentId();
+        if (partition != 0) {
+            _ = self.others_done.fetchAdd(1, .acq_rel);
+            return;
+        }
+        const others: u32 = @intCast(self.ran_by.len - 1);
+        var patience: Patience = .start(self.io, "the pool's other threads to run the other partitions");
+        while (self.others_done.load(.acquire) < others) {
+            if (patience.due()) std.debug.print("  {d} of {d} done\n", .{ self.others_done.load(.acquire), others });
+            std.Io.sleep(self.io, .fromMilliseconds(1), .awake) catch {};
+        }
     }
 };
 
@@ -78,36 +105,20 @@ test "a per-partition reduction merged in index order is the same on 1, 3 and 8 
     try expectEqual(@as(u64, @bitCast(results[0])), @as(u64, @bitCast(results[2])));
 }
 
-test "the workers really run: with 4 threads and enough partitions, more than one thread id appears" {
+test "the workers really run: while one thread holds a partition, every other partition runs on other threads" {
     if (builtin.single_threaded) return error.SkipZigTest;
-    const total: usize = 4_000_000;
-    const out = try allocator.alloc(u64, total);
-    defer allocator.free(out);
     const partitions: u32 = 64;
     const ran_by = try allocator.alloc(std.Thread.Id, partitions);
     defer allocator.free(ran_by);
     var pool = try jobs.Pool.init(allocator, std.testing.io, 4);
     defer pool.deinit();
     try expectEqual(@as(u32, 4), pool.threadCount());
-    var fill = Fill{ .out = out, .ran_by = ran_by };
-    // Several runs: a worker that was still parking on the first one gets a
-    // second chance, and the pool must be reusable anyway.
-    var distinct: usize = 1;
+    // Several runs: the pool must be reusable, and each run proves it again.
     for (0..4) |_| {
-        pool.run(total, partitions, &fill, Fill.run);
-        var seen: [64]std.Thread.Id = undefined;
-        var count: usize = 0;
-        for (ran_by) |id| {
-            var known = false;
-            for (seen[0..count]) |other| known = known or other == id;
-            if (!known) {
-                seen[count] = id;
-                count += 1;
-            }
-        }
-        distinct = @max(distinct, count);
+        var hold: HoldFirst = .{ .io = std.testing.io, .ran_by = ran_by };
+        pool.run(partitions, partitions, &hold, HoldFirst.run);
+        for (ran_by[1..]) |id| try expect(id != ran_by[0]);
     }
-    try expect(distinct > 1);
 }
 
 test "a worker that wakes late never touches a finished job: many short jobs, each on its own stack frame" {

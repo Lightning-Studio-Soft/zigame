@@ -52,6 +52,22 @@ cat > "$scratch/times/all-2-of-2.tsv" <<EOF
 # started b.never ends
 EOF
 
+# What each test cost (`<shard>.tsv.cpu`): wall, CPU, programs, cleanup, the memory the process
+# held after it and the most it had held, the name; shard 1's process ended with its peak. Shard
+# 2's crashed, so it has no `(process)` line, and its restart's first test is not a test that
+# added memory.
+mb=1048576
+cat > "$scratch/times/all-1-of-2.tsv.cpu" <<EOF
+1500000${tab}1000${tab}0${tab}100${tab}$((100 * mb))${tab}$((150 * mb))${tab}a.quick
+95000000000${tab}1000${tab}0${tab}100${tab}$((900 * mb))${tab}$((2000 * mb))${tab}a.slow picture
+2000${tab}1000${tab}0${tab}100${tab}$((800 * mb))${tab}$((2000 * mb))${tab}a.skips
+96000000000${tab}3000${tab}0${tab}0${tab}$((700 * mb))${tab}$((2048 * mb))${tab}(process)
+EOF
+cat > "$scratch/times/all-2-of-2.tsv.cpu" <<EOF
+3000000000${tab}1000${tab}0${tab}100${tab}$((200 * mb))${tab}$((300 * mb))${tab}b.first
+61000000000${tab}1000${tab}0${tab}100${tab}$((350 * mb))${tab}$((400 * mb))${tab}b.after the crash
+EOF
+
 bash tools/ci/test_times.sh "$scratch/times" > "$scratch/out" 2>&1
 code=$?
 if [ "$code" = 0 ]; then passed=$((passed + 1)); else echo "FAIL a summary exits 0, not $code"; failed=$((failed + 1)); fi
@@ -61,6 +77,22 @@ expect "a shard that finished says how many tests it ran" "all-1-of-2: finished,
 expect "the slowest come first, in seconds" "  95.0 s  a.slow picture"
 expect "the second slowest after it" "  61.0 s  b.after the crash"
 refuse "a test that ended is never named as cut short" "stopped in a."
+expect "a shard says the most memory it held: its process's peak" "all-1-of-2: held at most 2048 MB"
+expect "a shard that crashed says the most its tests saw" "all-2-of-2: held at most 400 MB"
+expect "the test after which a shard held the most more comes first" "  +800 MB  a.slow picture"
+expect "and the test that raised a shard's peak the most" "  +1850 MB  a.slow picture"
+refuse "the first test of a process added nothing it can be blamed for" "MB  b.after the crash"
+refuse "a test after which the process held less, at the same peak, added nothing" "MB  a.skips"
+
+# Costs from before the memory fields (five fields): still a summary, with no memory lines.
+mkdir -p "$scratch/old"
+printf '# started d.one\n5\td.one\n' > "$scratch/old/all-1-of-1.tsv"
+printf '5\t1\t0\t1\td.one\n9\t3\t0\t0\t(process)\n' > "$scratch/old/all-1-of-1.tsv.cpu"
+bash tools/ci/test_times.sh "$scratch/old" > "$scratch/out" 2>&1
+code=$?
+if [ "$code" = 0 ]; then passed=$((passed + 1)); else echo "FAIL older costs exit 0, not $code"; failed=$((failed + 1)); fi
+expect "older costs still name their shard" "all-1-of-1: finished, 1 tests"
+refuse "older costs read no memory" "held at most"
 
 # A whole tier's times, more than a pipe holds, and a short list: the list stops early, and the
 # summary still exits 0 (a `sort | head` under pipefail exits 141 when head stops reading).
