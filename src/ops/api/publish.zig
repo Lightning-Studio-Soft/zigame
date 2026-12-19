@@ -274,7 +274,8 @@ pub const ConnectRequest = struct {
     login: bool = true,
     /// butler's login talks to the person's terminal (the CLI door): its
     /// link, its browser, and on Linux/macOS the terminal it insists on.
-    /// Otherwise its output is read and the call waits for the key.
+    /// Otherwise its output is read and the call waits for butler to end,
+    /// which it does once it has written the key.
     terminal: bool = false,
 };
 

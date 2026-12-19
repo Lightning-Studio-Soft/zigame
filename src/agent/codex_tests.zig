@@ -1611,6 +1611,11 @@ const StandInTurn = struct {
         // A test that failed before `release` must not leave a stand-in
         // waiting for it, nor `destroy` waiting on its pipes.
         self.release() catch {};
+        // A turn still running is killed here, and what it started may hold
+        // its pipes a moment longer: the thread that waits for them holds the
+        // host, and would free it after this test ended, under the next one.
+        self.host.stop();
+        awaitOrphans(self.host);
         self.host.destroy();
         testing.allocator.free(self.executable);
         self.tmp.cleanup();

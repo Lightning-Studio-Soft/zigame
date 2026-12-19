@@ -91,6 +91,9 @@ pub const Harness = struct {
     /// leaves motion on for the next; a test of a transition sets this, and
     /// `fixed_clock` so frame N is always the same point of it.
     motion: bool = false,
+    /// The queue's indices of the last two frames this harness submitted, the
+    /// older first: `close` waits for the older (pacing, as a present does).
+    in_flight: [2]?wgpu.WGPUSubmissionIndex = .{ null, null },
 
     /// A `width × height` window at scale 1 (one dvui unit is one pixel, so a
     /// test can name a point in the same numbers the layout uses).
@@ -267,7 +270,7 @@ pub const Harness = struct {
             wgpu.wgpuRenderPassEncoderRelease(self.pass);
         }
         self.overlay.renderer.command_encoder = null;
-        submit.submitEncoder(self.device.queue, self.encoder, "pane-test");
+        const submitted = submit.submitEncoderForIndex(self.device.queue, self.encoder, "pane-test");
         self.pass = null;
         self.encoder = null;
         // ⚠ **Poll, or nothing the frame released is ever actually freed.**
@@ -282,7 +285,20 @@ pub const Harness = struct {
         // thousand frames in, the first time the blur was on by default
         // (2026-09-05). Never on a lost device: wgpu-native's poll is fatal when
         // it fails, and it fails on a device the driver lost.
-        if (!gpu_errors.deviceLost()) _ = wgpu.wgpuDevicePoll(self.device.device, 0, null);
+        //
+        // ⚠ **…and wait for the frame two before this one**, as a window's
+        // present waits for its swapchain, which keeps two frames in flight.
+        // Nothing else paces a test: on a GPU that runs on the CPU (WARP,
+        // lavapipe) a test recorded frames far faster than they were drawn,
+        // every frame's targets stayed alive until it was, and the glass
+        // benchmark ran a CI runner out of memory. On a real GPU that frame
+        // is long done and this returns at once.
+        if (!gpu_errors.deviceLost()) {
+            if (self.in_flight[0]) |oldest| {
+                _ = wgpu.wgpuDevicePoll(self.device.device, @intFromBool(true), &oldest);
+            } else _ = wgpu.wgpuDevicePoll(self.device.device, @intFromBool(false), null);
+        }
+        if (submitted) |index| self.in_flight = .{ self.in_flight[1], index };
     }
 
     /// One whole frame drawn by `body.draw()` — the shape most tests want

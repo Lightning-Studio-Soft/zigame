@@ -2017,18 +2017,25 @@ A times file also names each test as it starts (`# started <name>`), so a shard 
 mid-run, as by a CI time-out, says which test it was in: the last `# started` line with no
 time after it.
 `-Dtest-weights=<file>` deals by another such file: CI's Linux GPU jobs pass
-`tools/test_runner/slow-tests-lavapipe.tsv` and its full Windows run
+`tools/test_runner/slow-tests-lavapipe.tsv` and its nightly Windows ones
 `tools/test_runner/slow-tests-warp.tsv`, the same recipe over their own times, since a file's
 cost on a software GPU is not its cost on a GPU (the Direct3D 12 and Blender files, heavy there, cost
-nothing on Linux, and the render tests cost several times more). A file a run cut short, or never
-reached, weighs its weight in another list times that run's ratio to it in the file's module.
+nothing on Linux, and the render tests cost several times more). A file a crash cut short keeps the
+more of its time there and its earlier weight; a file a run never reached weighs its weight in
+another list times that run's ratio to it in the file's module.
 
 **What a test costs besides its time:** next to each `<shard>.tsv`, `-Dtest-times` writes
 `<shard>.tsv.cpu`, a line a test: `<wall ns>`, `<CPU ns>` (the test process's and every
 program's it started), `<programs started>` (Windows only; 0 elsewhere), `<cleanup ns>` (the
-allocator's leak check and the test's `io` after it returned) and the name; its last line,
-`(process)`, is the whole shard. A wall time far over the CPU time is a test that waited: on
-a sleep, the GPU, a disk or a program.
+allocator's leak check and the test's `io` after it returned), `<memory bytes>` and `<peak
+bytes>` (what the process held once the test had ended, and the most it had held by then:
+committed bytes on Windows, resident ones on Linux, 0 elsewhere) and the name; its last line,
+`(process)`, is the whole shard. A wall time far over the CPU time is a test that waited: on a
+sleep, the GPU, a disk or a program. On a GPU that runs on the CPU every texture is the
+process's memory, and the shards of a job share the machine's, so a shard that grows test after
+test, or one test that needs gigabytes, fails an allocation in whatever test runs next;
+`tools/ci/test_times.sh` names each shard's peak, the tests after which a shard held the most
+more, and the tests that raised its peak the most.
 
 **A shard's world is its environment.** Shards run at the same time, so two tests in two
 shards must never share a place. Each shard process makes a folder of its own, of a random
@@ -2550,20 +2557,25 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   `tools/ci/gpu-windows-queue.txt` as `-Dtest-filter` words: the device and its surfaces on
   Direct3D 12, the window code (`platform.`), the game window (`runtime.`), packaging
   (`package.`) and the window icon, in Windows' own windows (`tools/ci/gpu_windows_queue_test.sh`
-  checks every word names a module or a test file), and so does the nightly run. All of the tier
-  runs there only by hand, with `-f windows_full=true`, until it passes on WARP: ten jobs of three
-  shards, dealt by WARP's own weights. Its slowest job holds `editor.chrome_tests`, one file of
-  nearly two hours on WARP.
+  checks every word names a module or a test file). The nightly run runs all of the tier there in
+  ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
+  `-f windows_full=true`. Its slowest jobs hold `editor.gate16_tests` and `editor.chrome_tests`,
+  single files of nearly two hours on WARP.
 - `-j4` runs a Linux job's four shards at once (unasked, `zig build` runs one step fewer than the
-  machine's cores); the full Windows run's jobs pass `-j3`, since four shards at once on WARP ran a
+  machine's cores); the nightly Windows jobs pass `-j3`, since four shards at once on WARP ran a
   runner out of memory.
+- A pane test's frame waits for the GPU to finish the frame two before it (`pane_test_harness`'s
+  `close`), as a window's present does with two frames in flight: on a software adapter nothing
+  else holds a test back, and a test that recorded frames faster than they were drawn kept every
+  frame's capture targets alive until the runner ran out of memory.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
   The two window-icon tests and the window-surface test skip under it, since it has no window
   icons and gives a window no native handles; the Windows set runs them.
 - Each job writes every test's time (`-Dtest-times`), prints `tools/ci/test_times.sh`'s summary
   even after a time-out (each shard finished or the test it stopped in, each test whose process
-  ended in it, then the slowest), and uploads the files as `gpu-test-times-<os>-<job>`.
+  ended in it, the slowest, then each shard's peak memory and the tests that added to it or raised
+  it the most), and uploads the files as `gpu-test-times-<os>-<job>`.
 - The pictures are held to the same tolerance as on a GPU ("Pictures"); there is no set of
   pictures per adapter. lavapipe runs with `GALLIVM_PERF=no_aos_sampling`: by default it filters
   an 8-bit texture in 8-bit fixed point, so a few of the comparisons FXAA's edge search makes

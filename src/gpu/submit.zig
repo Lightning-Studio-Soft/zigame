@@ -1,5 +1,6 @@
 //! **Finishing a command encoder and submitting it** — the three calls every
 //! pass of every frame ends with, and the two releases that belong to them.
+const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const gpu_errors = @import("gpu_errors.zig");
 
@@ -35,6 +36,25 @@ pub fn submitEncoderChecked(queue: wgpu.WGPUQueue, encoder: wgpu.WGPUCommandEnco
     wgpu.wgpuCommandBufferRelease(command);
     wgpu.wgpuCommandEncoderRelease(encoder);
     return submitted;
+}
+
+/// `submitEncoder`, and the queue's index of the submission, which
+/// `wgpuDevicePoll` waits for (`pane_test_harness`'s pacing); null when the
+/// work was dropped. The browser's queue has no index (its glue has no
+/// `wgpuQueueSubmitForIndex`): there it submits and returns null.
+pub fn submitEncoderForIndex(queue: wgpu.WGPUQueue, encoder: wgpu.WGPUCommandEncoder, label: []const u8) ?wgpu.WGPUSubmissionIndex {
+    if (builtin.cpu.arch.isWasm()) {
+        _ = submitEncoderChecked(queue, encoder, label);
+        return null;
+    }
+    const command = wgpu.wgpuCommandEncoderFinish(encoder, &wgpu.WGPUCommandBufferDescriptor{
+        .nextInChain = null,
+        .label = .{ .data = label.ptr, .length = label.len },
+    });
+    const index: ?wgpu.WGPUSubmissionIndex = if (gpu_errors.takeSuspect()) null else wgpu.wgpuQueueSubmitForIndex(queue, 1, &command);
+    wgpu.wgpuCommandBufferRelease(command);
+    wgpu.wgpuCommandEncoderRelease(encoder);
+    return index;
 }
 
 test {
