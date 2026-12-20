@@ -517,8 +517,9 @@ pub const all = [_]Recipe{
     },
     .{
         .key = "animation",
-        .title = "Animation: clips, trees and layers",
-        .when = "before a clip, a blend of gaits, or arms that act while the legs walk",
+        .title = "Animation: clips, trees, layers and state machines",
+        .when = "before a clip, a blend of gaits, arms that act while the legs walk, or idle-walk-run-jump",
+        .budget = 7 * 1024,
         .intro =
         \\`Animator` plays one clip of the model, or a `BlendTree` by its `name` (idle, walk and run
         \\by speed). What plays OVER it is `AnimationLayers` on the same entity, up to 8 rows, the
@@ -533,46 +534,99 @@ pub const all = [_]Recipe{
         \\- A second tree: put its `BlendTree` on a child with no `Animator`; name it in `clip`.
         \\- Root motion stays the `Animator`'s, unless the layer sets `root_motion`.
         \\
+        \\**A state machine** chooses the clips: `AnimationStates.machine` names a `.states.json`
+        \\under `assets/` that every character of the kind shares (the file below). A state plays a
+        \\clip or a tree on a `layer` ("" is the `Animator`, else a layer row's name); a layer starts
+        \\in its first state. A transition goes `from` a state (`*`: any) `to` one when all of
+        \\`when` holds, and cross-fades over `fade` s: `speed > 3`, `grounded`, `!grounded`, a
+        \\trigger's name (spent when taken), `finished` (a clip that does not loop ended), `time >=
+        \\2` (seconds in the state), `progress > 0.5`. An event at a `time` in a state reaches
+        \\scripts as `animation_event`. A character keeps only its parameters and where each layer
+        \\is, so saves, rollback and replays resume mid-fade.
+        \\
         \\Read the real names first, never guess them: `eval` `animation.clips(Hero)` and
-        \\`animation.bones(Hero)`. `check` names an unknown one with the nearest real one. From a
-        \\script: `zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })`.
+        \\`animation.bones(Hero)`. `check` names an unknown clip, bone, state, parameter or layer
+        \\with the nearest real one. A script without a machine plays a layer itself:
+        \\`zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })`.
         ,
         .category = "Animation",
-        .tools = &.{ "set_component", "eval", "render_asset", "check" },
-        .files = &.{.{
-            .path = "scripts/hero.lua",
-            .text =
-            \\function on_start(self)
-            \\  zigame.on("animation_finished", function(ev)
-            \\    if ev.entity.id == self.id and ev.layer == "Arms" then
-            \\      zigame.animation.set_layer(self, "Arms", { clip = "" }) -- fades back to the walk
-            \\    end
-            \\  end)
-            \\end
-            \\
-            \\function on_update(self, dt)
-            \\  if zigame.input.pressed("fire") then
-            \\    zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })
-            \\  end
-            \\end
-            \\
-            ,
-        }},
+        .tools = &.{ "set_component", "eval", "animation_states", "check" },
+        .commands = &.{"zigame animation . states 2 --frames 120"},
+        .files = &.{
+            .{
+                .path = "assets/animations/hero.states.json",
+                .text =
+                \\{
+                \\  "parameters": [
+                \\    { "name": "speed" },
+                \\    { "name": "grounded", "kind": "bool", "value": 1 },
+                \\    { "name": "jump", "kind": "trigger" },
+                \\    { "name": "attack", "kind": "trigger" }
+                \\  ],
+                \\  "states": [
+                \\    { "name": "Idle", "clip": "Stand" },
+                \\    { "name": "Walk", "clip": "Walk" },
+                \\    { "name": "Run", "clip": "Walk", "speed": 2 },
+                \\    { "name": "Jump", "clip": "Lunge", "loop": false },
+                \\    { "name": "Rest", "layer": "Arms", "clip": "" },
+                \\    { "name": "Attack", "layer": "Arms", "clip": "Slash", "loop": false }
+                \\  ],
+                \\  "transitions": [
+                \\    { "from": "Idle", "to": "Walk", "when": "speed > 0.1" },
+                \\    { "from": "Walk", "to": "Idle", "when": "speed <= 0.1" },
+                \\    { "from": "Walk", "to": "Run", "when": "speed > 3" },
+                \\    { "from": "Run", "to": "Walk", "when": "speed <= 3" },
+                \\    { "from": "*", "to": "Jump", "when": "jump, grounded", "fade": 0.1 },
+                \\    { "from": "Jump", "to": "Idle", "when": "finished" },
+                \\    { "from": "Rest", "to": "Attack", "when": "attack", "fade": 0.05 },
+                \\    { "from": "Attack", "to": "Rest", "when": "finished" }
+                \\  ],
+                \\  "events": [{ "state": "Attack", "time": 0.25, "name": "hit" }]
+                \\}
+                \\
+                ,
+            },
+            .{
+                .path = "scripts/hero.lua",
+                .text =
+                \\local speed = 0
+                \\
+                \\function on_start(self)
+                \\  zigame.on("animation_event", function(ev)
+                \\    if ev.entity.id == self.id and ev.name == "hit" then zigame.log("hit!") end
+                \\  end)
+                \\end
+                \\
+                \\function on_update(self, dt)
+                \\  local target = zigame.input.down("up") and 5 or 0
+                \\  speed = speed + math.max(-8 * dt, math.min(4 * dt, target - speed))
+                \\  zigame.animation.set_param(self, "speed", speed)
+                \\  if zigame.input.pressed("jump") then zigame.animation.fire(self, "jump") end
+                \\  if zigame.input.pressed("fire") then zigame.animation.fire(self, "attack") end
+                \\end
+                \\
+                ,
+            },
+        },
         .example = &.{
-            .{ .tool = "spawn", .args = "{\"name\":\"Hero\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/hero.glb\"},\"Animator\":{\"clip\":\"Walk\"},\"Script\":{\"path\":\"scripts/hero.lua\"}}}", .note = "a model with clips; answers its id: 2" },
-            .{ .tool = "eval", .args = "{\"expression\":\"animation.bones(Hero)\"}", .note = "the names `bones` takes" },
-            .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"AnimationLayers\",\"fields\":{\"layers\":[{\"name\":\"Arms\",\"clip\":\"\",\"bones\":\"Spine, -Head\",\"loop\":false},{\"name\":\"Breath\",\"clip\":\"Breathe\",\"mode\":\"additive\",\"weight\":0.5}]}}", .note = "Arms waits; Breath plays over both" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Hero\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/hero.glb\"},\"Animator\":{\"clip\":\"Stand\"},\"Script\":{\"path\":\"scripts/hero.lua\"}}}", .note = "a model with clips; answers its id: 2" },
+            .{ .tool = "eval", .args = "{\"expression\":\"animation.clips(Hero)\"}", .note = "the names a state's clip takes" },
+            .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"AnimationLayers\",\"fields\":{\"layers\":[{\"name\":\"Arms\",\"clip\":\"\",\"bones\":\"Spine, -Head\",\"loop\":false},{\"name\":\"Breath\",\"clip\":\"Breathe\",\"mode\":\"additive\",\"weight\":0.5}]}}", .note = "the machine plays Arms; Breath plays over both" },
+            .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"AnimationStates\",\"fields\":{\"machine\":\"assets/animations/hero.states.json\"}}" },
         },
         .verify = &.{
-            .{ .tool = "check", .note = "every clip and bone a layer names" },
+            .{ .tool = "check", .note = "every clip, bone, state, parameter and layer named" },
             .{ .tool = "play" },
+            .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"up\",\"phase\":\"hold\"}" },
+            .{ .tool = "step", .args = "{\"frames\":90}" },
+            .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"jump\"}" },
             .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"fire\"}" },
-            .{ .tool = "step", .args = "{\"frames\":12}" },
-            .{ .tool = "screenshot", .note = "mid-swing: the legs walk, the arms do not", .runs = false },
-            .{ .tool = "step", .args = "{\"frames\":60}" },
-            .{ .tool = "eval", .args = "{\"expression\":\"animation.layer(Hero, 'Arms').clip\"}", .note = "empty again: the swing ended" },
+            .{ .tool = "step", .args = "{\"frames\":20}" },
+            .{ .tool = "screenshot", .note = "mid-jump, the arms swinging", .runs = false },
+            .{ .tool = "animation_states", .args = "{\"entity\":2}", .note = "Jump and Arms Attack now; Idle > Walk > Run > Jump taken" },
+            .{ .tool = "events", .args = "{\"kind\":\"script_event\"}", .note = "\"hit\", a quarter second into the swing" },
             .{ .tool = "stop" },
-            .{ .tool = "checkpoint", .args = "{\"summary\":\"The hero swings while walking\"}" },
+            .{ .tool = "checkpoint", .args = "{\"summary\":\"The hero walks, runs, jumps and swings\"}" },
         },
     },
     .{

@@ -607,6 +607,12 @@ test "fuzz: engine_release, corpus mode" {
 test "fuzz: engine_release, coverage-guided" {
     try coverageGuided("engine_release");
 }
+test "fuzz: animation_states, corpus mode" {
+    try corpusMode("animation_states");
+}
+test "fuzz: animation_states, coverage-guided" {
+    try coverageGuided("animation_states");
+}
 
 test "fuzz: engine_list, corpus mode" {
     try corpusMode("engine_list");

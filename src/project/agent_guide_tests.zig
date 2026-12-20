@@ -236,6 +236,10 @@ const known_words = [_][]const u8{
     // The join screen's (docs/PROJECT_FORMAT.md -> "The join screen").
     "players_joined",
     "join_cancelled",
+    // The animation system's (docs/SCRIPTING.md -> "Animation"): a one-shot
+    // clip's end and a state machine's event.
+    "animation_finished",
+    "animation_event",
 };
 
 /// Whether `schema` (a tool's JSON input schema) has a property called `name`.

@@ -477,6 +477,10 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "bone_transform", luaAnimationBoneTransform);
     setFn(lua, "layer", luaAnimationLayer);
     setFn(lua, "set_layer", luaAnimationSetLayer);
+    setFn(lua, "set_param", luaAnimationSetParam);
+    setFn(lua, "fire", luaAnimationFire);
+    setFn(lua, "param", luaAnimationParam);
+    setFn(lua, "state", luaAnimationState);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "animation");
 
@@ -5810,6 +5814,148 @@ fn raiseLayers(lua: *Lua, entity: Entity, stack: *const core.components.Animatio
         if (layer.name_len > 0) writer.writeAll(layer.getName()) catch {} else writer.print("{d}", .{number}) catch {};
     }
     raise(lua, "entity {d} has no such animation layer (it has: {s})", .{ entity, writer.buffered() });
+}
+
+/// The animation state machine `states` names, when the session can read it.
+fn stateMachineOf(self: *ScriptRuntime, states: *const core.components.AnimationStates) ?*const core.animation.Machine {
+    const lib = self.animation_library orelse return null;
+    return core.animation.states.machineOf(lib, states);
+}
+
+/// No such parameter in the machine: say which it meant, or which there are.
+fn raiseParameter(lua: *Lua, machine: *const core.animation.Machine, name: []const u8) noreturn {
+    if (machine.nearestParameter(name)) |near| raise(lua, "the animation state machine has no parameter \"{s}\" (did you mean \"{s}\"?)", .{ name, near });
+    var buffer: [200]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    for (machine.parameterList(), 0..) |*parameter, index| {
+        if (index > 0) writer.writeAll(", ") catch {};
+        writer.writeAll(parameter.getName()) catch {};
+    }
+    raise(lua, "the animation state machine has no parameter \"{s}\" (it has: {s})", .{ name, writer.buffered() });
+}
+
+/// Give `entity`'s machine parameter `name` the value `value` (a trigger:
+/// non-zero fires it, zero drops it), checked against the machine.
+fn setStateParameter(self: *ScriptRuntime, lua: *Lua, entity: Entity, name: []const u8, value: f32, fire: bool) void {
+    const meta = &core.components.animation_states_meta;
+    var staging: Staging = .{};
+    {
+        const stored = self.world.getComponent(entity, core.components.AnimationStates) orelse
+            raise(lua, "entity {d} has no AnimationStates", .{entity});
+        _ = staging.take(lua, meta, @ptrCast(stored));
+    }
+    const states: *core.components.AnimationStates = @ptrCast(@alignCast(&staging.bytes));
+    var stored_value = value;
+    var trigger = fire;
+    if (stateMachineOf(self, states)) |machine| {
+        const parameter = machine.findParameter(name) orelse raiseParameter(lua, machine, name);
+        switch (parameter.kind) {
+            .trigger => trigger = true,
+            .int => stored_value = @round(value),
+            .bool => stored_value = if (value != 0) 1 else 0,
+            .float => {},
+        }
+        if (fire and parameter.kind != .trigger) raise(lua, "\"{s}\" is a {s}, not a trigger: give it a value with zigame.animation.set_param", .{ name, @tagName(parameter.kind) });
+    }
+    if (trigger and stored_value == 0) {
+        states.dropParameter(name);
+    } else if (!states.setParameter(name, if (trigger) 1 else stored_value)) {
+        raise(lua, "entity {d} holds {d} animation parameters already", .{ entity, core.components.animation_states_mod.max_parameters });
+    }
+    commitComponent(self, lua, entity, meta, &staging.bytes);
+}
+
+/// `zigame.animation.set_param(entity, name, value)`: set a parameter of the entity's animation state
+/// machine — a number, or true/false. A trigger is fired by true (`fire` says it shorter) and dropped by
+/// false. A name the machine does not declare is an error naming the nearest one.
+fn luaAnimationSetParam(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    refuseReadOnly(lua, "zigame.animation.set_param");
+    const entity = entityArg(lua, 1);
+    const name = lua.checkString(2);
+    const value: f32 = switch (lua.typeOf(3)) {
+        .boolean => if (lua.toBoolean(3)) 1 else 0,
+        .number => @floatCast(lua.checkNumber(3)),
+        else => raise(lua, "set_param: the value of \"{s}\" is a number or true/false", .{name}),
+    };
+    setStateParameter(self, lua, entity, name, value, false);
+    return 0;
+}
+
+/// `zigame.animation.fire(entity, trigger)`: fire a trigger of the entity's animation state machine. It
+/// waits until a transition takes it.
+fn luaAnimationFire(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    refuseReadOnly(lua, "zigame.animation.fire");
+    const entity = entityArg(lua, 1);
+    setStateParameter(self, lua, entity, lua.checkString(2), 1, true);
+    return 0;
+}
+
+/// `zigame.animation.param(entity, name)` -> the parameter's value on this entity (its own, else the
+/// machine's): a number, or true/false for a bool or a trigger. nil when the entity has no machine.
+fn luaAnimationParam(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    const entity = resolveEntityArg(lua, 1) orelse {
+        lua.pushNil();
+        return 1;
+    };
+    const name = lua.checkString(2);
+    const states = self.world.getComponent(entity, core.components.AnimationStates) orelse {
+        lua.pushNil();
+        return 1;
+    };
+    const machine = stateMachineOf(self, states) orelse {
+        for (states.parameterList()) |*parameter| {
+            if (std.mem.eql(u8, parameter.getName(), name)) {
+                lua.pushNumber(parameter.value);
+                return 1;
+            }
+        }
+        lua.pushNil();
+        return 1;
+    };
+    const declared = machine.findParameter(name) orelse raiseParameter(lua, machine, name);
+    const value = core.animation.states.parameterValue(machine, states, name).?;
+    switch (declared.kind) {
+        .bool, .trigger => lua.pushBoolean(value != 0),
+        .int, .float => lua.pushNumber(value),
+    }
+    return 1;
+}
+
+/// `zigame.animation.state(entity [, layer])` -> the state the layer's machine is in and the seconds in
+/// it, or nil before its first step. `layer` is an `AnimationLayers` row's name; none is the Animator's.
+fn luaAnimationState(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    const entity = resolveEntityArg(lua, 1) orelse {
+        lua.pushNil();
+        return 1;
+    };
+    const layer: []const u8 = if (lua.isNoneOrNil(2)) "" else lua.checkString(2);
+    const states = self.world.getComponent(entity, core.components.AnimationStates) orelse {
+        lua.pushNil();
+        return 1;
+    };
+    if (stateMachineOf(self, states)) |machine| {
+        if (!machine.hasLayer(layer)) {
+            if (machine.nearestLayer(layer)) |near| raise(lua, "the animation state machine plays nothing on layer \"{s}\" (did you mean \"{s}\"?)", .{ layer, near });
+            raise(lua, "the animation state machine plays nothing on layer \"{s}\"", .{layer});
+        }
+    }
+    for (states.layerList()) |*row| {
+        if (!std.mem.eql(u8, row.getLayer(), layer)) continue;
+        // Copied out first: pushing a string may run a finaliser that moves the store.
+        var name: [core.components.animation_states_mod.name_capacity]u8 = undefined;
+        const length = row.state_len;
+        @memcpy(name[0..length], row.getState());
+        const time = row.time;
+        _ = lua.pushString(name[0..length]);
+        lua.pushNumber(time);
+        return 2;
+    }
+    lua.pushNil();
+    return 1;
 }
 
 /// `zigame.animation.bone_transform(entity, bone_name)` -> `{ position = {x,y,z}, rotation = {x,y,z,w} }` or nil.

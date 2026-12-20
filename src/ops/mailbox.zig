@@ -226,6 +226,7 @@ pub const Mailbox = struct {
         ragdoll_pose: struct { request: api.RagdollPoseRequest, result: api.Error!void = undefined },
         crowd_stats: struct { allocator: Allocator, result: api.Error!api.CrowdStats = undefined },
         cloth_stats: struct { allocator: Allocator, result: api.Error!api.ClothStats = undefined },
+        animation_states: struct { allocator: Allocator, request: api.AnimationStatesRequest, result: api.Error!api.AnimationStatesReport = undefined },
         crowd_spawn: struct { request: api.CrowdSpawnRequest, result: api.Error!api.CrowdSpawnResult = undefined },
         crowd_damage: struct { request: api.CrowdDamageRequest, result: api.Error!api.CrowdDamageResult = undefined },
         crowd_query: struct { allocator: Allocator, request: api.CrowdQueryRequest, result: api.Error!api.CrowdQueryResult = undefined },
@@ -617,6 +618,7 @@ pub const Mailbox = struct {
             .ragdoll_pose => |*call| call.result = self.direct.ragdollPose(call.request),
             .crowd_stats => |*call| call.result = self.direct.crowdStats(call.allocator),
             .cloth_stats => |*call| call.result = self.direct.clothStats(call.allocator),
+            .animation_states => |*call| call.result = self.direct.animationStates(call.allocator, call.request),
             .crowd_spawn => |*call| call.result = self.direct.crowdSpawn(call.request),
             .crowd_damage => |*call| call.result = self.direct.crowdDamage(call.request),
             .crowd_query => |*call| call.result = self.direct.crowdQuery(call.allocator, call.request),
@@ -824,6 +826,7 @@ pub const Mailbox = struct {
         .ragdollPose = proxyRagdollPose,
         .crowdStats = proxyCrowdStats,
         .clothStats = proxyClothStats,
+        .animationStates = proxyAnimationStates,
         .crowdSpawn = proxyCrowdSpawn,
         .crowdDamage = proxyCrowdDamage,
         .crowdQuery = proxyCrowdQuery,
@@ -1835,6 +1838,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .cloth_stats = .{ .allocator = allocator } } };
         from(ctx).submit(&request);
         return request.call.cloth_stats.result;
+    }
+
+    fn proxyAnimationStates(ctx: *anyopaque, allocator: Allocator, states: api.AnimationStatesRequest) api.Error!api.AnimationStatesReport {
+        var request = Request{ .call = .{ .animation_states = .{ .allocator = allocator, .request = states } } };
+        from(ctx).submit(&request);
+        return request.call.animation_states.result;
     }
 
     fn proxyCrowdSpawn(ctx: *anyopaque, spawn: api.CrowdSpawnRequest) api.Error!api.CrowdSpawnResult {

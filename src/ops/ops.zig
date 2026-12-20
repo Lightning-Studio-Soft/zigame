@@ -114,6 +114,7 @@ const crowd_mod = @import("../crowd/crowd.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_mod = @import("../cloth/cloth.zig");
 const cloth_ops = @import("cloth_ops.zig");
+const animation_states_ops = @import("animation_states_ops.zig");
 const schema_mod = @import("../schema/schema.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const footprint = @import("../scene/footprint.zig");
@@ -1576,6 +1577,8 @@ pub const Session = struct {
     pub const freeCrowdQuery = crowd_ops.freeCrowdQuery;
     // Cloths: `cloth_ops.zig`.
     pub const freeClothStats = cloth_ops.freeClothStats;
+    // Animation state machines: `animation_states_ops.zig`.
+    pub const freeAnimationStates = animation_states_ops.freeAnimationStates;
 
     // Procedural worlds (docs/PROCGEN.md): `procgen_ops.zig`.
     pub const freePlanetStats = procgen_ops.freePlanetStats;
@@ -1775,6 +1778,7 @@ pub const Session = struct {
         .ragdollPose = physics_ops.opRagdollPose,
         .crowdStats = crowd_ops.opCrowdStats,
         .clothStats = cloth_ops.opClothStats,
+        .animationStates = animation_states_ops.opAnimationStates,
         .getProgress = gameflow_ops.opGetProgress,
         .resetProgress = gameflow_ops.opResetProgress,
         .startLevel = gameflow_ops.opStartLevel,
@@ -2418,6 +2422,7 @@ test {
     _ = @import("stream4_upgrades_tests.zig");
     _ = @import("stream5_upgrades_tests.zig");
     _ = @import("cloth_ops_tests.zig");
+    _ = @import("animation_states_ops_tests.zig");
     // Lanes: the ops over the copies, on a stand-in
     // worker host.
     _ = @import("lane_ops_tests.zig");

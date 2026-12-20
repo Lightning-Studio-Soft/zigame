@@ -117,6 +117,10 @@ pub const Command = enum {
     /// `zigame cloth <dir> stats [--json]` — every `Cloth` garment's particles,
     /// contacts, penetration telemetry and step time (`cloth_stats` op).
     cloth,
+    /// `zigame animation <dir> states <entity> [--frames N] [--json]` — where a
+    /// character's animation state machine is, after N frames of play
+    /// (`animation_states` op, docs/RENDERING.md -> "State machines").
+    animation,
     /// `zigame progress <dir> ls [--json] | reset` — the game's levels with
     /// what the player earned in each and the options they chose
     /// (`progress.json` beside the saves; docs/PROJECT_FORMAT.md -> "Levels
@@ -327,6 +331,8 @@ pub const NetAction = enum { simulate, host, join, serve };
 pub const CrowdAction = enum { stats };
 /// `zigame cloth <dir> <action>`: cloth simulation diagnostics.
 pub const ClothAction = enum { stats };
+/// `zigame animation <dir> <action>`: a character's animation state machine.
+pub const AnimationAction = enum { states };
 /// `zigame progress <dir> <action>`: read the player's progress, or forget it.
 pub const ProgressAction = enum { ls, reset };
 /// Read, patch or test this machine's signing setup (`signing`).
@@ -489,6 +495,7 @@ pub const Invocation = struct {
     network_action: ?NetworkAction = null,
     crowd_action: ?CrowdAction = null,
     cloth_action: ?ClothAction = null,
+    animation_action: ?AnimationAction = null,
     progress_action: ?ProgressAction = null,
     metadata_action: ?MetadataAction = null,
     snap_action: ?SnapAction = null,
@@ -958,6 +965,7 @@ pub const ParseError = error{
     UnknownNetAction,
     UnknownCrowdAction,
     UnknownClothAction,
+    UnknownAnimationAction,
     UnknownProgressAction,
     UnknownMetadataAction,
     UnknownSnapAction,
@@ -1557,6 +1565,14 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.cloth_action = action;
             invocation.rest_start = 3;
             try checkArity(found.len - 3, .{ .min = 0, .max = 0 });
+        },
+        .animation => {
+            if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            const action = std.meta.stringToEnum(AnimationAction, found[2]) orelse return error.UnknownAnimationAction;
+            invocation.animation_action = action;
+            invocation.rest_start = 3;
+            try checkArity(found.len - 3, .{ .min = 1, .max = 1 });
         },
         .progress => {
             if (found.len < 3) return error.MissingArgument;
@@ -2477,6 +2493,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame replay <dir> ls", .tool = "list_replays" },
     .{ .syntax = "zigame crowd <dir> stats [--json]", .tool = "crowd_stats" },
     .{ .syntax = "zigame cloth <dir> stats [--json]", .tool = "cloth_stats" },
+    .{ .syntax = "zigame animation <dir> states <entity> [--frames N] [--json]", .tool = "animation_states" },
     .{ .syntax = "zigame progress <dir> ls [--json]", .tool = "get_progress" },
     .{ .syntax = "zigame progress <dir> reset", .tool = "reset_progress" },
     .{ .syntax = "zigame scene <dir> reparent <id> <parent|none> [--index N] [--local]", .tool = "reparent" },
@@ -2679,6 +2696,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownNetAction => "net action must be simulate, host, join or serve (`zigame net simulate . --peers 2 --model rollback --latency 150`)",
         error.UnknownCrowdAction => "crowd action must be stats (`zigame crowd . stats`)",
         error.UnknownClothAction => "cloth action must be stats (`zigame cloth . stats`)",
+        error.UnknownAnimationAction => "animation action must be states (`zigame animation . states 3`)",
         error.UnknownProgressAction => "progress action must be ls or reset (`zigame progress . ls`)",
         error.UnknownStringsAction => "strings action must be ls, set or rm (`zigame strings . set play Play`)",
         error.UnknownFighterAction => "fighter action must be frames (`zigame fighter . frames assets/fighters/rei.moves.json`)",

@@ -472,6 +472,12 @@ zig-out/bin/zigame crowd <dir> stats [--json]  # every Crowd in the scene: units
 zig-out/bin/zigame cloth <dir> stats [--json]  # every Cloth garment in the scene: preset, layer, particle and triangle counts, substeps,
                                                # body/self/layer contacts, exact max body & chord penetration in metres, mean fold angle
                                                # and last tick milliseconds — the cloth_stats op / `/cloth_stats` (docs/CLOTH.md)
+zig-out/bin/zigame animation <dir> states <entity> [--frames N] [--json]
+                                               # where a character's animation state machine is: each layer's state, clip, seconds in it
+                                               # and a running cross-fade, every parameter (set or the machine's default) and the
+                                               # transitions taken with the `when` that took each. The scene opens stopped, so --frames N
+                                               # plays it N frames first (from a snapshot) — the animation_states op / `/animation_states`
+                                               # (docs/RENDERING.md -> "State machines")
 zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--json]
                                                # N sessions of the project in THIS process through a simulated network (one seed: the same run
                                                # everywhere), random inputs per player, in lockstep or rollback: in sync, or the first desync

@@ -310,3 +310,47 @@ test "an animation layer's clock travels, its weight blends, and its clock is ne
     // 0.5 would be the middle of the swing, where the arm never is.
     try expect(@abs(shown.time - 0.9) < 1e-2 or @abs(shown.time - 0.1) < 1e-2);
 }
+
+test "an animation state machine's clock is never drawn half way back, and its parameters step" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const hero = try host.createNamedEntity("Hero");
+    var replicated = components.Replicated{};
+    replicated.setFields("AnimationStates");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+
+    var machine = components.AnimationStates{};
+    machine.setMachine("assets/animations/hero.states.json");
+    _ = machine.setParameter("grounded", 0);
+    const row = machine.addLayer("").?;
+    row.setState("Walk");
+    row.time = 0.9;
+    try host.setComponent(hero, components.AnimationStates, machine);
+    var before = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+    defer before.deinit(allocator);
+    // The hero jumps: a new state from 0 s, and it has left the ground.
+    const live = host.getComponentMut(hero, components.AnimationStates).?;
+    live.layers[0].setState("Jump");
+    live.layers[0].time = 0.1;
+    live.parameters[0].value = 1;
+    var after = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+    defer after.deinit(allocator);
+
+    var client = World.init(allocator);
+    defer client.deinit();
+    const copy = try client.createNamedEntity("Hero");
+    try replication.apply(&client, &layout, copy, &before, .{ .toward = &after, .blend = 0.4 });
+    const shown = client.getComponent(copy, components.AnimationStates).?;
+    try expectEqualStrings("assets/animations/hero.states.json", shown.getMachine());
+    // 0.5 s into the walk would be a moment the hero never had; a bool of
+    // 0.4 would be neither.
+    try expect(@abs(shown.layers[0].time - 0.9) < 1e-2);
+    try expect(shown.parameters[0].value == 0);
+    try replication.apply(&client, &layout, copy, &before, .{ .toward = &after, .blend = 0.6 });
+    const later = client.getComponent(copy, components.AnimationStates).?;
+    try expect(@abs(later.layers[0].time - 0.1) < 1e-2);
+    try expect(later.parameters[0].value == 1);
+}

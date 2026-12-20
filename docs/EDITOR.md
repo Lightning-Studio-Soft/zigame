@@ -122,6 +122,13 @@ the spawner. Its card in the drawer picks the **Layout** (box, grid, ring, line)
 adds a row that changes nothing yet (the template's own scale); then name its field and type its **Min** and **Max**.
 `/unpack_spawner` turns the copies into ordinary entities you can edit one by one.
 
+### Animation state machines
+
+A character with `AnimationStates` has a **State** line on its card in the drawer, under the machine's file:
+where each layer's machine is, such as *Walk 1.2 s · Arms: Attack → Rest 40%* (a transition from Attack to
+Rest, 40% of the way). It changes as the game plays and cannot be edited; stopped, it says where each layer
+will start. `/animation_states <entity>` gives the whole of it in the chat ([state machines](RENDERING.md)).
+
 ## Play and test
 
 | Key | Does |

@@ -1408,6 +1408,30 @@ pub const ScriptRuntime = struct {
         };
     }
 
+    /// Deliver an `"animation_event"` (`{ entity, name, state }`, and `layer`
+    /// when the state is an `AnimationLayers` layer's) to Lua listeners: an
+    /// event of an animation state machine whose time has come.
+    pub fn queueAnimationEvent(self: *ScriptRuntime, entity: Entity, name: []const u8, state: []const u8, layer: ?[]const u8) void {
+        if (!self.hasListener("animation_event")) return;
+        const base = self.lua.getTop();
+        self.lua.createTable(0, 4);
+        bindings.pushEntityHandle(self, self.lua, entity);
+        self.lua.setField(-2, "entity");
+        _ = self.lua.pushString(name);
+        self.lua.setField(-2, "name");
+        _ = self.lua.pushString(state);
+        self.lua.setField(-2, "state");
+        if (layer) |layer_name| {
+            _ = self.lua.pushString(layer_name);
+            self.lua.setField(-2, "layer");
+        }
+        const payload_ref = self.takeRef();
+        self.queueEvent("animation_event", payload_ref) catch {
+            self.dropRef(payload_ref);
+            self.lua.setTop(base);
+        };
+    }
+
     /// Deliver an `"animation_finished"` event (`{ entity, clip }`, and `layer`,
     /// its name, when the clip was an `AnimationLayers` layer's) to Lua listeners.
     pub fn queueAnimationFinished(self: *ScriptRuntime, entity: Entity, clip: []const u8, layer: ?[]const u8) void {

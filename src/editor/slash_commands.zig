@@ -615,6 +615,7 @@ pub const commands = [_]Command{
     .{ .name = "crowd_damage", .tool = "crowd_damage", .usage = "/crowd_damage <entity> <radius> --at x,y,z [{\"amount\":A}]", .positionals = &.{ "entity", "radius" }, .required = 2, .options = &.{opt(.at_position, "position")}, .checkpoint = .never },
     .{ .name = "crowd_query", .tool = "crowd_query", .usage = "/crowd_query <entity> <radius> --at x,y,z [{\"max\":N}]", .positionals = &.{ "entity", "radius" }, .required = 2, .options = &.{opt(.at_position, "position")} },
     .{ .name = "cloth_stats", .tool = "cloth_stats", .usage = "/cloth_stats" },
+    .{ .name = "animation_states", .tool = "animation_states", .usage = "/animation_states <entity> [--frames N]", .positionals = &.{"entity"}, .required = 1, .options = &.{opt(.frames, "frames")} },
     .{ .name = "get_debug_draw", .tool = "get_debug_draw", .usage = "/get_debug_draw" },
     .{ .name = "set_debug_draw", .tool = "set_debug_draw", .usage = "/set_debug_draw show|hide|only <colliders,triggers,…|all>", .builder = .debug_draw },
 

@@ -22,6 +22,7 @@ const hierarchy = @import("../scene/hierarchy.zig");
 const motion = @import("motion.zig");
 const blend = @import("blend.zig");
 const layers_mod = @import("layers.zig");
+const states_mod = @import("states.zig");
 const gltf = @import("../assets/gltf.zig");
 
 pub const World = world_mod.World;
@@ -49,6 +50,8 @@ pub const Hooks = struct {
     raycast: ?Raycast = null,
     /// Notified once when a non-looping clip reaches its end (`animation_finished`).
     on_finished: ?FinishedHook = null,
+    /// Told each event of an animation state machine as its time comes.
+    on_event: ?states_mod.EventHook = null,
 };
 
 /// Called when a clip that does not loop reaches its end: the `Animator`'s
@@ -86,6 +89,9 @@ pub const MoveCharacter = struct {
 /// layers (`tickLayered`); a world without any is the first loop alone.
 pub fn tickWith(world: *World, hooks: Hooks, dt: f32) void {
     defer if (hooks.library) |library| library.endFrame();
+    // The state machines first: the clips they choose play from this tick
+    // (docs/RENDERING.md → "Animation" → "State machines").
+    states_mod.step(world, hooks.library, hooks.on_event, dt);
     const layered = layers_mod.storeOf(world);
     for (world.entitiesWith(Animator)) |entity| {
         if (layered) |store| if (store.getPtr(entity) != null) continue;

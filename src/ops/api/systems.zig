@@ -453,6 +453,75 @@ pub const ClothStats = struct {
     cloths: []const ClothStat,
 };
 
+/// `animation_states`: one character's animation state machine
+/// (docs/RENDERING.md → "State machines").
+pub const AnimationStatesRequest = struct {
+    /// The entity carrying the `AnimationStates`.
+    entity: Entity,
+    /// List the transitions taken in the last this many frames (the
+    /// character keeps its last 8 whatever this is).
+    frames: u32 = 120,
+};
+
+/// Where one layer's machine is (`animation_states`).
+pub const AnimationStateRow = struct {
+    /// "" for the `Animator`, else an `AnimationLayers` row's name.
+    layer: []const u8 = "",
+    state: []const u8 = "",
+    /// The clip or blend tree that state plays.
+    clip: []const u8 = "",
+    /// Seconds in that state.
+    time: f32 = 0,
+    /// The state the running transition is leaving; "" when none runs.
+    from: []const u8 = "",
+    /// How far the running transition has come, 0 to 1 (1 when none runs).
+    fade: f32 = 1,
+    /// False for a layer the machine has not entered yet (the game has not
+    /// played): `state` is where it will start.
+    started: bool = true,
+};
+
+/// One parameter's value on a character (`animation_states`).
+pub const AnimationStateParameter = struct {
+    name: []const u8 = "",
+    /// "float", "int", "bool", "trigger", or "undeclared" for one the
+    /// character sets and the machine does not have.
+    kind: []const u8 = "",
+    value: f32 = 0,
+    /// Whether the character set it (else it is the machine's default).
+    set: bool = false,
+};
+
+/// One transition a character's machine took (`animation_states`).
+pub const AnimationStateTaken = struct {
+    /// The character's machine frame when it was taken.
+    frame: u32 = 0,
+    frames_ago: u32 = 0,
+    layer: []const u8 = "",
+    from: []const u8 = "",
+    to: []const u8 = "",
+    /// The transition's `when` as the machine file has it now.
+    when: []const u8 = "",
+};
+
+/// `animation_states`'s answer. Free with `Session.freeAnimationStates`.
+pub const AnimationStatesReport = struct {
+    entity: Entity,
+    name: []const u8 = "",
+    /// The machine file (`AnimationStates.machine`).
+    machine: []const u8 = "",
+    /// False when the file cannot be read: `zigame check` says why.
+    loaded: bool = false,
+    /// Frames the machine has run on this character.
+    frame: u32 = 0,
+    rows: []const AnimationStateRow = &.{},
+    parameters: []const AnimationStateParameter = &.{},
+    /// The newest first.
+    taken: []const AnimationStateTaken = &.{},
+    /// Transitions kept but older than `frames`, left out.
+    older: u32 = 0,
+};
+
 /// `crowd_spawn`: units into a crowd, in a disc on the ground.
 pub const CrowdSpawnRequest = struct {
     /// The entity carrying the `Crowd`.

@@ -14,6 +14,7 @@ const math = @import("../math/vec.zig");
 const gltf = @import("../assets/gltf.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const import_settings = @import("../assets/import_settings.zig");
+const states_file = @import("states_file.zig");
 const log = @import("../util/log.zig").scoped(.animation);
 
 const Allocator = std.mem.Allocator;
@@ -36,6 +37,8 @@ pub const Library = struct {
     /// Scratch the animation tick evaluates poses in, reset (keeping its
     /// memory) every tick — a steady frame allocates nothing.
     scratch: std.heap.ArenaAllocator,
+    /// The animation state machines characters name (`states_file.zig`).
+    machines: states_file.Cache = .{},
 
     pub fn init(allocator: Allocator) Library {
         return .{ .allocator = allocator, .scratch = std.heap.ArenaAllocator.init(allocator) };
@@ -45,6 +48,7 @@ pub const Library = struct {
         self.clear();
         self.entries.deinit(self.allocator);
         self.failed.deinit(self.allocator);
+        self.machines.deinit(self.allocator);
         if (self.root.len != 0) self.allocator.free(self.root);
         self.scratch.deinit();
     }
@@ -68,6 +72,7 @@ pub const Library = struct {
         var failures = self.failed.keyIterator();
         while (failures.next()) |key| self.allocator.free(key.*);
         self.failed.clearRetainingCapacity();
+        self.machines.clear(self.allocator);
     }
 
     /// A file under `assets/` changed on disk: load it afresh next time.
@@ -78,6 +83,7 @@ pub const Library = struct {
             self.allocator.destroy(removed.value);
         }
         if (self.failed.fetchRemove(path)) |removed| self.allocator.free(removed.key);
+        self.machines.invalidate(self.allocator, path);
     }
 
     /// The model a `MeshRenderer.mesh` names (`assets/walker.glb`, a `#Node`
@@ -103,6 +109,12 @@ pub const Library = struct {
             return null;
         };
         return entry;
+    }
+
+    /// The animation state machine file at `path` (`AnimationStates.machine`),
+    /// read the first time; null when it cannot be had.
+    pub fn machine(self: *Library, path: []const u8) ?*const states_file.Machine {
+        return self.machines.get(self.allocator, self.root, path);
     }
 
     /// Scratch memory for this tick (see `scratch`).

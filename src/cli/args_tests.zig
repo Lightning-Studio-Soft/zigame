@@ -1371,6 +1371,22 @@ test "cloth stats parses project dir and --json flag" {
     try expectError(error.TooManyArguments, parse(&.{ "cloth", "demo", "stats", "extra" }));
 }
 
+test "animation states parses the project, the entity, --frames and --json" {
+    const plain = try parse(&.{ "animation", "demo", "states", "3" });
+    try expectEqual(args.Command.animation, plain.command);
+    try expectEqualStrings("demo", plain.dir.?);
+    try expectEqual(args.AnimationAction.states, plain.animation_action.?);
+    try expectEqualStrings("3", plain.rest()[0]);
+    try expect(plain.frames == null and !plain.json);
+    const played = try parse(&.{ "animation", "demo", "states", "3", "--frames", "120", "--json" });
+    try expectEqual(@as(u32, 120), played.frames.?);
+    try expect(played.json);
+    try expectError(error.MissingArgument, parse(&.{ "animation", "demo" }));
+    try expectError(error.MissingArgument, parse(&.{ "animation", "demo", "states" }));
+    try expectError(error.UnknownAnimationAction, parse(&.{ "animation", "demo", "clips", "3" }));
+    try expectError(error.TooManyArguments, parse(&.{ "animation", "demo", "states", "3", "4" }));
+}
+
 test "D49: permissions add, deny and bypass take --all-projects where it means something, and the editor takes --dangerously-skip-permissions" {
     const added = try parse(&.{ "permissions", "demo", "add", "Bash", "--all-projects" });
     try expectEqual(args.PermissionsAction.add, added.permissions_action.?);

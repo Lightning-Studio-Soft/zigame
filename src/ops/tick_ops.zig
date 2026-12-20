@@ -164,7 +164,8 @@ pub fn shownNanoseconds(self: *const Session, shown: ?smooth_motion.Presentation
 ///   5. scripts `on_update` — game logic reads Transforms that are already
 ///      current for this frame, and whatever it writes (a velocity, an
 ///      impulse) is picked up by step 1 of the next one.
-///   6. `animation.tickWith`, advancing every playing `Animator.time`,
+///   6. `animation.tickWith`: first each `AnimationStates` machine's step
+///      (which clip next), then every playing `Animator.time`,
 ///      its cross-fade, its `BlendTree`'s cycle and its `AnimationLayers`
 ///      (docs/RENDERING.md → "Animation") through the session's model library; it has to land
 ///      before the renderer reads the world this frame (the renderer runs

@@ -29,6 +29,14 @@ pub const root_motion = @import("root_motion.zig");
 pub const foot_ik = @import("foot_ik.zig");
 /// Morph-target weights and the vertices they move.
 pub const morph = @import("morph.zig");
+/// Animation state machines: the step, the file a machine is, its `when`
+/// conditions, and the machines the session has read.
+pub const states = @import("states.zig");
+pub const states_machine = @import("states_machine.zig");
+pub const states_condition = @import("states_condition.zig");
+pub const states_file = @import("states_file.zig");
+pub const Machine = states_machine.Machine;
+pub const EventHook = states.EventHook;
 
 pub const evaluateLocals = animator.evaluateLocals;
 pub const worldMatrices = animator.worldMatrices;
@@ -52,4 +60,8 @@ pub const RayHit = system.RayHit;
 
 test {
     std.testing.refAllDecls(@This());
+    _ = @import("states.zig");
+    _ = @import("states_machine.zig");
+    _ = @import("states_condition.zig");
+    _ = @import("states_file.zig");
 }

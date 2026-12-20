@@ -229,6 +229,104 @@ pub fn writeClothStats(json: *Stringify, result: api.ClothStats) Stringify.Error
     try json.endObject();
 }
 
+// ─── Animation state machines (docs/RENDERING.md → "State machines") ──────
+
+/// `animation_states`: where one character's machine is. The answer is
+/// bounded by the component's own capacities (9 layers, 16 parameters, 8
+/// transitions), so it stays far under `answer_budget.ceiling`.
+pub fn animationStates(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const frames = try args.optionalU32("frames", 120);
+    if (frames == 0) return args.fail("frames is at least 1", .{});
+    const report = ctx.ops.animationStates(ctx.arena, .{
+        .entity = try args.requiredEntity("entity"),
+        .frames = frames,
+    }) catch |err| return writeOpsError(out, err);
+    var document: std.Io.Writer.Allocating = .init(ctx.arena);
+    var json: Stringify = .{ .writer = &document.writer };
+    try writeAnimationStates(&json, report);
+    try writeTextResult(out, document.written());
+}
+
+/// The `animation_states` document. A field that says nothing (no fade
+/// running, a layer already entered) is left out.
+pub fn writeAnimationStates(json: *Stringify, report: api.AnimationStatesReport) Stringify.Error!void {
+    try json.beginObject();
+    try json.objectField("entity");
+    try json.write(report.entity);
+    try json.objectField("name");
+    try json.write(report.name);
+    try json.objectField("machine");
+    try json.write(report.machine);
+    if (!report.loaded) {
+        try json.objectField("note");
+        try json.write("the machine file cannot be read: zigame check says why");
+    }
+    try json.objectField("frame");
+    try json.write(report.frame);
+    try json.objectField("layers");
+    try json.beginArray();
+    for (report.rows) |row| {
+        try json.beginObject();
+        try json.objectField("layer");
+        try json.write(row.layer);
+        try json.objectField("state");
+        try json.write(row.state);
+        try json.objectField("clip");
+        try json.write(row.clip);
+        try json.objectField("time");
+        try json.write(row.time);
+        if (row.from.len != 0) {
+            try json.objectField("from");
+            try json.write(row.from);
+            try json.objectField("fade");
+            try json.write(row.fade);
+        }
+        if (!row.started) {
+            try json.objectField("started");
+            try json.write(false);
+        }
+        try json.endObject();
+    }
+    try json.endArray();
+    try json.objectField("parameters");
+    try json.beginArray();
+    for (report.parameters) |parameter| {
+        try json.beginObject();
+        try json.objectField("name");
+        try json.write(parameter.name);
+        try json.objectField("kind");
+        try json.write(parameter.kind);
+        try json.objectField("value");
+        try json.write(parameter.value);
+        try json.objectField("set");
+        try json.write(parameter.set);
+        try json.endObject();
+    }
+    try json.endArray();
+    try json.objectField("taken");
+    try json.beginArray();
+    for (report.taken) |taken| {
+        try json.beginObject();
+        try json.objectField("frames_ago");
+        try json.write(taken.frames_ago);
+        try json.objectField("layer");
+        try json.write(taken.layer);
+        try json.objectField("from");
+        try json.write(taken.from);
+        try json.objectField("to");
+        try json.write(taken.to);
+        try json.objectField("when");
+        try json.write(taken.when);
+        try json.endObject();
+    }
+    try json.endArray();
+    if (report.older != 0) {
+        try json.objectField("older");
+        try json.write(report.older);
+    }
+    try json.endObject();
+}
+
 /// `crowd_spawn`: units into a crowd; answers how many fit.
 pub fn crowdSpawn(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const result = ctx.ops.crowdSpawn(.{
