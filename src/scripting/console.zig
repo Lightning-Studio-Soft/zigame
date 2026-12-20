@@ -208,8 +208,9 @@ const prelude =
     \\      viewport_size = camera_api.viewport_size,
     \\    }, "camera")
     \\    env.animation = readonly({
-    \\      duration = animation_api.duration, clips = animation_api.clips,
+    \\      duration = animation_api.duration, clips = animation_api.clips, bones = animation_api.bones,
     \\      is_finished = animation_api.is_finished, bone_transform = animation_api.bone_transform,
+    \\      layer = animation_api.layer,
     \\    }, "animation")
     \\    env.tilemap = readonly({
     \\      get = tilemap_api.get, world_to_cell = tilemap_api.world_to_cell,

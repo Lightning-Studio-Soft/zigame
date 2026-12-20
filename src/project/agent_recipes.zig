@@ -516,6 +516,66 @@ pub const all = [_]Recipe{
         },
     },
     .{
+        .key = "animation",
+        .title = "Animation: clips, trees and layers",
+        .when = "before a clip, a blend of gaits, or arms that act while the legs walk",
+        .intro =
+        \\`Animator` plays one clip of the model, or a `BlendTree` by its `name` (idle, walk and run
+        \\by speed). What plays OVER it is `AnimationLayers` on the same entity, up to 8 rows, the
+        \\first lowest: legs climb while the arms swing a sword, a breath on top of everything.
+        \\
+        \\- `clip`: a clip or a tree's name; empty plays nothing. A change fades over `fade` s.
+        \\- `bones`: which bones, each with everything under it; `-` leaves one out with everything
+        \\  under it. `Spine, -Head` is the upper body without the head. Empty is the whole body.
+        \\- `mode`: `override` takes the place of the pose below; `additive` adds how far the clip
+        \\  has moved from its first frame (a recoil, a breath, a lean).
+        \\- `weight`: 0 is no layer, 1 all of it. `speed`, `loop` and `time` are its own clock.
+        \\- A second tree: put its `BlendTree` on a child with no `Animator`; name it in `clip`.
+        \\- Root motion stays the `Animator`'s, unless the layer sets `root_motion`.
+        \\
+        \\Read the real names first, never guess them: `eval` `animation.clips(Hero)` and
+        \\`animation.bones(Hero)`. `check` names an unknown one with the nearest real one. From a
+        \\script: `zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })`.
+        ,
+        .category = "Animation",
+        .tools = &.{ "set_component", "eval", "render_asset", "check" },
+        .files = &.{.{
+            .path = "scripts/hero.lua",
+            .text =
+            \\function on_start(self)
+            \\  zigame.on("animation_finished", function(ev)
+            \\    if ev.entity.id == self.id and ev.layer == "Arms" then
+            \\      zigame.animation.set_layer(self, "Arms", { clip = "" }) -- fades back to the walk
+            \\    end
+            \\  end)
+            \\end
+            \\
+            \\function on_update(self, dt)
+            \\  if zigame.input.pressed("fire") then
+            \\    zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })
+            \\  end
+            \\end
+            \\
+            ,
+        }},
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Hero\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"MeshRenderer\":{\"mesh\":\"assets/models/hero.glb\"},\"Animator\":{\"clip\":\"Walk\"},\"Script\":{\"path\":\"scripts/hero.lua\"}}}", .note = "a model with clips; answers its id: 2" },
+            .{ .tool = "eval", .args = "{\"expression\":\"animation.bones(Hero)\"}", .note = "the names `bones` takes" },
+            .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"AnimationLayers\",\"fields\":{\"layers\":[{\"name\":\"Arms\",\"clip\":\"\",\"bones\":\"Spine, -Head\",\"loop\":false},{\"name\":\"Breath\",\"clip\":\"Breathe\",\"mode\":\"additive\",\"weight\":0.5}]}}", .note = "Arms waits; Breath plays over both" },
+        },
+        .verify = &.{
+            .{ .tool = "check", .note = "every clip and bone a layer names" },
+            .{ .tool = "play" },
+            .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"fire\"}" },
+            .{ .tool = "step", .args = "{\"frames\":12}" },
+            .{ .tool = "screenshot", .note = "mid-swing: the legs walk, the arms do not", .runs = false },
+            .{ .tool = "step", .args = "{\"frames\":60}" },
+            .{ .tool = "eval", .args = "{\"expression\":\"animation.layer(Hero, 'Arms').clip\"}", .note = "empty again: the swing ended" },
+            .{ .tool = "stop" },
+            .{ .tool = "checkpoint", .args = "{\"summary\":\"The hero swings while walking\"}" },
+        },
+    },
+    .{
         .key = "procgen",
         .title = "Planets: a world from a seed",
         .when = "before a world grown from a seed (a planet or a terrain volume)",

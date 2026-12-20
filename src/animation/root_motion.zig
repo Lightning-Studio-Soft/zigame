@@ -129,7 +129,9 @@ pub fn tickTravel(model: *const gltf.Model, root: u32, state: *const components.
     return total;
 }
 
-fn motionTravel(model: *const gltf.Model, root: u32, name: []const u8, from: f32, to: f32, loop: bool, tree: ?*const components.BlendTree, phase_before: f32) Vec {
+/// How far the motion called `name` (a clip, or `tree` by its name) carried
+/// the root as its time went from `from` to `to`.
+pub fn motionTravel(model: *const gltf.Model, root: u32, name: []const u8, from: f32, to: f32, loop: bool, tree: ?*const components.BlendTree, phase_before: f32) Vec {
     if (motion.isTree(tree, name)) return treeTravel(model, root, tree.?, from, to, phase_before);
     const clip = model.findAnimation(name) orelse return math.vec3_zero;
     return clipTravel(model, clip, root, from, to, loop);

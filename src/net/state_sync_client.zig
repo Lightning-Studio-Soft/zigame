@@ -605,6 +605,9 @@ pub const Client = struct {
             if (world.getComponentMut(remote.local, components.Animator)) |animator| {
                 animator.root_motion = false;
             }
+            if (world.getComponentMut(remote.local, components.AnimationLayers)) |stack| {
+                for (stack.listMut()) |*layer| layer.root_motion = false;
+            }
             if (remote.dynamic) {
                 if (world.getComponentMut(remote.local, components.RigidBody)) |body| sync.proxyBody(body);
             }

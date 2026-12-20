@@ -454,6 +454,9 @@ test {
     _ = @import("project/render_check.zig");
     // `check` for a model's skins against the joint cap one draw can pose.
     _ = @import("project/skin_check.zig");
+    // `check` for the clips, trees and bones an `AnimationLayers` names.
+    _ = @import("project/layer_check.zig");
+    _ = @import("util/nearest_name.zig");
     // `check` for fights: movesets, fighters, stages, the clips a model lacks
     // (reached otherwise only through validate.zig's body, so its tests never ran).
     _ = @import("project/fight_check.zig");

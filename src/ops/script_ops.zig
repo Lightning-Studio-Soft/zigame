@@ -162,16 +162,16 @@ pub fn animationHooks(self: *Session) animation.Hooks {
     };
 }
 
-fn noteAnimationFinished(ctx: *anyopaque, entity: Entity, clip: []const u8) void {
+fn noteAnimationFinished(ctx: *anyopaque, entity: Entity, clip: []const u8, layer: ?[]const u8) void {
     const self = from(ctx);
     var ev = components.event_bus.Event{
         .kind = .custom,
         .source = entity,
-        .from_script = true, // Rich `{ entity, clip }` payload goes directly to Lua below.
+        .from_script = true, // Rich `{ entity, clip, layer }` payload goes directly to Lua below.
     };
     ev.setName("animation_finished");
     self.bus.emit(ev);
-    if (self.scripts) |scripts| scripts.queueAnimationFinished(entity, clip);
+    if (self.scripts) |scripts| scripts.queueAnimationFinished(entity, clip, layer);
 }
 
 fn animationRaycast(ctx: *anyopaque, origin: math.Vec, direction: math.Vec, max_distance: f32) ?animation.RayHit {

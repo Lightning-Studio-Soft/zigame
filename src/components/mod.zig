@@ -114,6 +114,7 @@ pub const credits_list_mod = @import("credits_list.zig");
 pub const bone_attachment_mod = @import("bone_attachment.zig");
 pub const cloth_mod = @import("cloth.zig");
 pub const cloth_collider_mod = @import("cloth_collider.zig");
+pub const animation_layers_mod = @import("animation_layers.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -292,6 +293,10 @@ pub const ClothPreset = cloth_mod.Preset;
 pub const ClothPinMode = cloth_mod.PinMode;
 pub const ClothCollider = cloth_collider_mod.ClothCollider;
 pub const ClothColliderKind = cloth_collider_mod.Kind;
+/// More clips or blend trees over the `Animator`'s, each on its own bones.
+pub const AnimationLayers = animation_layers_mod.AnimationLayers;
+pub const AnimationLayer = animation_layers_mod.Layer;
+pub const AnimationLayerMode = animation_layers_mod.LayerMode;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -403,6 +408,7 @@ pub const credits_meta = credits_list_mod.meta;
 pub const bone_attachment_meta = bone_attachment_mod.meta;
 pub const cloth_meta = cloth_mod.meta;
 pub const cloth_collider_meta = cloth_collider_mod.meta;
+pub const animation_layers_meta = animation_layers_mod.meta;
 
 /// Every built-in meta, in registration (and scene file) order.
 pub const builtin_metas = [_]ComponentMeta{
@@ -500,6 +506,7 @@ pub const builtin_metas = [_]ComponentMeta{
     bone_attachment_meta,
     cloth_meta,
     cloth_collider_meta,
+    animation_layers_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -596,4 +603,5 @@ test {
     _ = @import("bone_attachment.zig");
     _ = @import("cloth.zig");
     _ = @import("cloth_collider.zig");
+    _ = @import("animation_layers.zig");
 }

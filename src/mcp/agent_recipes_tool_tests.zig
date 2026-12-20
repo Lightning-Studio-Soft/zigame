@@ -16,6 +16,7 @@ const recipes = @import("../project/agent_recipes.zig");
 const agent_files = @import("../project/agent_files.zig");
 const fixture = @import("../ops/gate14/fixture.zig");
 const fixtures = @import("../assets/fixtures.zig");
+const puppet = @import("../animation/puppet_fixture.zig");
 const components = @import("../components/mod.zig");
 const world_mod = @import("../ecs/world.zig");
 
@@ -191,6 +192,26 @@ test "the prefabs recipe, run as printed: two crates from one prefab, one gold b
     try expect(std.mem.indexOf(u8, entity, "gold") != null);
     try expect(std.mem.indexOf(u8, try lastReply(&last, "list_prefabs"), "prefabs/crate.json") != null);
     try expect(fresh.session.project.exists("prefabs/crate.json"));
+}
+
+test "the animation recipe, run as printed: the hero's arms swing over its walk and come back, and check is clean" {
+    var fresh = try Fresh.init("Animation");
+    defer fresh.deinit();
+    const glb = try puppet.puppetGlb(allocator);
+    defer allocator.free(glb);
+    try fresh.session.project.writeFile("assets/models/hero.glb", glb);
+    var last = std.StringHashMap([]const u8).init(allocator);
+    defer last.deinit();
+    try runRecipe(&fresh, recipes.find("animation") orelse return error.RecipeMissing, &last);
+    try expect(std.mem.indexOf(u8, try lastReply(&last, "check"), "layer") == null);
+    // The swing came to its end: the script emptied the layer again.
+    try expect(std.mem.indexOf(u8, try lastReply(&last, "eval"), "Slash") == null);
+    // It did swing: half way through, the hand is off the walk's.
+    try fresh.session.ops().setPlayState(.playing);
+    _ = try reply(fresh.context(), "inject_input", "{\"kind\":\"action\",\"name\":\"fire\"}");
+    _ = try reply(fresh.context(), "step", "{\"frames\":12}");
+    const swinging = try reply(fresh.context(), "eval", "{\"expression\":\"animation.layer(Hero, 'Arms').clip\"}");
+    try expect(std.mem.indexOf(u8, swinging.text, "Slash") != null);
 }
 
 test "the crowds recipe, run as printed: 500 units walk a second toward the base, the gate sends its wave, an explosion kills some, and the trace says who died" {

@@ -206,6 +206,8 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     const outline_store = world.getStore(components.typeId(components.Outline));
     const face_store = world.getStore(components.typeId(components.FaceShading));
     const flash_store = world.getStore(components.typeId(components.HitFlash));
+    // And for `AnimationLayers`: only an entity that has them asks for a plan.
+    const layers_store = animation.layers.storeOf(world);
     for (world.entitiesWith(components.MeshRenderer)) |entity| {
         const renderer = world.getComponent(entity, components.MeshRenderer) orelse continue;
         if (!renderer.visible) continue;
@@ -293,6 +295,10 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
             // What the skeleton is doing, once per entity: every primitive
             // of the model shares it (and the pose cache shares the pose).
             const recipe: ?animation.Recipe = if (animator_component) |state| animation.motion.recipeFor(&asset.model, state, world.getComponent(entity, components.BlendTree)) else null;
+            const layered = if (layers_store) |store| store.getPtr(entity) != null else false;
+            const plan: ?animation.Plan = if (layered)
+                self.planFor(arena, world, entity, &asset.model, recipe, animator_component)
+            else if (recipe) |base| .{ .base = base } else null;
             // Where the tick found this entity's feet should go (foot IK),
             // or null — then the clip is drawn as it is.
             const ik: ?*const animation.foot_ik.Targets = if (world.getComponent(entity, animation.foot_ik.Targets)) |targets| (if (targets.any() and targets.weight > 0) targets else null) else null;
@@ -309,7 +315,7 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
                 // shared buffer, as they always did.
                 var buffer: *const forward.MeshBuffer = shared_buffer;
                 if (primitive.morph != null) {
-                    const weights = animation.morph.weightsFor(&asset.model, if (recipe) |*plan| plan else null, primitive, morph_component);
+                    const weights = animation.morph.weightsUnder(&asset.model, if (plan) |*whole| &whole.base else null, if (plan) |whole| whole.layers else &.{}, primitive, morph_component);
                     if (animation.morph.anyWeight(weights)) {
                         if (try self.morphedBuffer(arena, entity, @intCast(primitive_index), primitive, shared_buffer, weights)) |morphed| buffer = morphed;
                     }
@@ -334,8 +340,8 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
                 // With no Animator (or no clip of that name), the primitive
                 // draws through the unskinned pipeline at its rest pose —
                 // the mesh's own vertex positions are already the bind pose.
-                const skinned_offset: ?u32 = if (buffer.skin_vertex_buffer != null and primitive.skin != null and recipe != null)
-                    self.skinnedJointOffset(arena, ref.path, asset, primitive.skin.?, &recipe.?, ik)
+                const skinned_offset: ?u32 = if (buffer.skin_vertex_buffer != null and primitive.skin != null and plan != null)
+                    self.skinnedJointOffset(arena, ref.path, asset, primitive.skin.?, &plan.?, ik)
                 else
                     null;
                 const skin_vertex_buffer = if (skinned_offset != null) buffer.skin_vertex_buffer else null;

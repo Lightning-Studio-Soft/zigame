@@ -1397,15 +1397,20 @@ pub const ScriptRuntime = struct {
         };
     }
 
-    /// Deliver an `"animation_finished"` event (`{ entity, clip }`) to Lua listeners.
-    pub fn queueAnimationFinished(self: *ScriptRuntime, entity: Entity, clip: []const u8) void {
+    /// Deliver an `"animation_finished"` event (`{ entity, clip }`, and `layer`,
+    /// its name, when the clip was an `AnimationLayers` layer's) to Lua listeners.
+    pub fn queueAnimationFinished(self: *ScriptRuntime, entity: Entity, clip: []const u8, layer: ?[]const u8) void {
         if (!self.hasListener("animation_finished")) return;
         const base = self.lua.getTop();
-        self.lua.createTable(0, 2);
+        self.lua.createTable(0, 3);
         bindings.pushEntityHandle(self, self.lua, entity);
         self.lua.setField(-2, "entity");
         _ = self.lua.pushString(clip);
         self.lua.setField(-2, "clip");
+        if (layer) |name| {
+            _ = self.lua.pushString(name);
+            self.lua.setField(-2, "layer");
+        }
         const payload_ref = self.takeRef();
         self.queueEvent("animation_finished", payload_ref) catch {
             self.dropRef(payload_ref);

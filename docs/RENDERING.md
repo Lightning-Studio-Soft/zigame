@@ -536,7 +536,7 @@ simulation, always by the same amount, so motion is as even as the clock.
 | everything a `Transform` moves — bodies, behaviours, scripts, a `FollowCamera` | the LOCAL transform blended (position and scale lerp, rotation a normalised lerp on the shorter arc), then composed: a child turning with its parent sweeps an arc. `WorldMatrices.updateWith(world, presentation)` is the renderer's one pass ("Hierarchy" above) |
 | the game camera | `gameCameraAt(world, presentation)`: the same blend up the camera's parent chain |
 | the scene clock (shader animation, water, the occluder fade's easing) | `Session.shownElapsed(presentation)`, `render`'s `time` |
-| skinned poses | each `Animator`'s clocks (time, a cross-fade's time and progress) recorded at both ends of the step; the pose is sampled between them (`Presentation.animator`), so legs move as evenly as the body at 144 Hz |
+| skinned poses | each `Animator`'s clocks (time, a cross-fade's time and progress) recorded at both ends of the step; the pose is sampled between them (`Presentation.animator`), so legs move as evenly as the body at 144 Hz; an `AnimationLayers` row's the same, each row by itself (`Presentation.layers`) |
 | billboard particles | moved back along their velocity by the part of the step not yet shown, a particle born after that moment not yet drawn (`smooth_motion.particleAt`) |
 | **not** | a `BlendTree`'s own phase, ribbons and trails, mesh particles, GPU particles, crowds, a `Label` with `world` on (a name tag: `ui/world_label.zig` places it from the last step through the stateless door), the debug draw (it shows the simulation's own colliders), the editor's gizmo and selection outline — each still moves once a step |
 
@@ -1555,6 +1555,52 @@ quarter of the way from Walk's 22.5° to Run's 45°); Walk 1 s and Run 0.5 s hal
 script writing `x = 0` every frame leaves Idle alone and a 1 s cycle
 (`ops/anim_particle_ops_tests.zig`).
 
+**Layers** (`AnimationLayers`, `animation/layers.zig`). More clips or trees over the one the
+`Animator` plays, on the same entity: legs climb while the arms swing a sword, a breath on top
+of any of it. The `Animator` is the base; each row of `layers` (up to 8) is laid over what is
+under it, the first row first.
+
+| field | |
+| --- | --- |
+| `clip` | a clip of the model or a `BlendTree`'s `name`; empty plays nothing |
+| `weight` | 0 is no layer at all (the same bytes as without one), 1 all of it |
+| `bones` | `Spine, -Head`: each name with everything under it, `-` leaves one out with everything under it; the nearest name above a bone decides; empty is every bone, only `-` names is every bone but those |
+| `mode` | `override` takes the place of the pose below on those bones; `additive` adds how far the clip has moved from its first frame, or from the first frame of `reference` |
+| `speed`, `loop`, `time`, `playing` | its own clock (`Animator.playing` stops the base alone) |
+| `fade` | seconds to cross-fade when `clip` changes, from and to nothing too: an emptied `clip` hands its bones back gradually |
+| `root_motion` | this clip's travel moves the entity too, by the layer's weight; off, only the base's does |
+
+*What a clip does not drive stays.* A layer's clip is sampled over the pose below it, not over
+the rest pose, so a bone (or only its place, or its turn) with no channel in the clip keeps what
+is under it. *Additive* turns in the bone's own space: the turn from the reference frame to now
+is composed before the pose's own turn, so the same recoil fits a standing and a bent spine;
+translations add, scales multiply. A name the model lacks stands for no bone, never for all of
+them, and `zigame check` names it with the nearest real one (`project/layer_check.zig`), as it
+does an unknown clip or reference; a script's `set_layer` raises the same.
+
+*Two trees at once.* An entity holds one `BlendTree`. A layer looks for the tree it names on its
+entity and then on the children **that have no `Animator`** (a rider's tree is the rider's): put
+the second tree on an empty child. Each tree's cycle advances once a tick, however many layers
+play it.
+
+*State.* A layer's clock and its running fade (`from_clip`, `from_time`, `from_speed`,
+`from_loop`, `fade_left`) are fields, advanced in `animation.tickWith`: a saved game, a rollback
+and a network snapshot resume in the middle of a fade. They are left out of a scene file while
+they are at their defaults. What the tick remembers to notice a new clip (`seen_clip`…) is
+runtime state, as `Animator`'s is. A new clip starts from 0 unless the same write sets `time`.
+A layer's one-shot fires `animation_finished` with `layer`, its name. `Animator.step_fps` steps
+the layers too.
+
+*Everything that reads a pose reads this one*, through `layers.planOf`: the drawn skin, morph
+weights, `BoneAttachment`, foot IK's clip pose, `boneWorldTransform`, a garment's skeleton and a
+body's cloth collider. The plan (the base recipe and each showing layer's recipe, weight, bones
+and mode) is plain bytes and part of the pose cache's key: a crowd whose layers agree shares one
+pose. An entity with no `AnimationLayers` builds the recipe it always did and pays one failed
+component lookup.
+
+*A state machine on top* needs nothing from the layers: it runs before `animation.tickWith`,
+writes a row's `clip`, `fade` and `weight`, and reads `finished` and `fadeWeight()`.
+
 **The simulation's models** (`animation/library.zig`). A blend tree's cycle (and root
 motion's travel, below) needs a clip's numbers during the TICK, and the renderer's
 `AssetCache` is GPU-side, so the session keeps its own `animation.Library`: models by path,
@@ -1679,8 +1725,7 @@ animator test fixtures. `Fox.glb`: model © 2014 PixelMannen (CC0); rigging and 
 `RiggedSimple.glb`: © 2017 Cesium (CC BY 4.0). Both are in the source only, no package or
 downloaded binary carries them, and THIRD_PARTY_NOTICES.md credits them; under 200 KB combined.
 
-**Left:** state machines beyond one tree per entity (a second `BlendTree` needs a second
-entity); a pelvis offset for foot IK (a foot climbs a step but reaches below the entity's
+**Left:** a state machine over the layers (which clip follows which, on what); a pelvis offset for foot IK (a foot climbs a step but reaches below the entity's
 floor only as far as the leg's slack) and IK for hands or look-at; root motion's rotation (a
 turning clip's yaw stays in the pose — only horizontal travel moves the entity) and a root
 bone other than the skin's topmost joint; GPU morphing (the CPU writes a morphed copy per
@@ -3848,9 +3893,9 @@ scopes; a test with none that meets a GPU error fails, that test only (`gpu_erro
   - `zigame.camera.viewport_size()` returns `{ width, height }`.
   - `zigame.camera.shake(intensity [, duration [, entity]])` triggers deterministic damped presentation shake on the active (or specified) `Camera` (`CameraComponent.shakeOffset`). A NaN or infinite intensity or duration is ignored.
 - **Animation queries, completion, and `BoneAttachment` (`zigame.animation.*`)**:
-  - Non-looping clips clamp at clip duration and fire `"animation_finished"` (`{ entity, clip }`) on `session.bus` and `zigame.on`. Outgoing crossfades step using captured `from_speed` and `from_loop`.
+  - Non-looping clips clamp at clip duration and fire `"animation_finished"` (`{ entity, clip }`, and `layer` for a layer's) on `session.bus` and `zigame.on`. Outgoing crossfades step using captured `from_speed` and `from_loop`.
   - `BoneAttachment` (`target`, `bone`, `offset`, `follow_rotation`, `enabled`) snaps an entity's transform to a named skeleton bone after animation updates each tick. A `target` that is the entity itself or sits under it is skipped: following it would chase its own bone and drift every tick.
-  - `zigame.animation.duration(entity [, clip])`, `clips(entity)`, `is_finished(entity)`, and `bone_transform(entity, bone_name)` expose skeletal playback and bone poses to Lua (and read-only console `animation.*`).
+  - `zigame.animation.duration(entity [, clip])`, `clips(entity)`, `bones(entity)`, `is_finished(entity [, layer])`, `layer(entity, layer)` and `bone_transform(entity, bone_name)` expose skeletal playback and bone poses to Lua (and read-only console `animation.*`); `set_layer(entity, layer, fields)` changes a layer of `AnimationLayers`.
 - **Particles (`zigame.particles.*`)**:
   - `burst(entity)`, `burst_at(entity, pos [, count])`, `clear(entity)`, and `count(entity)` work on CPU pools and forward burst/clear sequence counters (`gpu_burst_seq`, `gpu_clear_seq`) and `local_space` to GPU compute emitters.
 - **Tilemap runtime edits and live auto-tiling (`zigame.tilemap.*`)**:
