@@ -94,8 +94,11 @@ pub const EditorOptions = struct {
     /// `--driver FILE`: where the editor's driver writes its port and
     /// token; null means no driver listens.
     driver_file: ?[]const u8 = null,
+    /// Which zigame opens a project (`editor/engine_card.zig`); null opens
+    /// every one here. When the project's own version takes it, the window
+    /// closes with `versions.leave` set.
+    versions: ?*@import("editor/engine_card.zig").Versions = null,
 };
-
 /// Open the editor window: on the project when `project_dir` names one, else on
 /// the welcome sheet until the user picks or creates one. Returns when the
 /// window closes.
@@ -259,19 +262,23 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
     var sheet: ?Welcome = null;
     defer if (sheet) |*live| live.deinit();
 
-    if (options.project_dir) |dir| {
+    // An older project's version may have to be asked about first.
+    const first: @import("editor/engine_card.zig").Versions.Answer = if (options.project_dir) |dir| try askVersion(options.versions, dir) else .open;
+    if (first == .leave) return;
+    if (options.project_dir) |dir| if (first == .open) {
         var attempt = runtime_options;
         attempt.project_dir = dir;
         project = ProjectRuntime.start(attempt) catch |err| blk: {
             std.log.err("{s} not opened: {s}", .{ dir, @errorName(err) });
             break :blk null;
         };
-    }
+    };
     if (project == null) {
         sheet = Welcome.init(allocator, options.io, .{
             .notice = options.welcome_notice,
             .open_path = options.welcome_path,
         });
+        if (first == .ask) sheet.?.askEngine(options.versions.?, first.ask);
     }
 
     // SDL window units are pixels on Windows/X11 and logical points where the
@@ -536,19 +543,25 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
         // 6. The welcome sheet picked a project: bring its runtime up now that
         //    both passes of this frame have drawn the same tree.
         if (sheet) |*live| {
-            if (live.takeOpened()) |chosen| {
-                var attempt = runtime_options;
-                attempt.project_dir = chosen;
-                if (ProjectRuntime.start(attempt)) |started| {
-                    live.deinit();
-                    sheet = null;
-                    project = started;
-                    last_time = window.getTime();
-                } else |err| {
-                    live.fail("Could not open {s}: {s}", .{ chosen, @errorName(err) });
-                }
-            }
+            if (live.takeOpened()) |chosen| switch (try askVersion(options.versions, chosen)) {
+                .leave => {},
+                .ask => |question| live.askEngine(options.versions.?, question),
+                .open => {
+                    var attempt = runtime_options;
+                    attempt.project_dir = chosen;
+                    if (ProjectRuntime.start(attempt)) |started| {
+                        live.deinit();
+                        sheet = null;
+                        project = started;
+                        last_time = window.getTime();
+                    } else |err| {
+                        live.fail("Could not open {s}: {s}", .{ chosen, @errorName(err) });
+                    }
+                },
+            };
         }
+        // The project's own version opens it, once this window is gone.
+        if (options.versions) |versions| if (versions.leave != null) break;
 
         pacing.note(.{
             .interval_ns = @intFromFloat(@max(window.getTime() - frame_top, 0) * 1e9),
@@ -588,6 +601,11 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
             pacing.reset();
         }
     }
+}
+
+/// Which zigame opens `dir`.
+fn askVersion(versions: anytype, dir: []const u8) !@import("editor/engine_card.zig").Versions.Answer {
+    return if (versions) |known| known.ask(dir) else .open;
 }
 
 /// Bill the time since `since` to `phase` and answer when the next lap starts.

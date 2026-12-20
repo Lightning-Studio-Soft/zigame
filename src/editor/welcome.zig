@@ -55,6 +55,7 @@ const version = @import("../version.zig");
 const recent = @import("recent.zig");
 const welcome_recent = @import("welcome_recent.zig");
 const welcome_pages = @import("welcome_pages.zig");
+const engine_card = @import("engine_card.zig");
 const trusted_projects = @import("trusted_projects.zig");
 const user_paths = @import("user_paths.zig");
 const title_bar = @import("title_bar.zig");
@@ -379,6 +380,12 @@ pub const Welcome = struct {
     offer: ?Offer = null,
     /// Set by `openPath` / `createProject`; the frame loop takes it.
     opened: ?[]const u8 = null,
+    /// The project picked runs on a version that is not on this computer:
+    /// this card takes the sheet's place until it is answered (`askEngine`).
+    engine: ?engine_card.Card = null,
+    /// The version the header names: this build's. A test that plays a
+    /// newer zigame sets the one it plays.
+    shown_version: []const u8 = version.engine,
     create_options: project_mod.CreateOptions,
     desktop: ?Desktop = null,
     /// A folder picker is open and its answer has not come back.
@@ -450,6 +457,7 @@ pub const Welcome = struct {
     }
 
     pub fn deinit(self: *Welcome) void {
+        if (self.engine) |*card| card.deinit();
         self.recent.deinit();
         self.arena.deinit();
     }
@@ -459,6 +467,25 @@ pub const Welcome = struct {
         const path = self.opened orelse return null;
         self.opened = null;
         return path;
+    }
+
+    /// Ask about the version `question`'s project runs on, over the pages.
+    pub fn askEngine(self: *Welcome, versions: *engine_card.Versions, question: engine_card.Versions.Question) void {
+        if (self.engine) |*card| card.deinit();
+        self.engine = engine_card.Card.init(versions, question) catch null;
+    }
+
+    /// Draw the card and do what it answers.
+    fn drawEngine(self: *Welcome, card: *engine_card.Card) void {
+        switch (card.draw()) {
+            // The frame loop closes the window on `versions.leave`.
+            .stay, .leave => return,
+            .open_here => self.opened = self.own(card.question.project),
+            .back => {},
+        }
+        card.deinit();
+        self.engine = null;
+        self.page_changed = true;
     }
 
     // ─── The state machine (no dvui below this line) ─────────────────────────
@@ -1089,13 +1116,18 @@ pub const Welcome = struct {
 
         // Esc goes back to the first page, taken before any widget draws
         // because a focused field would eat it. Tab is never taken.
-        if (self.page != .home) {
+        if (self.page != .home or self.engine != null) {
             for (dvui.events()) |*event| {
                 if (event.handled or event.evt != .key) continue;
                 const key = event.evt.key;
                 if (key.action != .down or key.code != .escape) continue;
                 event.handled = true;
-                self.goTo(.home);
+                if (self.engine) |*card| {
+                    if (card.back() != .back) continue;
+                    card.deinit();
+                    self.engine = null;
+                    self.page_changed = true;
+                } else self.goTo(.home);
             }
         }
 
@@ -1134,34 +1166,40 @@ pub const Welcome = struct {
             self.sheet_height = area.h;
 
             self.drawHeader(area.h >= tagline_min_height);
-            self.drawActions();
-            if (self.notice) |text| _ = drawBanner(text, false, null);
-            self.drawStatusAt(.top);
-            if (self.show_path_field) {
-                // The field and what is said about it: one section, not a
-                // row of a form with the actions above (`ui_lint` column).
-                var section = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{ .expand = .horizontal });
-                defer section.deinit();
-                self.drawPathField();
-                self.drawStatusAt(.open);
-            } else self.drawStatusAt(.open);
-
-            // The page fades in when it changes.
-            const page_id = dvui.parentGet().extendId(@src(), @backingInt(self.page));
-            if (self.page_changed) {
-                self.page_changed = false;
-                self.startEnter(page_id);
-            }
-            const alpha_before = dvui.alpha(entered(page_id));
-            defer dvui.alphaSet(alpha_before);
-            switch (self.page) {
-                .home => welcome_recent.drawRecentCard(self),
-                .new_project => welcome_pages.drawNewProject(self, column_width),
-                .examples => welcome_pages.drawExamples(self),
-            }
+            if (self.engine) |*card| self.drawEngine(card) else self.drawPages(column_width);
         }
         scroll.deinit();
         self.pollPick();
+    }
+
+    /// The actions, then the page they chose.
+    fn drawPages(self: *Welcome, column_width: f32) void {
+        const theme = ds.tokens.current;
+        self.drawActions();
+        if (self.notice) |text| _ = drawBanner(text, false, null);
+        self.drawStatusAt(.top);
+        if (self.show_path_field) {
+            // The field and what is said about it: one section, not a
+            // row of a form with the actions above (`ui_lint` column).
+            var section = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{ .expand = .horizontal });
+            defer section.deinit();
+            self.drawPathField();
+            self.drawStatusAt(.open);
+        } else self.drawStatusAt(.open);
+
+        // The page fades in when it changes.
+        const page_id = dvui.parentGet().extendId(@src(), @backingInt(self.page));
+        if (self.page_changed) {
+            self.page_changed = false;
+            self.startEnter(page_id);
+        }
+        const alpha_before = dvui.alpha(entered(page_id));
+        defer dvui.alphaSet(alpha_before);
+        switch (self.page) {
+            .home => welcome_recent.drawRecentCard(self),
+            .new_project => welcome_pages.drawNewProject(self, column_width),
+            .examples => welcome_pages.drawExamples(self),
+        }
     }
 
     /// **The height a box that scrolls on its own may take** (the recent list,
@@ -1199,7 +1237,6 @@ pub const Welcome = struct {
     }
 
     fn drawHeader(self: *Welcome, tagline: bool) void {
-        _ = self;
         const theme = ds.tokens.current;
         var header = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{ .expand = .horizontal });
         defer header.deinit();
@@ -1236,7 +1273,7 @@ pub const Welcome = struct {
             });
             // The version, the way a person asks for help with it.
             const version_font = ds.font(theme.font_size_md);
-            dvui.labelNoFmt(@src(), version.engine, .{}, .{
+            dvui.labelNoFmt(@src(), self.shown_version, .{}, .{
                 .font = version_font,
                 .color_text = .{ .color = theme.text_muted },
                 .padding = dvui.Rect.all(0),
@@ -1616,4 +1653,7 @@ test {
     _ = @import("welcome_tests.zig");
     _ = @import("welcome_fit_tests.zig");
     _ = @import("recent_tests.zig");
+    // The card is otherwise reached only through `game.zig`, which a filtered
+    // run may never compile: named here, `-Dtest-filter=engine_card` runs it.
+    _ = @import("engine_card.zig");
 }

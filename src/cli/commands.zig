@@ -53,6 +53,8 @@ const launched_game = @import("launched_game.zig");
 const build_commands = @import("build_commands.zig");
 const engine_commands = @import("engine_commands.zig");
 const engine_handover = @import("engine_handover.zig");
+const engine_card = @import("../editor/engine_card.zig");
+const engine_store_start = @import("../package/engine_store_start.zig");
 const test_commands = @import("test_commands.zig");
 const ui_command = @import("ui_command.zig");
 const scene_commands = @import("scene_commands.zig");
@@ -136,7 +138,7 @@ pub fn run(init: std.process.Init) u8 {
 
     // An older project is its own version's to run (`engine_handover.zig`).
     if (engine_handover.projectOf(invocation)) |dir| {
-        const handed = handOver(init, invocation, dir, null) catch |err| {
+        const handed = handOver(init, invocation, dir) catch |err| {
             std.debug.print("zigame: {s}\n", .{@errorName(err)});
             return exit_failure;
         };
@@ -155,7 +157,7 @@ var console_released: bool = false;
 
 /// Run this command line in the version `dir`'s project names; null when the
 /// project is this zigame's to open.
-fn handOver(init: std.process.Init, invocation: Invocation, dir: []const u8, before: ?engine_handover.HandOver.Before) !?u8 {
+fn handOver(init: std.process.Init, invocation: Invocation, dir: []const u8) !?u8 {
     const arena = init.arena.allocator();
     const store = engine_commands.personStore(init);
     var buffer: [512]u8 = undefined;
@@ -169,7 +171,6 @@ fn handOver(init: std.process.Init, invocation: Invocation, dir: []const u8, bef
         .environ = init.environ_map,
         .this_engine = engine_handover.asksForThisEngine(invocation, init.environ_map),
         .hide_console = console_released,
-        .before = before,
     }, dir, &stderr.interface);
 }
 
@@ -440,7 +441,14 @@ fn runEditor(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .handoff => return exit_ok,
     }
     // After the update's own start, which a trial counts.
-    if (is_project) if (try handOver(init, invocation, dir, .{ .ctx = &edge, .call = leaveEdge })) |code| return code;
+    const store = engine_commands.personStore(init);
+    var versions: engine_card.Versions = .init(init.gpa, store);
+    defer versions.deinit();
+    versions.this_engine = engine_handover.asksForThisEngine(invocation, init.environ_map);
+    versions.started = engine_store_start.startedByZigame(init.environ_map);
+    // The project's own version is here: no window of this one. A version
+    // that is not is the first screen's to ask about.
+    if (is_project and try versions.ask(dir) == .leave) return leaveTo(init, &versions, own_args, &edge);
     package.update_engine_run.Edge.current = &edge;
 
     try out.flush();
@@ -460,9 +468,37 @@ fn runEditor(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .agent_max_turns = args_mod.agentMaxTurns(invocation),
         .skip_permissions = invocation.dangerously_skip_permissions,
         .turbo = invocation.turbo,
+        .versions = &versions,
     });
+    if (versions.leave) |leave| {
+        // The command line's own project keeps the whole of it; one picked on
+        // the first screen is opened and nothing more, as after an update.
+        const on_line = is_project and std.mem.eql(u8, leave.project, dir);
+        return leaveTo(init, &versions, if (on_line) own_args else &.{ "zigame", leave.project }, &edge);
+    }
     _ = edge.end();
     return exit_ok;
+}
+
+/// **The project's own version opens it**, in place of this editor.
+fn leaveTo(init: std.process.Init, versions: *const engine_card.Versions, argv: []const []const u8, edge: *package.update_engine_run.Edge) !u8 {
+    const leave = versions.leave.?;
+    var said: std.Io.Writer.Allocating = .init(init.arena.allocator());
+    const code = try engine_handover.startIt(.{
+        .allocator = init.gpa,
+        .arena = init.arena.allocator(),
+        .store = &versions.store,
+        .argv = argv,
+        .environ = init.environ_map,
+        .hide_console = console_released,
+        .before = .{ .ctx = edge, .call = leaveEdge },
+    }, leave.engine, &said.writer);
+    if (said.written().len > 0) {
+        // Nobody may be reading a terminal: the box on Windows too.
+        std.debug.print("{s}", .{said.written()});
+        package.launcher.message_box.show("zigame", said.written());
+    }
+    return code;
 }
 
 fn directoryExists(io: std.Io, dir: []const u8) bool {
