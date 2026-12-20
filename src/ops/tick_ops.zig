@@ -165,8 +165,8 @@ pub fn shownNanoseconds(self: *const Session, shown: ?smooth_motion.Presentation
 ///      current for this frame, and whatever it writes (a velocity, an
 ///      impulse) is picked up by step 1 of the next one.
 ///   6. `animation.tickWith`, advancing every playing `Animator.time`,
-///      its cross-fade and its `BlendTree`'s cycle (docs/RENDERING.md →
-///      "Animation") through the session's model library; it has to land
+///      its cross-fade, its `BlendTree`'s cycle and its `AnimationLayers`
+///      (docs/RENDERING.md → "Animation") through the session's model library; it has to land
 ///      before the renderer reads the world this frame (the renderer runs
 ///      outside `tick` entirely, so "before" is automatic here).
 ///   7. `particles.tickWith`, the same shape as `animation.tick`

@@ -12,6 +12,8 @@ const forward = @import("forward_pipeline.zig");
 const mesh_mod = @import("../scene/mesh/mesh.zig");
 const asset_cache = @import("../assets/cache.zig");
 const gltf = @import("../assets/gltf.zig");
+const components = @import("../components/mod.zig");
+const World = @import("../ecs/world.zig").World;
 const animation = @import("../animation/animation.zig");
 const log = @import("../util/log.zig").scoped(.render);
 
@@ -34,9 +36,10 @@ pub const JointUpload = struct {
 const PoseCacheKey = extern struct {
     model: usize,
     skin: u32,
-    /// Explicit, so no padding byte of the key is ever uninitialised: the key
-    /// is compared and hashed as bytes.
-    reserved: u32 = 0,
+    /// The layers over the recipe, digested; 0 for none. A hit compares the
+    /// layers themselves (`PoseCacheEntry.layers`). It also keeps the key with
+    /// no padding: it is compared and hashed as bytes.
+    layers: u32 = 0,
     recipe: animation.Recipe,
     /// The foot-IK targets the pose was bent toward (all zero without IK):
     /// part of the key, so the primitives of one planted character share a
@@ -80,6 +83,9 @@ comptime {
 
 pub const PoseCacheEntry = struct {
     key: PoseCacheKey,
+    /// The `AnimationLayers` the pose has, in the frame's arena (the cache
+    /// is emptied every frame).
+    layers: []const animation.layers.Playing = &.{},
     /// The slot's byte offset in the shared joint buffer.
     offset: u32,
 };
@@ -99,12 +105,12 @@ pub const MorphBuffer = struct {
     frame: u64,
 };
 
-/// The joint matrices of `recipe` for one skinned primitive, staged for
+/// The joint matrices of `plan` for one skinned primitive, staged for
 /// the shared joint buffer; returns the byte offset of their slot, or null
 /// when there is nothing to animate: the skin has no joints, or more than
 /// `constants.MAX_JOINTS_PER_DRAW`, which draws unskinned at its rest pose
 /// and is warned about once per model and skin (`warnOverJointCap`).
-/// **Cached for the frame** by model, skin and recipe: a second
+/// **Cached for the frame** by model, skin, recipe and layers: a second
 /// primitive of the same skin, or another entity in the same state, gets
 /// the same slot and nothing is evaluated or uploaded twice.
 pub fn skinnedJointOffset(
@@ -113,7 +119,7 @@ pub fn skinnedJointOffset(
     model_path: []const u8,
     asset: *const asset_cache.MeshAsset,
     skin_index: u32,
-    recipe: *const animation.Recipe,
+    plan: *const animation.Plan,
     ik: ?*const animation.foot_ik.Targets,
 ) ?u32 {
     if (skin_index >= asset.model.skins.len) return null;
@@ -124,16 +130,16 @@ pub fn skinnedJointOffset(
         return null;
     }
 
-    const key = PoseCacheKey{ .model = @intFromPtr(&asset.model), .skin = skin_index, .recipe = recipe.*, .ik = IkKey.of(ik) };
+    const key = PoseCacheKey{ .model = @intFromPtr(&asset.model), .skin = skin_index, .layers = layersDigest(plan.layers), .recipe = plan.base, .ik = IkKey.of(ik) };
     const digest = key.digest();
     if (self.pose_cache.get(digest)) |entry| {
         // A digest collision with another state is not a hit: evaluate.
-        if (entry.key.eql(&key)) return entry.offset;
+        if (entry.key.eql(&key) and std.mem.eql(u8, std.mem.sliceAsBytes(entry.layers), std.mem.sliceAsBytes(plan.layers))) return entry.offset;
     }
 
     // Loop/clamp against the clip's duration happened when the recipe
     // was built (`animation.motion.clipTime`).
-    const joints = animation.motion.evaluateSkinWithIk(arena, &asset.model, recipe, skin, ik) catch |err| {
+    const joints = animation.motion.evaluateSkinLayered(arena, &asset.model, plan, skin, ik) catch |err| {
         log.warn("skin evaluation failed ({s}); drawing at rest pose", .{@errorName(err)});
         return null;
     };
@@ -148,8 +154,32 @@ pub fn skinnedJointOffset(
         return null;
     };
     self.joint_draw_count += 1;
-    self.pose_cache.put(self.allocator, digest, .{ .key = key, .offset = offset }) catch {};
+    self.pose_cache.put(self.allocator, digest, .{ .key = key, .layers = plan.layers, .offset = offset }) catch {};
     return offset;
+}
+
+fn layersDigest(playing: []const animation.layers.Playing) u32 {
+    if (playing.len == 0) return 0;
+    return @truncate(std.hash.Wyhash.hash(0xA11A_1A7E, std.mem.sliceAsBytes(playing)));
+}
+
+/// What `entity` plays on `model` as this frame draws it: `base` (its
+/// `Animator`'s recipe, or null) and, for an entity with `AnimationLayers`,
+/// the layers over it, their clocks between the step's two ends as the
+/// animator's are (docs/RENDERING.md -> "Smooth motion").
+pub fn planFor(
+    self: *WorldRenderer,
+    arena: std.mem.Allocator,
+    world: *const World,
+    entity: Entity,
+    model: *const gltf.Model,
+    base: ?animation.Recipe,
+    state: ?*const components.Animator,
+) ?animation.Plan {
+    const live = world.getComponent(entity, components.AnimationLayers) orelse return .{ .base = base orelse return null };
+    var shown: components.AnimationLayers = undefined;
+    const presented = if (self.presentation) |view| view.layers(entity, live, &shown) else false;
+    return animation.layers.planWith(arena, world, entity, model, base, state, if (presented) &shown else live);
 }
 
 /// The key `WorldRenderer.skins_over_cap` keeps for skin `skin_index` of the

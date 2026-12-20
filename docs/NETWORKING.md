@@ -869,7 +869,8 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
   - `CharacterBody` owned players are measured and smoothly reconciled via `PhysicsWorld.shiftBody`
     alongside `RigidBody` players.
   - `Variables.number` steps discretely rather than float-interpolating counters, and `Animator.time`
-    avoids backwards wrap interpolation; `Animator.root_motion` is suppressed on `.proxy` entities.
+    (and an `AnimationLayers` row's) avoids backwards wrap interpolation; `root_motion` of either is
+    suppressed on `.proxy` entities.
   - **Late join & drop-in/out:** hosts started with `max_players > expected_players` admit late
     joiners after match start (`StateSync.Host.addLatePeer`), sending all dynamically spawned
     replicated entities in parent-before-child order, and continue running if a client leaves.

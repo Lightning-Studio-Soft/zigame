@@ -42,7 +42,9 @@
 //! step's start and end, and the renderer samples the pose between them
 //! (`Presentation.animator`), so a fox's legs move as evenly as its body on a
 //! 144 Hz panel. A new clip, a restart, a jump of the clock or a write since
-//! the step draws the animator as it is. **Billboard particles** are shown
+//! the step draws the animator as it is. An `AnimationLayers` row's clock is
+//! recorded and drawn the same way, each row by itself (`Presentation.layers`).
+//! **Billboard particles** are shown
 //! where they were at that moment too: moved back along their velocity by
 //! the part of the step not yet shown, a particle born after it not yet
 //! drawn (`particleAt`). A `BlendTree`'s own phase, ribbons, mesh particles
@@ -60,6 +62,8 @@ const hierarchy = @import("hierarchy.zig");
 const component_meta = @import("../ecs/component_meta.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const Animator = @import("../components/animator.zig").Animator;
+const animation_layers = @import("../components/animation_layers.zig");
+const AnimationLayers = animation_layers.AnimationLayers;
 const Particle = @import("../particles/pool.zig").Particle;
 
 const World = world_mod.World;
@@ -140,6 +144,26 @@ pub fn clockOf(animator: *const Animator, stamp: u32) Clock {
     };
 }
 
+/// Every row's clock of one `AnimationLayers`, in row order. Their `stamp` is
+/// unused: the maps that hold these are emptied every step.
+pub const LayerClocks = struct {
+    rows: [animation_layers.max_layers]Clock = @splat(.{}),
+    count: u8 = 0,
+
+    /// The clocks of `layers` now.
+    pub fn of(layers: *const AnimationLayers) LayerClocks {
+        var out = LayerClocks{ .count = @intCast(layers.list().len) };
+        for (layers.list(), out.rows[0..out.count]) |*layer, *row| {
+            var hasher = std.hash.Wyhash.init(0);
+            hasher.update(layer.getClip());
+            hasher.update(&.{0});
+            hasher.update(layer.getFromClip());
+            row.* = .{ .time = layer.time, .from_time = layer.from_time, .fade_elapsed = layer.fade_left, .motion = hasher.final() };
+        }
+        return out;
+    }
+};
+
 /// How far an animator's clock may move in one step and still be drawn
 /// between its two ends, in steps of its own speed: further is a restart or
 /// a script setting the time, drawn as it is.
@@ -177,6 +201,10 @@ pub const Motion = struct {
     /// by entity id; a row is this step's when its stamp is `stamp`.
     clock_before: []Clock = &.{},
     clock_after: []Clock = &.{},
+    /// The same for every `AnimationLayers`, by entity; empty in a world
+    /// without any.
+    layers_before: std.AutoHashMapUnmanaged(Entity, LayerClocks) = .empty,
+    layers_after: std.AutoHashMapUnmanaged(Entity, LayerClocks) = .empty,
     /// Moves on every `beginStep` (0 is never a step's).
     stamp: u32 = 0,
     /// The step's length, seconds (what `clock_jump_steps` counts in).
@@ -213,6 +241,8 @@ pub const Motion = struct {
         self.allocator.free(self.smooth);
         self.allocator.free(self.clock_before);
         self.allocator.free(self.clock_after);
+        self.layers_before.deinit(self.allocator);
+        self.layers_after.deinit(self.allocator);
         self.moving.deinit(self.allocator);
         self.* = undefined;
     }
@@ -242,6 +272,7 @@ pub const Motion = struct {
         self.stamp +%= 1;
         if (self.stamp == 0) self.stamp = 1;
         snapshotClocks(world, self.clock_before[0..limit], self.stamp);
+        snapshotLayers(self.allocator, world, &self.layers_before);
         self.epoch = epochOf(world);
         self.phase = .begun;
         self.generation +%= 1;
@@ -264,6 +295,7 @@ pub const Motion = struct {
         world_matrices.snapshotRows(world, self.after[0..limit]);
         @memset(self.after[limit..], .{});
         snapshotClocks(world, self.clock_after[0..limit], self.stamp);
+        snapshotLayers(self.allocator, world, &self.layers_after);
         self.moving.clearRetainingCapacity();
         @memset(self.smooth, 0);
         for (0..limit) |index| {
@@ -334,6 +366,17 @@ fn snapshotClocks(world: *const World, rows: []Clock, stamp: u32) void {
     }
 }
 
+/// Every `AnimationLayers`' clocks into `map`. One there is no memory for is
+/// left out, and drawn as it stands.
+fn snapshotLayers(allocator: std.mem.Allocator, world: *const World, map: *std.AutoHashMapUnmanaged(Entity, LayerClocks)) void {
+    map.clearRetainingCapacity();
+    const store = world.getStore(component_meta.typeId(AnimationLayers)) orelse return;
+    for (store.entities(), 0..) |entity, index| {
+        const layers: *const AnimationLayers = @ptrCast(@alignCast(store.dataAt(index)));
+        map.put(allocator, entity, LayerClocks.of(layers)) catch {};
+    }
+}
+
 /// The world's epoch: which `World.init` its revisions count from.
 fn epochOf(world: *const World) u64 {
     return world.write_revision >> world_mod.world_epoch_shift;
@@ -394,6 +437,32 @@ pub const Presentation = struct {
         shown.from_time = before.from_time + (after.from_time - before.from_time) * self.alpha;
         shown.fade_elapsed = before.fade_elapsed + (after.fade_elapsed - before.fade_elapsed) * self.alpha;
         return shown;
+    }
+
+    /// **`live` as this frame samples its layers**, into `shown`: each row's
+    /// clock between the step's two ends by the animator's rules, a row that
+    /// breaks one as it stands. False when no row is drawn between: use `live`.
+    pub fn layers(self: Presentation, entity: Entity, live: *const AnimationLayers, shown: *AnimationLayers) bool {
+        const before = self.motion.layers_before.getPtr(entity) orelse return false;
+        const after = self.motion.layers_after.getPtr(entity) orelse return false;
+        const now = LayerClocks.of(live);
+        if (before.count != after.count or after.count != now.count) return false;
+        var any = false;
+        for (live.list(), 0..) |*row, index| {
+            const first = before.rows[index];
+            const last = after.rows[index];
+            if (first.motion != last.motion or !std.meta.eql(now.rows[index], last)) continue;
+            const speed = @max(@abs(row.speed), @abs(row.from_speed));
+            const reach = clock_jump_steps * self.motion.step_seconds * (speed + 1);
+            if (!(@abs(last.time - first.time) <= reach) or !(@abs(last.from_time - first.from_time) <= reach)) continue;
+            if (!any) shown.* = live.*;
+            any = true;
+            const drawn = &shown.layers[index];
+            drawn.time = first.time + (last.time - first.time) * self.alpha;
+            drawn.from_time = first.from_time + (last.from_time - first.from_time) * self.alpha;
+            drawn.fade_left = first.fade_elapsed + (last.fade_elapsed - first.fade_elapsed) * self.alpha;
+        }
+        return any;
     }
 
     /// How long before the last step's end this frame is drawn, seconds:

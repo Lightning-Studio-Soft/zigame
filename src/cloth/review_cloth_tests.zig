@@ -438,3 +438,71 @@ test "review_cloth_c7_rollback_refuses_a_scene_with_cloth" {
     try std.testing.expect(std.mem.indexOf(u8, refusal, "Cloth") != null);
     try std.testing.expectError(error.PhysicsInTheScene, state_snapshot.StateSnapshot.capture(alloc, session));
 }
+
+test "a body's collider follows the character's animation layers" {
+    const alloc = std.testing.allocator;
+    const puppet = @import("../animation/puppet_fixture.zig");
+    var project = try puppet.PuppetProject.init();
+    defer project.deinit();
+    var library = animation.Library.init(alloc);
+    defer library.deinit();
+    library.setRoot(project.root());
+
+    // How far the body's triangle (on the spine, 0.2 m across) reaches to the
+    // side, with the spine held a quarter turn about Y by a layer, and without.
+    var reach: [2]f32 = undefined;
+    for (&reach, [_]f32{ 0, 1 }) |*out, weight| {
+        var world = World.init(alloc);
+        defer world.deinit();
+        var cloths = system.Cloths.init(alloc, std.testing.io);
+        defer cloths.deinit();
+        const body = try addMeshBody(&world, "Body", .{ 0, 0, 0, 0 }, "assets/puppet.glb");
+        var animator = components.Animator{};
+        animator.setClip("Stand");
+        try world.setComponent(body, components.Animator, animator);
+        var stack = components.AnimationLayers{};
+        stack.add("Turn", "Twist").?.weight = weight;
+        try world.setComponent(body, components.AnimationLayers, stack);
+        _ = try addSheet(&world, "Cape", .{ 0, 3, 0, 0 }, .{ .cols = 3, .rows = 3, .body = body });
+        try cloths.tick(&world, &library, dt);
+        out.* = -std.math.inf(f32);
+        for (cloths.mesh_colliders.values()[0].collider.curr_verts) |vertex| out.* = @max(out.*, vertex[0]);
+    }
+    try std.testing.expectApproxEqAbs(@as(f32, 0.1), reach[0], 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), reach[1], 1e-3);
+}
+
+test "a garment that hangs on a character's skeleton follows its animation layers" {
+    const alloc = std.testing.allocator;
+    const puppet = @import("../animation/puppet_fixture.zig");
+    var project = try puppet.PuppetProject.init();
+    defer project.deinit();
+    var library = animation.Library.init(alloc);
+    defer library.deinit();
+    library.setRoot(project.root());
+
+    // The garment is the puppet's own triangle on the spine, 0.2 m across; its
+    // reference pose is turned edge-on by a layer, and not without one.
+    var reach: [2]f32 = undefined;
+    for (&reach, [_]f32{ 0, 1 }) |*out, weight| {
+        var world = World.init(alloc);
+        defer world.deinit();
+        var cloths = system.Cloths.init(alloc, std.testing.io);
+        defer cloths.deinit();
+        const wearer = try addMeshBody(&world, "Wearer", .{ 0, 0, 0, 0 }, "assets/puppet.glb");
+        var animator = components.Animator{};
+        animator.setClip("Stand");
+        try world.setComponent(wearer, components.Animator, animator);
+        var stack = components.AnimationLayers{};
+        stack.add("Turn", "Twist").?.weight = weight;
+        try world.setComponent(wearer, components.AnimationLayers, stack);
+        var vest = components.Cloth{ .preset = .mesh, .skeleton = wearer };
+        vest.setMesh("assets/puppet.glb");
+        _ = try addSheet(&world, "Vest", .{ 0, 0, 0, 0 }, vest);
+        try cloths.tick(&world, &library, dt);
+        out.* = -std.math.inf(f32);
+        for (cloths.instances.values()[0].sim.pin_curr) |target| out.* = @max(out.*, target[0]);
+    }
+    try std.testing.expectApproxEqAbs(@as(f32, 0.1), reach[0], 1e-3);
+    try std.testing.expectApproxEqAbs(@as(f32, 0), reach[1], 1e-3);
+}

@@ -199,3 +199,28 @@ test "morph targets by name: a file that names no targets ignores every name" {
     grow.setNamed("Grow=1");
     try testing.expect(!morph.anyWeight(morph.weightsFor(&model, null, &unnamed, &grow)));
 }
+
+test "an animation layer takes a face's weights its way, or adds its movement, and leaves one its bones miss" {
+    const layers = @import("layers.zig");
+    var model = try morphModel();
+    defer model.deinit();
+    const primitive = &model.primitives[0];
+    var base = motion.Recipe{};
+    base.add(.{ .clip = 0, .time = 0.25, .weight = 1 });
+
+    // Grow at 0.75 over Grow at 0.25, at half weight: between the two.
+    var over = layers.Playing{ .weight = 0.5 };
+    over.recipe.add(.{ .clip = 0, .time = 0.75, .weight = 1 });
+    try testing.expectApproxEqAbs(@as(f32, 0.5), morph.weightsUnder(&model, &base, &.{over}, primitive, null)[0], 1e-6);
+
+    // Added: how far Grow has come since its first frame (0.75), by half.
+    var added = over;
+    added.additive = 1;
+    try testing.expectApproxEqAbs(@as(f32, 0.625), morph.weightsUnder(&model, &base, &.{added}, primitive, null)[0], 1e-6);
+
+    // Bones that do not take in the face: as if there were no layer.
+    var elsewhere = over;
+    const list = "Nowhere";
+    @memcpy(elsewhere.bones[0..list.len], list);
+    try testing.expectEqual(morph.weightsFor(&model, &base, primitive, null), morph.weightsUnder(&model, &base, &.{elsewhere}, primitive, null));
+}

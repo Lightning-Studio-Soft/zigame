@@ -356,3 +356,44 @@ test "a new clip, a restart, or a clock written since the step is sampled as it 
     const late = try animated(&world, "Idle");
     try expect(motion.presentation(0.5).?.animator(late, world.getComponent(late, Animator).?) == null);
 }
+
+// ─── Animation layers ───────────────────────────────────────────────────────
+
+const AnimationLayers = @import("../components/animation_layers.zig").AnimationLayers;
+
+test "a layer's clock is drawn between the step's two ends, row by row, and a new clip as it is" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    var motion = smooth_motion.Motion.init(allocator);
+    defer motion.deinit();
+    const fox = try animated(&world, "Run");
+    try world.setComponent(fox, AnimationLayers, .{});
+    {
+        const stack = world.getComponentMut(fox, AnimationLayers).?;
+        _ = stack.add("Arms", "Slash").?;
+        _ = stack.add("Head", "Nod").?;
+    }
+    motion.beginStep(&world);
+    {
+        const stack = world.getComponentMut(fox, AnimationLayers).?;
+        stack.layers[0].time += 1.0 / 60.0;
+        // The head changed clip in the step: nothing to draw between.
+        stack.layers[1].setClip("Shake");
+        stack.layers[1].time = 0.01;
+    }
+    motion.endStep(&world);
+    var shown: AnimationLayers = undefined;
+    const live = world.getComponent(fox, AnimationLayers).?;
+    try expect(motion.presentation(0.25).?.layers(fox, live, &shown));
+    try expectApprox(@as(f32, 0.25 / 60.0), shown.layers[0].time, 1e-7);
+    try expectApprox(@as(f32, 0.01), shown.layers[1].time, 0);
+    try std.testing.expectEqualStrings("Slash", shown.layers[0].getClip());
+
+    // A clock written since the step shows as written.
+    world.getComponentMut(fox, AnimationLayers).?.layers[0].time = 9;
+    try expect(!motion.presentation(0.5).?.layers(fox, world.getComponent(fox, AnimationLayers).?, &shown));
+
+    // A character with no layers has nothing to sample.
+    const plain = try animated(&world, "Run");
+    try expect(!motion.presentation(0.5).?.layers(plain, &.{}, &shown));
+}

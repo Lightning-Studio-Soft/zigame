@@ -1540,6 +1540,7 @@ pub const WorldRenderer = struct {
     pub const spriteFilter = world_sprites.spriteFilter;
 
     // In `world_skinning.zig`; re-declared as methods.
+    pub const planFor = world_skinning.planFor;
     pub const skinnedJointOffset = world_skinning.skinnedJointOffset;
     pub const morphedBuffer = world_skinning.morphedBuffer;
     pub const pruneMorphBuffers = world_skinning.pruneMorphBuffers;
@@ -1599,6 +1600,7 @@ test {
     // A skin pose evaluated once per frame per state (docs/RENDERING.md →
     // "Animation" → "The pose cache").
     _ = @import("pose_cache_render_tests.zig");
+    _ = @import("animation_layers_render_tests.zig");
     // Foot IK bends the drawn leg toward the tick's targets.
     _ = @import("foot_ik_render_tests.zig");
     // Morph targets move the vertices their weights say.

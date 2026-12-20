@@ -16,6 +16,7 @@ const components = @import("../components/mod.zig");
 const blend = @import("blend.zig");
 const root_motion = @import("root_motion.zig");
 const foot_ik = @import("foot_ik.zig");
+const layers_mod = @import("layers.zig");
 
 const Allocator = std.mem.Allocator;
 const Mat = math.Mat;
@@ -95,7 +96,7 @@ pub fn steppedTime(time: f32, step_fps: f32) f32 {
 }
 
 /// The index of `clip` in `model.animations`.
-fn indexOf(model: *const gltf.Model, clip: *const gltf.Animation) u32 {
+pub fn indexOf(model: *const gltf.Model, clip: *const gltf.Animation) u32 {
     return @intCast((@intFromPtr(clip) - @intFromPtr(model.animations.ptr)) / @sizeOf(gltf.Animation));
 }
 
@@ -130,7 +131,10 @@ pub fn isTree(tree: ?*const components.BlendTree, name: []const u8) bool {
     return name.len > 0 and std.mem.eql(u8, name, blend_tree.getName());
 }
 
-fn addMotion(recipe: *Recipe, model: *const gltf.Model, name: []const u8, time: f32, loop: bool, tree: ?*const components.BlendTree, weight: f32) void {
+/// Add what `name` plays at `time` to `recipe`, weighted `weight`: `tree`'s
+/// motions when it names the tree, else the clip. Nothing when the model has
+/// neither.
+pub fn addMotion(recipe: *Recipe, model: *const gltf.Model, name: []const u8, time: f32, loop: bool, tree: ?*const components.BlendTree, weight: f32) void {
     if (isTree(tree, name)) return addTree(recipe, model, tree.?, time, weight);
     const clip = model.findAnimation(name) orelse return;
     recipe.add(.{ .clip = indexOf(model, clip), .time = clipTime(clip, time, loop), .weight = weight });
@@ -205,7 +209,13 @@ pub const knee_pole = math.vec3(0, 0, 1);
 /// `evaluateSkin`, with the legs of `ik` bent toward their targets after the
 /// clip's pose is sampled (`foot_ik.apply`). Null `ik` is `evaluateSkin`.
 pub fn evaluateSkinWithIk(allocator: Allocator, model: *const gltf.Model, recipe: *const Recipe, skin: *const gltf.Skin, ik: ?*const foot_ik.Targets) ![]Mat {
-    var pose = try evaluatePose(allocator, model, recipe);
+    return evaluateSkinLayered(allocator, model, &.{ .base = recipe.* }, skin, ik);
+}
+
+/// The joint matrices of a whole plan: the base recipe, the layers over it
+/// (`layers.apply`), then the legs of `ik`.
+pub fn evaluateSkinLayered(allocator: Allocator, model: *const gltf.Model, plan: *const layers_mod.Plan, skin: *const gltf.Skin, ik: ?*const foot_ik.Targets) ![]Mat {
+    var pose = try layers_mod.evaluate(allocator, model, plan);
     defer pose.deinit(allocator);
     if (ik) |targets| try foot_ik.apply(allocator, model, &pose, targets, knee_pole);
     const locals = try pose.locals(allocator, model);

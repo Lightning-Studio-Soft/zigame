@@ -13,6 +13,11 @@ pub const Pose = pose.Pose;
 /// What a skeleton is doing this frame as a recipe of weighted clip samples.
 pub const motion = @import("motion.zig");
 pub const Recipe = motion.Recipe;
+/// The clips and trees laid over the `Animator`'s (`AnimationLayers`).
+pub const layers = @import("layers.zig");
+pub const Plan = layers.Plan;
+/// Which clip, tree or bone a layer's name is, and the nearest real one.
+pub const layer_names = @import("layer_names.zig");
 /// Blend-tree weights and cycles.
 pub const blend = @import("blend.zig");
 /// The simulation's models by path (blend-tree cycles, root motion, foot IK).

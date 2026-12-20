@@ -21,6 +21,7 @@ const world_matrices = @import("../scene/world_matrices.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const motion = @import("motion.zig");
 const blend = @import("blend.zig");
+const layers_mod = @import("layers.zig");
 const gltf = @import("../assets/gltf.zig");
 
 pub const World = world_mod.World;
@@ -50,10 +51,11 @@ pub const Hooks = struct {
     on_finished: ?FinishedHook = null,
 };
 
-/// Called when a non-looping `Animator` clip reaches its duration.
+/// Called when a clip that does not loop reaches its end: the `Animator`'s
+/// (`layer` null) or a layer's, with the layer's name.
 pub const FinishedHook = struct {
     ctx: *anyopaque,
-    call: *const fn (ctx: *anyopaque, entity: Entity, clip: []const u8) void,
+    call: *const fn (ctx: *anyopaque, entity: Entity, clip: []const u8, layer: ?[]const u8) void,
 };
 
 /// "What does this ray hit first?" — `PhysicsWorld.raycastWorld` (which
@@ -79,56 +81,202 @@ pub const MoveCharacter = struct {
 };
 
 /// `tick`, with the engine's hooks (the session passes its model library).
+///
+/// Characters with `AnimationLayers` tick after the others, each with its
+/// layers (`tickLayered`); a world without any is the first loop alone.
 pub fn tickWith(world: *World, hooks: Hooks, dt: f32) void {
     defer if (hooks.library) |library| library.endFrame();
+    const layered = layers_mod.storeOf(world);
     for (world.entitiesWith(Animator)) |entity| {
+        if (layered) |store| if (store.getPtr(entity) != null) continue;
         const animator = world.getComponentMut(entity, Animator) orelse continue;
         if (!animator.playing or dt == 0) continue;
-        const renderer = world.getComponent(entity, components.MeshRenderer) orelse continue;
-        if (!asset_path.isAssetRef(renderer.getMesh())) continue;
-        noticeClipChange(animator);
-        const tree_before: ?f32 = if (world.getComponent(entity, components.BlendTree)) |tree| tree.phase else null;
-        const before = root_motion.Before{ .time = animator.time, .from_time = animator.from_time, .phase = tree_before orelse 0 };
-        animator.time += animator.speed * dt;
-        advanceFade(animator, dt);
-        const library = hooks.library;
-        const entry = if (library) |lib| lib.get(renderer.getMesh()) else null;
-        if (entry) |loaded| {
-            // Non-looping clip clamping and one-shot `animation_finished` notification.
-            if (!animator.loop) {
-                if (loaded.model.findAnimation(animator.getClip())) |clip| {
-                    if (clip.duration > 0) {
-                        if (animator.speed >= 0 and animator.time >= clip.duration) {
-                            animator.time = clip.duration;
-                            if (!animator.finished) {
-                                animator.finished = true;
-                                if (hooks.on_finished) |hook| hook.call(hook.ctx, entity, animator.getClip());
-                            }
-                        } else if (animator.speed < 0 and animator.time <= 0) {
-                            animator.time = 0;
-                            if (!animator.finished) {
-                                animator.finished = true;
-                                if (hooks.on_finished) |hook| hook.call(hook.ctx, entity, animator.getClip());
-                            }
-                        } else {
-                            animator.finished = false;
-                        }
-                    }
-                }
-            } else {
-                animator.finished = false;
-            }
-        }
-        remember(animator);
+        const mesh = animatedMesh(world, entity) orelse continue;
+        const entry = if (hooks.library) |lib| lib.get(mesh) else null;
+        const before = advanceAnimator(world, entity, animator, entry, hooks, dt);
         const loaded = entry orelse continue;
         const tree = world.getComponentMut(entity, components.BlendTree);
-        if (tree) |blend_tree| advanceTree(blend_tree, animator, &loaded.model, dt);
-        if (animator.root_motion) applyRootMotion(world, entity, loaded, animator.*, tree, before, hooks, dt);
-        if (world.getComponent(entity, components.FootIk)) |ik| {
-            updateFootTargets(world, entity, loaded, animator.*, tree, ik.*, hooks, library.?.frameAllocator());
+        if (tree) |blend_tree| _ = advanceTree(blend_tree, animator, &loaded.model, dt);
+        if (animator.root_motion) {
+            if (root_motion.rootJoint(&loaded.model)) |root| {
+                moveByTravel(world, entity, loaded, root_motion.tickTravel(&loaded.model, root, animator, tree, before), hooks, dt);
+            }
         }
+        updateFootTargets(world, entity, loaded, hooks);
+    }
+    if (layered != null and dt != 0) {
+        for (world.entitiesWith(components.AnimationLayers)) |entity| tickLayered(world, entity, hooks, dt);
     }
     if (hooks.library) |lib| updateBoneAttachments(world, lib);
+}
+
+/// The model file `entity` draws, or null for a primitive mesh or none.
+fn animatedMesh(world: *const World, entity: Entity) ?[]const u8 {
+    const renderer = world.getComponent(entity, components.MeshRenderer) orelse return null;
+    return if (asset_path.isAssetRef(renderer.getMesh())) renderer.getMesh() else null;
+}
+
+/// One tick of an `Animator`'s own clock: its time, its cross-fade, and the
+/// end of a clip that does not loop (clamped, and told to the hook once).
+/// Answers the clocks as they were, for root motion.
+fn advanceAnimator(world: *World, entity: Entity, animator: *Animator, entry: ?*const library_mod.Entry, hooks: Hooks, dt: f32) root_motion.Before {
+    noticeClipChange(animator);
+    const tree_before: ?f32 = if (world.getComponent(entity, components.BlendTree)) |tree| tree.phase else null;
+    const before = root_motion.Before{ .time = animator.time, .from_time = animator.from_time, .phase = tree_before orelse 0 };
+    animator.time += animator.speed * dt;
+    advanceFade(animator, dt);
+    if (entry) |loaded| {
+        if (!animator.loop) {
+            if (loaded.model.findAnimation(animator.getClip())) |clip| {
+                if (clip.duration > 0) {
+                    if (animator.speed >= 0 and animator.time >= clip.duration) {
+                        animator.time = clip.duration;
+                        if (!animator.finished) {
+                            animator.finished = true;
+                            if (hooks.on_finished) |hook| hook.call(hook.ctx, entity, animator.getClip(), null);
+                        }
+                    } else if (animator.speed < 0 and animator.time <= 0) {
+                        animator.time = 0;
+                        if (!animator.finished) {
+                            animator.finished = true;
+                            if (hooks.on_finished) |hook| hook.call(hook.ctx, entity, animator.getClip(), null);
+                        }
+                    } else {
+                        animator.finished = false;
+                    }
+                }
+            }
+        } else {
+            animator.finished = false;
+        }
+    }
+    remember(animator);
+    return before;
+}
+
+/// The trees one character has moved on this tick, each with the phase it
+/// moved on from: a tree two layers share has one cycle, moved on once, by the
+/// first that plays it.
+const Trees = struct {
+    /// Each layer may play one tree and fade out of another, and so may the
+    /// `Animator` (its own, twice).
+    entities: [(layers_mod.max_layers + 1) * 2]Entity = undefined,
+    phases: [(layers_mod.max_layers + 1) * 2]f32 = undefined,
+    count: usize = 0,
+
+    /// The phase `entity`'s tree had when the tick began (its phase now, if
+    /// nothing has moved it on).
+    fn phaseBefore(self: *const Trees, entity: Entity, tree: *const components.BlendTree) f32 {
+        for (self.entities[0..self.count], self.phases[0..self.count]) |seen, phase| {
+            if (seen == entity) return phase;
+        }
+        return tree.phase;
+    }
+
+    /// Whether this is the first time the tick meets `entity`'s tree.
+    fn note(self: *Trees, entity: Entity, phase: f32) bool {
+        for (self.entities[0..self.count]) |seen| {
+            if (seen == entity) return false;
+        }
+        self.entities[self.count] = entity;
+        self.phases[self.count] = phase;
+        self.count += 1;
+        return true;
+    }
+};
+
+/// One tick of a character with `AnimationLayers`: the `Animator` as ever (a
+/// character may have none, its layers over the rest pose), then each layer's
+/// clock and tree, then root motion and foot IK over the pose of them all.
+fn tickLayered(world: *World, entity: Entity, hooks: Hooks, dt: f32) void {
+    const mesh = animatedMesh(world, entity) orelse return;
+    const stack = world.getComponentMut(entity, components.AnimationLayers) orelse return;
+    const entry = if (hooks.library) |lib| lib.get(mesh) else null;
+    var trees = Trees{};
+    var travel = math.vec3_zero;
+    var moves = false;
+
+    const animator = world.getComponentMut(entity, Animator);
+    if (animator) |base| {
+        if (base.playing) {
+            const before = advanceAnimator(world, entity, base, entry, hooks, dt);
+            if (entry) |loaded| {
+                const tree = world.getComponentMut(entity, components.BlendTree);
+                if (tree) |blend_tree| {
+                    if (advanceTree(blend_tree, base, &loaded.model, dt)) _ = trees.note(entity, before.phase);
+                }
+                if (base.root_motion) {
+                    if (root_motion.rootJoint(&loaded.model)) |root| {
+                        travel = root_motion.tickTravel(&loaded.model, root, base, tree, before);
+                        moves = true;
+                    }
+                }
+            }
+        }
+    }
+
+    for (stack.listMut()) |*layer| {
+        const clip = if (entry) |loaded| (if (layers_mod.treeEntity(world, entity, layer.getClip()) == null) loaded.model.findAnimation(layer.getClip()) else null) else null;
+        const advanced = layers_mod.advance(layer, if (clip) |found| found.duration else null, dt);
+        if (advanced.ended) {
+            if (hooks.on_finished) |hook| hook.call(hook.ctx, entity, layer.getClip(), layer.getName());
+        }
+        const loaded = entry orelse continue;
+        if (layer.playing) {
+            advanceLayerTree(world, entity, &trees, layer.getClip(), layer.speed, &loaded.model, dt);
+            advanceLayerTree(world, entity, &trees, layer.getFromClip(), layer.from_speed, &loaded.model, dt);
+        }
+        if (!layer.root_motion and !layer.moved) continue;
+        const root = root_motion.rootJoint(&loaded.model) orelse continue;
+        const drive = if (layer.root_motion and layer.playing) layerTravel(world, entity, &loaded.model, root, layer, advanced.before, &trees) else LayerTravel{};
+        // Once more after it stops, with nothing: a character controller
+        // keeps the velocity it was last told.
+        if (drive.weight > 0 or layer.moved) moves = true;
+        layer.moved = drive.weight > 0;
+        if (layer.mode == .override) travel = travel * math.splat3(1 - drive.weight);
+        travel += drive.travel * math.splat3(drive.weight);
+    }
+
+    const loaded = entry orelse return;
+    if (moves) moveByTravel(world, entity, loaded, travel, hooks, dt);
+    updateFootTargets(world, entity, loaded, hooks);
+}
+
+/// The tree a layer plays (or fades out of) by `name` moves on, unless
+/// something has moved it on already this tick.
+fn advanceLayerTree(world: *World, entity: Entity, trees: *Trees, name: []const u8, speed: f32, model: *const gltf.Model, dt: f32) void {
+    const holder = layers_mod.treeEntity(world, entity, name) orelse return;
+    const tree = world.getComponentMut(holder, components.BlendTree) orelse return;
+    if (!tree.sync or !trees.note(holder, tree.phase)) return;
+    stepPhase(tree, model, speed, dt);
+}
+
+/// How far a layer's own clip carried the root this tick (model space), and by
+/// how much of it the entity goes.
+const LayerTravel = struct { travel: math.Vec = math.vec3_zero, weight: f32 = 0 };
+
+fn layerTravel(world: *const World, entity: Entity, model: *const gltf.Model, root: u32, layer: *const components.AnimationLayer, before: layers_mod.Before, trees: *const Trees) LayerTravel {
+    if (!(layer.weight > 0)) return .{};
+    const fade_in = layer.fadeWeight();
+    const Motion = struct { name: []const u8, from: f32, to: f32, loop: bool, share: f32 };
+    const motions = [_]Motion{
+        .{ .name = layer.getClip(), .from = before.time, .to = layer.time, .loop = layer.loop, .share = fade_in },
+        .{ .name = layer.getFromClip(), .from = before.from_time, .to = layer.from_time, .loop = layer.from_loop, .share = 1 - fade_in },
+    };
+    var out = LayerTravel{};
+    for (motions) |one| {
+        if (!(one.share > 0) or one.name.len == 0) continue;
+        const holder = layers_mod.treeEntity(world, entity, one.name);
+        const tree = if (holder) |id| world.getComponent(id, components.BlendTree) else null;
+        if (tree == null and model.findAnimation(one.name) == null) continue;
+        const phase = if (tree) |found| trees.phaseBefore(holder.?, found) else 0;
+        out.travel += root_motion.motionTravel(model, root, one.name, one.from, one.to, one.loop, tree, phase) * math.splat3(one.share);
+        out.weight += one.share;
+    }
+    if (!(out.weight > 0)) return .{};
+    out.travel = out.travel * math.splat3(1 / out.weight);
+    out.weight = @min(out.weight, 1) * @min(layer.weight, 1);
+    return out;
 }
 
 /// Evaluate a named bone's world-space position and rotation on `target_entity`.
@@ -138,7 +286,8 @@ pub const BonePose = struct {
 };
 
 /// Compute the world-space transform of `bone_name` on `target_entity` using
-/// its live `Animator` / `BlendTree` pose (or rest pose if no clip matches).
+/// its live pose: `Animator`, `BlendTree` and `AnimationLayers` (or the rest
+/// pose, if nothing it plays is in the model).
 pub fn boneWorldTransform(
     world: *const World,
     library: *library_mod.Library,
@@ -158,12 +307,9 @@ pub fn boneWorldTransform(
     };
     const scratch = library.frameAllocator();
     const locals = blk: {
-        if (world.getComponent(target_entity, Animator)) |anim| {
-            const tree = world.getComponent(target_entity, components.BlendTree);
-            if (motion.recipeFor(model, anim, tree)) |recipe| {
-                var evaluated = motion.evaluatePose(scratch, model, &recipe) catch return null;
-                break :blk evaluated.locals(scratch, model) catch return null;
-            }
+        if (layers_mod.planOf(scratch, world, target_entity, model)) |plan| {
+            var evaluated = layers_mod.evaluate(scratch, model, &plan) catch return null;
+            break :blk evaluated.locals(scratch, model) catch return null;
         }
         const rest = scratch.alloc(math.Mat, model.nodes.len) catch return null;
         for (model.nodes, rest) |node, *out| {
@@ -203,8 +349,9 @@ fn updateBoneAttachments(world: *World, library: *library_mod.Library) void {
     }
 }
 
-/// Where each foot of a `FootIk` should go this frame: the clip's pose
-/// evaluated (in the library's scratch), a ray cast down through each foot
+/// Where each foot of a `FootIk` should go this frame (nothing for an entity
+/// without one): the clip's pose
+/// (with the layers over it) evaluated in the library's scratch, a ray cast down through each foot
 /// from `ray_up` above it to `ray_down` below, and — where it hits — the foot
 /// lifted or lowered to keep the height the clip gives it above the entity's
 /// floor, above the ground found instead. Kept in model space beside the
@@ -214,19 +361,17 @@ fn updateFootTargets(
     world: *World,
     entity: Entity,
     entry: *const library_mod.Entry,
-    animator: Animator,
-    tree: ?*components.BlendTree,
-    ik: components.FootIk,
     hooks: Hooks,
-    scratch: std.mem.Allocator,
 ) void {
+    const ik = (world.getComponent(entity, components.FootIk) orelse return).*;
+    const scratch = (hooks.library orelse return).frameAllocator();
     var targets = foot_ik.Targets{ .weight = std.math.clamp(ik.weight, 0, 1) };
     defer world.setComponent(entity, foot_ik.Targets, targets) catch {};
     const raycast = hooks.raycast orelse return;
     if (!ik.enabled or !(targets.weight > 0)) return;
     const model = &entry.model;
-    const recipe = motion.recipeFor(model, &animator, tree) orelse return;
-    var pose = motion.evaluatePose(scratch, model, &recipe) catch return;
+    const plan = layers_mod.planOf(scratch, world, entity, model) orelse return;
+    var pose = layers_mod.evaluate(scratch, model, &plan) catch return;
     const locals = pose.locals(scratch, model) catch return;
     const joints = @import("animator.zig").worldMatrices(scratch, model, locals) catch return;
     const to_world = math.mul(entry.import_root, world_matrices.worldOf(world, entity));
@@ -247,26 +392,21 @@ fn updateFootTargets(
     }
 }
 
-/// Move `entity` by its clip's horizontal root travel this tick
-/// (`root_motion.tickTravel`): turned and scaled from the model's space by
+/// Move `entity` by its horizontal root travel this tick (model space,
+/// `root_motion.tickTravel`): turned and scaled from the model's space by
 /// the import sidecar's matrix and the entity's world matrix. An entity with
 /// a `CharacterBody` is walked through the controller at that velocity (so
 /// walls still stop it; it moves on the next physics step); anything else —
 /// or a character with no body yet — has its `Transform` moved directly,
 /// through its parent's frame when it has one.
-fn applyRootMotion(
+fn moveByTravel(
     world: *World,
     entity: Entity,
     entry: *const library_mod.Entry,
-    animator: Animator,
-    tree: ?*components.BlendTree,
-    before: root_motion.Before,
+    travel: math.Vec,
     hooks: Hooks,
     dt: f32,
 ) void {
-    const model = &entry.model;
-    const root = root_motion.rootJoint(model) orelse return;
-    const travel = root_motion.tickTravel(model, root, &animator, tree, before);
     const to_world = math.mul(entry.import_root, world_matrices.worldOf(world, entity));
     const moved = math.mul(math.vec4(travel[0], travel[1], travel[2], 0), to_world);
     const world_delta = math.vec3(moved[0], moved[1], moved[2]);
@@ -291,12 +431,18 @@ fn applyRootMotion(
 
 /// A synced tree's shared cycle moves on by `dt` of a cycle as long as the
 /// blend of its motions' lengths — while the tree is playing or fading out.
-fn advanceTree(tree: *components.BlendTree, animator: *const Animator, model: *const gltf.Model, dt: f32) void {
-    if (!tree.sync) return;
-    if (!motion.isTree(tree, animator.getClip()) and !motion.isTree(tree, animator.getFromClip())) return;
+/// True when it did.
+fn advanceTree(tree: *components.BlendTree, animator: *const Animator, model: *const gltf.Model, dt: f32) bool {
+    if (!tree.sync) return false;
+    if (!motion.isTree(tree, animator.getClip()) and !motion.isTree(tree, animator.getFromClip())) return false;
+    stepPhase(tree, model, animator.speed, dt);
+    return true;
+}
+
+fn stepPhase(tree: *components.BlendTree, model: *const gltf.Model, speed: f32, dt: f32) void {
     var weights: [components.blend_tree_mod.max_motions]f32 = undefined;
     blend.weights(tree, &weights);
-    tree.phase = blend.advancePhase(tree.phase, dt, animator.speed, blend.cycleSeconds(model, tree, &weights));
+    tree.phase = blend.advancePhase(tree.phase, dt, speed, blend.cycleSeconds(model, tree, &weights));
 }
 
 /// A `clip` different from the one the last tick saw starts a cross-fade
@@ -343,4 +489,5 @@ test {
     _ = @import("foot_ik.zig");
     _ = @import("foot_ik_tick_tests.zig");
     _ = @import("morph.zig");
+    _ = @import("layers.zig");
 }

@@ -768,11 +768,8 @@ pub const Cloths = struct {
             if (prim.skin) |skin_idx| {
                 if (skin_idx < entry.model.skins.len) {
                     const skin = &entry.model.skins[skin_idx];
-                    if (world.getComponent(entity, components.Animator)) |anim_comp| {
-                        const tree = world.getComponent(entity, components.BlendTree);
-                        if (animation.motion.recipeFor(&entry.model, anim_comp, tree)) |recipe| {
-                            joints = animation.motion.evaluateSkin(scratch_alloc, &entry.model, &recipe, skin) catch null;
-                        }
+                    if (animation.layers.planOf(scratch_alloc, world, entity, &entry.model)) |plan| {
+                        joints = animation.motion.evaluateSkinLayered(scratch_alloc, &entry.model, &plan, skin, null) catch null;
                     }
                 }
             }
@@ -1017,10 +1014,9 @@ fn evaluateGarmentSkin(
         cloth_comp.skeleton
     else
         instance.entity;
-    const anim_comp = world.getComponent(skel_entity, components.Animator) orelse return null;
-    const tree = world.getComponent(skel_entity, components.BlendTree);
-    const recipe = animation.motion.recipeFor(&entry.model, anim_comp, tree) orelse return null;
-    return animation.motion.evaluateSkin(lib.frameAllocator(), &entry.model, &recipe, &entry.model.skins[skin_idx]) catch null;
+    const scratch = lib.frameAllocator();
+    const plan = animation.layers.planOf(scratch, world, skel_entity, &entry.model) orelse return null;
+    return animation.motion.evaluateSkinLayered(scratch, &entry.model, &plan, &entry.model.skins[skin_idx], null) catch null;
 }
 
 fn settingsOf(cloth_comp: *const Cloth) SimSettings {

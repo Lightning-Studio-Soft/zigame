@@ -91,6 +91,26 @@ fn populate(world: *World) !void {
     ik.setLeftFoot("LeftFoot");
     ik.setRightFoot("RightFoot");
     try world.setComponent(fox, components.FootIk, ik);
+    var layers = components.AnimationLayers{};
+    const arms = layers.add("Arms", "Slash").?;
+    arms.weight = 0.75;
+    arms.setBones("Spine, -Head");
+    arms.mode = .additive;
+    arms.setReference("Idle");
+    arms.speed = -1.25;
+    arms.loop = false;
+    arms.fade = 0.4;
+    arms.playing = false;
+    arms.time = 0.6;
+    arms.root_motion = true;
+    @memcpy(arms.from_clip[0..4], "Wave");
+    arms.from_clip_len = 4;
+    arms.from_time = 0.2;
+    arms.from_speed = 2;
+    arms.from_loop = false;
+    arms.fade_left = 0.1;
+    _ = layers.add("Breath", "Breathe").?;
+    try world.setComponent(fox, components.AnimationLayers, layers);
     var morph = components.Morph{ .weights = math.vec4(0.25, 0, 1, 0), .more_weights = math.vec4(0, 0.5, 0, 0), .replace = true };
     morph.setNamed("blink=1 happy=0.5");
     try world.setComponent(fox, components.Morph, morph);
@@ -1082,6 +1102,8 @@ test "a string field or a name holding bytes that are not UTF-8 still saves as a
 
 /// Every component at its defaults, one entity each, as 1.0.0 wrote them.
 const format_1_0_0 = @embedFile("fixtures/format-1.0.0.json");
+/// How many components 1.0.0 had.
+const components_1_0_0: usize = 94;
 
 test "a scene 1.0.0 wrote opens and saves byte for byte: a newer field at its default stays unwritten" {
     var registry = try builtinRegistry();
@@ -1089,9 +1111,11 @@ test "a scene 1.0.0 wrote opens and saves byte for byte: a newer field at its de
     var world = World.init(std.testing.allocator);
     defer world.deinit();
     try serialization.worldFromJson(std.testing.allocator, &world, &registry, format_1_0_0);
-    // Every component this engine has (a new one is not in an old file, and
-    // cannot be in its way; a new FIELD of an old one is what this holds).
-    try std.testing.expectEqual(registry.allMetas().len, world.entityCount());
+    // Every component 1.0.0 had is still here (a newer one is not in an old
+    // file, and cannot be in its way; a new FIELD of an old one is what this
+    // holds).
+    try std.testing.expectEqual(components_1_0_0, world.entityCount());
+    try std.testing.expect(registry.allMetas().len >= components_1_0_0);
     const saved = try serialization.worldToJson(std.testing.allocator, &world, &registry);
     defer std.testing.allocator.free(saved);
     // A failure here names a field added after 1.0.0 that is written into

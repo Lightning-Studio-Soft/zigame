@@ -8,7 +8,7 @@ test "registerBuiltins succeeds" {
     defer reg.deinit();
 
     try components.registerBuiltins(&reg);
-    try std.testing.expectEqual(@as(usize, 94), reg.count());
+    try std.testing.expectEqual(@as(usize, 95), reg.count());
 }
 
 test "MeshRenderer get/set mesh" {

@@ -247,6 +247,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `Morph` | `weights` (vec4: morph targets 0–3), `more_weights` (vec4: 4–7), `replace` (bool) — a glTF mesh's blend-shape weights, added to its clip's or instead of them, docs/RENDERING.md → "Animation" → "Morph targets" |
 | `FootIk` | `left_foot`, `right_foot` (joint names), `ray_up`, `ray_down` (metres), `weight` (0..1), `enabled` (bool) — plants a skinned character's feet on the ground under them, docs/RENDERING.md → "Animation" → "Foot IK" |
 | `BlendTree` | `name` (string: what `Animator.clip` plays it by, `"Blend"`), `mode` (`"one_d"`/`"two_d"`), `x`, `y` (the parameters), `sync` (bool), `phase` (0..1) + a `motions` table (`clip`, `x`, `y`, `speed`) — blends clips by a speed or a stick, docs/RENDERING.md → "Animation" → "Blend trees" |
+| `AnimationLayers` | a `layers` table of up to 8 (`name`, `clip` (a clip or a tree's name), `weight` (0..1), `bones` (`"Spine, -Head"`), `mode` (`"override"`/`"additive"`), `reference`, `speed`, `loop`, `fade`, `playing`, `time`, `root_motion`) — clips over the `Animator`'s; change one with `zigame.animation.set_layer`, docs/RENDERING.md → "Animation" → "Layers" |
 | `ParticleEmitter` | `rate`, `burst` (int), `lifetime`, `lifetime_jitter`, `speed`, `speed_jitter`, `direction` (vec3), `spread_deg`, `gravity` (vec3), `drag`, `size_start`, `size_end`, `color_start`/`color_end` (colors), `shape` (`"point"`/`"sphere"`/`"box"`), `shape_size` (vec3), `local_space`, `looping`, `playing` (bools), `max_particles` (int), `blend` (`"alpha"`/`"additive"`), `texture` (string), `seed` (int), `rotation_deg`, `rotation_jitter_deg`, `spin_deg`, `spin_jitter_deg`, `sub_emitter` (entity), `sub_emit_on` (`"death"`/`"collision"`), `sub_emit_count` (int), `collision` (`"none"`/`"ground"`/`"physics"`), `ground_height`, `bounce`, `friction`, `die_on_collision` (bool), `render` (`"billboard"`/`"mesh"`/`"ribbon"`/`"trail"`), `mesh` (string), `spin_axis` (vec3), `trail_seconds`, `simulation` (`"cpu"`/`"gpu"`) — a particle fountain/burst, docs/RENDERING.md → "Particles" |
 | `Sprite` | `texture` (string), `size`/`pivot` (vec2), `color`, `flip_x`/`flip_y` (bools), `frame` (int), `frames` (vec2), `layer` (int), `billboard` (bool), `filter` (`"linear"`/`"nearest"`) — a flat textured quad, docs/RENDERING.md → "Sprites and tilemaps" |
 | `Tilemap` | `tileset` (string), `tile_size` (vec2), `columns`/`width`/`height` (int), `cell_size` (vec2), `layer` (int), `map` (string), `filter` (`"linear"`/`"nearest"`) — a grid of tiles cut from one sheet, docs/RENDERING.md → "Sprites and tilemaps" |
@@ -276,8 +277,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 
 `zigame schema <dir> <Component>` prints the authoritative field list for any of them.
 
-Like every component, `Animator` is plain data through `self:get`/`self:set` — no dedicated
-`zigame.animation.*` API. A script switching gaits when the player starts moving — with
+Like every component, `Animator` is plain data through `self:get`/`self:set`. A script switching gaits when the player starts moving — with
 `fade` set, the old clip keeps running and blends out over a quarter of a second instead of
 cutting:
 
@@ -299,6 +299,27 @@ the speed every frame — at 3.5 it is half Walk, half Run, the two kept in step
 ```lua
 function on_update(self, dt)
   self:set("BlendTree", { x = self.state.speed })
+end
+```
+
+What plays *over* that is `AnimationLayers` (docs/RENDERING.md → "Animation" → "Layers"). Its
+layers are a row table, so a script changes one with `zigame.animation.set_layer`. Give the
+character a layer called `Arms` with `bones` `Spine, -Head`, an empty `clip` and `loop` off; the
+legs keep walking under the swing:
+
+```lua
+function on_start(self)
+  zigame.on("animation_finished", function(ev)
+    if ev.entity.id == self.id and ev.layer == "Arms" then
+      zigame.animation.set_layer(self, "Arms", { clip = "" }) -- fades back to the walk
+    end
+  end)
+end
+
+function on_update(self, dt)
+  if zigame.input.pressed("fire") then
+    zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })
+  end
 end
 ```
 
@@ -1252,8 +1273,11 @@ docs/RENDERING.md); these ask about it:
 | | |
 | --- | --- |
 | `zigame.animation.clips(entity)` | an array of the model's clip names |
+| `zigame.animation.bones(entity)` | an array of the model's bone names, in the file's order |
 | `zigame.animation.duration(entity [, clip])` | a clip's length in seconds, or `nil` |
-| `zigame.animation.is_finished(entity)` | whether a clip that does not loop reached its end (the `animation_finished` event says it once) |
+| `zigame.animation.is_finished(entity [, layer])` | whether a clip that does not loop reached its end, the `Animator`'s or a layer's (the `animation_finished` event says it once: `{entity, clip}`, and `layer`, its name, for a layer's) |
+| `zigame.animation.set_layer(entity, layer, fields)` | change some fields of one `AnimationLayers` layer, named by its `name` or its number from 1: `{ clip = "Slash", weight = 1 }`. A wrong layer, field, clip or bone is an error that names the nearest real one |
+| `zigame.animation.layer(entity, layer)` | that layer's fields as they stand (`weight`, `clip`, `time`, `fade_left`…), or `nil` |
 | `zigame.animation.bone_transform(entity, bone)` | `{position, rotation}` of a named bone in the world, or `nil`; to fix a thing to a bone use `BoneAttachment` |
 
 ## Tilemaps

@@ -48,6 +48,22 @@ pub const Pose = struct {
         self.* = undefined;
     }
 
+    /// A copy. Caller `deinit`s with the same allocator.
+    pub fn clone(self: *const Pose, allocator: Allocator) !Pose {
+        const translations = try allocator.dupe(Vec, self.translations);
+        errdefer allocator.free(translations);
+        const rotations = try allocator.dupe(Quat, self.rotations);
+        errdefer allocator.free(rotations);
+        return .{ .translations = translations, .rotations = rotations, .scales = try allocator.dupe(Vec, self.scales) };
+    }
+
+    /// Take every node from `other`, a pose of the same model.
+    pub fn copyFrom(self: *Pose, other: *const Pose) void {
+        @memcpy(self.translations, other.translations);
+        @memcpy(self.rotations, other.rotations);
+        @memcpy(self.scales, other.scales);
+    }
+
     /// Back to the model's rest pose, without allocating.
     pub fn reset(self: *Pose, model: *const gltf.Model) void {
         for (model.nodes, 0..) |node, index| {
@@ -62,11 +78,21 @@ pub const Pose = struct {
     /// a looping clip is the caller's). A channel for translation only leaves
     /// rotation and scale where they were — glTF does not require all three.
     pub fn sample(self: *Pose, clip: *const gltf.Animation, time: f32) void {
+        self.sampleChannels(clip, time, null);
+    }
+
+    /// `sample` for the nodes `moves` is true of; the rest stay as they are.
+    pub fn sampleOn(self: *Pose, clip: *const gltf.Animation, time: f32, moves: []const bool) void {
+        self.sampleChannels(clip, time, moves);
+    }
+
+    inline fn sampleChannels(self: *Pose, clip: *const gltf.Animation, time: f32, moves: ?[]const bool) void {
         const count = self.translations.len;
         for (clip.channels) |channel| {
             // `gltf.zig` rejects an out-of-range channel target at parse time;
             // this only covers a clip built by hand (the animator's tests).
             if (channel.node >= count) continue;
+            if (moves) |mask| if (!mask[channel.node]) continue;
             const sampler = clip.samplers[channel.sampler];
             switch (channel.path) {
                 .translation => self.translations[channel.node] = sampling.sampleVec3(sampler, time),
@@ -94,6 +120,43 @@ pub const Pose = struct {
         for (self.rotations, other.rotations) |*mine, theirs| mine.* = zm.slerp(mine.*, theirs, weight);
     }
 
+    /// `blendToward` for the nodes `moves` is true of; the rest keep every bit.
+    pub fn blendOn(self: *Pose, other: *const Pose, weight: f32, moves: []const bool) void {
+        if (!(weight > 0)) return;
+        for (moves, 0..) |on, index| {
+            if (!on) continue;
+            if (weight >= 1) {
+                self.translations[index] = other.translations[index];
+                self.rotations[index] = other.rotations[index];
+                self.scales[index] = other.scales[index];
+                continue;
+            }
+            self.translations[index] = math.lerp(self.translations[index], other.translations[index], weight);
+            self.scales[index] = math.lerp(self.scales[index], other.scales[index], weight);
+            self.rotations[index] = zm.slerp(self.rotations[index], other.rotations[index], weight);
+        }
+    }
+
+    /// Add `weight` of how the nodes `moves` is true of got from `still` to
+    /// `moved`: what they travelled, how they turned and how they grew.
+    ///
+    /// The turn is taken in the bone's own space and goes under the turn it
+    /// has here (`zm.qmul(a, b)` is "a, then b"): a chest turned left that
+    /// recoils leans back along the way it faces, not the way the clip faced.
+    pub fn addMovement(self: *Pose, still: *const Pose, moved: *const Pose, weight: f32, moves: []const bool) void {
+        for (moves, 0..) |on, index| {
+            if (!on) continue;
+            self.translations[index] += (moved.translations[index] - still.translations[index]) * math.splat(weight);
+            self.scales[index] *= math.lerp(math.splat(1), ratio(moved.scales[index], still.scales[index]), weight);
+            const before = still.rotations[index];
+            // Not turned at all: the rotation under it, to the bit.
+            if (@reduce(.And, moved.rotations[index] == before)) continue;
+            const turn = zm.qmul(moved.rotations[index], Quat{ -before[0], -before[1], -before[2], before[3] });
+            const part = if (weight >= 1) turn else zm.slerp(math.qidentity, turn, weight);
+            self.rotations[index] = zm.normalize4(zm.qmul(part, self.rotations[index]));
+        }
+    }
+
     /// One local matrix per node, composed exactly as
     /// `animator.evaluateLocals` composes them (scale, then rotation, then
     /// translation; a node with a baked `matrix` keeps the file's matrix —
@@ -109,6 +172,14 @@ pub const Pose = struct {
         return result;
     }
 };
+
+/// `to / from` a lane at a time; a lane with no size to grow from is 1.
+fn ratio(to: Vec, from: Vec) Vec {
+    const one: Vec = @splat(1);
+    const tiny: Vec = @splat(1e-9);
+    const grows = @abs(from) > tiny;
+    return @select(f32, grows, to / @select(f32, grows, from, one), one);
+}
 
 test {
     _ = @import("pose_tests.zig");

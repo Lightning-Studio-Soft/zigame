@@ -18,6 +18,7 @@ const gltf = @import("../assets/gltf.zig");
 const components = @import("../components/mod.zig");
 const sampling = @import("animator.zig");
 const motion = @import("motion.zig");
+const layers_mod = @import("layers.zig");
 const mesh = @import("../scene/mesh/mesh.zig");
 
 pub const max_targets = gltf.max_morph_targets;
@@ -28,11 +29,20 @@ pub const Weights = [max_targets]f32;
 /// (the entity's `Morph`) added or put in their place. All zeros for a
 /// primitive with no morph targets.
 pub fn weightsFor(model: *const gltf.Model, recipe: ?*const motion.Recipe, primitive: *const gltf.Primitive, extra: ?*const components.Morph) Weights {
+    return weightsUnder(model, recipe, &.{}, primitive, extra);
+}
+
+/// `weightsFor` with the entity's `AnimationLayers` over its recipe: a layer
+/// whose bones take in the primitive's node, and whose clip has a `weights`
+/// channel for it, takes the weights its way (or adds to them) as it does a
+/// bone's turn.
+pub fn weightsUnder(model: *const gltf.Model, recipe: ?*const motion.Recipe, layers: []const layers_mod.Playing, primitive: *const gltf.Primitive, extra: ?*const components.Morph) Weights {
     var weights: Weights = @splat(0);
     const morph = primitive.morph orelse return weights;
     const count = @min(morph.targets.len, max_targets);
     weights = morph.default_weights;
     if (recipe) |plan| blendClips(model, plan, primitive.node, count, &weights);
+    for (layers) |*layer| applyLayer(model, layer, primitive.node, count, &weights);
     if (extra) |component| {
         for (weights[0..count], 0..) |*weight, index| {
             weight.* = if (component.replace) component.weight(index) else weight.* + component.weight(index);
@@ -72,6 +82,34 @@ fn blendClips(model: *const gltf.Model, recipe: *const motion.Recipe, node: u32,
     }
     if (!any_channel or !(total > 0)) return;
     for (weights, blended) |*out, value| out.* = value / total;
+}
+
+/// One layer over `weights`, as `layers.apply` lays it over a bone.
+fn applyLayer(model: *const gltf.Model, layer: *const layers_mod.Playing, node: u32, count: usize, weights: *Weights) void {
+    if (!layers_mod.movesNode(model, layer.getBones(), node)) return;
+    if (layer.additive == 0) {
+        var over = weights.*;
+        blendClips(model, &layer.recipe, node, count, &over);
+        for (weights, over) |*out, value| out.* = std.math.lerp(out.*, value, layer.weight);
+        return;
+    }
+    for (layer.recipe.slice()) |one| {
+        var moved = weights.*;
+        var still = weights.*;
+        sampleNode(&model.animations[one.clip], node, one.time, moved[0..count]);
+        const reference = if (layer.reference == layers_mod.own_reference) one.clip else layer.reference;
+        sampleNode(&model.animations[reference], node, 0, still[0..count]);
+        for (weights, moved, still) |*out, to, from| out.* += (to - from) * layer.weight * one.weight;
+    }
+}
+
+/// `clip`'s `weights` channel for `node` at `time` into `out`, left as it is
+/// when there is none.
+fn sampleNode(clip: *const gltf.Animation, node: u32, time: f32, out: []f32) void {
+    for (clip.channels) |channel| {
+        if (channel.node != node or channel.path != .weights) continue;
+        return sampling.sampleWeights(clip.samplers[channel.sampler], time, out);
+    }
 }
 
 /// Whether any weight moves anything.

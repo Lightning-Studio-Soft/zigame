@@ -471,8 +471,11 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     lua.newTable();
     setFn(lua, "duration", luaAnimationDuration);
     setFn(lua, "clips", luaAnimationClips);
+    setFn(lua, "bones", luaAnimationBones);
     setFn(lua, "is_finished", luaAnimationIsFinished);
     setFn(lua, "bone_transform", luaAnimationBoneTransform);
+    setFn(lua, "layer", luaAnimationLayer);
+    setFn(lua, "set_layer", luaAnimationSetLayer);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "animation");
 
@@ -1222,6 +1225,9 @@ fn applyComponentTable(lua: *Lua, meta: *const ComponentMeta, ptr: [*]u8, table_
         const key = lua.toString(-2) catch unreachable;
         const descriptor = meta.field(key) orelse {
             if (meta.rowTable(key) != null) {
+                if (std.mem.eql(u8, meta.name, "AnimationLayers")) {
+                    raise(lua, "{s}.{s} is a row table: change a layer with zigame.animation.set_layer(entity, layer, fields)", .{ meta.name, key });
+                }
                 raise(lua, "{s}.{s} is a row table: edit it in the scene file or the drawer, not from a script", .{ meta.name, key });
             }
             raise(lua, "{s} has no field \"{s}\"", .{ meta.name, key });
@@ -5633,13 +5639,47 @@ fn luaAnimationClips(lua: *Lua) i32 {
     return 1;
 }
 
-/// `zigame.animation.is_finished(entity)` -> true when a non-looping clip reached its end.
+/// `zigame.animation.bones(entity)` -> array of the names of its model's bones, in the file's order:
+/// what `bone_transform`, a `BoneAttachment` and a layer's `bones` are written with.
+fn luaAnimationBones(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    lua.createTable(0, 0);
+    const entity = resolveEntityArg(lua, 1) orelse return 1;
+    const entry = animationModelOf(self, entity) orelse return 1;
+    const model = &entry.model;
+    var count: i64 = 0;
+    for (model.nodes, 0..) |node, index| {
+        if (node.name.len == 0 or !isJoint(model, @intCast(index))) continue;
+        count += 1;
+        _ = lua.pushString(node.name);
+        lua.setIndexRaw(-2, count);
+    }
+    return 1;
+}
+
+/// Whether a skin hangs on the node; in a file with no skin, every node is a bone.
+fn isJoint(model: *const core.assets.gltf.Model, node: u32) bool {
+    if (model.skins.len == 0) return true;
+    for (model.skins) |*skin| {
+        if (std.mem.indexOfScalar(u32, skin.joints, node) != null) return true;
+    }
+    return false;
+}
+
+/// `zigame.animation.is_finished(entity [, layer])` -> true when a non-looping clip reached its end:
+/// the `Animator`'s, or a layer's.
 fn luaAnimationIsFinished(lua: *Lua) i32 {
     const self = ScriptRuntime.fromState(lua);
     const entity = resolveEntityArg(lua, 1) orelse {
         lua.pushBoolean(false);
         return 1;
     };
+    if (!lua.isNoneOrNil(2)) {
+        const stack = self.world.getComponent(entity, core.components.AnimationLayers);
+        const index = if (stack) |layers| layerIndex(lua, 2, layers) else null;
+        lua.pushBoolean(if (index) |row| stack.?.layers[row].finished else false);
+        return 1;
+    }
     const anim = self.world.getComponent(entity, core.components.Animator) orelse {
         lua.pushBoolean(false);
         return 1;
@@ -5658,6 +5698,108 @@ fn luaAnimationIsFinished(lua: *Lua) i32 {
     };
     lua.pushBoolean(clip.duration > 0 and anim.time >= clip.duration);
     return 1;
+}
+
+/// Which layer an argument means: its name, or its number counted from 1.
+fn layerIndex(lua: *Lua, index: i32, stack: *const core.components.AnimationLayers) ?usize {
+    if (lua.typeOf(index) == .number) {
+        const number = lua.checkInteger(index);
+        return if (number >= 1 and number <= stack.list().len) @intCast(number - 1) else null;
+    }
+    const name = lua.checkString(index);
+    for (stack.list(), 0..) |*layer, row| {
+        if (std.mem.eql(u8, layer.getName(), name)) return row;
+    }
+    return null;
+}
+
+/// `zigame.animation.layer(entity, layer)` -> a table of the layer's fields, or nil when the
+/// entity has no such layer. `layer` is its name, or its number counted from 1.
+fn luaAnimationLayer(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    const entity = resolveEntityArg(lua, 1) orelse {
+        lua.pushNil();
+        return 1;
+    };
+    const meta = &core.components.animation_layers_meta;
+    const stack = self.world.getComponent(entity, core.components.AnimationLayers) orelse {
+        lua.pushNil();
+        return 1;
+    };
+    const index = layerIndex(lua, 2, stack) orelse {
+        lua.pushNil();
+        return 1;
+    };
+    const table = &meta.rows[0];
+    const row = field_access.rowPtr(@ptrCast(stack), table, index);
+    lua.createTable(0, @intCast(table.fields.len));
+    for (table.fields) |*descriptor| {
+        _ = lua.pushString(descriptor.name);
+        pushFieldValue(self, lua, descriptor, row);
+        lua.setTable(-3);
+    }
+    return 1;
+}
+
+/// `zigame.animation.set_layer(entity, layer, fields)`: change some fields of one layer, by the
+/// component's own names (`weight`, `clip`, `speed`, …). A new `clip` fades in over the layer's
+/// `fade` seconds. A layer, field, clip or bone that is not there is an error naming it: the arm
+/// that stays still does not say why.
+fn luaAnimationSetLayer(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    refuseReadOnly(lua, "zigame.animation.set_layer");
+    const entity = entityArg(lua, 1);
+    lua.checkType(3, .table);
+    const meta = &core.components.animation_layers_meta;
+    const table = &meta.rows[0];
+    var staging: Staging = .{};
+    {
+        const stored = self.world.getComponent(entity, core.components.AnimationLayers) orelse
+            raise(lua, "entity {d} has no AnimationLayers", .{entity});
+        _ = staging.take(lua, meta, @ptrCast(stored));
+    }
+    const stack: *core.components.AnimationLayers = @ptrCast(@alignCast(&staging.bytes));
+    const index = layerIndex(lua, 2, stack) orelse raiseLayers(lua, entity, stack);
+    const layer = &stack.layers[index];
+    var sets_clip = false;
+    var sets_bones = false;
+    lua.pushNil();
+    while (lua.next(3)) {
+        if (lua.typeOf(-2) != .string) raise(lua, "set_layer: field names must be strings", .{});
+        const key = lua.toString(-2) catch unreachable;
+        const descriptor = for (table.fields) |*candidate| {
+            if (std.mem.eql(u8, candidate.name, key)) break candidate;
+        } else raise(lua, "a layer has no field \"{s}\"", .{key});
+        applyField(lua, meta, descriptor, field_access.rowPtrMut(&staging.bytes, table, index), lua.getTop());
+        if (std.mem.eql(u8, key, "clip")) sets_clip = true;
+        if (std.mem.eql(u8, key, "bones")) sets_bones = true;
+        lua.pop(1);
+    }
+    if (animationModelOf(self, entity)) |entry| {
+        const names = core.animation.layer_names;
+        if (sets_clip and layer.clip_len > 0 and !names.plays(self.world, entity, &entry.model, layer.getClip())) {
+            const near = names.nearestClip(&entry.model, layer.getClip()) orelse
+                raise(lua, "no clip and no BlendTree called \"{s}\" (zigame.animation.clips lists them)", .{layer.getClip()});
+            raise(lua, "no clip and no BlendTree called \"{s}\" (did you mean \"{s}\"?)", .{ layer.getClip(), near });
+        }
+        if (sets_bones) if (names.unknownBone(&entry.model, layer.getBones())) |bone| {
+            const near = names.nearestBone(&entry.model, bone) orelse raise(lua, "no bone called \"{s}\"", .{bone});
+            raise(lua, "no bone called \"{s}\" (did you mean \"{s}\"?)", .{ bone, near });
+        };
+    }
+    commitComponent(self, lua, entity, meta, &staging.bytes);
+    return 0;
+}
+
+/// No such layer: say which there are.
+fn raiseLayers(lua: *Lua, entity: Entity, stack: *const core.components.AnimationLayers) noreturn {
+    var buffer: [160]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    for (stack.list(), 1..) |*layer, number| {
+        if (number > 1) writer.writeAll(", ") catch {};
+        if (layer.name_len > 0) writer.writeAll(layer.getName()) catch {} else writer.print("{d}", .{number}) catch {};
+    }
+    raise(lua, "entity {d} has no such animation layer (it has: {s})", .{ entity, writer.buffered() });
 }
 
 /// `zigame.animation.bone_transform(entity, bone_name)` -> `{ position = {x,y,z}, rotation = {x,y,z,w} }` or nil.

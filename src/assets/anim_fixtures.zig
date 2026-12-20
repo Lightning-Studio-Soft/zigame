@@ -37,14 +37,14 @@ const ubyte_type = 5121;
 
 /// A binary buffer plus one bufferView + accessor per `add`, so a fixture
 /// names its data by accessor index and never computes an offset by hand.
-const Builder = struct {
+pub const Builder = struct {
     allocator: Allocator,
     bin: std.ArrayList(u8) = .empty,
     views: std.ArrayList(u8) = .empty,
     accessors: std.ArrayList(u8) = .empty,
     count: u32 = 0,
 
-    fn deinit(self: *Builder) void {
+    pub fn deinit(self: *Builder) void {
         self.bin.deinit(self.allocator);
         self.views.deinit(self.allocator);
         self.accessors.deinit(self.allocator);
@@ -55,7 +55,7 @@ const Builder = struct {
     }
 
     /// Append `values` as floats; returns the accessor index.
-    fn floats(self: *Builder, values: []const f32, kind: []const u8, count: usize) !u32 {
+    pub fn floats(self: *Builder, values: []const f32, kind: []const u8, count: usize) !u32 {
         const offset = self.bin.items.len;
         for (values) |value| {
             var word: [4]u8 = undefined;
@@ -66,7 +66,7 @@ const Builder = struct {
     }
 
     /// Append `values` as unsigned bytes (JOINTS_0); returns the accessor index.
-    fn unsignedBytes(self: *Builder, values: []const u8, kind: []const u8, count: usize) !u32 {
+    pub fn unsignedBytes(self: *Builder, values: []const u8, kind: []const u8, count: usize) !u32 {
         const offset = self.bin.items.len;
         try self.bin.appendSlice(self.allocator, values);
         while (self.bin.items.len % 4 != 0) try self.bin.append(self.allocator, 0);

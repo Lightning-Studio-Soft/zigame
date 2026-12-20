@@ -2318,6 +2318,7 @@ test {
     // Animation and particles through a real session: particle collision
     // against Jolt, root motion, foot IK (docs/RENDERING.md, Phase 17).
     _ = @import("anim_particle_ops_tests.zig");
+    _ = @import("animation_layers_ops_tests.zig");
     // The Phase 10 gate as a scenario test.
     // Core tier: every step of it is data, ops and Lua.
     _ = @import("gate10_tests.zig");

@@ -273,3 +273,40 @@ test "adversarial: replication refuses NaN and infinity in float32 and float64 s
         try std.testing.expectError(error.Malformed, replication.decode(allocator, &reader, &layout, &baseline));
     }
 }
+
+test "an animation layer's clock travels, its weight blends, and its clock is never drawn half way back" {
+    var reg = try registry();
+    defer reg.deinit();
+    var host = World.init(allocator);
+    defer host.deinit();
+    const hero = try host.createNamedEntity("Hero");
+    var replicated = components.Replicated{};
+    replicated.setFields("AnimationLayers");
+    var layout = try replication.buildLayout(allocator, &reg, &replicated, null);
+    defer layout.deinit(allocator);
+
+    var stack = components.AnimationLayers{};
+    const arms = stack.add("Arms", "Slash").?;
+    arms.setBones("Spine");
+    arms.time = 0.9;
+    arms.weight = 0;
+    try host.setComponent(hero, components.AnimationLayers, stack);
+    var before = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+    defer before.deinit(allocator);
+    // The slash starts again, at half weight.
+    host.getComponentMut(hero, components.AnimationLayers).?.layers[0].time = 0.1;
+    host.getComponentMut(hero, components.AnimationLayers).?.layers[0].weight = 1;
+    var after = try replication.capture(allocator, &layout, &host, hero, .{ 0, 0, 0 }, .{});
+    defer after.deinit(allocator);
+
+    var client = World.init(allocator);
+    defer client.deinit();
+    const copy = try client.createNamedEntity("Hero");
+    try replication.apply(&client, &layout, copy, &before, .{ .toward = &after, .blend = 0.5 });
+    const shown = &client.getComponent(copy, components.AnimationLayers).?.layers[0];
+    try expectEqualStrings("Slash", shown.getClip());
+    try expectEqualStrings("Spine", shown.getBones());
+    try expect(@abs(shown.weight - 0.5) < 1e-2);
+    // 0.5 would be the middle of the swing, where the arm never is.
+    try expect(@abs(shown.time - 0.9) < 1e-2 or @abs(shown.time - 0.1) < 1e-2);
+}

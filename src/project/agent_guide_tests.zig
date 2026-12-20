@@ -45,10 +45,11 @@ const expect = std.testing.expect;
 /// **And it must go in ONE Read** (finding F10 of the first-hour walk,
 /// 2026-12-05): Claude Code refused the 47,868-byte guide twice, "File content
 /// (16633 tokens) exceeds maximum allowed tokens (10000)". At that measured
-/// 2.9 bytes a token, 16 KB is about 5,600 tokens, which leaves a person's own
-/// notes around the block room before the limit. The component reference is
+/// 2.9 bytes a token, 16.5 KB is about 5,800 tokens, which leaves a person's own
+/// notes around the block room before the limit (16 KB until the recipes
+/// grew past it, a line each). The component reference is
 /// a file per drawer category (`componentFile`), read when one is needed.
-pub const guide_budget_bytes: usize = 16 * 1024;
+pub const guide_budget_bytes: usize = 16 * 1024 + 512;
 
 /// Bytes one topic file the guide points at may take: each must go in one
 /// Read too, with room to spare.

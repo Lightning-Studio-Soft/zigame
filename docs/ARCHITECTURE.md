@@ -94,7 +94,7 @@ src/
 │                       Jolt's recorder bit for bit, Box2D's bodies within tolerance), kit.zig (`Session.kit`: ropes before `sync`,
 │                       impacts + destruction after the events), jolt_ragdolls.zig + active_ragdoll.zig + ragdoll_pose.zig
 │                       (ActiveRagdoll, Grab: 3D only), destruction.zig, ropes.zig, impact_audio.zig; gate26a_tests.zig is the gate
-├── animation/          skinned animation (core tier): pose.zig (TRS + blending), motion.zig (the recipe — weighted clip samples, also the renderer's pose-cache key), blend.zig (BlendTree), root_motion.zig, foot_ik.zig, morph.zig, library.zig (the tick's own glTF models, like physics' mesh cache); system.zig ticks through `Hooks` the Session passes (library, character mover, ground ray); docs/RENDERING.md → "Animation"
+├── animation/          skinned animation (core tier): pose.zig (TRS + blending), motion.zig (the recipe — weighted clip samples, also the renderer's pose-cache key), blend.zig (BlendTree), layers.zig (AnimationLayers: clips over the Animator's), root_motion.zig, foot_ik.zig, morph.zig, library.zig (the tick's own glTF models, like physics' mesh cache); system.zig ticks through `Hooks` the Session passes (library, character mover, ground ray); docs/RENDERING.md → "Animation"
 ├── fighting/           the fighting kit: motion.zig (numpad input buffer, 236/623/[4]6/negative
 │                       edge), frame_data.zig (the *.moves.json format: boxes, hit, cancels; 0.1 mm Units), match.zig (two fighters a frame at a time: a plain
 │                       value, so a copy is a save), training.zig (measured frame data, the advantage readout, the dummy), system.zig (a FightStage's match
@@ -334,7 +334,7 @@ labels           {name} bindings resolve from the game's Variables, and @key
                  through the project's strings table
 screens          every shown screen's Text, Button and Bar resolve against the world
                  as it now is, so a health bar is this frame's health
-animation        Animator.time advances
+animation        Animator.time and each AnimationLayers row's clock and fade advance
 particles        emitters simulate
 Spinner          (superseded by Mover in `rotate` mode; skipped on an entity
                   that has one)
