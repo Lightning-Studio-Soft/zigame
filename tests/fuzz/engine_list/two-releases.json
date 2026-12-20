@@ -1,0 +1,13 @@
+{
+  "zigame_engines": 1,
+  "product": "zigame",
+  "expires": 1800000000,
+  "releases": {
+    "1.0.1": { "targets": {
+      "linux-x86_64": { "url": "https://example.com/v1.0.1/zigame-linux-x86_64", "size": 219324992, "sha256": "f950dc8fda0c5a95e475905fd110bcd6983d6f825e0aae35726777e528a2f368" },
+      "windows-x86_64": { "url": "https://example.com/v1.0.1/zigame-windows-x86_64.exe", "size": 58138624, "sha256": "f01e84d99460656a31908ba871d236767b7835cdbb43a0f6bbd2b00c6e2ee3af" }
+    } },
+    "1.1.0": { "targets": {} }
+  },
+  "signature": "AAAA"
+}

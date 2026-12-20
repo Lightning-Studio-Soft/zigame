@@ -203,6 +203,25 @@ card offers no Always allow for them, and skipping every prompt skips neither.
 `zigame update apply` and `zigame update rollback` do the same from a terminal. What is sent is
 in docs/PRIVACY.md.
 
+## A project on an older zigame
+
+A project runs on the zigame version its `project.json` names. When you open one made with an older
+version, from the command line or the first screen, the editor hands it to that version: this
+window closes and that version's opens on the project. A version that isn't on your computer yet is
+asked about first, on a card, before anything of the project is opened:
+
+- **Get zigame 1.0.0 (219 MB)** downloads it from its release, with a bar and **Cancel**, checks it
+  and then opens the project in it. The next time there is no card.
+- **Open in zigame 1.1.0 this time** opens it in the version you started, once. `project.json` is
+  not changed, and the next open asks again.
+- **Back**, or Esc, goes to the first screen.
+
+A copy that isn't the one its release published is never started: the card says so and offers it
+again. A newer fix for the project's version is named on the card and never taken by itself. A
+version nobody released, and any older project in a development build, opens in the zigame you
+started, with a line over the preview saying so. How versions are kept and checked: docs/PACKAGING.md
+→ "Engines kept side by side".
+
 ## Sheets
 
 | Command | What |

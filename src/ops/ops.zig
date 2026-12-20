@@ -55,6 +55,7 @@ const merge_background = @import("merge_background.zig");
 const asset_ops = @import("asset_ops.zig");
 const tripo_ops = @import("tripo_ops.zig");
 const engine_update_ops = @import("engine_update_ops.zig");
+const engine_versions_ops = @import("engine_versions_ops.zig");
 /// Lanes: copies of the project and their workers.
 pub const lane_ops = @import("lane_ops.zig");
 pub const merge_lane_ops = @import("merge_lane_ops.zig");
@@ -451,6 +452,9 @@ pub const Session = struct {
     /// `editor.json` state, handed over by the shell every frame, the
     /// network and the clock. Null state (`zigame mcp`) answers "unknown".
     engine_update_host: engine_update_ops.Host = .{},
+    /// **The zigame versions side by side** (`engine_versions_ops.Host`):
+    /// where they are kept and the download under way, if any.
+    engine_versions_host: engine_versions_ops.Host = .{},
     /// **Lanes** (`lane_ops.Host`): who runs their workers (the editor
     /// and `zigame mcp` hand one in; null runs none) and the clock.
     lanes: lane_ops.Host = .{},
@@ -1206,6 +1210,8 @@ pub const Session = struct {
         self.blender_jobs.deinit(self);
         // An export still running finishes first: it reads the project root.
         self.art_exporter.deinit();
+        // An engine still downloading is stopped; nothing half written stays.
+        self.engine_versions_host.deinit();
         // A Tripo job being sent is waited for, so the task Tripo created is
         // recorded in its job.json (its credits are held).
         self.tripo_jobs.deinit(self);
@@ -1753,6 +1759,9 @@ pub const Session = struct {
         .checkEngineUpdate = engine_update_ops.opCheckEngineUpdate,
         .applyEngineUpdate = engine_update_ops.opApplyEngineUpdate,
         .rollbackEngineUpdate = engine_update_ops.opRollbackEngineUpdate,
+        .listEngines = engine_versions_ops.opListEngines,
+        .fetchEngine = engine_versions_ops.opFetchEngine,
+        .keepEngine = engine_versions_ops.opKeepEngine,
         .reparent = entity_ops.opReparent,
         .duplicate = entity_ops.opDuplicate,
         .listPrefabs = prefab_ops.opListPrefabs,
@@ -2274,6 +2283,7 @@ test {
     _ = @import("tripo_ops.zig");
     // The editor's version check, the agent's door to it.
     _ = @import("engine_update_ops.zig");
+    _ = @import("engine_versions_ops.zig");
     _ = @import("sound_design_ops.zig");
     // The authoring doors run 6 lacked: each file names its tests.
     _ = @import("aim_ops.zig");

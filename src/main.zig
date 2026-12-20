@@ -46,6 +46,11 @@ pub const debug = struct {
 /// and nothing else (docs/TESTING.md).
 pub const zigame_tracy = @import("trace_options").tracy;
 
+/// Whether this is a released zigame (`zig build -Drelease=true`, which the
+/// release workflow passes): one that starts the version a project names
+/// (`package/engine_store_start.zig`).
+pub const zigame_released = @import("release_options").released;
+
 pub fn main(init: std.process.Init) u8 {
     // The first thing: where `zigame run`'s startup timeline starts.
     zigame.runtime.startup.process_started_ns = std.Io.Timestamp.now(init.io, .awake).nanoseconds;

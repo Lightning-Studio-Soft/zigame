@@ -290,6 +290,10 @@ pub const folders = [_]Folder{
         seed("engine_release", "foreign-page.json"),
         seed("engine_release", "runtimes-1.0.0.json"),
     } },
+    .{ .target = "engine_list", .seeds = &.{
+        seed("engine_list", "two-releases.json"),
+        seed("engine_list", "wrong-entries.json"),
+    } },
 };
 
 /// The seeds of `target`, or an empty list.

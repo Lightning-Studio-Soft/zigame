@@ -377,7 +377,7 @@ fn megabytes(bytes: u64) f64 {
 
 /// How much of the download has arrived, as a bar the width of a button: the
 /// part arrived, then the rest of the track, side by side.
-fn drawProgress(progress: update.Watch.Progress) void {
+pub fn drawProgress(progress: update.Watch.Progress) void {
     const theme = ds.tokens.current;
     const fraction: f32 = if (progress.total == 0) 0 else @floatCast(@min(1, @as(f64, @floatFromInt(progress.received)) / @as(f64, @floatFromInt(progress.total))));
     const width = layout.snap(96);

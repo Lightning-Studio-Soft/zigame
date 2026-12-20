@@ -185,6 +185,9 @@ zig-out/bin/zigame trust ls | add <dir> | rm <dir>   # the folders this user tru
                                                # own and is not in the list, asks at a terminal ("Trust this project? [y/N]",
                                                # stderr); a script is never asked and stays untrusted (no native code, no project
                                                # tools). --trust / ZIGAME_TRUST=1 answer ahead (docs/PRIVACY.md -> "Trusting a project")
+zig-out/bin/zigame <any command> <dir> --this-engine   # open the project in THIS zigame, this time, whatever version its project.json
+                                               # names; without it a release passes a command on an older project to that version
+                                               # (ZIGAME_THIS_ENGINE=1 is the same; docs/PROJECT_FORMAT.md -> "The engine version")
 zig-out/bin/zigame lanes <dir> [ls] | new [name] [--agent-id ID] [--label TEXT] | stop <name> | rm <name> [--force] [--discard]
                                                # the project's lanes: copies of it in .claude/worktrees/<name> on
                                                # branch lane/<name>, never part of the game. new makes one from the last checkpoint
@@ -575,6 +578,13 @@ zig-out/bin/zigame runtimes [ls [--json] | fetch <windows-x86_64|linux-x86_64|ma
                                                # the other platforms' zigame launchers this engine pins (src/package/runtimes/
                                                # <engine>.json: url, size, sha256), cached per user and re-hashed on every use;
                                                # the pin is EMPTY until an engine release is cut (.github/workflows/release.yml)
+zig-out/bin/zigame engine [ls [dir]] [--refresh] [--json]   # the zigame versions kept side by side: released, here, the one a project runs on
+                                               # and a newer fix for it (offered, never taken); asks nobody; --refresh reads the signed
+                                               # list of releases first (docs/PACKAGING.md -> "Engines kept side by side")
+zig-out/bin/zigame engine fetch <version>      # download that version from its release, check its size and SHA-256, keep it beside the
+                                               # others; exit 1 when nothing was kept. The agent's fetch_engine asks you every time
+zig-out/bin/zigame engine keep <dir>           # copy the version the project runs on into its .zigame/engine/, so it opens with no
+                                               # network; says the bytes it takes; in no checkpoint and no packaged game; downloads nothing
 zig-out/bin/zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]
                                                # "Publish from GitHub" (the write_publish_workflow op/tool): writes
                                                # .github/workflows/zigame-publish.yml — on every v* tag, one job per PINNED

@@ -22,6 +22,7 @@ const builtin = @import("builtin");
 const api = @import("api.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const test_runner = @import("../harness/test_runner.zig");
+const engine_store_start = @import("../package/engine_store_start.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 
 const Allocator = std.mem.Allocator;
@@ -69,6 +70,9 @@ pub fn launchProcess(allocator: Allocator, io: std.Io, command: Command, file: [
     const arena = arena_state.allocator();
     var argv: std.ArrayList([]const u8) = .empty;
     try argv.appendSlice(arena, &.{ command.exe_path, "test", command.root, try std.fmt.allocPrint(arena, "{s}/{s}", .{ command.dir, file }), "--json" });
+    // This zigame has the project open, so its tests are this zigame's too,
+    // whatever version the project names.
+    try argv.append(arena, engine_store_start.this_engine_flag);
     if (command.filter.len != 0) try argv.appendSlice(arena, &.{ "--filter", command.filter });
     if (command.scene) |scene| try argv.appendSlice(arena, &.{ "--scene", scene });
     if (command.no_pictures) try argv.append(arena, "--no-pictures");

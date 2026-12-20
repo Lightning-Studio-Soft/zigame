@@ -78,6 +78,8 @@ pub const editor_downloads = @import("editor_downloads.zig");
 pub const engine_release = @import("engine_release.zig");
 /// zigame updating itself: the installs, staging, the signed list's checks (docs/PACKAGING.md → "zigame updates itself").
 pub const update_engine = @import("update_engine.zig");
+/// The engines a project's `engine` names, kept side by side.
+pub const engine_store = @import("engine_store.zig");
 /// The swap, going back, and the trial after an update.
 pub const update_engine_swap = @import("update_engine_swap.zig");
 /// The release side: the key and the signed `zigame-update.json`.
@@ -122,6 +124,7 @@ test {
     _ = @import("update_engine_run_tests.zig");
     _ = @import("update_engine_handover.zig");
     _ = @import("update_engine_window_tests.zig");
+    _ = @import("engine_store.zig");
     _ = @import("platform_tools_tests.zig");
     _ = @import("workflow_tests.zig");
     _ = @import("single_file_tests.zig");

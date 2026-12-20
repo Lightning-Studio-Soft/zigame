@@ -185,7 +185,7 @@ jobs:
         shell: bash
         run: |
           for wait in 20 90 0; do
-            zig build -Doptimize=fast ${{ matrix.flags }} && exit 0
+            zig build -Doptimize=fast -Drelease=true ${{ matrix.flags }} && exit 0
             [ "$wait" = 0 ] && exit 1
             echo "::warning::zig build failed; retrying in ${wait}s in case a package fetch dropped"
             sleep "$wait"

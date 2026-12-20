@@ -608,4 +608,11 @@ test "fuzz: engine_release, coverage-guided" {
     try coverageGuided("engine_release");
 }
 
+test "fuzz: engine_list, corpus mode" {
+    try corpusMode("engine_list");
+}
+test "fuzz: engine_list, coverage-guided" {
+    try coverageGuided("engine_list");
+}
+
 // generated-targets-end

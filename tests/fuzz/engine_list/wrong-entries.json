@@ -1,0 +1,1 @@
+{"zigame_engines":1,"product":"zigame","expires":1,"releases":{"../1.0.1":{"targets":{}},"1.0.2":{"targets":{"linux-x86_64":{"url":"http://example.com/z","size":-1,"sha256":"zz"},"macos-aarch64":7}},"1.0.3":[]}}
