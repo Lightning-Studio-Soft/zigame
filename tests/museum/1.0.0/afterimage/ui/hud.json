@@ -1,0 +1,272 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Screen",
+      "parent": null,
+      "components": {
+        "Screen": {
+          "name": "hud",
+          "pauses_world": false,
+          "captures_input": false,
+          "order": 0,
+          "dim": 0,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Rei Health",
+      "parent": 0,
+      "components": {
+        "Bar": {
+          "source": "Rei/Fighter.health",
+          "min": 0,
+          "max": 1000,
+          "fill_color": "accent",
+          "color": "surface",
+          "direction": "right_to_left",
+          "radius": -1,
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [
+            24,
+            24
+          ],
+          "size": [
+            420,
+            26
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Kai Health",
+      "parent": 0,
+      "components": {
+        "Bar": {
+          "source": "Kai/Fighter.health",
+          "min": 0,
+          "max": 1100,
+          "fill_color": "accent",
+          "color": "surface",
+          "direction": "left_to_right",
+          "radius": -1,
+          "anchor": "top_right",
+          "pivot": "top_right",
+          "offset": [
+            -24,
+            24
+          ],
+          "size": [
+            420,
+            26
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Rei Meter",
+      "parent": 0,
+      "components": {
+        "Bar": {
+          "source": "Rei/Fighter.meter",
+          "min": 0,
+          "max": 1000,
+          "fill_color": "warning",
+          "color": "surface",
+          "direction": "left_to_right",
+          "radius": -1,
+          "anchor": "bottom_left",
+          "pivot": "bottom_left",
+          "offset": [
+            24,
+            -24
+          ],
+          "size": [
+            300,
+            14
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Kai Meter",
+      "parent": 0,
+      "components": {
+        "Bar": {
+          "source": "Kai/Fighter.meter",
+          "min": 0,
+          "max": 1000,
+          "fill_color": "warning",
+          "color": "surface",
+          "direction": "right_to_left",
+          "radius": -1,
+          "anchor": "bottom_right",
+          "pivot": "bottom_right",
+          "offset": [
+            -24,
+            -24
+          ],
+          "size": [
+            300,
+            14
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Timer",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "{time}",
+          "text_size": 44,
+          "color": "text",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 2,
+          "outline_color": "#000000",
+          "shadow": 0,
+          "font": "sans",
+          "anchor": "top",
+          "pivot": "top",
+          "offset": [
+            0,
+            12
+          ],
+          "size": [
+            120,
+            56
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Rei Name",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "REI  {wins_a}",
+          "text_size": 22,
+          "color": "text",
+          "text_align": "left",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 2,
+          "outline_color": "#000000",
+          "shadow": 0,
+          "font": "sans",
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [
+            24,
+            56
+          ],
+          "size": [
+            220,
+            30
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Kai Name",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "{wins_b}  KAI",
+          "text_size": 22,
+          "color": "text",
+          "text_align": "right",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 2,
+          "outline_color": "#000000",
+          "shadow": 0,
+          "font": "sans",
+          "anchor": "top_right",
+          "pivot": "top_right",
+          "offset": [
+            -24,
+            56
+          ],
+          "size": [
+            220,
+            30
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Banner",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "{banner}",
+          "text_size": 64,
+          "color": "text",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 2,
+          "outline_color": "#000000",
+          "shadow": 0,
+          "font": "sans",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [
+            0,
+            -40
+          ],
+          "size": [
+            720,
+            90
+          ],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,7 @@
+{
+  "prompts": [
+    "Add a second truck on the far side and make it a race: which team loads more crates",
+    "Make the workers wobblier and give the crates a chance to break when they are dropped",
+    "Check the netcode: simulate four players at 150 ms in state sync and tell me the largest correction"
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "credits": [
+    {
+      "path": "assets/coin.wav",
+      "title": "Coin blip",
+      "author": "zigame",
+      "license": "own"
+    }
+  ]
+}

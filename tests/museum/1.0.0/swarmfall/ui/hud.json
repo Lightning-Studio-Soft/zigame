@@ -1,0 +1,233 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Screen",
+      "parent": null,
+      "components": {
+        "Screen": {
+          "name": "hud",
+          "pauses_world": false,
+          "captures_input": false,
+          "order": 0,
+          "dim": 0,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Wave",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "WAVE {wave} / {waves_total}",
+          "text_size": 34,
+          "color": "#3fd8ff",
+          "text_align": "left",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 1,
+          "outline_color": "#000000",
+          "shadow": 0,
+          "font": "",
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [28, 22],
+          "size": [420, 44],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Next Wave",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "next wave in {next_wave} s",
+          "text_size": 22,
+          "color": "muted",
+          "text_align": "left",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [28, 68],
+          "size": [420, 30],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Credits",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "CREDITS {credits}",
+          "text_size": 34,
+          "color": "#ffd23f",
+          "text_align": "right",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 1,
+          "outline_color": "#000000",
+          "shadow": 0,
+          "font": "",
+          "anchor": "top_right",
+          "pivot": "top_right",
+          "offset": [-28, 22],
+          "size": [420, 44],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Kills",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "{kills} destroyed   {turrets} turrets",
+          "text_size": 22,
+          "color": "muted",
+          "text_align": "right",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "top_right",
+          "pivot": "top_right",
+          "offset": [-28, 68],
+          "size": [420, 30],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Base Label",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "BASE",
+          "text_size": 22,
+          "color": "#3fd8ff",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "bottom",
+          "pivot": "bottom",
+          "offset": [0, -64],
+          "size": [300, 28],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Base Health",
+      "parent": 0,
+      "components": {
+        "Bar": {
+          "source": "{base_health}",
+          "min": 0,
+          "max": 1000,
+          "fill_color": "#3fd8ff",
+          "color": "#10151f",
+          "direction": "left_to_right",
+          "radius": -1,
+          "anchor": "bottom",
+          "pivot": "bottom",
+          "offset": [0, -30],
+          "size": [520, 22],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Swarm",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "SWARM {alive}",
+          "text_size": 28,
+          "color": "#ff4d7a",
+          "text_align": "left",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 1,
+          "outline_color": "#000000",
+          "shadow": 0,
+          "font": "",
+          "anchor": "bottom_left",
+          "pivot": "bottom_left",
+          "offset": [28, -26],
+          "size": [420, 40],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Hint",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "WASD fly   Space build (100)   F fire",
+          "text_size": 20,
+          "color": "muted",
+          "text_align": "right",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "bottom_right",
+          "pivot": "bottom_right",
+          "offset": [-28, -30],
+          "size": [520, 28],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    }
+  ]
+}

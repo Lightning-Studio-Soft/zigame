@@ -329,27 +329,8 @@ fn writeRowsAs(jws: *Stringify, table: *const RowsDescriptor, ptr: [*]const u8, 
     try jws.endArray();
 }
 
-/// Whether the field holds the same value at `ptr` as at `default`, as the
-/// file would spell it: a string by its text (not the bytes after it), a
-/// float by value (so -0 is 0, as `writeNumber` writes it).
-pub fn atDefault(descriptor: *const FieldDescriptor, ptr: [*]const u8, default: [*]const u8) bool {
-    return switch (descriptor.field_type) {
-        .float => field_access.readFloat(ptr, descriptor) == field_access.readFloat(default, descriptor),
-        .int => field_access.readInt(ptr, descriptor) == field_access.readInt(default, descriptor),
-        .bool => field_access.readBool(ptr, descriptor) == field_access.readBool(default, descriptor),
-        .vec2, .vec3, .vec4, .color => blk: {
-            const lanes = field_access.readLanes(ptr, descriptor);
-            const want = field_access.readLanes(default, descriptor);
-            for (lanes[0..descriptor.field_type.lanes()], want[0..descriptor.field_type.lanes()]) |a, b| {
-                if (a != b) break :blk false;
-            }
-            break :blk true;
-        },
-        .string => std.mem.eql(u8, field_access.readString(ptr, descriptor), field_access.readString(default, descriptor)),
-        .enum_field => std.mem.eql(u8, field_access.readEnumName(ptr, descriptor) orelse "", field_access.readEnumName(default, descriptor) orelse ""),
-        .entity => field_access.readEntity(ptr, descriptor) == field_access.readEntity(default, descriptor),
-    };
-}
+/// Whether a field holds its default, as the file would spell it.
+pub const atDefault = field_access.atDefault;
 
 /// Stream one field's value per the conventions above.
 pub fn writeField(jws: *Stringify, descriptor: *const FieldDescriptor, ptr: [*]const u8) Stringify.Error!void {

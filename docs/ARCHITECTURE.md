@@ -155,6 +155,8 @@ src/
 │                       jobs.zig (the deterministic job system, docs/SCALE.md: partitions by index, outputs per partition, reductions folded by the caller in index order — the same rows on 1 or 8 threads; the caller alone on a single-threaded build)
 ├── web/                the browser game (docs/WEB.md): game_host.zig (`web.Host`: one project driven a frame at a time), keys.zig + pads.zig (the page's keys and Standard Gamepad in the engine's names); host.zig is the wasm32-wasi module root (the `zigame_web_*` exports), NOT part of core — `core.web` is
 ├── schema/             JSON Schema export generated from the Component Registry
+├── surface/            The public surface as text, each release's frozen (<version>.txt), and what a newer engine may change;
+│                       the games older versions made are tests/museum/ (docs/TESTING.md -> "The museum")
 ├── templates/          embedded project templates (empty, sandbox3d, platformer, top_down_2d, platformer_game) and the example games (mushroom_forest,
 │                       sky_climb, afterimage, seedworld, swarmfall, knockabout), loaded by project/templates.zig — docs/TEMPLATES.md
 ├── package/            packaging and publishing (docs/PACKAGING.md): bundle.zig, single_file.zig, the platform artefacts (mac_app, targz, deb, inno,
@@ -259,6 +261,7 @@ zigame                       one executable: `zigame <cmd>` CLI, `zigame editor`
 ├─ src/project/   project.json, scenes/, assets/ loader; validation; embedded templates
 │                 (src/templates/); the engine-written agent files; file watcher   exists
 ├─ src/schema/    JSON Schema generated from the Component Registry                 exists
+├─ src/surface/   The public surface, frozen at each release and compared         exists
 ├─ src/knowhow/   the index `how_to` answers from: registry, tools, docs, shipped games  exists
 ├─ src/ops/       api.zig (the contract) + Session: ONE function per operation;
 │                 mailbox proxy for worker threads                                  exists

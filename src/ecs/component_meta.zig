@@ -106,6 +106,12 @@ pub const FieldDescriptor = struct {
     /// `src/scene/fixtures/format-1.0.0.json`, which must round-trip byte for
     /// byte (docs/PROJECT_FORMAT.md -> "Fields at their defaults").
     omit_default: bool = false,
+    /// **The release that added the field** (`"1.1.0"`); "" for one 1.0.0 had.
+    /// The state digest skips it while it holds its default, so a replay an
+    /// older zigame recorded still verifies. Set it with `omit_default` on
+    /// every field added to a component a release already had
+    /// (`surface/surface_tests.zig` holds that).
+    since: []const u8 = "",
     /// **The heading this field is drawn under in the inspector**, closed while
     /// every field under it holds its default (`editor/drawer_sections.zig`);
     /// "" draws it with no heading. Neighbours with the same section share one
@@ -152,6 +158,9 @@ pub const RowsDescriptor = struct {
     /// A table added to a component after 1.0.0: a file leaves it out while it
     /// has no rows (`FieldDescriptor.omit_default`, for a whole table).
     omit_default: bool = false,
+    /// The release that added the table (`FieldDescriptor.since`): the digest
+    /// skips it while it has no rows.
+    since: []const u8 = "",
 };
 
 /// Metadata for a registered component type.

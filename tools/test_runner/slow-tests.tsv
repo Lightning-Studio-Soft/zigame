@@ -27,6 +27,7 @@
 38738133800	editor.gate13_tests
 37708031700	editor.chrome_tests
 36326002800	editor.settings_buses_tests
+35000000000	ops.museum_tests
 34803050100	ops.examples_tests
 34178610800	editor.welcome_tests
 33181505100	net.many_actions_net_tests

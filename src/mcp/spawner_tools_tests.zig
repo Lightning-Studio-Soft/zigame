@@ -106,7 +106,7 @@ fn spawnedId(answer: []const u8) !api.Entity {
 /// the seed put them, with the speed and colour their rows drew; the same on
 /// every machine (docs/TESTING.md → "Determinism"). Re-pin it in the commit
 /// that moves it on purpose.
-const ball_game_first_frame: u64 = 0x3cfa47c14b0633f2;
+const ball_game_first_frame: u64 = 0x78d7e5c206d626ce;
 
 test "the ball game: one spawner bursts 500 bouncing balls in two agent calls, a few hundred bytes of scene, one digest" {
     const fixture = try Fixture.init();

@@ -1,0 +1,37 @@
+{
+  "generator": "sound",
+  "version": 1,
+  "preset": "land",
+  "seed": 0,
+  "params": {
+    "wave": "sine",
+    "frequency": 120,
+    "slide": -3,
+    "slide_change": 0,
+    "min_frequency": 0,
+    "vibrato_depth": 0,
+    "vibrato_rate": 6,
+    "arpeggio": [],
+    "arpeggio_step": 0.10000000149011612,
+    "duty": 0.5,
+    "duty_sweep": 0,
+    "repeat": 0,
+    "attack": 0,
+    "sustain": 0.019999999552965164,
+    "punch": 0.6499999761581421,
+    "decay": 0.14000000059604645,
+    "phaser_offset": 0,
+    "phaser_sweep": 0,
+    "lowpass": 900,
+    "lowpass_sweep": 0,
+    "resonance": 0,
+    "highpass": 0,
+    "highpass_sweep": 0,
+    "volume": 0.41999998688697815,
+    "seed": 0
+  },
+  "made": {
+    "bytes": 14156,
+    "sha256": "7de329f9810a04f19837674e109784fe0e561f99aea8455fb5c43f68a2215398"
+  }
+}

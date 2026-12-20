@@ -223,3 +223,25 @@ pub fn writeEntity(ptr: [*]u8, descriptor: *const FieldDescriptor, entity: Entit
 test {
     _ = @import("field_access_tests.zig");
 }
+
+/// Whether the field holds the same value at `ptr` as at `default`, as the
+/// file would spell it: a string by its text (not the bytes after it), a
+/// float by value (so -0 is 0, as `writeNumber` writes it).
+pub fn atDefault(descriptor: *const FieldDescriptor, ptr: [*]const u8, default: [*]const u8) bool {
+    return switch (descriptor.field_type) {
+        .float => readFloat(ptr, descriptor) == readFloat(default, descriptor),
+        .int => readInt(ptr, descriptor) == readInt(default, descriptor),
+        .bool => readBool(ptr, descriptor) == readBool(default, descriptor),
+        .vec2, .vec3, .vec4, .color => blk: {
+            const lanes = readLanes(ptr, descriptor);
+            const want = readLanes(default, descriptor);
+            for (lanes[0..descriptor.field_type.lanes()], want[0..descriptor.field_type.lanes()]) |a, b| {
+                if (a != b) break :blk false;
+            }
+            break :blk true;
+        },
+        .string => std.mem.eql(u8, readString(ptr, descriptor), readString(default, descriptor)),
+        .enum_field => std.mem.eql(u8, readEnumName(ptr, descriptor) orelse "", readEnumName(default, descriptor) orelse ""),
+        .entity => readEntity(ptr, descriptor) == readEntity(default, descriptor),
+    };
+}

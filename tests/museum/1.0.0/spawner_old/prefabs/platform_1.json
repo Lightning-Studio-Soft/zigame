@@ -1,0 +1,52 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Platform 1",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3, 1, 3]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#7fb069",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "platform"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1.5, 0.5, 1.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    }
+  ]
+}

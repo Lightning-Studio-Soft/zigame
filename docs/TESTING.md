@@ -124,6 +124,11 @@ every entity's id, name and parent, and every field of every registered componen
   the padding between an `f32` and a 16-byte `math.Vec` (which is `undefined` in a struct
   literal, i.e. stack garbage) never reaches the hash. A byte-wise digest reports "changed"
   on two identical worlds.
+- **A field newer than a release is state only once it is used.** A field or row table added
+  to a component a release already had names that release's successor in its descriptor
+  (`.since = "1.1.0"`), and the digest leaves it out while it holds its default or has no
+  rows. So a `.replay` recorded by an older zigame still verifies. `src/surface/surface_tests.zig`
+  fails on such a field that is not marked.
 - **Floats are canonicalised**: `-0.0` hashes as `0.0`, and every NaN as one pattern. A
   digest difference therefore always means a real state difference. (A NaN where a number
   belongs is reported by the guard below, not by a silent mismatch.)
@@ -2177,6 +2182,30 @@ must itself be reached from a root's `test {}` block**, not merely from code a t
 CI holds every file to it, because it runs the core tier as lists of filters ("CI" below):
 `tools/graph plan` names any test file a filter cannot find, with the chain that reaches it,
 and the plan fails until `core.zig`'s test block names the file that reaches it.
+
+## The museum: games older versions made
+
+`tests/museum/<version>/<game>/` holds projects **as a released zigame wrote them**, each with a
+`play.replay` that release recorded: its inputs, and its state digest every 30 frames.
+`src/ops/museum_tests.zig` copies each to a temporary folder and asks four things of today's
+engine:
+
+- the game replays, and every digest is the one its own version recorded;
+- `check` finds no error in it;
+- loading and saving its scenes changes no byte;
+- the files are still the ones that were frozen (`tests/museum/museum.zig` keeps a hash of each).
+
+It covers what the public surface cannot (docs/PROJECT_FORMAT.md → "What a version promises"):
+a name that is still there and behaves differently.
+
+**A game that stops matching is a break, not a digest to re-pin.** Keep the old behaviour for
+what an old project can contain. A field added to an existing component is the usual cause:
+mark it `.since` ("The state digest").
+
+**A release adds its own games**: make them with that release's download, not with a build of the
+tree, let it replay a list of inputs with `--digest`, put every 30th digest in the recording as a
+`{"frame":N,"digest":"…"}` row, then add the folder and list it in `museum.zig`. The test prints the
+hash to write there.
 
 ## The web build's digest check
 

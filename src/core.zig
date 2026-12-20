@@ -411,6 +411,8 @@ test {
     _ = @import("project/debug_draw_file.zig");
     // One engine version, and every reader of it held to it.
     _ = @import("version_tests.zig");
+    // What each release promised, and that this engine still has it.
+    _ = @import("surface/surface.zig");
     // **Files this binary reached only through a function body.** Their tests
     // ran unfiltered — some named test's body happened to touch them — but
     // `-Dtest-filter=<their name>` analyses no such body, so the filter found

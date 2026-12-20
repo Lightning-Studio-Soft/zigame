@@ -201,3 +201,37 @@ test "a draw-only field is not state: followers leave the digest alone, the crow
     followed.world.getComponentMut(5, components.Crowd).?.speed = 5;
     try std.testing.expect(alone.digest() != followed.digest());
 }
+
+test "a field or table newer than a release leaves the digest alone while it is unused, so an old replay verifies" {
+    const component_meta = @import("../ecs/component_meta.zig");
+    const Old = struct { speed: f32 = 2 };
+    const Row = struct { weight: f32 = 1 };
+    const New = struct {
+        speed: f32 = 2,
+        boost: f32 = 3,
+        rows: [4]Row = @splat(.{}),
+        row_count: u8 = 0,
+    };
+    const old_meta = component_meta.describe(Old, .{ .name = "Mover" }, &.{.{ .name = "speed", .field_type = .float }});
+    const new_meta = component_meta.describeWithRows(New, .{ .name = "Mover" }, &.{
+        .{ .name = "speed", .field_type = .float },
+        .{ .name = "boost", .field_type = .float, .omit_default = true, .since = "1.1.0" },
+    }, &.{.{
+        .name = "rows",
+        .count_field = "row_count",
+        .fields = &.{.{ .name = "weight", .field_type = .float }},
+        .omit_default = true,
+        .since = "1.1.0",
+    }});
+    const old: Old = .{ .speed = 5 };
+    var new: New = .{ .speed = 5 };
+    const before = digest.componentDigest(&old_meta, std.mem.asBytes(&old));
+    try std.testing.expectEqual(before, digest.componentDigest(&new_meta, std.mem.asBytes(&new)));
+    // Used, it is state like any other.
+    new.boost = 4;
+    const boosted = digest.componentDigest(&new_meta, std.mem.asBytes(&new));
+    try std.testing.expect(boosted != before);
+    new.boost = 3;
+    new.row_count = 1;
+    try std.testing.expect(digest.componentDigest(&new_meta, std.mem.asBytes(&new)) != before);
+}

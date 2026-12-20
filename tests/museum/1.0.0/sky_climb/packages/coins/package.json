@@ -1,0 +1,5 @@
+{
+  "name": "coins",
+  "version": "1.0.0",
+  "description": "Coins that spin, bob and collect themselves, and a score HUD that counts them."
+}

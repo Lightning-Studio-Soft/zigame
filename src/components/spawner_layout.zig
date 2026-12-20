@@ -162,6 +162,7 @@ pub const rows_descriptor = component_meta.RowsDescriptor{
     .count_field = "variation_count",
     .fields = &variation_fields,
     .omit_default = true,
+    .since = "1.1.0",
     .tooltip = "Each copy gets its own value of these fields, drawn between min and max from the seed: the same copy gets the same value every run. At most 8 rows.",
 };
 

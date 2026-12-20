@@ -1,0 +1,6 @@
+{
+  "base_color": [0.05, 0.05, 0.05, 1],
+  "emissive": [0.2, 0.75, 1, 1],
+  "emissive_strength": 4,
+  "roughness": 0.4
+}

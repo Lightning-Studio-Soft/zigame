@@ -1,0 +1,125 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Screen",
+      "parent": null,
+      "components": {
+        "Screen": {
+          "name": "game_over",
+          "pauses_world": false,
+          "captures_input": false,
+          "order": 300,
+          "dim": 0.6,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Backdrop",
+      "parent": 0,
+      "components": {
+        "Panel": {
+          "color": "none",
+          "border_color": "none",
+          "border": 0,
+          "radius": 0,
+          "padding": 48,
+          "layout": "column",
+          "gap": 26,
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [100, 100],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Result",
+      "parent": 1,
+      "components": {
+        "Text": {
+          "text": "{result}",
+          "text_size": 80,
+          "color": "#ff4d7a",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 2,
+          "outline_color": "#000000",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [80, 11],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Summary",
+      "parent": 1,
+      "components": {
+        "Text": {
+          "text": "{summary}",
+          "text_size": 32,
+          "color": "text",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [80, 5],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Again",
+      "parent": 1,
+      "components": {
+        "Text": {
+          "text": "Press Enter or Start to play again",
+          "text_size": 30,
+          "color": "#3fd8ff",
+          "text_align": "center",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "center",
+          "pivot": "center",
+          "offset": [0, 0],
+          "size": [80, 5],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": true
+        }
+      }
+    }
+  ]
+}

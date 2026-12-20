@@ -1,0 +1,74 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Screen",
+      "parent": null,
+      "components": {
+        "Screen": {
+          "name": "hud",
+          "pauses_world": false,
+          "captures_input": false,
+          "order": 0,
+          "dim": 0,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Level",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "{level.number}. {level.name}",
+          "text_size": 28,
+          "color": "",
+          "text_align": "left",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "",
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [0, 0],
+          "size": [40, 6],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Counter",
+      "parent": 0,
+      "components": {
+        "Text": {
+          "text": "Coins {coins}   Lives {lives}   {level.time}",
+          "text_size": 28,
+          "color": "",
+          "text_align": "right",
+          "wrap": false,
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": "",
+          "shadow": 0,
+          "font": "mono",
+          "anchor": "top_right",
+          "pivot": "top_right",
+          "offset": [0, 0],
+          "size": [50, 6],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": true,
+          "visible": true
+        }
+      }
+    }
+  ]
+}
