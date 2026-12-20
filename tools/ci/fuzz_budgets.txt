@@ -45,6 +45,7 @@ zip 2000
 
 # the slowest: a picture decoded, a garment stepped, a crowd restored
 crowd_state 1000
+engine_list 1000
 engine_release 1000
 garment 1000
 net_packet 1000

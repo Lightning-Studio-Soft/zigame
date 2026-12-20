@@ -574,6 +574,11 @@ zig-out/bin/zigame runtimes [ls [--json] | fetch <windows-x86_64|linux-x86_64|ma
                                                # the other platforms' zigame launchers this engine pins (src/package/runtimes/
                                                # <engine>.json: url, size, sha256), cached per user and re-hashed on every use;
                                                # the pin is EMPTY until an engine release is cut (.github/workflows/release.yml)
+zig-out/bin/zigame engine [ls [dir]] [--refresh] [--json]   # the zigame versions kept side by side: released, here, the one a project runs on
+                                               # and a newer fix for it (offered, never taken); asks nobody; --refresh reads the signed
+                                               # list of releases first (docs/PACKAGING.md -> "Engines kept side by side")
+zig-out/bin/zigame engine fetch <version>      # download that version from its release, check its size and SHA-256, keep it beside the
+                                               # others; exit 1 when nothing was kept. The agent's fetch_engine asks you every time
 zig-out/bin/zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]
                                                # "Publish from GitHub" (the write_publish_workflow op/tool): writes
                                                # .github/workflows/zigame-publish.yml — on every v* tag, one job per PINNED

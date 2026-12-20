@@ -340,7 +340,7 @@ pub fn parse(allocator: Allocator, bytes: []const u8) ParseError!Manifest {
 
 /// https, a plausible size, and a lower-case 64-hex digest (one spelling, so a
 /// digest compares as bytes and names a cache folder the same way everywhere).
-fn validEntry(entry: Entry) bool {
+pub fn validEntry(entry: Entry) bool {
     if (!update.isSecureUrl(entry.url)) return false;
     if (entry.size == 0 or entry.size > max_runtime_bytes) return false;
     if (entry.sha256.len != digest_hex_len) return false;

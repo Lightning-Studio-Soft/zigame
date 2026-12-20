@@ -39,6 +39,7 @@ const blender_command = @import("blender_command.zig");
 const tripo_command = @import("tripo_command.zig");
 const tripo_key = @import("../tripo/key.zig");
 const drive_command = @import("drive_command.zig");
+const engine_commands = @import("engine_commands.zig");
 const permissions_command = @import("permissions_command.zig");
 const turbo_command = @import("turbo_command.zig");
 const lanes_commands = @import("lanes_commands.zig");
@@ -222,6 +223,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .update_check => return launched_game.runUpdateCheck(init, invocation, out),
         .update => return runUpdate(init, invocation, out),
         .runtimes => return build_commands.runRuntimes(init, invocation, out),
+        .engine => return engine_commands.run(init, invocation, out),
         .publish_workflow => return build_commands.runPublishWorkflow(init, invocation, out),
         .agent_files => return runAgentFiles(init, invocation, out),
         .agent_model => return runAgentModel(init, invocation, out),

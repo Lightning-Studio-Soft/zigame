@@ -433,6 +433,20 @@ pub fn rollbackEngineUpdate(ctx: Context, out: *Stringify) CallError!void {
     try writeTextResult(out, json);
 }
 
+/// `list_engines`: the zigame versions on this machine and the one the
+/// project names (read-only; it asks nobody).
+pub fn listEngines(ctx: Context, out: *Stringify) CallError!void {
+    const json = ctx.ops.listEngines(ctx.arena) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
+/// `fetch_engine`: a zigame version's download, after the person's yes on the
+/// card (`requires_user_interaction`, every time).
+pub fn fetchEngine(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const json = ctx.ops.fetchEngine(ctx.arena, try args.requiredString("version")) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
 /// `{"on":["colliders"],"layers":[{"name":"colliders","label":"Colliders","on":true,"draws":"…"}, …]}`
 pub fn getDebugDraw(ctx: Context, out: *Stringify) CallError!void {
     const current = ctx.ops.getDebugDraw() catch |err| return writeOpsError(out, err);

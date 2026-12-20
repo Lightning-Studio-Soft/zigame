@@ -1305,6 +1305,47 @@ whose download is not in the folder is left out of the list, and those installs 
 Download link. The list is good for 180 days (its signed `expires`): a release still the newest
 after that is signed again and its list replaced, or installs stop updating to it.
 
+### Engines kept side by side
+
+A game is made with one version of zigame: `project.json` → `engine`. Other versions are kept
+beside the one you installed, each as the single program its release published:
+
+```
+<cache>/zigame/engines/            %LOCALAPPDATA%\zigame\engines, ~/Library/Caches/zigame/engines, ~/.cache/zigame/engines
+  zigame-engines.json              the list of releases, when one was read
+  1.0.0-9e04c8aecc954ca0/          the version and the first 16 characters of its SHA-256
+    zigame                         zigame.exe on Windows
+```
+
+```bash
+zigame engine ls [dir]             # what is here, what was released, what a project runs on
+zigame engine ls --refresh         # read the signed list of releases first
+zigame engine fetch 1.0.0          # download that version from its release
+```
+
+Nothing is downloaded until a person asks: that command, a click, or the agent's `fetch_engine`
+after its approval card, which asks every time. Nothing in the folder is ever deleted by zigame;
+delete a version's folder by hand when you no longer want it.
+
+**What is believed.** An engine counts only when its size and SHA-256 are the ones its release
+published, read again every time it is looked up; one that differs is *damaged*, is never started,
+and `engine fetch` replaces it. The digests come from two places:
+
+- **The pins in this zigame** (`src/package/runtimes/<version>.json`): every release older than it.
+  They need no network and win over the list.
+- **`zigame-engines.json`**, the signed list on the newest release. It names the releases made after
+  this zigame on an older line, such as 1.0.1. The rules are `zigame-update.json`'s: nothing in it
+  is read before its signature verifies with the release key built into zigame
+  (`update_release_key.zig`), an older list never replaces a newer one, and after its `expires` it
+  fetches nothing. An engine only the list names keeps a copy of that list beside it, so it can
+  still be checked with no network and after the list expired.
+
+A fix on the project's line (1.0.1 for a project on 1.0.0) is named beside it, and is never taken
+by itself: the version that runs is the one `project.json` names.
+
+Maintainers: a release that fixes an older line has to be in the list on the **newest** release, or
+no zigame learns of it. `engine_store_list.render` writes the list in its signed form.
+
 ## Platform tools
 
 `zigame build` runs the tool that finishes an artefact when it is on the machine
