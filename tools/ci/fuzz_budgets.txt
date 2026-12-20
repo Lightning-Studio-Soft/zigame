@@ -14,6 +14,7 @@ cube_lut 5000
 draco 5000
 gltf 5000
 hdr 5000
+height_map 5000
 import_sidecar 5000
 jpeg 5000
 material 5000
