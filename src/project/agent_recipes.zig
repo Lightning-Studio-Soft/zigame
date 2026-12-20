@@ -603,6 +603,42 @@ pub const all = [_]Recipe{
         },
     },
     .{
+        .key = "landscape",
+        .title = "Landscape: large ground from a height map",
+        .when = "before ground larger than a few hundred metres, or shaped by a height map",
+        .intro =
+        \\A `Terrain` with a `heightmap` is ground from a file: up to 8193 x 8193 samples, 8 x 8 km at
+        \\a metre, drawn in tiles that grow coarser far off and solid everywhere (no `Collider` to
+        \\add). The file, under `assets/`: a 16-bit grey PNG, a raw
+        \\`.r16` (little-endian, rows from -Z to +Z), or tiles as `land/tile_{x}_{y}.r16`. Never 8
+        \\bits: it stands in steps. `size` is the side in metres: samples a side less one is a metre a
+        \\sample. `height` is black to white, up from the entity's own height.
+        \\
+        \\**No file yet?** Write one with a short script of your own, 1025 or 2049 a side: numbers
+        \\-> 0..65535 -> two bytes each. Give it large shapes first (a valley to play in, one
+        \\landmark), then finer ones. Place things by asking for the ground: `zigame.terrain.height(x, z)`
+        \\and `zigame.terrain.normal(x, z)` answer anywhere on the map, drawn or not.
+        ,
+        .tools = &.{"eval"},
+        .example = &.{
+            .{ .tool = "spawn", .args = "{\"name\":\"Land\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"Terrain\":{\"heightmap\":\"land.r16\",\"size\":1024,\"height\":160,\"material\":\"#5d7a45\"}}}", .note = "assets/land.r16, 1025 x 1025 samples" },
+            .{ .tool = "eval", .args = "{\"expression\":\"terrain.height(120, -80)\"}", .note = "where to stand something" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Ball\",\"components\":{\"Transform\":{\"position\":[120,165,-80]},\"MeshRenderer\":{\"mesh\":\"sphere\"},\"Collider\":{\"shape\":\"sphere\",\"size\":[0.5,0.5,0.5]},\"RigidBody\":{\"motion\":\"dynamic\"}}}" },
+        },
+        .verify = &.{
+            .{ .tool = "check", .note = "a map that is missing, not grey, not square or too large is named" },
+            .{ .tool = "play" },
+            .{ .tool = "step", .args = "{\"frames\":480}" },
+            .{ .tool = "eval", .args = "{\"expression\":\"Ball.Transform.position.y - terrain.height(Ball.Transform.position.x, Ball.Transform.position.z)\"}", .note = "above 0: it stands on the ground" },
+            .{ .tool = "screenshot", .note = "near the ground, then from far and above", .runs = false },
+            .{ .tool = "stop" },
+        },
+        .outro =
+        \\A camera that sees the far hills needs `Camera.far` past them, and fog in the `Environment`
+        \\gives them their distance.
+        ,
+    },
+    .{
         .key = "crowds",
         .title = "Crowds",
         .when = "before hundreds of units marching on a target",

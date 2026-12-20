@@ -58,7 +58,7 @@ pub const State = struct {
     /// Static mesh bodies built for standard `Terrain` heightfield entities,
     /// keyed by entity -> parameter/transform signature hash.
     terrain_bodies: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
-    /// The maps of terrains with a height map.
+    /// The maps and the ground of terrains with a height map.
     height_maps: height_terrain_ops.State = .{},
     /// The physics world was reset: every body is gone, add them again.
     bodies_stale: bool = false,
@@ -104,7 +104,7 @@ pub fn update(session: *Session) void {
 /// built now, before the step — a body must never fall through ground that
 /// was still pending. The rest streams within the budget in `pump`.
 pub fn tick(session: *Session) void {
-    height_terrain_ops.load(session);
+    height_terrain_ops.tick(session);
     syncInstances(session);
     if (session.procgen.registry.count() > 0) {
         // The game's own camera, always: what a frame builds is simulation
@@ -156,6 +156,7 @@ pub fn recentreOrigin(session: *Session) void {
         simulation.sync(&session.world);
         for (speeds.items) |speed| _ = simulation.setVelocity(speed.entity, speed.velocity);
         session.procgen.bodies_stale = true;
+        height_terrain_ops.tick(session);
         syncPhysics(session);
     }
     const now = floating_origin.stateOf(&session.world) orelse return;
@@ -587,7 +588,7 @@ fn syncTerrainPhysics(session: *Session) void {
 
     for (terrains) |entity| {
         const terrain = (session.world.getComponent(entity, components.Terrain) orelse continue).*;
-        // The noise is not what a height map's terrain shows.
+        // A height map is ground of its own (`height_terrain_ops.zig`).
         if (terrain.getHeightmap().len > 0) continue;
         const transform = hierarchy.worldTransform(&session.world, entity);
         wanted.put(allocator, entity, {}) catch return;
@@ -998,7 +999,7 @@ pub fn scriptNormal(ctx: *anyopaque, point: [3]f32) ?[3]f32 {
 
 /// Ground height hook handed to `Crowds` so units walk on `Planet` / `TerrainVolume` surfaces.
 pub fn crowdGroundHook(session: *Session) ?crowd_system.GroundHook {
-    if (session.procgen.registry.count() == 0) {
+    if (session.procgen.registry.count() == 0 and !height_terrain_ops.any(session)) {
         if (session.world.entitiesWith(components.Planet).len == 0 and session.world.entitiesWith(components.TerrainVolume).len == 0) {
             return null;
         }
@@ -1025,11 +1026,13 @@ fn crowdProcgenSignature(ctx: *anyopaque) u64 {
         count += 1;
     }
     hasher.update(std.mem.asBytes(&count));
+    height_terrain_ops.crowdSignature(session, &hasher);
     return hasher.final();
 }
 
 fn crowdProcgenHeightAt(ctx: *anyopaque, x: f32, z: f32, ref_y: f32) ?f32 {
     const session: *Session = @ptrCast(@alignCast(ctx));
+    if (height_terrain_ops.crowdHeightAt(session, x, z)) |height| return height;
     syncInstances(session);
     const instance = instanceNear(session, .{ x, ref_y, z }) orelse return null;
     var local = toLocal(session, instance.entity, .{ x, ref_y, z });

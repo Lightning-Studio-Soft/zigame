@@ -1,6 +1,9 @@
 //! A `Terrain` on a height map through the Session's doors (docs/RENDERING.md
-//! → "Height maps"): `zigame.terrain.*` answers from the map in a process that
-//! never drew a frame, and a file that changes is read again.
+//! → "Height maps", docs/PHYSICS.md → "Height maps"): `zigame.terrain.*`
+//! answers from the map in a process that never drew a frame; a body stands on
+//! it wherever it is dropped, whatever the camera does; a long look around
+//! before Play, a Stop and another machine change nothing a digest sees; a file
+//! that changes is read again.
 const std = @import("std");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
@@ -141,7 +144,81 @@ test "height_terrain: a map that is not there leaves no ground, and the game goe
     try expect(fixture.place(ball)[1] < fixture.groundAt(10, 20).?);
 }
 
-test "height_terrain: a file that changed is read again" {
+test "height_terrain: a body dropped anywhere stands on the map, and a ray across the valley hits it" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.session.ops();
+    const land = try ops.spawn(.{ .name = "Land", .components_json = land_json });
+    var balls: [25]api.Entity = undefined;
+    for (&balls, 0..) |*entity, index| {
+        const column: f32 = @floatFromInt(index % 5);
+        const row: f32 = @floatFromInt(index / 5);
+        entity.* = try fixture.ball(-230 + column * 120, -220 + row * 120);
+    }
+    try ops.setPlayState(.playing);
+    var lowest: f32 = 1000;
+    for (0..300) |_| {
+        try ops.step(1);
+        for (balls) |entity| {
+            const now = fixture.place(entity);
+            const ground = fixture.groundAt(now[0], now[2]) orelse continue;
+            lowest = @min(lowest, now[1] - ground);
+        }
+    }
+    try expect(lowest > 0);
+    const simulation = fixture.session.physics.?;
+    const hit = simulation.raycast(math.vec3(260, 60, 270), math.vec3(-1, -0.12, -1), 700) orelse return error.TestUnexpectedResult;
+    try expectEqual(@as(u64, land), hit.entity);
+    try std.testing.expectApproxEqAbs(fixture.groundAt(hit.point[0], hit.point[2]).?, hit.point[1], 0.05);
+}
+
+test "height_terrain: a long look around, a Stop and a fresh start play the same game" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.session.ops();
+    _ = try ops.spawn(.{ .name = "Land", .components_json = land_json });
+    const first = try fixture.ball(40, 60);
+    const second = try fixture.ball(40.1, 60.1);
+    _ = .{ first, second };
+    try ops.saveScene("scenes/main.json");
+
+    // Straight into Play: the map and the ground are waited for.
+    try fixture.reopen();
+    var digests: [3]u64 = undefined;
+    try fixture.session.ops().setPlayState(.playing);
+    try fixture.session.ops().step(200);
+    digests[0] = fixture.session.stateDigest();
+
+    // Stop, and Play again.
+    try fixture.session.ops().setPlayState(.stopped);
+    for (0..5) |_| _ = fixture.session.pump();
+    try fixture.session.ops().setPlayState(.playing);
+    try fixture.session.ops().step(200);
+    digests[1] = fixture.session.stateDigest();
+
+    // Another machine: many frames drawn first, the map there long before,
+    // and the camera somewhere else.
+    try fixture.reopen();
+    fixture.session.setProcgenFocus(.{ 900, 40, -900 });
+    while (true) {
+        _ = fixture.session.pump();
+        const state = &fixture.session.procgen.height_maps;
+        if (state.maps.items.len == 1 and state.maps.items[0].shapes.items.len == 1 and state.maps.items[0].shapes.items[0].work.done) break;
+        try std.testing.io.sleep(.fromMilliseconds(1), .awake);
+    }
+    // Ready, and not in the physics world before a tick puts it there.
+    try expectEqual(@as(usize, 0), fixture.session.physics.?.heightFieldCount());
+    try fixture.session.ops().setPlayState(.playing);
+    for (0..200) |_| {
+        _ = fixture.session.pump();
+        try fixture.session.ops().step(1);
+    }
+    digests[2] = fixture.session.stateDigest();
+    try expectEqual(digests[0], digests[1]);
+    try expectEqual(digests[0], digests[2]);
+}
+
+test "height_terrain: a file that changed is read again, and the ground under a running game with it" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
     const ops = fixture.session.ops();
@@ -159,6 +236,64 @@ test "height_terrain: a file that changed is read again" {
     const after = (try fixture.askHeight(10, 20)).?;
     try std.testing.expectApproxEqAbs((before + 5) * 0.75 - 5, after, 0.01);
     try ops.step(1);
-    // The old map is gone.
+    const hit = fixture.session.physics.?.raycast(math.vec3(10, 200, 20), math.vec3(0, -1, 0), 400) orelse return error.TestUnexpectedResult;
+    try std.testing.expectApproxEqAbs(after, hit.point[1], 0.05);
+    // The old map and its shapes are gone.
     try expectEqual(@as(usize, 1), fixture.session.procgen.height_maps.maps.items.len);
+}
+
+test "height_terrain: two terrains share one map, a size of its own has its own ground, and none is left behind" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.session.ops();
+    const land = try ops.spawn(.{ .name = "Land", .components_json = land_json });
+    const far = try ops.spawn(.{ .name = "Far", .components_json =
+        \\{"Transform":{"position":[2000,0,0],"scale":[2,1,2]},"Terrain":{"size":512,"height":90,"heightmap":"land.r16"}}
+    });
+    try ops.setPlayState(.playing);
+    try ops.step(1);
+    const state = &fixture.session.procgen.height_maps;
+    try expectEqual(@as(usize, 1), state.maps.items.len);
+    try expectEqual(@as(usize, 2), state.maps.items[0].shapes.items.len);
+    try expectEqual(@as(usize, 2), fixture.session.physics.?.heightFieldCount());
+    const hit = fixture.session.physics.?.raycast(math.vec3(2200, 200, 100), math.vec3(0, -1, 0), 400) orelse return error.TestUnexpectedResult;
+    try expectEqual(@as(u64, far), hit.entity);
+    try std.testing.expectApproxEqAbs(fixture.map.heightAt(scale, 100, 50).?, hit.point[1], 0.05);
+    try std.testing.expectApproxEqAbs(hit.point[1], (try fixture.askHeight(2200, 100)).?, 0.05);
+
+    try ops.destroy(far);
+    try ops.step(1);
+    try expectEqual(@as(usize, 1), fixture.session.physics.?.heightFieldCount());
+    try expectEqual(@as(usize, 1), state.maps.items[0].shapes.items.len);
+    try ops.setComponent(.{ .entity = land, .component = "Terrain", .fields_json = "{\"heightmap\": \"\"}" });
+    try ops.step(1);
+    try expectEqual(@as(usize, 0), fixture.session.physics.?.heightFieldCount());
+    try expectEqual(@as(usize, 0), state.maps.items.len);
+    try expect(fixture.session.world.getComponent(land, height_map.Handle) == null);
+    // The noise it has without one is ground again.
+    try expectEqual(@as(usize, 1), fixture.session.physics.?.staticMeshCount());
+}
+
+test "height_terrain: a crowd's ground is the map" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.session.ops();
+    _ = try ops.spawn(.{ .name = "Land", .components_json = land_json });
+    _ = try ops.spawn(.{ .name = "Swarm", .components_json =
+        \\{"Transform":{"position":[10,0,20]},"Crowd":{"capacity":64,"region_size":40}}
+    });
+    try ops.setPlayState(.playing);
+    try ops.step(1);
+    var instances = fixture.session.crowds.instances.iterator();
+    const instance = (instances.next() orelse return error.TestUnexpectedResult).value_ptr.*;
+    const field = &instance.sim.field;
+    var checked: usize = 0;
+    for (0..field.cellCount()) |index| {
+        const cell: u32 = @intCast(index);
+        const centre = field.cellCentre(cell);
+        const ground = fixture.groundAt(centre[0], centre[1]) orelse continue;
+        try std.testing.expectApproxEqAbs(ground, field.ground[cell], 0.01);
+        checked += 1;
+    }
+    try expect(checked > 100);
 }

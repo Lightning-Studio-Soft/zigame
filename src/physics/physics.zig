@@ -32,6 +32,7 @@ pub const state = @import("state.zig");
 
 /// The simulation the engine talks to, over whichever backend the project picked.
 pub const PhysicsWorld = world.PhysicsWorld;
+pub const HeightField = world.HeightField;
 /// Which engine a project runs.
 pub const Engine = types.Engine;
 /// One contact starting or ending between two entities.
@@ -72,6 +73,8 @@ test {
     _ = @import("reset_tests.zig");
     // Streamed terrain chunks as static mesh bodies (docs/PROCGEN.md).
     _ = @import("static_mesh_tests.zig");
+    // The ground of a height map (docs/PHYSICS.md).
+    _ = @import("height_field_tests.zig");
     _ = @import("state.zig");
     _ = @import("active_ragdoll.zig");
     _ = @import("ragdoll_pose.zig");

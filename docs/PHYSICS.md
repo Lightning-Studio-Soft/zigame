@@ -1589,6 +1589,42 @@ and the next frame adds them again. Box2D has no mesh bodies: a 2D project's pla
 collide (one warning). A scaled entity collides at scale 1 (one warning). Tests:
 `physics/static_mesh_tests.zig`, `ops/procgen_ops_tests.zig`.
 
+## Height maps
+
+A `Terrain` with a `heightmap` (docs/RENDERING.md → "Height maps") is solid over **the whole of
+the map, at every sample, from the first tick**: nothing about the ground follows a camera, a body
+or what is drawn. So every peer, a replay and the game after a Stop stand on the same ground, a
+ray hits a hill kilometres off, and nothing falls through ground still on its way.
+
+It is **one static body with one Jolt `HeightFieldShape` over the whole map**
+(`physics/jolt_height_field.zig`), and a raycast hit on it names the terrain's entity. One, not a
+body for each piece: where two height fields meet, Jolt treats the edge as sharp from both sides
+whatever the ground does there, and a character walking across one on level ground rose 5 mm where
+it rises not a micrometre elsewhere. Jolt walks a power of two of blocks a side (with another count
+it reads blocks it never wrote), so the map is given as the smallest such square that holds it,
+with blocks of 4 to 7 samples and no ground past the map: 8,193 samples become 2,048 blocks of 5.
+Each sample is kept in 8 bits between its block's lowest and highest, so the ground a body stands
+on is within a 510th of a block's own height of the map's. `zigame.terrain.height` and `normal`
+read the map itself.
+
+- **The shape is built once for a map at a size**, on the loader's thread, in the background while
+  the game is stopped; the first tick waits for it. Moving the entity or pressing Stop reuses it,
+  changing `size`, `height` or the scale builds another. For 8,193 samples it takes about 2.6 s in
+  a release build and holds 159 MB by Jolt's own count.
+- **The body is made by the tick alone**, before any other body of that frame
+  (`ops/height_terrain_ops.zig`), so its id does not depend on how long the disk took.
+- **Every dynamic body is swept** along its step while a height map is ground, as `ccd` does: a
+  height field is a surface with nothing under it, and a small fast body would be past it in a step.
+- **A ball rolls without a hop.** The ground's body has Jolt's enhanced internal edge removal, for
+  every body that touches it: a contact just past a triangle's edge takes the triangle's own
+  normal. Without it a ball a metre across set rolling at 6 m/s hopped 10 cm crossing a vertex, as
+  it still does on a noise `Terrain`'s mesh (an old project rolls as it did). A character has its
+  own and never did.
+- No `Collider` is needed. A `Planet`'s chunks and a noise `Terrain` are static meshes as before.
+- Box2D has no height fields: in a 2D project a map is drawn and is not solid (one warning).
+
+Tests: `physics/height_field_tests.zig`, `ops/height_terrain_ops_tests.zig`.
+
 ## Spatial queries, dynamics, CCD, and character contacts
 
 Both 3D (Jolt) and 2D (Box2D) expose the same query and dynamics surface through `PhysicsWorld` and `zigame.physics.*`:

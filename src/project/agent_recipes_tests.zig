@@ -57,7 +57,7 @@ test "the guide has a recipe for each feature the roadmap names, in order" {
     // `finished_game` third: what a game played through is made of (the
     // owner after run 4, 2026-10-14).
     // `art_style` last: the look a person picks by name.
-    const keys = [_][]const u8{ "first_look", "real_game", "finished_game", "behaviours", "screens", "prefabs", "animation", "procgen", "crowds", "native", "publish", "art", "tripo", "sound", "stylized", "netcode", "fighting", "art_style" };
+    const keys = [_][]const u8{ "first_look", "real_game", "finished_game", "behaviours", "screens", "prefabs", "animation", "procgen", "landscape", "crowds", "native", "publish", "art", "tripo", "sound", "stylized", "netcode", "fighting", "art_style" };
     // Lengths first: a missing recipe fails here at run time, not as a compile error.
     try std.testing.expectEqual(keys.len, recipes.all.len);
     for (keys, 0..) |key, index| {

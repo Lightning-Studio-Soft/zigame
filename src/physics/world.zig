@@ -25,6 +25,8 @@ const jolt_world = @import("jolt_world.zig");
 const box2d_world = @import("box2d_world.zig");
 const layers = @import("layers.zig");
 const mesh_shapes = @import("mesh_shapes.zig");
+const jolt_height_field = @import("jolt_height_field.zig");
+const height_map = @import("../terrain/height_map.zig");
 const tile_colliders = @import("tile_colliders.zig");
 const state_mod = @import("state.zig");
 
@@ -42,6 +44,19 @@ pub const GroundInfo = types.GroundInfo;
 pub const WallInfo = types.WallInfo;
 pub const Engine = types.Engine;
 pub const LayerMatrix = layers.Matrix;
+/// The ground of a height map as one collision shape (docs/PHYSICS.md ->
+/// "Height maps"). A build without Jolt has none to make.
+pub const HeightField = if (has_jolt) jolt_height_field.HeightField else struct {
+    pub fn build(_: std.mem.Allocator, _: *const height_map.HeightMap, _: height_map.Scale, _: [3]f32) !*HeightField {
+        return error.NotSupported;
+    }
+
+    pub fn bytes(_: *const HeightField) u64 {
+        return 0;
+    }
+
+    pub fn destroy(_: *HeightField) void {}
+};
 
 /// Largest `project.json` the engine switch will read. The manifest loader uses
 /// the same ceiling.
@@ -286,6 +301,43 @@ pub const PhysicsWorld = struct {
     pub fn staticMeshCount(self: *const PhysicsWorld) usize {
         return switch (self.backend) {
             .three_d => |backend| backend.staticMeshCount(),
+            .two_d => 0,
+        };
+    }
+
+    // ─── Height maps (docs/PHYSICS.md -> "Height maps") ─────────────────
+
+    /// The collision shape of a height map at a size, for `setHeightField`:
+    /// built once, on the calling thread, and kept by the caller, who destroys
+    /// it before the last physics world goes.
+    pub fn buildHeightField(self: *PhysicsWorld, map: *const height_map.HeightMap, scale: height_map.Scale, stretch: [3]f32) !*HeightField {
+        switch (self.backend) {
+            .three_d => return HeightField.build(self.allocator, map, scale, stretch),
+            .two_d => return error.NotSupported,
+        }
+    }
+
+    /// Make (or replace) the ground of `entity`: the whole map, every sample,
+    /// from this step on. A raycast hit on it names `entity`.
+    pub fn setHeightField(self: *PhysicsWorld, entity: Entity, field: *const HeightField, position: [3]f32, rotation: [4]f32) !void {
+        switch (self.backend) {
+            .three_d => |backend| try backend.setHeightField(entity, field, position, rotation),
+            .two_d => return error.NotSupported,
+        }
+    }
+
+    /// Drop the ground of `entity`, if it has any.
+    pub fn removeHeightField(self: *PhysicsWorld, entity: Entity) void {
+        switch (self.backend) {
+            .three_d => |backend| backend.removeHeightField(entity),
+            .two_d => {},
+        }
+    }
+
+    /// How many height maps are ground in this world (0 in 2D).
+    pub fn heightFieldCount(self: *const PhysicsWorld) usize {
+        return switch (self.backend) {
+            .three_d => |backend| backend.heightFieldCount(),
             .two_d => 0,
         };
     }

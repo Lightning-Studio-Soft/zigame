@@ -172,6 +172,11 @@ pub extern fn JPC_ZG_Character_DestroyListener(character: ?*anyopaque, listener:
 /// Two triangle shapes that meet pass through each other (Jolt cannot test
 /// them) instead of failing an assertion in a Debug build.
 pub extern fn JPC_ZG_AllowMeshPairs() void;
+/// A height field shape from 16-bit samples (`physics/jolt_height_field.zig`),
+/// or null when Jolt refuses it; one reference, the caller's.
+pub extern fn JPC_ZG_HeightField_Create(samples: [*]const u16, side: u32, square: u32, block_size: u32, bits_per_sample: u32, offset: *const [3]f32, scale: *const [3]f32) ?*anyopaque;
+/// The bytes a shape holds, by Jolt's own count.
+pub extern fn JPC_ZG_Shape_SizeBytes(shape: ?*const anyopaque) u64;
 /// The slope limit (radians) and the mass of a character that already exists.
 pub extern fn JPC_ZG_Character_SetTuning(character: *anyopaque, max_slope: f32, mass: f32) void;
 /// Another capsule for a character where it stands; false (and nothing changed)

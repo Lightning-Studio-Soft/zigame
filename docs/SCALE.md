@@ -189,7 +189,8 @@ before Play:
 - **ground** from every `Planet`/`TerrainVolume` (via `GroundHook`, starting above the shell so
   units walk on the topmost edited surface and re-laying automatically when voxel edits change the
   surface) and every `Terrain`: the same fractal noise the renderer meshes (`procgen/noise.zig`,
-  half the `height` each way), sampled at every cell centre inside the terrain's square; flat at
+  half the `height` each way), or its height map (through the same `GroundHook`), sampled at every
+  cell centre inside the terrain's square; flat at
   the crowd entity's height elsewhere. The slope to the steepest 4-neighbour is the base cost;
   a host ground (`GroundHook`) is asked at most 16,384 times per rebuild
   (`Crowds.max_ground_samples`): a larger field is sampled on a 128 × 128 lattice and the cells

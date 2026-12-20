@@ -1006,6 +1006,7 @@ number that shapes it or its transform changes (`ops/procgen_ops.zig`, `syncTerr
 so bodies, characters and raycasts land on it, and a script asks
 `zigame.terrain.height(x, z)` and `zigame.terrain.normal(x, z)` (docs/SCRIPTING.md).
 `ops/stream5_upgrades_tests.zig` drops a ball on one. A 2D project's physics has no terrain.
+A height map is solid in its own way (docs/PHYSICS.md → "Height maps").
 
 ### Height maps
 
@@ -1060,7 +1061,7 @@ teeth at that distance.
 
 **Where the next things go.** One material covers the map: a blend by mask and slope belongs in the
 material `collectHeightTerrain` resolves, with the map's 0…1 UVs to read a mask by. Grass and trees
-by rule ask `HeightMap.heightAt` and `normalAt`. Caves are a `TerrainVolume`'s.
+by rule ask `HeightMap.heightAt` and `normalAt`, as a crowd does. Caves are a `TerrainVolume`'s.
 
 **Left:** no texture splatting by slope or height (one material per terrain); the noise stays
 one mesh of at most 256²; water has no refraction, depth fade or foam, and

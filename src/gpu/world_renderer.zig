@@ -1649,6 +1649,7 @@ test {
     // Terrain from noise, water from the clock.
     _ = @import("terrain_water_render_tests.zig");
     _ = @import("height_terrain_tests.zig");
+    _ = @import("height_terrain_flight_tests.zig");
     // A planet's streamed chunks (docs/PROCGEN.md).
     _ = @import("planet_render_tests.zig");
     // The atmosphere sky, and a planet's scatter and ruins (Phase 27 part 2).
