@@ -1007,6 +1007,26 @@ so bodies, characters and raycasts land on it, and a script asks
 `zigame.terrain.height(x, z)` and `zigame.terrain.normal(x, z)` (docs/SCRIPTING.md).
 `ops/stream5_upgrades_tests.zig` drops a ball on one. A 2D project's physics has no terrain.
 
+### Height maps
+
+`Terrain.heightmap` names a file under `assets/` that shapes the ground instead of the noise,
+up to 8193 × 8193 samples: 8 × 8 km at a metre. `size` is its side in metres and `height` the
+metres from black to white; black stands at the entity, so a map reaches from its `position` up.
+`resolution`, `frequency`, `octaves` and `seed` are the noise's and are not read. Everything else
+(`material`, a `Material` beside it, the shadow flags, the transform) is as for any terrain.
+
+| the file | what it is |
+| --- | --- |
+| `land.png` | a grey PNG of 16 bits a sample. 8 bits load with a warning: 256 steps show as terraces. Colour is refused. Alpha is not read |
+| `land.r16`, `land.raw` | the samples alone, 16-bit little-endian, rows from −Z to +Z, each from −X to +X; a square number of them |
+| `land/tile_{x}_{y}.r16` | a square of equal tiles, either kind, counted from 0 or from 1: `{x}` along +X, `{y}` along +Z |
+
+Tiles whose edges repeat their neighbour's (2ⁿ + 1 samples a side, or every shared edge equal)
+are joined on that edge; tiles that disagree there by a little meet in the middle, with a warning;
+any others lie side by side. `zigame check` names a file that is not there, is not grey, is not
+square, is too large, or is a tile of another size. The readers are `image/png_gray.zig` and
+`terrain/height_files.zig`; the fuzz target is `height_map`.
+
 **Left:** no texture splatting by slope or height (one material per terrain); no streaming or
 LOD for huge terrains (256² is the cap); water has no refraction, depth fade or foam, and
 floats nothing by itself (`Buoyancy`, a box of water beside it, does: docs/PHYSICS.md). It

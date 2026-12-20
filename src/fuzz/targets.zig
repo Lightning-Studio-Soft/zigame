@@ -44,6 +44,7 @@ pub const compressed = @import("targets/compressed.zig");
 pub const garment = @import("targets/garment.zig");
 pub const engine_release = @import("targets/engine_release.zig");
 pub const engine_list = @import("targets/engine_list.zig");
+pub const height_map = @import("targets/height_map.zig");
 
 /// Every target, in the order the tests run them.
 pub const all = [_]*const fuzz.Target{
@@ -84,6 +85,7 @@ pub const all = [_]*const fuzz.Target{
     &@import("targets/crowd_state.zig").target,
     &engine_release.target,
     &engine_list.target,
+    &height_map.target,
 };
 
 /// The target called `name`, or null.

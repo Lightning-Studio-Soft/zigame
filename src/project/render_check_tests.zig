@@ -113,6 +113,36 @@ test "a Terrain whose material names a missing file is named, as a MeshRenderer'
     for (diagnostics) |diagnostic| try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "Plain") == null);
 }
 
+test "a Terrain's height map that is missing, odd-sized, outside or no height map is named; a good one is not" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
+    defer allocator.free(root);
+    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
+    defer project.deinit();
+    try project.writeFile("assets/good.r16", &@as([3 * 3 * 2]u8, @splat(0)));
+    try project.writeFile("assets/odd.r16", &@as([15]u8, @splat(0)));
+    try project.writeFile("scenes/main.json",
+        \\{"zigame_scene": 1, "entities": [{"id": 0, "name": "Camera", "components": {"Transform": {}, "Camera": {}}},
+        \\{"id": 1, "name": "Gone", "components": {"Transform": {}, "Terrain": {"heightmap": "nowhere.r16"}}},
+        \\{"id": 2, "name": "Odd", "components": {"Transform": {}, "Terrain": {"heightmap": "odd.r16"}}},
+        \\{"id": 3, "name": "Out", "components": {"Transform": {}, "Terrain": {"heightmap": "../../secret.r16"}}},
+        \\{"id": 4, "name": "Model", "components": {"Transform": {}, "Terrain": {"heightmap": "land.glb"}}},
+        \\{"id": 5, "name": "Tiles", "components": {"Transform": {}, "Terrain": {"heightmap": "land/tile_{x}_{y}.r16"}}},
+        \\{"id": 6, "name": "Good", "components": {"Transform": {}, "Terrain": {"heightmap": "good.r16"}}}]}
+    );
+    var registry = try builtinRegistry();
+    defer registry.deinit();
+    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .err, "\"Gone\" (id 1): the height map 'assets/nowhere.r16' is not there"));
+    try std.testing.expect(mentions(diagnostics, .err, "\"Odd\" (id 2): the height map 'assets/odd.r16' is 15 bytes, which is no square"));
+    try std.testing.expect(mentions(diagnostics, .err, "\"Out\" (id 3): the height map '../../secret.r16' is outside the project"));
+    try std.testing.expect(mentions(diagnostics, .err, "\"Model\" (id 4): the height map 'land.glb' is neither"));
+    try std.testing.expect(mentions(diagnostics, .err, "\"Tiles\" (id 5): the tiled height map 'land/tile_{x}_{y}.r16' has no tile 0"));
+    for (diagnostics) |diagnostic| try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "Good") == null);
+}
+
 test "a ReflectionProbe with no Transform is named" {
     const diagnostics = try checkScene(
         \\{"id": 1, "name": "Probe", "components": {"ReflectionProbe": {}}}
