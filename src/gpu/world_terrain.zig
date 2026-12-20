@@ -15,6 +15,8 @@ const forward = @import("forward_pipeline.zig");
 const mesh_mod = @import("../scene/mesh/mesh.zig");
 const procgen_terrain = @import("../procgen/terrain.zig");
 const culling = @import("culling.zig");
+const height_terrain = @import("height_terrain.zig");
+const height_map = @import("../terrain/height_map.zig");
 const Vec = math.Vec;
 const Mat = math.Mat;
 const InstanceData = gpu_types.InstanceData;
@@ -95,8 +97,14 @@ pub const WaterMesh = struct {
 /// resolved like a `MeshRenderer`'s: the `material` name, then a
 /// `Material` component or file over it.
 pub fn collectTerrains(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
+    self.height_terrains.begin();
+    defer self.height_terrains.finish(self.allocator, self.device, self.queue);
     for (world.entitiesWith(components.Terrain)) |entity| {
         const terrain = world.getComponent(entity, components.Terrain) orelse continue;
+        if (terrain.getHeightmap().len > 0) {
+            try collectHeightTerrain(self, world, entity, terrain, camera_pos);
+            continue;
+        }
         const key = TerrainKey.of(terrain);
         var slot = try self.terrain_meshes.getOrPut(self.allocator, entity);
         if (slot.found_existing and !std.meta.eql(slot.value_ptr.key, key)) {
@@ -132,6 +140,48 @@ pub fn collectTerrains(self: *WorldRenderer, world: *const World, camera_pos: Ve
         }
     }
     self.pruneMeshes(TerrainMesh, &self.terrain_meshes);
+}
+
+/// A `Terrain` on a height map becomes a draw per tile the eye needs
+/// (docs/RENDERING.md → "Height maps"), each culled on its own. Nothing while
+/// its file is still being read.
+fn collectHeightTerrain(self: *WorldRenderer, world: *const World, entity: Entity, terrain: *const components.Terrain, camera_pos: Vec) !void {
+    const handle = world.getComponent(entity, height_map.Handle) orelse return;
+    const model = self.world_matrices.worldOf(entity);
+    var stretch: [3]f32 = undefined;
+    for (&stretch, 0..) |*axis, row| {
+        axis.* = math.length3(model[row])[0];
+        // Squashed flat, or not a number: nothing to see.
+        if (!(axis.* > 1.0e-6 and axis.* < 1.0e6)) return;
+    }
+    const eye = zm.mul(math.vec4(camera_pos[0], camera_pos[1], camera_pos[2], 1), zm.inverse(model));
+    const scale = height_map.Scale.of(terrain.size, terrain.height);
+    const picks = try self.height_terrains.choose(self.allocator, self.device, self.queue, .{
+        .entity = entity,
+        .map = handle.map,
+        .id = handle.id,
+        .scale = scale,
+        .stretch = stretch,
+        .eye = .{ eye[0], eye[1], eye[2] },
+        .pixels = self.pipeline.height,
+        .whole = self.chunk_stream_on_render or self.readback,
+        .glance = self.capturing,
+    });
+    const choice = self.materialChoice(terrain.getMaterial());
+    const overrides = world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(terrain.getMaterial());
+    const material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+    const flags = InstanceData.Flags{ .receive_shadows = terrain.receive_shadows };
+    const previous = self.previousWorld(entity, model);
+    self.draw_scene_group = self.probeGroupFor(model);
+    var triangles: u64 = 0;
+    for (picks) |pick| {
+        const mesh = self.height_terrains.meshOf(self.device, pick);
+        const visibility = try self.pushDraw(&mesh, model, previous, material, flags, terrain.cast_shadows, camera_pos, null, 0, height_terrain.boxOf(handle.map, scale, pick));
+        if (visibility == .culled) continue;
+        try self.height_terrains.need(self.allocator, pick);
+        if (visibility == .drawn) triangles += meshTriangles(mesh);
+    }
+    self.noteHeaviest(entity, triangles);
 }
 
 /// Every visible chunk of every `Planet` / `TerrainVolume` in
@@ -385,6 +435,7 @@ pub fn dropTerrainAndWater(self: *WorldRenderer) void {
     var terrains = self.terrain_meshes.valueIterator();
     while (terrains.next()) |mesh| mesh.buffer.deinit();
     self.terrain_meshes.clearRetainingCapacity();
+    self.height_terrains.deinit(self.allocator);
     var waters = self.water_meshes.valueIterator();
     while (waters.next()) |mesh| self.dropWater(mesh);
     self.water_meshes.clearRetainingCapacity();

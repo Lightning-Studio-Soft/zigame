@@ -133,6 +133,7 @@ const world_materials = @import("world_materials.zig");
 const world_visibility = @import("world_visibility.zig");
 const world_lighting = @import("world_lighting.zig");
 const world_terrain = @import("world_terrain.zig");
+const height_terrain = @import("height_terrain.zig");
 const world_cloth = @import("world_cloth.zig");
 const world_instances = @import("world_instances.zig");
 const world_particles = @import("world_particles.zig");
@@ -582,6 +583,9 @@ pub const WorldRenderer = struct {
     /// when the entity loses its component (docs/RENDERING.md → "Terrain and
     /// water").
     terrain_meshes: std.AutoHashMapUnmanaged(Entity, TerrainMesh) = .empty,
+    /// The tiles of every `Terrain` on a height map (docs/RENDERING.md →
+    /// "Height maps").
+    height_terrains: height_terrain.Field = .{},
     /// **The procedural worlds' chunks** (docs/PROCGEN.md → "Drawing"): the
     /// Session's registry, set by the host; null draws none, so a host that
     /// never heard of planets renders exactly as before.
@@ -1644,6 +1648,7 @@ test {
     _ = @import("sprite_light_render_tests.zig");
     // Terrain from noise, water from the clock.
     _ = @import("terrain_water_render_tests.zig");
+    _ = @import("height_terrain_tests.zig");
     // A planet's streamed chunks (docs/PROCGEN.md).
     _ = @import("planet_render_tests.zig");
     // The atmosphere sky, and a planet's scatter and ruins (Phase 27 part 2).

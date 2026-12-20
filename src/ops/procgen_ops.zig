@@ -25,6 +25,7 @@ const ops_mod = @import("ops.zig");
 const planet = @import("../procgen/planet.zig");
 const terrain_gen = @import("../procgen/terrain.zig");
 const edits_mod = @import("../procgen/edits.zig");
+const height_terrain_ops = @import("height_terrain_ops.zig");
 const crowd_system = @import("../crowd/system.zig");
 const wfc = @import("../procgen/wfc.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
@@ -57,6 +58,8 @@ pub const State = struct {
     /// Static mesh bodies built for standard `Terrain` heightfield entities,
     /// keyed by entity -> parameter/transform signature hash.
     terrain_bodies: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
+    /// The maps of terrains with a height map.
+    height_maps: height_terrain_ops.State = .{},
     /// The physics world was reset: every body is gone, add them again.
     bodies_stale: bool = false,
     warned_2d: bool = false,
@@ -71,6 +74,7 @@ pub const State = struct {
     pub fn deinit(self: *State) void {
         self.bodies.deinit(self.registry.allocator);
         self.terrain_bodies.deinit(self.registry.allocator);
+        self.height_maps.deinit(self.registry.allocator);
         self.registry.deinit();
     }
 };
@@ -80,6 +84,7 @@ pub const State = struct {
 /// Owner thread, once per frame from `Session.pump`: match the instances to
 /// the components, stream each within its budget, mirror the physics.
 pub fn update(session: *Session) void {
+    height_terrain_ops.prepare(session);
     syncInstances(session);
     if (session.procgen.registry.count() == 0) {
         syncPhysics(session);
@@ -99,6 +104,7 @@ pub fn update(session: *Session) void {
 /// built now, before the step — a body must never fall through ground that
 /// was still pending. The rest streams within the budget in `pump`.
 pub fn tick(session: *Session) void {
+    height_terrain_ops.load(session);
     syncInstances(session);
     if (session.procgen.registry.count() > 0) {
         // The game's own camera, always: what a frame builds is simulation
@@ -174,7 +180,7 @@ fn streamingFocus(session: *Session) ?[3]f32 {
 /// Build everything every instance wants at `focus` (world space; null is
 /// the camera) before answering: a screenshot, the CLI, a test.
 pub fn flushAll(session: *Session, focus_world: ?[3]f32) void {
-    syncInstances(session);
+    sync(session);
     const focus = focus_world orelse streamingFocus(session);
     var instances = session.procgen.registry.iterator();
     while (instances.next()) |entry| {
@@ -205,6 +211,7 @@ pub fn onReset(session: *Session) void {
 /// A file under `assets/` changed on disk: a graph is re-read on the next
 /// frame, an edit log is reloaded unless it already holds what the file says.
 pub fn onAssetChanged(session: *Session, path: []const u8) void {
+    height_terrain_ops.onAssetChanged(session, path);
     var instances = session.procgen.registry.iterator();
     while (instances.next()) |entry| {
         const instance = entry.*;
@@ -243,6 +250,7 @@ pub fn onAssetChanged(session: *Session, path: []const u8) void {
 /// fresh CLI process has not pumped yet (found by `zigame lua` answering nil
 /// to `zigame.planet.density` on a planet that was plainly there).
 pub fn sync(session: *Session) void {
+    height_terrain_ops.load(session);
     syncInstances(session);
 }
 
@@ -579,6 +587,8 @@ fn syncTerrainPhysics(session: *Session) void {
 
     for (terrains) |entity| {
         const terrain = (session.world.getComponent(entity, components.Terrain) orelse continue).*;
+        // The noise is not what a height map's terrain shows.
+        if (terrain.getHeightmap().len > 0) continue;
         const transform = hierarchy.worldTransform(&session.world, entity);
         wanted.put(allocator, entity, {}) catch return;
         const sig = terrainSignature(terrain, transform);

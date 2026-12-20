@@ -573,6 +573,7 @@ test {
     _ = @import("scene/mesh/mesh.zig");
     _ = @import("terrain/height_map.zig");
     _ = @import("terrain/height_files.zig");
+    _ = @import("terrain/height_tiles.zig");
     _ = nav;
     _ = cloth;
 }

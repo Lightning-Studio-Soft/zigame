@@ -35,6 +35,7 @@ const audio_mod = @import("../audio/audio.zig");
 const haptics = @import("../runtime/haptics.zig");
 const local_players = @import("../runtime/local_players.zig");
 const procgen_edits = @import("../procgen/edits.zig");
+const HeightMap = @import("../terrain/height_map.zig").HeightMap;
 const bench = @import("../harness/bench.zig");
 
 pub const Lua = zlua.Lua;
@@ -245,6 +246,9 @@ pub const ScriptRuntime = struct {
     /// `zigame.planet.*` (docs/PROCGEN.md -> "From a script"); null in a
     /// runtime with no session, where a dig answers 0 and `density` nil.
     planet_hook: ?PlanetHook = null,
+    /// The height map a `Terrain` stands on, for `zigame.terrain.*`; null in a
+    /// runtime with no session, where such a terrain answers nil.
+    height_map_hook: ?HeightMapHook = null,
     /// `zigame.physics.break_now(entity)` (docs/PHYSICS.md -> "Destruction").
     break_now_hook: ?BreakNowHook = null,
     /// `zigame.net.*` (docs/NETWORKING.md -> "Lua API"): live session queries,
@@ -566,6 +570,13 @@ pub const ScriptRuntime = struct {
         biome: ?*const fn (ctx: *anyopaque, point: [3]f32) ?u8 = null,
         /// The outward surface normal from the density gradient at a world point, or null.
         normal: ?*const fn (ctx: *anyopaque, point: [3]f32) ?[3]f32 = null,
+    };
+
+    /// The Session's loaded height maps (`ops/height_terrain_ops.zig`).
+    pub const HeightMapHook = struct {
+        ctx: *anyopaque,
+        /// The map of a terrain entity, loaded, or null when it has none.
+        map: *const fn (ctx: *anyopaque, entity: Entity) ?*const HeightMap,
     };
 
     /// One structure a world placed, as a script sees it.

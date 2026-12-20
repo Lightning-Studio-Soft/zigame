@@ -1027,8 +1027,43 @@ any others lie side by side. `zigame check` names a file that is not there, is n
 square, is too large, or is a tile of another size. The readers are `image/png_gray.zig` and
 `terrain/height_files.zig`; the fuzz target is `height_map`.
 
-**Left:** no texture splatting by slope or height (one material per terrain); no streaming or
-LOD for huge terrains (256² is the cap); water has no refraction, depth fade or foam, and
+**The map is kept whole**, two bytes a sample (134 MB for the largest), once however many
+terrains name it: a body, a script and a crowd are answered from it, never from what is drawn.
+`ops/height_terrain_ops.zig` reads it on a worker's thread; until it comes the terrain draws
+nothing, and a tick, a picture or a script's question waits for it. A file that changed is read
+again the same way, the old ground standing meanwhile.
+
+**Drawn in tiles of 64 × 64 quads**, whose quads are one sample wide near the eye and twice as
+wide for each level out (`terrain/height_tiles.zig`). A level reaches 192 of its own quads (more
+on a screen taller than 1080 pixels). Over the last quarter of its reach every second vertex of a
+tile slides along the mesh onto its neighbour, so the tile has become the next level's, vertex for
+vertex, where that one takes over. Nothing pops, and both sides of every edge are the same points
+to the bit: there are no skirts and no seams to hide. `height_tiles_tests.zig` matches every edge
+of every tile from many eyes, with tiles missing too.
+
+The GPU writes the vertices (`gpu/height_terrain.zig`, `shaders/height_terrain.wgsl`) into ordinary
+vertex buffers, again only while a tile is between two levels and the eye moves; from there a tile
+is a mesh like any other to the materials, the shadows and the culling. **A moving camera copies at
+most 16 tiles a frame.** A tile that is not there yet shortens its level's reach to short of it, so
+the coarser level stands in, and the reach grows back over 24 frames. A still picture, and the
+first frame after a cut, copy all they need at once. A tile is 145 KB on the GPU; a renderer keeps
+those the view needs and 64 to spare, never more than 1,024 (148 MB), and writes over the one
+unseen for longest. Flown across at 1080p, an 8 × 8 km map keeps about 350 tiles (48 MB) and draws
+at most 600,000 triangles, copying at most 5 tiles a frame.
+
+A terrain's scale may stretch it; a negative one (a mirror) is not supported on a height map.
+
+A crest or a cliff one sample wide stands in teeth, near and far, as on any grid of heights: give
+it three samples or more, or build the cliff from meshes. Far off, a quad of a coarser level spans
+2, 4 or more samples and reads the map at its corners alone, so a crest narrower than that shows
+teeth at that distance.
+
+**Where the next things go.** One material covers the map: a blend by mask and slope belongs in the
+material `collectHeightTerrain` resolves, with the map's 0…1 UVs to read a mask by. Grass and trees
+by rule ask `HeightMap.heightAt` and `normalAt`. Caves are a `TerrainVolume`'s.
+
+**Left:** no texture splatting by slope or height (one material per terrain); the noise stays
+one mesh of at most 256²; water has no refraction, depth fade or foam, and
 floats nothing by itself (`Buoyancy`, a box of water beside it, does: docs/PHYSICS.md). It
 mirrors the sky or a probe, and what is on screen where the camera asks for it
 ("Screen-space reflections").
