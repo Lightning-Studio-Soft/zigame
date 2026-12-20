@@ -84,7 +84,7 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "material", .display_name = "Material", .field_type = .string, .len_field = "material_len", .tooltip = "A preset, #rrggbb, a PNG or JPEG under assets/ or a material file, as for a MeshRenderer." },
     .{ .name = "cast_shadows", .display_name = "Cast Shadows", .field_type = .bool, .tooltip = "Whether the hills cast shadows." },
     .{ .name = "receive_shadows", .display_name = "Receive Shadows", .field_type = .bool, .tooltip = "Whether other objects' shadows fall on it." },
-    .{ .name = "heightmap", .display_name = "Height Map", .field_type = .string, .len_field = "heightmap_len", .omit_default = true, .tooltip = "Heights from a file instead of the noise: a 16-bit grey PNG, a raw .r16, or tiles as land/tile_{x}_{y}.r16, up to 8193 x 8193. Black stands at the entity, white Height metres over it; Size is the side in metres." },
+    .{ .name = "heightmap", .display_name = "Height Map", .field_type = .string, .len_field = "heightmap_len", .omit_default = true, .since = "1.1.0", .tooltip = "Heights from a file instead of the noise: a 16-bit grey PNG, a raw .r16, or tiles as land/tile_{x}_{y}.r16, up to 8193 x 8193. Black stands at the entity, white Height metres over it; Size is the side in metres." },
 };
 
 pub const meta = component_meta.describe(Terrain, .{
