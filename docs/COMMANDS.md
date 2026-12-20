@@ -55,6 +55,7 @@ tools/zig build perf-check -Doptimize=ReleaseFast   # the perf gate: every templ
                                 # `-- --write --reason "why"` re-records, keeping each scenario's fastest of 3 processes (the reason goes in the commit);
                                 # `-- --only a,b`, `-- --inject physics:2` (the test switch: the compare must fail) — docs/TESTING.md
 tools/zig build changelog [-- update|check|release [<version>]]   # CHANGELOG.md from the commit history (update is the default)
+tools/zig build surface [-- check|print|release]   # what projects, scripts, commands and agents can name, held to each release's (docs/PROJECT_FORMAT.md -> "What a version promises")
 tools/zig build docs-site [-- --ref <git ref>]   # README, AGENTS.md, CHANGELOG.md, docs/*.md + the component reference -> zig-out/docs-site/;
                                                  # reads its output back and FAILS on a broken link or anchor
 tools/zig build fixtures -- --scale <project> [--static N] [--scripted N] [--asset-mb N]   # the scale scene (docs/TESTING.md -> "Targets")

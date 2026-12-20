@@ -1,0 +1,72 @@
+{
+  "name": "seedworld",
+  "engine": "1.0.0",
+  "default_scene": "scenes/main.json",
+  "input": {
+    "Horizontal": {
+      "kind": "axis",
+      "keys": [
+        "D",
+        "Right"
+      ],
+      "negative_keys": [
+        "A",
+        "Left"
+      ],
+      "buttons": [
+        "dpright"
+      ],
+      "negative_buttons": [
+        "dpleft"
+      ],
+      "axes": [
+        "leftx"
+      ],
+      "dead_zone": 0.15,
+      "description": "Turn left and right"
+    },
+    "Vertical": {
+      "kind": "axis",
+      "keys": [
+        "W",
+        "Up"
+      ],
+      "negative_keys": [
+        "S",
+        "Down"
+      ],
+      "buttons": [
+        "dpup"
+      ],
+      "negative_buttons": [
+        "dpdown"
+      ],
+      "axes": [
+        "-lefty"
+      ],
+      "dead_zone": 0.15,
+      "description": "Walk forward and back"
+    },
+    "dig": {
+      "keys": [
+        "E"
+      ],
+      "mouse": [
+        "left"
+      ],
+      "buttons": [
+        "west"
+      ],
+      "description": "Dig a hole in front of the explorer"
+    },
+    "pause": {
+      "keys": [
+        "Escape"
+      ],
+      "buttons": [
+        "start"
+      ],
+      "description": "Pause"
+    }
+  }
+}

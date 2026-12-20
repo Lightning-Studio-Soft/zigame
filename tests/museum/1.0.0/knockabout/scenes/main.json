@@ -1,0 +1,4649 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Camera",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 14.5, 12.6],
+          "rotation": [-0.4226183, 0, 0, 0.9063078],
+          "scale": [1, 1, 1]
+        },
+        "Camera": {
+          "mode": "perspective",
+          "fov": 50,
+          "ortho_size": 10,
+          "near": 0.1,
+          "far": 200,
+          "priority": 0,
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Sun",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 10, 0],
+          "rotation": [-0.511553, -0.14767262, 0, 0.846467],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "directional",
+          "color": [1, 1, 1, 1],
+          "intensity": 2.6,
+          "range": 10,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": true,
+          "shadow_cascades": 1,
+          "shadow_distance": 45,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Environment",
+      "parent": null,
+      "components": {
+        "Environment": {
+          "sky": "gradient",
+          "sky_color": [0.3, 0.45, 0.7, 1],
+          "zenith_color": [0.06, 0.16, 0.45, 1],
+          "horizon_color": [0.32, 0.4, 0.52, 1],
+          "ground_color": [0.1, 0.09, 0.08, 1],
+          "hdri": "",
+          "hdri_rotation": 0,
+          "sky_intensity": 1,
+          "ambient_intensity": 1,
+          "reflection_intensity": 1,
+          "fog": "none",
+          "fog_color": [0.32, 0.4, 0.52, 1],
+          "fog_start": 10,
+          "fog_end": 80,
+          "fog_density": 0.02,
+          "fog_height": 0,
+          "fog_height_falloff": 0,
+          "shadow_quality": "high",
+          "time_of_day": 12,
+          "day_length": 0,
+          "sun_tilt": 25,
+          "sun_intensity": 20,
+          "atmosphere_height": 0,
+          "atmosphere_density": 1
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Ground",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2.6, 1, 1.8]
+        },
+        "MeshRenderer": {
+          "mesh": "plane",
+          "material": "#8a7f6a",
+          "visible": true,
+          "cast_shadows": false,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [5, 0.25, 5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, -0.25, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": true,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Fence North",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0.4, -9.1],
+          "rotation": [0, 0, 0, 1],
+          "scale": [26, 0.8, 0.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#d9b34a",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [13, 0.4, 0.1],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Fence South",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0.4, 9.1],
+          "rotation": [0, 0, 0, 1],
+          "scale": [26, 0.8, 0.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#d9b34a",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [13, 0.4, 0.1],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Fence West",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-13.1, 0.4, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.2, 0.8, 18.4]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#d9b34a",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.1, 0.4, 9.2],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Fence East",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [13.1, 0.4, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.2, 0.8, 18.4]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#d9b34a",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.1, 0.4, 9.2],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Truck Cab",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [10.9, 1.1, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2, 2.2, 2.4]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#c0392b",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1, 1.1, 1.2],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "Truck Flatbed",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [8, 0.012, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.32, 1, 0.4]
+        },
+        "MeshRenderer": {
+          "mesh": "plane",
+          "material": "#34495e",
+          "visible": true,
+          "cast_shadows": false,
+          "receive_shadows": true
+        }
+      }
+    },
+    {
+      "id": 10,
+      "name": "Truck Rail Left",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [8, 0.2, -2.1],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3.2, 0.4, 0.16]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#7f8c8d",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1.6, 0.2, 0.08],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "Truck Rail Right",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [8, 0.2, 2.1],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3.2, 0.4, 0.16]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#7f8c8d",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1.6, 0.2, 0.08],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "Truck Rail Back",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [9.7, 0.2, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.16, 0.4, 4.36]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#7f8c8d",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.08, 0.2, 2.18],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "Wall",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1.5, 0.9, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "assets/wall.glb",
+          "material": "#b5651d",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.15, 0.9, 2.6],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Breakable": {
+          "pieces": "assets/wall.glb",
+          "threshold": 6,
+          "piece_mass": 3,
+          "despawn_after": 4,
+          "scatter": 0.4,
+          "reactions": []
+        },
+        "Replicated": {
+          "fields": "Transform.position, MeshRenderer.mesh",
+          "velocity": false,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "Crane Tower",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-1, 3.6, -7.6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.6, 7.2, 0.6]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#f1c40f",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.3, 3.6, 0.3],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "Crane Arm",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-1, 7.3, -5.6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.4, 0.4, 4.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#f1c40f",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "Crane Hook",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-1, 6.9, -3.8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.3, 0.3, 0.3]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#2c3e50",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Script": {
+          "path": "scripts/crane.lua",
+          "enabled": true
+        },
+        "Rope": {
+          "target": 23,
+          "anchor": [0, 0, 0],
+          "target_anchor": [0, 0.4, 0],
+          "length": 2,
+          "winch_speed": 0.8,
+          "segments": 8,
+          "radius": 0.035,
+          "mass": 1,
+          "stiffness": 0,
+          "material": "",
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "Rope.length, Rope.enabled",
+          "velocity": false,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "Cargo 1",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-8, 0.4, -3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 0.8, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#b07a3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "cargo"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 8,
+          "restitution": 0.05,
+          "friction": 0.7,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "ImpactSound": {
+          "material": "wood",
+          "clip": "assets/thud.wav",
+          "threshold": 4,
+          "max_impulse": 60,
+          "volume": 0.8,
+          "pitch_low": 0.85,
+          "pitch_high": 1.15,
+          "cooldown": 0.15,
+          "bus": "",
+          "pairs": []
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "Cargo 2",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-8, 0.4, -1.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 0.8, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#b07a3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "cargo"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 8,
+          "restitution": 0.05,
+          "friction": 0.7,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "ImpactSound": {
+          "material": "wood",
+          "clip": "assets/thud.wav",
+          "threshold": 4,
+          "max_impulse": 60,
+          "volume": 0.8,
+          "pitch_low": 0.85,
+          "pitch_high": 1.15,
+          "cooldown": 0.15,
+          "bus": "",
+          "pairs": []
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 19,
+      "name": "Cargo 3",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-8, 0.4, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 0.8, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#b07a3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "cargo"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 8,
+          "restitution": 0.05,
+          "friction": 0.7,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "ImpactSound": {
+          "material": "wood",
+          "clip": "assets/thud.wav",
+          "threshold": 4,
+          "max_impulse": 60,
+          "volume": 0.8,
+          "pitch_low": 0.85,
+          "pitch_high": 1.15,
+          "cooldown": 0.15,
+          "bus": "",
+          "pairs": []
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 20,
+      "name": "Cargo 4",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-8, 0.4, 1.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 0.8, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#b07a3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "cargo"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 8,
+          "restitution": 0.05,
+          "friction": 0.7,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "ImpactSound": {
+          "material": "wood",
+          "clip": "assets/thud.wav",
+          "threshold": 4,
+          "max_impulse": 60,
+          "volume": 0.8,
+          "pitch_low": 0.85,
+          "pitch_high": 1.15,
+          "cooldown": 0.15,
+          "bus": "",
+          "pairs": []
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 21,
+      "name": "Cargo 5",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-8, 0.4, 3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 0.8, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#b07a3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "cargo"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 8,
+          "restitution": 0.05,
+          "friction": 0.7,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "ImpactSound": {
+          "material": "wood",
+          "clip": "assets/thud.wav",
+          "threshold": 4,
+          "max_impulse": 60,
+          "volume": 0.8,
+          "pitch_low": 0.85,
+          "pitch_high": 1.15,
+          "cooldown": 0.15,
+          "bus": "",
+          "pairs": []
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 22,
+      "name": "Cargo 6",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-9.5, 0.4, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 0.8, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#b07a3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "cargo"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 8,
+          "restitution": 0.05,
+          "friction": 0.7,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "ImpactSound": {
+          "material": "wood",
+          "clip": "assets/thud.wav",
+          "threshold": 4,
+          "max_impulse": 60,
+          "volume": 0.8,
+          "pitch_low": 0.85,
+          "pitch_high": 1.15,
+          "cooldown": 0.15,
+          "bus": "",
+          "pairs": []
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 23,
+      "name": "Cargo 7",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-1, 4.5, -3.8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 0.8, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#2e86c1",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "cargo"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 8,
+          "restitution": 0.05,
+          "friction": 0.7,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "ImpactSound": {
+          "material": "wood",
+          "clip": "assets/thud.wav",
+          "threshold": 4,
+          "max_impulse": 60,
+          "volume": 0.8,
+          "pitch_low": 0.85,
+          "pitch_high": 1.15,
+          "cooldown": 0.15,
+          "bus": "",
+          "pairs": []
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 24,
+      "name": "Beam 1",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5, 0.1, -6.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2.4, 0.2, 0.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#95a5a6",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 10,
+          "restitution": 0.05,
+          "friction": 0.6,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1.2, 0.1, 0.1],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "ImpactSound": {
+          "material": "metal",
+          "clip": "assets/thud.wav",
+          "threshold": 6,
+          "max_impulse": 80,
+          "volume": 0.7,
+          "pitch_low": 1.2,
+          "pitch_high": 1.6,
+          "cooldown": 0.15,
+          "bus": "",
+          "pairs": []
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 25,
+      "name": "Beam 2",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5, 0.1, 6.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2.4, 0.2, 0.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#95a5a6",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 10,
+          "restitution": 0.05,
+          "friction": 0.6,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1.2, 0.1, 0.1],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "ImpactSound": {
+          "material": "metal",
+          "clip": "assets/thud.wav",
+          "threshold": 6,
+          "max_impulse": 80,
+          "volume": 0.7,
+          "pitch_low": 1.2,
+          "pitch_high": 1.6,
+          "cooldown": 0.15,
+          "bus": "",
+          "pairs": []
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 26,
+      "name": "Site",
+      "parent": null,
+      "components": {
+        "Script": {
+          "path": "scripts/site.lua",
+          "enabled": true
+        },
+        "Variables": {
+          "vars": [
+            {
+              "name": "delivered",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "Cargo on the truck's flatbed"
+            },
+            {
+              "name": "total",
+              "kind": "number",
+              "number": 7,
+              "text": "",
+              "flag": false,
+              "description": "Cargo on the site"
+            },
+            {
+              "name": "message",
+              "kind": "text",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "The line in the middle when the job is done"
+            }
+          ]
+        },
+        "Replicated": {
+          "fields": "Variables",
+          "velocity": false,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 27,
+      "name": "HUD",
+      "parent": null,
+      "components": {
+        "Label": {
+          "text": "Cargo on the truck: {delivered} / {total}",
+          "size": 30,
+          "color": [1, 1, 1, 1],
+          "anchor": "top_left",
+          "offset": [24, 24],
+          "visible": true,
+          "world": false,
+          "world_offset": [0, 1, 0],
+          "max_distance": 0,
+          "hide_offscreen": false,
+          "font": "",
+          "weight": "regular",
+          "outline": 2,
+          "outline_color": [0, 0, 0, 1],
+          "shadow": 0,
+          "shadow_color": [0, 0, 0, 0.6]
+        }
+      }
+    },
+    {
+      "id": 28,
+      "name": "Message",
+      "parent": null,
+      "components": {
+        "Label": {
+          "text": "{message}",
+          "size": 38,
+          "color": [1, 1, 1, 1],
+          "anchor": "top",
+          "offset": [0, 80],
+          "visible": true,
+          "world": false,
+          "world_offset": [0, 1, 0],
+          "max_distance": 0,
+          "hide_offscreen": false,
+          "font": "",
+          "weight": "regular",
+          "outline": 2,
+          "outline_color": [0, 0, 0, 1],
+          "shadow": 0,
+          "shadow_color": [0, 0, 0, 0.6]
+        }
+      }
+    },
+    {
+      "id": 29,
+      "name": "Help",
+      "parent": null,
+      "components": {
+        "Label": {
+          "text": "WASD walk, Space grab. Player two: the arrows and Enter.",
+          "size": 20,
+          "color": [1, 1, 1, 1],
+          "anchor": "bottom_left",
+          "offset": [24, -20],
+          "visible": true,
+          "world": false,
+          "world_offset": [0, 1, 0],
+          "max_distance": 0,
+          "hide_offscreen": false,
+          "font": "",
+          "weight": "regular",
+          "outline": 2,
+          "outline_color": [0, 0, 0, 1],
+          "shadow": 0,
+          "shadow_color": [0, 0, 0, 0.6]
+        }
+      }
+    },
+    {
+      "id": 30,
+      "name": "Worker 1",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5.5, 0, -1.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Script": {
+          "path": "scripts/worker.lua",
+          "enabled": true
+        },
+        "PlayerSlot": {
+          "slot": 1
+        },
+        "ActiveRagdoll": {
+          "strength": 1,
+          "max_torque": 20,
+          "frequency": 4,
+          "balance": 1,
+          "limp": false
+        }
+      }
+    },
+    {
+      "id": 31,
+      "name": "Worker 1 Pelvis",
+      "parent": 30,
+      "components": {
+        "Transform": {
+          "position": [0, 0.9066667, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.2666667, 0.16000001, 0.1777778]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#2e86de",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 9.3,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.13333336, 0.080000006, 0.0888889],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 32,
+      "name": "Worker 1 Chest",
+      "parent": 30,
+      "components": {
+        "Transform": {
+          "position": [0, 1.1822224, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.30222225, 0.3555556, 0.1777778]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#2e86de",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 15.9,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.15111113, 0.1777778, 0.0888889],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 31,
+          "anchor": [0, -0.18666667, 0],
+          "axis": [0, 1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 25,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 33,
+      "name": "Worker 1 Head",
+      "parent": 30,
+      "components": {
+        "Transform": {
+          "position": [0, 1.4844445, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.19555557, 0.19555557, 0.19555557]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#f5cba7",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 5.4,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "sphere",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.097777784,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 32,
+          "anchor": [0, -0.11555556, 0],
+          "axis": [0, 1, 0],
+          "limited": true,
+          "limit_min": -40,
+          "limit_max": 40,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 34,
+      "name": "Worker 1 UpperArmLeft",
+      "parent": 30,
+      "components": {
+        "Transform": {
+          "position": [-0.21333334, 1.208889, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.0888889, 0.28444445, 0.0888889]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2e86de",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.98,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.04444445,
+          "height": 0.28444445,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 32,
+          "anchor": [0, 0.14222223, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 80,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 35,
+      "name": "Worker 1 UpperArmRight",
+      "parent": 30,
+      "components": {
+        "Transform": {
+          "position": [0.21333334, 1.208889, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.0888889, 0.28444445, 0.0888889]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2e86de",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.98,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.04444445,
+          "height": 0.28444445,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 32,
+          "anchor": [0, 0.14222223, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 80,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 36,
+      "name": "Worker 1 ForearmLeft",
+      "parent": 30,
+      "components": {
+        "Transform": {
+          "position": [-0.21333334, 0.9155556, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.080000006, 0.2666667, 0.080000006]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2e86de",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.3199999,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.040000003,
+          "height": 0.2666667,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 34,
+          "anchor": [0, 0.13333336, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": 0,
+          "limit_max": 140,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Grab": {
+          "grab": false,
+          "target": null,
+          "reach": true,
+          "break_force": 1500
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 37,
+      "name": "Worker 1 ForearmRight",
+      "parent": 30,
+      "components": {
+        "Transform": {
+          "position": [0.21333334, 0.9155556, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.080000006, 0.2666667, 0.080000006]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2e86de",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.3199999,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.040000003,
+          "height": 0.2666667,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 35,
+          "anchor": [0, 0.13333336, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": 0,
+          "limit_max": 140,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Grab": {
+          "grab": false,
+          "target": null,
+          "reach": true,
+          "break_force": 1500
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 38,
+      "name": "Worker 1 ThighLeft",
+      "parent": 30,
+      "components": {
+        "Transform": {
+          "position": [-0.080000006, 0.64000005, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.124444455, 0.40888894, 0.124444455]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2e86de",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 7.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.062222227,
+          "height": 0.40888894,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 31,
+          "anchor": [0, 0.20444447, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 60,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 39,
+      "name": "Worker 1 ThighRight",
+      "parent": 30,
+      "components": {
+        "Transform": {
+          "position": [0.080000006, 0.64000005, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.124444455, 0.40888894, 0.124444455]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2e86de",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 7.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.062222227,
+          "height": 0.40888894,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 31,
+          "anchor": [0, 0.20444447, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 60,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 40,
+      "name": "Worker 1 ShinLeft",
+      "parent": 30,
+      "components": {
+        "Transform": {
+          "position": [-0.080000006, 0.23111112, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.097777784, 0.39111114, 0.097777784]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2e86de",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.048888892,
+          "height": 0.39111114,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 38,
+          "anchor": [0, 0.19555557, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": -140,
+          "limit_max": 0,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 41,
+      "name": "Worker 1 ShinRight",
+      "parent": 30,
+      "components": {
+        "Transform": {
+          "position": [0.080000006, 0.23111112, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.097777784, 0.39111114, 0.097777784]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#2e86de",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.048888892,
+          "height": 0.39111114,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 39,
+          "anchor": [0, 0.19555557, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": -140,
+          "limit_max": 0,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 42,
+      "name": "Worker 2",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5.5, 0, 1.5],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Script": {
+          "path": "scripts/worker.lua",
+          "enabled": true
+        },
+        "PlayerSlot": {
+          "slot": 2
+        },
+        "ActiveRagdoll": {
+          "strength": 1,
+          "max_torque": 20,
+          "frequency": 4,
+          "balance": 1,
+          "limp": false
+        }
+      }
+    },
+    {
+      "id": 43,
+      "name": "Worker 2 Pelvis",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [0, 0.9066667, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.2666667, 0.16000001, 0.1777778]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#e74c3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 9.3,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.13333336, 0.080000006, 0.0888889],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 44,
+      "name": "Worker 2 Chest",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [0, 1.1822224, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.30222225, 0.3555556, 0.1777778]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#e74c3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 15.9,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.15111113, 0.1777778, 0.0888889],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 43,
+          "anchor": [0, -0.18666667, 0],
+          "axis": [0, 1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 25,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 45,
+      "name": "Worker 2 Head",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [0, 1.4844445, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.19555557, 0.19555557, 0.19555557]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#f5cba7",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 5.4,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "sphere",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.097777784,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 44,
+          "anchor": [0, -0.11555556, 0],
+          "axis": [0, 1, 0],
+          "limited": true,
+          "limit_min": -40,
+          "limit_max": 40,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 46,
+      "name": "Worker 2 UpperArmLeft",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [-0.21333334, 1.208889, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.0888889, 0.28444445, 0.0888889]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#e74c3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.98,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.04444445,
+          "height": 0.28444445,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 44,
+          "anchor": [0, 0.14222223, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 80,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 47,
+      "name": "Worker 2 UpperArmRight",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [0.21333334, 1.208889, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.0888889, 0.28444445, 0.0888889]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#e74c3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.98,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.04444445,
+          "height": 0.28444445,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 44,
+          "anchor": [0, 0.14222223, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 80,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 48,
+      "name": "Worker 2 ForearmLeft",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [-0.21333334, 0.9155556, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.080000006, 0.2666667, 0.080000006]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#e74c3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.3199999,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.040000003,
+          "height": 0.2666667,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 46,
+          "anchor": [0, 0.13333336, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": 0,
+          "limit_max": 140,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Grab": {
+          "grab": false,
+          "target": null,
+          "reach": true,
+          "break_force": 1500
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 49,
+      "name": "Worker 2 ForearmRight",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [0.21333334, 0.9155556, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.080000006, 0.2666667, 0.080000006]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#e74c3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.3199999,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.040000003,
+          "height": 0.2666667,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 47,
+          "anchor": [0, 0.13333336, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": 0,
+          "limit_max": 140,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Grab": {
+          "grab": false,
+          "target": null,
+          "reach": true,
+          "break_force": 1500
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 50,
+      "name": "Worker 2 ThighLeft",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [-0.080000006, 0.64000005, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.124444455, 0.40888894, 0.124444455]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#e74c3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 7.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.062222227,
+          "height": 0.40888894,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 43,
+          "anchor": [0, 0.20444447, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 60,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 51,
+      "name": "Worker 2 ThighRight",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [0.080000006, 0.64000005, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.124444455, 0.40888894, 0.124444455]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#e74c3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 7.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.062222227,
+          "height": 0.40888894,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 43,
+          "anchor": [0, 0.20444447, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 60,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 52,
+      "name": "Worker 2 ShinLeft",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [-0.080000006, 0.23111112, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.097777784, 0.39111114, 0.097777784]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#e74c3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.048888892,
+          "height": 0.39111114,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 50,
+          "anchor": [0, 0.19555557, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": -140,
+          "limit_max": 0,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 53,
+      "name": "Worker 2 ShinRight",
+      "parent": 42,
+      "components": {
+        "Transform": {
+          "position": [0.080000006, 0.23111112, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.097777784, 0.39111114, 0.097777784]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#e74c3c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.048888892,
+          "height": 0.39111114,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 51,
+          "anchor": [0, 0.19555557, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": -140,
+          "limit_max": 0,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 54,
+      "name": "Worker 3",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-3.5, 0, -3.2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Script": {
+          "path": "scripts/worker.lua",
+          "enabled": true
+        },
+        "PlayerSlot": {
+          "slot": 3
+        },
+        "ActiveRagdoll": {
+          "strength": 1,
+          "max_torque": 20,
+          "frequency": 4,
+          "balance": 1,
+          "limp": false
+        }
+      }
+    },
+    {
+      "id": 55,
+      "name": "Worker 3 Pelvis",
+      "parent": 54,
+      "components": {
+        "Transform": {
+          "position": [0, 0.9066667, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.2666667, 0.16000001, 0.1777778]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#27ae60",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 9.3,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.13333336, 0.080000006, 0.0888889],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 56,
+      "name": "Worker 3 Chest",
+      "parent": 54,
+      "components": {
+        "Transform": {
+          "position": [0, 1.1822224, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.30222225, 0.3555556, 0.1777778]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#27ae60",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 15.9,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.15111113, 0.1777778, 0.0888889],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 55,
+          "anchor": [0, -0.18666667, 0],
+          "axis": [0, 1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 25,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 57,
+      "name": "Worker 3 Head",
+      "parent": 54,
+      "components": {
+        "Transform": {
+          "position": [0, 1.4844445, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.19555557, 0.19555557, 0.19555557]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#f5cba7",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 5.4,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "sphere",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.097777784,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 56,
+          "anchor": [0, -0.11555556, 0],
+          "axis": [0, 1, 0],
+          "limited": true,
+          "limit_min": -40,
+          "limit_max": 40,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 58,
+      "name": "Worker 3 UpperArmLeft",
+      "parent": 54,
+      "components": {
+        "Transform": {
+          "position": [-0.21333334, 1.208889, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.0888889, 0.28444445, 0.0888889]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#27ae60",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.98,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.04444445,
+          "height": 0.28444445,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 56,
+          "anchor": [0, 0.14222223, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 80,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 59,
+      "name": "Worker 3 UpperArmRight",
+      "parent": 54,
+      "components": {
+        "Transform": {
+          "position": [0.21333334, 1.208889, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.0888889, 0.28444445, 0.0888889]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#27ae60",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.98,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.04444445,
+          "height": 0.28444445,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 56,
+          "anchor": [0, 0.14222223, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 80,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 60,
+      "name": "Worker 3 ForearmLeft",
+      "parent": 54,
+      "components": {
+        "Transform": {
+          "position": [-0.21333334, 0.9155556, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.080000006, 0.2666667, 0.080000006]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#27ae60",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.3199999,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.040000003,
+          "height": 0.2666667,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 58,
+          "anchor": [0, 0.13333336, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": 0,
+          "limit_max": 140,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Grab": {
+          "grab": false,
+          "target": null,
+          "reach": true,
+          "break_force": 1500
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 61,
+      "name": "Worker 3 ForearmRight",
+      "parent": 54,
+      "components": {
+        "Transform": {
+          "position": [0.21333334, 0.9155556, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.080000006, 0.2666667, 0.080000006]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#27ae60",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.3199999,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.040000003,
+          "height": 0.2666667,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 59,
+          "anchor": [0, 0.13333336, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": 0,
+          "limit_max": 140,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Grab": {
+          "grab": false,
+          "target": null,
+          "reach": true,
+          "break_force": 1500
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 62,
+      "name": "Worker 3 ThighLeft",
+      "parent": 54,
+      "components": {
+        "Transform": {
+          "position": [-0.080000006, 0.64000005, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.124444455, 0.40888894, 0.124444455]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#27ae60",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 7.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.062222227,
+          "height": 0.40888894,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 55,
+          "anchor": [0, 0.20444447, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 60,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 63,
+      "name": "Worker 3 ThighRight",
+      "parent": 54,
+      "components": {
+        "Transform": {
+          "position": [0.080000006, 0.64000005, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.124444455, 0.40888894, 0.124444455]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#27ae60",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 7.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.062222227,
+          "height": 0.40888894,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 55,
+          "anchor": [0, 0.20444447, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 60,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 64,
+      "name": "Worker 3 ShinLeft",
+      "parent": 54,
+      "components": {
+        "Transform": {
+          "position": [-0.080000006, 0.23111112, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.097777784, 0.39111114, 0.097777784]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#27ae60",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.048888892,
+          "height": 0.39111114,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 62,
+          "anchor": [0, 0.19555557, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": -140,
+          "limit_max": 0,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 65,
+      "name": "Worker 3 ShinRight",
+      "parent": 54,
+      "components": {
+        "Transform": {
+          "position": [0.080000006, 0.23111112, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.097777784, 0.39111114, 0.097777784]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#27ae60",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.048888892,
+          "height": 0.39111114,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 63,
+          "anchor": [0, 0.19555557, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": -140,
+          "limit_max": 0,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 66,
+      "name": "Worker 4",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-3.5, 0, 3.2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Script": {
+          "path": "scripts/worker.lua",
+          "enabled": true
+        },
+        "PlayerSlot": {
+          "slot": 4
+        },
+        "ActiveRagdoll": {
+          "strength": 1,
+          "max_torque": 20,
+          "frequency": 4,
+          "balance": 1,
+          "limp": false
+        }
+      }
+    },
+    {
+      "id": 67,
+      "name": "Worker 4 Pelvis",
+      "parent": 66,
+      "components": {
+        "Transform": {
+          "position": [0, 0.9066667, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.2666667, 0.16000001, 0.1777778]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#f39c12",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 9.3,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.13333336, 0.080000006, 0.0888889],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 68,
+      "name": "Worker 4 Chest",
+      "parent": 66,
+      "components": {
+        "Transform": {
+          "position": [0, 1.1822224, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.30222225, 0.3555556, 0.1777778]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#f39c12",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 15.9,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.15111113, 0.1777778, 0.0888889],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 67,
+          "anchor": [0, -0.18666667, 0],
+          "axis": [0, 1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 25,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 69,
+      "name": "Worker 4 Head",
+      "parent": 66,
+      "components": {
+        "Transform": {
+          "position": [0, 1.4844445, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.19555557, 0.19555557, 0.19555557]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#f5cba7",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 5.4,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "sphere",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.097777784,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 68,
+          "anchor": [0, -0.11555556, 0],
+          "axis": [0, 1, 0],
+          "limited": true,
+          "limit_min": -40,
+          "limit_max": 40,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 70,
+      "name": "Worker 4 UpperArmLeft",
+      "parent": 66,
+      "components": {
+        "Transform": {
+          "position": [-0.21333334, 1.208889, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.0888889, 0.28444445, 0.0888889]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#f39c12",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.98,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.04444445,
+          "height": 0.28444445,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 68,
+          "anchor": [0, 0.14222223, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 80,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 71,
+      "name": "Worker 4 UpperArmRight",
+      "parent": 66,
+      "components": {
+        "Transform": {
+          "position": [0.21333334, 1.208889, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.0888889, 0.28444445, 0.0888889]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#f39c12",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.98,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.04444445,
+          "height": 0.28444445,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 68,
+          "anchor": [0, 0.14222223, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 80,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 72,
+      "name": "Worker 4 ForearmLeft",
+      "parent": 66,
+      "components": {
+        "Transform": {
+          "position": [-0.21333334, 0.9155556, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.080000006, 0.2666667, 0.080000006]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#f39c12",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.3199999,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.040000003,
+          "height": 0.2666667,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 70,
+          "anchor": [0, 0.13333336, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": 0,
+          "limit_max": 140,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Grab": {
+          "grab": false,
+          "target": null,
+          "reach": true,
+          "break_force": 1500
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 73,
+      "name": "Worker 4 ForearmRight",
+      "parent": 66,
+      "components": {
+        "Transform": {
+          "position": [0.21333334, 0.9155556, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.080000006, 0.2666667, 0.080000006]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#f39c12",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.3199999,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.040000003,
+          "height": 0.2666667,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 71,
+          "anchor": [0, 0.13333336, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": 0,
+          "limit_max": 140,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Grab": {
+          "grab": false,
+          "target": null,
+          "reach": true,
+          "break_force": 1500
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 74,
+      "name": "Worker 4 ThighLeft",
+      "parent": 66,
+      "components": {
+        "Transform": {
+          "position": [-0.080000006, 0.64000005, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.124444455, 0.40888894, 0.124444455]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#f39c12",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 7.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.062222227,
+          "height": 0.40888894,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 67,
+          "anchor": [0, 0.20444447, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 60,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 75,
+      "name": "Worker 4 ThighRight",
+      "parent": 66,
+      "components": {
+        "Transform": {
+          "position": [0.080000006, 0.64000005, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.124444455, 0.40888894, 0.124444455]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#f39c12",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 7.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.062222227,
+          "height": 0.40888894,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 67,
+          "anchor": [0, 0.20444447, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 60,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 76,
+      "name": "Worker 4 ShinLeft",
+      "parent": 66,
+      "components": {
+        "Transform": {
+          "position": [-0.080000006, 0.23111112, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.097777784, 0.39111114, 0.097777784]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#f39c12",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.048888892,
+          "height": 0.39111114,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 74,
+          "anchor": [0, 0.19555557, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": -140,
+          "limit_max": 0,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    },
+    {
+      "id": 77,
+      "name": "Worker 4 ShinRight",
+      "parent": 66,
+      "components": {
+        "Transform": {
+          "position": [0.080000006, 0.23111112, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.097777784, 0.39111114, 0.097777784]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#f39c12",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4.2,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.048888892,
+          "height": 0.39111114,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "workers",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 75,
+          "anchor": [0, 0.19555557, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": -140,
+          "limit_max": 0,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Replicated": {
+          "fields": "",
+          "velocity": true,
+          "priority": 1,
+          "precision": 0.001,
+          "relevance": 0
+        }
+      }
+    }
+  ]
+}

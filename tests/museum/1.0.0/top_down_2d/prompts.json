@@ -1,0 +1,7 @@
+{
+  "prompts": [
+    "Make the enemies walk faster",
+    "Add two more pickups in the far corners",
+    "Send the player back to the start when an enemy touches it"
+  ]
+}

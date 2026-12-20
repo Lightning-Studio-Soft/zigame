@@ -1,0 +1,1084 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Camera",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 72, 68],
+          "rotation": [-0.38268343, 0, 0, 0.9238795],
+          "scale": [1, 1, 1]
+        },
+        "Camera": {
+          "mode": "perspective",
+          "fov": 50,
+          "ortho_size": 10,
+          "near": 0.5,
+          "far": 3000,
+          "priority": 0,
+          "active": true
+        },
+        "PostProcess": {
+          "enabled": true,
+          "exposure": 0,
+          "tonemap": "aces",
+          "bloom": 0.3,
+          "bloom_threshold": 1.6,
+          "vignette": 0.3,
+          "saturation": 1,
+          "contrast": 1,
+          "color_tint": [1, 1, 1, 1],
+          "chromatic_aberration": 0,
+          "film_grain": 0,
+          "grain_seed": 0,
+          "fxaa": true,
+          "ssao": 0,
+          "ssao_radius": 0.5,
+          "depth_of_field": 0,
+          "focus_distance": 10,
+          "focus_range": 3,
+          "motion_blur": 0,
+          "taa": false,
+          "edges": 0,
+          "edge_color": [0, 0, 0, 1],
+          "edge_thickness": 1.5,
+          "lut": "",
+          "lut_strength": 1,
+          "pixelate": 0,
+          "posterize": 0,
+          "dither": 0,
+          "halftone": 0,
+          "halftone_size": 6,
+          "painterly": 0,
+          "crt": 0,
+          "crt_curvature": 0,
+          "god_rays": 0,
+          "god_rays_density": 0.9,
+          "speed_lines": 0,
+          "impact_frames": 0,
+          "impact_style": "invert"
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Moon",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 80, 0],
+          "rotation": [-0.45, 0.25, 0.12, 0.85],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "directional",
+          "color": [0.78, 0.84, 1, 1],
+          "intensity": 2.2,
+          "range": 10,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": true,
+          "shadow_cascades": 1,
+          "shadow_distance": 40,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Sky",
+      "parent": null,
+      "components": {
+        "Environment": {
+          "sky": "gradient",
+          "sky_color": [0.3, 0.45, 0.7, 1],
+          "zenith_color": [0.004, 0.006, 0.02, 1],
+          "horizon_color": [0.015, 0.022, 0.045, 1],
+          "ground_color": [0.01, 0.012, 0.02, 1],
+          "hdri": "",
+          "hdri_rotation": 0,
+          "sky_intensity": 1,
+          "ambient_intensity": 0.3,
+          "reflection_intensity": 0.08,
+          "fog": "linear",
+          "fog_color": [0.02, 0.03, 0.06, 1],
+          "fog_start": 130,
+          "fog_end": 350,
+          "fog_density": 0.02,
+          "fog_height": 0,
+          "fog_height_falloff": 0,
+          "shadow_quality": "high",
+          "time_of_day": 12,
+          "day_length": 0,
+          "sun_tilt": 25,
+          "sun_intensity": 20,
+          "atmosphere_height": 0,
+          "atmosphere_density": 1
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Valley Floor",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [30, 1, 30]
+        },
+        "MeshRenderer": {
+          "mesh": "plane",
+          "material": "#06080c",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0,
+          "roughness": 0.95,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "North Wall",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 1.5, -35],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3, 3, 50]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#2a3348",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": true,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0.2,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "North Crest",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 3.05, -35],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.4, 0.1, 50]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#10151f",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0.5,
+          "roughness": 0.4,
+          "emissive": [0.1, 0.7, 1, 1],
+          "emissive_strength": 4,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "South Wall",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 1.5, 35],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3, 3, 50]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#2a3348",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": true,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0.2,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "South Crest",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 3.05, 35],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.4, 0.1, 50]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#10151f",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0.5,
+          "roughness": 0.4,
+          "emissive": [0.1, 0.7, 1, 1],
+          "emissive_strength": 4,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Base",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [45, 3, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [10, 6, 10]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#3a4862",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "base"
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": true,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0.7,
+          "roughness": 0.3,
+          "emissive": [0.1, 0.75, 1, 1],
+          "emissive_strength": 0.1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "Health": {
+          "max": 250,
+          "current": 250,
+          "invulnerable": 0,
+          "destroy_on_death": false,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "Base Core",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [45, 7.5, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [4, 3, 4]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0.2, 0.9, 1, 1],
+          "emissive_strength": 8,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": true,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        }
+      }
+    },
+    {
+      "id": 10,
+      "name": "Base Light",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [45, 12, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "point",
+          "color": [0.2, 0.8, 1, 1],
+          "intensity": 30,
+          "range": 40,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": false,
+          "shadow_cascades": 1,
+          "shadow_distance": 40,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "Swarm",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Crowd": {
+          "capacity": 3000,
+          "spawn_at_start": 0,
+          "spawn_radius": 5,
+          "region_size": 120,
+          "cell_size": 2,
+          "tick_rate": 30,
+          "speed": 5,
+          "radius": 0.35,
+          "separation": 1,
+          "climb_density": 6,
+          "climb_height": 3.5,
+          "climb_speed": 1.5,
+          "max_slope": 1,
+          "health": 1,
+          "target_tag": "base",
+          "avoid_layers": "",
+          "mesh": "cube",
+          "material": "#ff4d1a",
+          "unit_height": 0.7,
+          "seed": 25,
+          "attack_damage": 0.4,
+          "attack_range": 0.8,
+          "attack_tags": "base,turret",
+          "followers": 3,
+          "impostor_distance": 140,
+          "model": "assets/creatures/swarmling.glb",
+          "walk_clip": "walk",
+          "idle_clip": "idle",
+          "look": "model",
+          "lod_model": "assets/creatures/swarmling_lod.glb",
+          "lod_distance": 24,
+          "attack_clip": "attack",
+          "climb_clip": "climb"
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "West Gate",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-50, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [8, 2, 8]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "#1a0d14",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [1, 0.25, 0.08, 1],
+          "emissive_strength": 5,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "CrowdWaves": {
+          "crowd": 11,
+          "enabled": false,
+          "count": 300,
+          "growth": 0,
+          "interval": 10,
+          "next_in": 3,
+          "radius": 6,
+          "waves": 1,
+          "wave": 0
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "West Gate Light",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-50, 6, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "point",
+          "color": [1, 0.35, 0.1, 1],
+          "intensity": 25,
+          "range": 35,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": false,
+          "shadow_cascades": 1,
+          "shadow_distance": 40,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "Builder 1",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [33, 1.5, -9],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.4, 0.5, 1.4]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#2f6f86",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Script": {
+          "path": "scripts/builder.lua",
+          "enabled": true,
+          "blast_radius": 3,
+          "blast_reach": 7,
+          "cooldown": 0.3,
+          "cost": 100,
+          "grid": 4,
+          "speed": 18
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0.6,
+          "roughness": 0.3,
+          "emissive": [0.15, 0.85, 1, 1],
+          "emissive_strength": 0.3,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "PlayerSlot": {
+          "slot": 1
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "Builder 2",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [33, 1.5, -3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.4, 0.5, 1.4]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#86702f",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Script": {
+          "path": "scripts/builder.lua",
+          "enabled": true,
+          "blast_radius": 3,
+          "blast_reach": 7,
+          "cooldown": 0.3,
+          "cost": 100,
+          "grid": 4,
+          "speed": 18
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0.6,
+          "roughness": 0.3,
+          "emissive": [1, 0.8, 0.15, 1],
+          "emissive_strength": 0.3,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "PlayerSlot": {
+          "slot": 2
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "Builder 3",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [33, 1.5, 3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.4, 0.5, 1.4]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#3a8650",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Script": {
+          "path": "scripts/builder.lua",
+          "enabled": true,
+          "blast_radius": 3,
+          "blast_reach": 7,
+          "cooldown": 0.3,
+          "cost": 100,
+          "grid": 4,
+          "speed": 18
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0.6,
+          "roughness": 0.3,
+          "emissive": [0.3, 1, 0.45, 1],
+          "emissive_strength": 0.3,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "PlayerSlot": {
+          "slot": 3
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "Builder 4",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [33, 1.5, 9],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1.4, 0.5, 1.4]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#6a4686",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Script": {
+          "path": "scripts/builder.lua",
+          "enabled": true,
+          "blast_radius": 3,
+          "blast_reach": 7,
+          "cooldown": 0.3,
+          "cost": 100,
+          "grid": 4,
+          "speed": 18
+        },
+        "Material": {
+          "base_color": [1, 1, 1, 1],
+          "metallic": 0.6,
+          "roughness": 0.3,
+          "emissive": [0.8, 0.4, 1, 1],
+          "emissive_strength": 0.3,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "pbr",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "PlayerSlot": {
+          "slot": 4
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "Game",
+      "parent": null,
+      "components": {
+        "Script": {
+          "path": "scripts/game.lua",
+          "enabled": true,
+          "auto_start": true,
+          "kill_reward": 0.25,
+          "start_credits": 400
+        },
+        "Variables": {
+          "vars": [
+            {
+              "name": "state",
+              "kind": "text",
+              "number": 0,
+              "text": "title",
+              "flag": false,
+              "description": "title, playing, won or lost"
+            },
+            {
+              "name": "wave",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "The highest wave any gate has sent"
+            },
+            {
+              "name": "waves_total",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "Waves in the whole defence"
+            },
+            {
+              "name": "next_wave",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "Seconds until the next wave"
+            },
+            {
+              "name": "credits",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "What the team can spend on turrets"
+            },
+            {
+              "name": "spent",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "Credits spent on turrets this game"
+            },
+            {
+              "name": "kills",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "Units destroyed this game"
+            },
+            {
+              "name": "alive",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "Units of the swarm alive now"
+            },
+            {
+              "name": "base_health",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "What is left of the base"
+            },
+            {
+              "name": "base_max",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "The base's full health"
+            },
+            {
+              "name": "turrets",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "Turrets standing"
+            },
+            {
+              "name": "players",
+              "kind": "number",
+              "number": 1,
+              "text": "",
+              "flag": false,
+              "description": "Builders in the game"
+            },
+            {
+              "name": "result",
+              "kind": "text",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "How the game ended"
+            },
+            {
+              "name": "summary",
+              "kind": "text",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "The numbers of the game"
+            }
+          ]
+        },
+        "Screens": {
+          "pause_screen": "",
+          "pause_action": "pause",
+          "screens": [
+            {
+              "name": "title",
+              "path": "ui/title.json",
+              "show_on_start": false
+            },
+            {
+              "name": "hud",
+              "path": "ui/hud.json",
+              "show_on_start": false
+            },
+            {
+              "name": "game_over",
+              "path": "ui/game_over.json",
+              "show_on_start": false
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

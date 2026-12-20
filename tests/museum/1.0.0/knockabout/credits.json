@@ -1,0 +1,10 @@
+{
+  "credits": [
+    {
+      "path": "assets/thud.wav",
+      "title": "thud",
+      "source": "made with zigame's make_sound (land, seed 0)",
+      "license": "own"
+    }
+  ]
+}

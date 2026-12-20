@@ -518,7 +518,8 @@ Rules:
   descriptor order, pretty-printed with two-space indent and compact vectors, so a second
   save of a loaded file is byte-identical and git diffs are readable.
 - **Fields at their defaults.** A field added to a component after 1.0.0 is written only when
-  it differs from its default (its descriptor's `omit_default`), so a scene, screen or prefab
+  it differs from its default (its descriptor's `omit_default`, beside `since`, the release that
+  added it, which the state digest reads: docs/TESTING.md), so a scene, screen or prefab
   an older engine wrote opens and saves byte-for-byte as it was: the editor never commits a
   change the person did not make. Those fields are `Script.runs_while_paused`, the `style`
   and glow fields of `Text`, `Button` and `Panel`, a `Panel`'s `image` and `image_slice`,
@@ -2966,6 +2967,34 @@ hand (or beside `zigame mcp`) never reads them, so the guide's recipe index open
 same two pointers: "A first idea for a game? Start with **A first look in minutes, from a
 first idea**" and "The full art pass, a level or a big change? Start with **A real game,
 from a description**" (`agent_guide_tests`).
+
+## What a version promises
+
+zigame follows semantic versioning over its **public surface**: what a project, a script, a
+command line or an agent can name. Inside a major version a newer zigame only adds to it, so
+what worked keeps working:
+
+- nothing is removed or renamed: a component, a field, a tool or its argument, a command, a
+  flag, a Lua function, a `project.json` key;
+- a default stays what it was, since a file may never have written the field;
+- a type, a word or a range may be widened and never narrowed, and an argument that was
+  optional is never required.
+
+**What each release had is a file**, `src/surface/<version>.txt`: one line for each name, with
+its type, range, words and default, written from that release's own code and never changed
+afterwards. `zig build test` compares this engine with every release of its major version and
+fails on a line that is gone or narrower, naming it (`src/surface/compare.zig` has the rules).
+To change such a thing, add the new name beside the old one and keep the old one working.
+
+```
+tools/zig build surface               # what changed since each release: adds, and breaks (exit 1)
+tools/zig build surface -- print      # this engine's whole surface
+tools/zig build surface -- release    # write src/surface/<version>.txt, in the release's commit
+```
+
+Not covered: titles, descriptions and the editor's look, the Zig API a native game imports
+(its ABI number is), a flag `zigame --help` does not show, and how a game feels or looks when
+a fix changes it.
 
 ## Validation (`zigame check`)
 

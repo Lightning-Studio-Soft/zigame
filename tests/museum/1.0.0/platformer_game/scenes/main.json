@@ -1,0 +1,207 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Menu Camera",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [7, 4, 12],
+          "rotation": [-0.1305262, 0, 0, 0.9914449],
+          "scale": [1, 1, 1]
+        },
+        "Camera": {
+          "mode": "perspective",
+          "fov": 50,
+          "ortho_size": 10,
+          "near": 0.1,
+          "far": 1000,
+          "priority": 0,
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Sun",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 10, 0],
+          "rotation": [-0.4082, 0.2346, 0.1094, 0.8754],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "directional",
+          "color": [1, 1, 1, 1],
+          "intensity": 2,
+          "range": 10,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": true,
+          "shadow_cascades": 1,
+          "shadow_distance": 40,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Environment",
+      "parent": null,
+      "components": {
+        "Environment": {
+          "sky": "gradient",
+          "sky_color": [0.3, 0.45, 0.7, 1],
+          "zenith_color": [0.06, 0.16, 0.45, 1],
+          "horizon_color": [0.32, 0.4, 0.52, 1],
+          "ground_color": [0.1, 0.09, 0.08, 1],
+          "hdri": "",
+          "hdri_rotation": 0,
+          "sky_intensity": 1,
+          "ambient_intensity": 1,
+          "reflection_intensity": 1,
+          "fog": "none",
+          "fog_color": [0.32, 0.4, 0.52, 1],
+          "fog_start": 10,
+          "fog_end": 80,
+          "fog_density": 0.02,
+          "fog_height": 0,
+          "fog_height_falloff": 0,
+          "shadow_quality": "high",
+          "time_of_day": 12,
+          "day_length": 0,
+          "sun_tilt": 25,
+          "sun_intensity": 20,
+          "atmosphere_height": 0,
+          "atmosphere_density": 1
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Game",
+      "parent": null,
+      "components": {
+        "Variables": {
+          "vars": [
+            {
+              "name": "coins",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": "Coins taken in this level"
+            },
+            {
+              "name": "lives",
+              "kind": "number",
+              "number": 3,
+              "text": "",
+              "flag": false,
+              "description": "Lives left in this level"
+            }
+          ]
+        },
+        "Screens": {
+          "pause_screen": "pause",
+          "pause_action": "",
+          "screens": [
+            {
+              "name": "title",
+              "path": "ui/title.json",
+              "show_on_start": true
+            },
+            {
+              "name": "hud",
+              "path": "ui/hud.json",
+              "show_on_start": false
+            },
+            {
+              "name": "pause",
+              "path": "ui/pause.json",
+              "show_on_start": false
+            },
+            {
+              "name": "game_over",
+              "path": "ui/game_over.json",
+              "show_on_start": false
+            },
+            {
+              "name": "level_complete",
+              "path": "ui/level_complete.json",
+              "show_on_start": false
+            },
+            {
+              "name": "the_end",
+              "path": "ui/the_end.json",
+              "show_on_start": false
+            },
+            {
+              "name": "levels",
+              "path": "ui/levels.json",
+              "show_on_start": false
+            },
+            {
+              "name": "options",
+              "path": "ui/options.json",
+              "show_on_start": false
+            },
+            {
+              "name": "credits",
+              "path": "ui/credits.json",
+              "show_on_start": false
+            }
+          ]
+        },
+        "SubScenes": {
+          "scenes": [
+            {
+              "path": "scenes/level1.json"
+            }
+          ]
+        },
+        "Levels": {
+          "unlock": "in_order",
+          "score_variable": "coins",
+          "menu_screen": "title",
+          "hud_screen": "hud",
+          "complete_screen": "level_complete",
+          "finished_screen": "the_end",
+          "levels": [
+            {
+              "name": "First Steps",
+              "scene": "scenes/level1.json"
+            },
+            {
+              "name": "The Gap",
+              "scene": "scenes/level2.json"
+            },
+            {
+              "name": "The Guard",
+              "scene": "scenes/level3.json"
+            }
+          ],
+          "reactions": [
+            {
+              "on": "custom",
+              "event": "level_started",
+              "do": "set_variable",
+              "target": "coins",
+              "value": "0"
+            },
+            {
+              "on": "custom",
+              "event": "level_started",
+              "do": "set_variable",
+              "target": "lives",
+              "value": "3"
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

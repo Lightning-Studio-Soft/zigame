@@ -1,0 +1,3166 @@
+abi native	version=1
+arg add_package.rev	type=string
+arg add_package.url	type=string	required=true
+arg aim.at	type=array	min_items=3	max_items=3
+arg aim.at[]	type=number
+arg aim.entity	type=integer	required=true
+arg aim.flat	type=boolean	default=false
+arg aim.target	type=integer
+arg allow_game_network.request	type=string	required=true
+arg apply_prefab.entity	type=integer	required=true
+arg approve.input	type=object
+arg approve.tool_name	type=string
+arg approve.tool_use_id	type=string
+arg art_check_animation.file	type=string	required=true
+arg art_check_animation.object	type=string
+arg art_check_animation.params	type=object
+arg art_check_mesh.file	type=string	required=true
+arg art_check_mesh.object	type=string
+arg art_check_mesh.params	type=object
+arg art_check_mesh.triangle_budget	type=integer	default=20000
+arg art_check_rig.file	type=string	required=true
+arg art_check_rig.object	type=string
+arg art_check_rig.params	type=object
+arg art_check_rig.render_poses	type=boolean	default=true
+arg ask_person.questions	type=array	min_items=1	max_items=4	required=true
+arg ask_person.questions[]	type=object
+arg ask_person.questions[].header	type=string	max_length=12
+arg ask_person.questions[].multi_select	type=boolean	default=false
+arg ask_person.questions[].options	type=array	min_items=2	max_items=4	required=true
+arg ask_person.questions[].options[]	type=object
+arg ask_person.questions[].options[].description	type=string	max_length=200
+arg ask_person.questions[].options[].label	type=string	max_length=60	required=true
+arg ask_person.questions[].options[].recommended	type=boolean
+arg ask_person.questions[].question	type=string	max_length=300	required=true
+arg bake_vat.clips	type=string
+arg bake_vat.fps	type=number
+arg bake_vat.model	type=string	required=true
+arg bench.baseline	type=string
+arg bench.chrome_trace	type=string
+arg bench.compare	type=boolean	default=false
+arg bench.frames	type=integer	default=600
+arg bench.reason	type=string
+arg bench.render_height	type=integer	default=0
+arg bench.render_width	type=integer	default=0
+arg bench.runs	type=integer	default=1
+arg bench.scene	type=string
+arg bench.write_baseline	type=boolean	default=false
+arg blender_export.file	type=string	required=true
+arg blender_export.object	type=string
+arg blender_export.to	type=string
+arg blender_render.file	type=string	required=true
+arg blender_render.height	type=integer	default=512
+arg blender_render.object	type=string
+arg blender_render.turntable_frames	type=integer	default=8
+arg blender_render.views	type=array
+arg blender_render.views[]	type=string
+arg blender_render.width	type=integer	default=512
+arg blender_run.background	type=boolean	default=false
+arg blender_run.file	type=string	required=true
+arg blender_run.params	type=object
+arg blender_run.save	type=boolean	default=true
+arg blender_run.script	type=string
+arg blender_run.stage	type=string	values=base_mesh|retopo|uvs|materials|rig|poses|export|character|creature|rock|island|tree|bush|crystal|lantern|lods
+arg blender_stage.file	type=string	required=true
+arg blender_stage.params	type=object
+arg blender_stage.stage	type=string	values=base_mesh|retopo|uvs|materials|rig|poses|export|character|report|lods|creature|rock|island|tree|bush|crystal|lantern	required=true
+arg blender_stages.stage	type=string
+arg break_now.entity	type=integer	required=true
+arg build_native.force	type=boolean	default=false
+arg call_project_tool.arguments	type=object
+arg call_project_tool.name	type=string	required=true
+arg capture.camera	type=string
+arg capture.height	type=integer	max=8192	default=2160
+arg capture.path	type=string
+arg capture.size	type=string
+arg capture.width	type=integer	max=8192	default=3840
+arg checkpoint.summary	type=string	required=true
+arg compare.a	type=string	required=true
+arg compare.b	type=string	required=true
+arg controllers.button	type=string
+arg controllers.controller	type=integer	min=1	max=8
+arg controllers.join	type=string	values=open|close
+arg controllers.player	type=integer	min=0	max=8
+arg controllers.press	type=integer	min=0	max=16
+arg create_scene.path	type=string	required=true
+arg credit_asset.attribution	type=string
+arg credit_asset.author	type=string
+arg credit_asset.license	type=string
+arg credit_asset.path	type=string	required=true
+arg credit_asset.remove	type=boolean	default=false
+arg credit_asset.source	type=string
+arg credit_asset.title	type=string
+arg crowd_damage.amount	type=number	min=0	default=0
+arg crowd_damage.entity	type=integer	required=true
+arg crowd_damage.position	type=array	min_items=3	max_items=3	required=true
+arg crowd_damage.position[]	type=number
+arg crowd_damage.radius	type=number	required=true
+arg crowd_query.entity	type=integer	required=true
+arg crowd_query.max	type=integer	min=0	max=4096	default=32
+arg crowd_query.position	type=array	min_items=3	max_items=3	required=true
+arg crowd_query.position[]	type=number
+arg crowd_query.radius	type=number	required=true
+arg crowd_spawn.count	type=integer	min=1	default=1
+arg crowd_spawn.entity	type=integer	required=true
+arg crowd_spawn.position	type=array	min_items=3	max_items=3
+arg crowd_spawn.position[]	type=number
+arg crowd_spawn.radius	type=number	min=0	default=0
+arg delete_camera_bookmark.bookmark	type=string	required=true
+arg destroy.entity	type=integer	required=true
+arg duplicate.entities	type=array	required=true
+arg duplicate.entities[]	type=integer
+arg duplicate_scene.from	type=string	required=true
+arg duplicate_scene.to	type=string	required=true
+arg edit_planet.center	type=array	min_items=3	max_items=3	required=true
+arg edit_planet.center[]	type=number
+arg edit_planet.entity	type=integer	required=true
+arg edit_planet.half_extents	type=array	min_items=3	max_items=3
+arg edit_planet.half_extents[]	type=number
+arg edit_planet.op	type=string	values=dig|fill|smooth	default="dig"
+arg edit_planet.radius	type=number	max=1000	default=1
+arg edit_planet.shape	type=string	values=sphere|box	default="sphere"
+arg edit_planet.space	type=string	values=world|local	default="world"
+arg edit_trail.since	type=integer	default=0
+arg eval.expression	type=string	required=true
+arg events.entity	type=integer
+arg events.kind	type=string
+arg events.max	type=integer	default=100
+arg events.since_frame	type=integer
+arg fetch_asset.attribution	type=string
+arg fetch_asset.author	type=string
+arg fetch_asset.detail	type=boolean	default=false
+arg fetch_asset.fit_height	type=number
+arg fetch_asset.into	type=string
+arg fetch_asset.kinds	type=string
+arg fetch_asset.license	type=string
+arg fetch_asset.source	type=string
+arg fetch_asset.title	type=string
+arg fetch_asset.url	type=string	required=true
+arg fetch_asset.within	type=string
+arg fighter_frames.move	type=string
+arg fighter_frames.path	type=string	required=true
+arg fork.from	type=string
+arg fork.name	type=string	required=true
+arg get_art_style.detail	type=boolean	default=false
+arg get_entity.entity	type=integer	required=true
+arg get_schema.component	type=string
+arg get_schema.components	type=array	max_items=8
+arg get_schema.components[]	type=string
+arg get_schema.detail	type=boolean	default=false
+arg get_schema.full	type=boolean	default=false
+arg get_schema.scene	type=boolean	default=false
+arg get_state.entities	type=boolean	default=false
+arg get_state.entity	type=integer
+arg hide_screen.name	type=string
+arg history.limit	type=integer	default=200
+arg how_to.about	type=string	required=true
+arg how_to.detail	type=boolean	default=false
+arg import_asset.at	type=array	min_items=3	max_items=3
+arg import_asset.at[]	type=number
+arg import_asset.attribution	type=string
+arg import_asset.author	type=string
+arg import_asset.fit_height	type=number
+arg import_asset.kind	type=string	values=auto|texture|model|sound|font|hdri	default="auto"
+arg import_asset.license	type=string
+arg import_asset.onto	type=integer
+arg import_asset.path	type=string	required=true
+arg import_asset.source	type=string
+arg import_asset.title	type=string
+arg import_assets.attribution	type=string
+arg import_assets.author	type=string
+arg import_assets.detail	type=boolean	default=false
+arg import_assets.fit_height	type=number
+arg import_assets.into	type=string
+arg import_assets.kinds	type=string
+arg import_assets.license	type=string
+arg import_assets.paths	type=array	required=true
+arg import_assets.paths[]	type=string
+arg import_assets.source	type=string
+arg import_assets.title	type=string
+arg import_assets.within	type=string
+arg inject_input.frames	type=integer	default=1
+arg inject_input.kind	type=string	values=key|action|mouse_move|mouse_button|gamepad_axis|gamepad_button	default="action"
+arg inject_input.name	type=string
+arg inject_input.phase	type=string	values=press|hold|release	default="press"
+arg inject_input.player	type=integer	min=1	max=16	default=1
+arg inject_input.value	type=number
+arg inject_input.x	type=number
+arg inject_input.y	type=number
+arg instantiate.name	type=string
+arg instantiate.parent	type=integer
+arg instantiate.path	type=string	required=true
+arg instantiate.position	type=array	min_items=3	max_items=3
+arg instantiate.position[]	type=number
+arg instantiate.standing	type=boolean	default=false
+arg lane_agent.description	type=string	required=true
+arg lane_agent.max_minutes	type=integer	min=1
+arg lane_agent.max_tokens	type=integer	min=1
+arg lane_agent.name	type=string
+arg lane_agent.prompt	type=string	required=true
+arg lane_new.agent_id	type=string
+arg lane_new.label	type=string
+arg lane_new.name	type=string
+arg lane_stop.name	type=string	required=true
+arg lane_wait.name	type=string
+arg lane_wait.wait_seconds	type=integer	min=1	max=600
+arg list_assets.detail	type=boolean	default=false
+arg list_assets.filter	type=string
+arg list_assets.kind	type=string	values=texture|model|sound|font|material|hdri|other
+arg list_assets.offset	type=integer	default=0
+arg list_entities.component	type=string
+arg list_entities.detail	type=boolean	default=false
+arg list_entities.filter	type=string
+arg list_entities.offset	type=integer	default=0
+arg load_game.slot	type=string	required=true
+arg load_scene.mode	type=string	values=replace|additive|unload	default="replace"
+arg load_scene.path	type=string	required=true
+arg load_snapshot.name	type=string	required=true
+arg logs.detail	type=boolean	default=false
+arg logs.level	type=string	values=error|warning|info|debug
+arg logs.max	type=integer	default=50
+arg logs.since	type=integer
+arg make_music.bars	type=integer	min=1	max=64	default=8
+arg make_music.from	type=string
+arg make_music.instruments	type=string
+arg make_music.intro_bars	type=integer	min=0	max=4	default=1
+arg make_music.key	type=string
+arg make_music.lead	type=string	values=square|saw|triangle|sine|noise
+arg make_music.mood	type=string	values=calm|upbeat|tense|heroic|chiptune|ambient|playful|mysterious
+arg make_music.params	type=object
+arg make_music.path	type=string
+arg make_music.preview	type=boolean	default=false
+arg make_music.seed	type=integer	min=0
+arg make_music.tempo	type=number	min=40	max=240
+arg make_music.volume	type=number	min=0	max=1	default=0.8
+arg make_prefab.entity	type=integer	required=true
+arg make_prefab.path	type=string
+arg make_ragdoll.height	type=number	min=0.3	max=10	default=1.8
+arg make_ragdoll.mass	type=number	default=70
+arg make_ragdoll.name	type=string	default="Ragdoll"
+arg make_ragdoll.parent	type=integer
+arg make_ragdoll.position	type=array	min_items=3	max_items=3
+arg make_ragdoll.position[]	type=number
+arg make_sound.from	type=string
+arg make_sound.params	type=object
+arg make_sound.path	type=string
+arg make_sound.preset	type=string	values=jump|coin|pickup|powerup|hit|hurt|explosion|laser|shoot|blip|select|land|step|spring|portal|magic|win|lose
+arg make_sound.preview	type=boolean	default=false
+arg make_sound.seed	type=integer	min=0
+arg make_texture.color	type=array	min_items=3	max_items=4
+arg make_texture.color[]	type=number	min=0	max=1
+arg make_texture.path	type=string
+arg make_texture.points	type=integer	min=2	max=12	default=4
+arg make_texture.seed	type=integer	min=0	default=1
+arg make_texture.shape	type=string	values=dot|star|ring|gradient|puff	required=true
+arg make_texture.size	type=integer	min=8	max=512	default=64
+arg make_texture.softness	type=number	min=0	max=1	default=0.5
+arg merge_lane.choices	type=object
+arg merge_lane.entities	type=array
+arg merge_lane.entities[]	type=string
+arg merge_lane.files	type=array
+arg merge_lane.files[]	type=string
+arg merge_lane.name	type=string	required=true
+arg merge_lane.plan	type=boolean
+arg merge_lane.take	type=string	values=lane|main
+arg net_simulate.duplicate_percent	type=number	default=0
+arg net_simulate.host_idle	type=boolean	default=false
+arg net_simulate.jitter_ms	type=integer	default=0
+arg net_simulate.latency_ms	type=integer	default=0
+arg net_simulate.loss_percent	type=number	default=0
+arg net_simulate.model	type=string	values=lockstep|rollback|state_sync	default="lockstep"
+arg net_simulate.peers	type=integer	min=2	max=16	default=2
+arg net_simulate.players	type=integer	min=0	max=16	default=0
+arg net_simulate.reorder_percent	type=number	default=0
+arg net_simulate.seconds	type=number	max=3600	default=60
+arg net_simulate.seed	type=integer	default=1
+arg place.clear	type=boolean	default=false
+arg place.entities	type=array	required=true
+arg place.entities[]	type=object
+arg place.entities[].children	type=array
+arg place.entities[].children[]	type=object
+arg place.entities[].components	type=object
+arg place.entities[].flat	type=boolean
+arg place.entities[].look_at	type=array	min_items=3	max_items=3
+arg place.entities[].look_at[]	type=number
+arg place.entities[].name	type=string
+arg place.entities[].position	type=array	min_items=3	max_items=3
+arg place.entities[].position[]	type=number
+arg place.entities[].prefab	type=string
+arg place.entities[].rotation	type=array	min_items=3	max_items=3
+arg place.entities[].rotation[]	type=number
+arg place.entities[].scale	type=number|array
+arg place.entities[].standing	type=boolean
+arg place.group	type=string
+arg place.scene	type=string
+arg plan_publish.bump	values=none|patch|minor|major	default="none"
+arg plan_publish.version	type=string
+arg plan_rollback.id	type=string	required=true
+arg plan_switch.fork	type=string	required=true
+arg planet_stats.entity	type=integer
+arg play_from_here.camera	type=string
+arg play_from_here.look_at	type=array	min_items=3	max_items=3
+arg play_from_here.look_at[]	type=number
+arg play_from_here.position	type=array	min_items=3	max_items=3
+arg play_from_here.position[]	type=number
+arg play_sound.bus	type=string	values=sfx|music|ui|voice	default="sfx"
+arg play_sound.clip	type=string	required=true
+arg play_sound.pitch	type=number	default=1
+arg play_sound.position	type=array	min_items=3	max_items=3
+arg play_sound.position[]	type=number
+arg play_sound.volume	type=number	default=1
+arg probe_pixels.camera	type=string	values=game|editor
+arg probe_pixels.height	type=integer
+arg probe_pixels.render_height	type=integer	default=360
+arg probe_pixels.render_width	type=integer	default=640
+arg probe_pixels.width	type=integer
+arg probe_pixels.x	type=integer	default=0
+arg probe_pixels.y	type=integer	default=0
+arg publish.bump	values=none|patch|minor|major	default="none"
+arg publish.version	type=string
+arg ragdoll_pose.balance	type=number	min=0	max=2
+arg ragdoll_pose.entity	type=integer	required=true
+arg ragdoll_pose.limp	type=boolean
+arg ragdoll_pose.pose	type=object
+arg ragdoll_pose.strength	type=number	min=0	max=2
+arg regenerate_region.center	type=array	min_items=3	max_items=3
+arg regenerate_region.center[]	type=number
+arg regenerate_region.entity	type=integer	required=true
+arg regenerate_region.now	type=boolean	default=false
+arg regenerate_region.radius	type=number	min=0	default=0
+arg regenerate_region.space	type=string	values=world|local	default="world"
+arg remove_component.component	type=string	required=true
+arg remove_component.entity	type=integer	required=true
+arg remove_package.force	type=boolean	default=false
+arg remove_package.name	type=string	required=true
+arg rename.entity	type=integer	required=true
+arg rename.name	type=string	required=true
+arg rename_scene.from	type=string	required=true
+arg rename_scene.to	type=string	required=true
+arg render_asset.file	type=string	required=true
+arg render_asset.height	type=integer	default=512
+arg render_asset.out_dir	type=string
+arg render_asset.turntable_frames	type=integer	default=8
+arg render_asset.views	type=array
+arg render_asset.views[]	type=string
+arg render_asset.width	type=integer	default=512
+arg reparent.entity	type=integer	required=true
+arg reparent.index	type=integer	min=0
+arg reparent.keep_world	type=boolean	default=true
+arg reparent.parent	type=integer
+arg replay.path	type=string	required=true
+arg replay.until	type=integer	max=216000
+arg revert_overrides.component	type=string
+arg revert_overrides.entity	type=integer	required=true
+arg revert_overrides.field	type=string
+arg rumble.high	type=number	min=0	max=1	default=0.5
+arg rumble.low	type=number	min=0	max=1	default=0.5
+arg rumble.pad	type=integer	min=1	max=8
+arg rumble.player	type=integer	min=1	max=16
+arg rumble.seconds	type=number	min=0	max=10	default=0.25
+arg run_lua.code	type=string	required=true
+arg run_lua.detail	type=boolean	default=false
+arg run_lua.running_only	type=boolean	default=false
+arg run_tests.detail	type=boolean	default=false
+arg run_tests.dir	type=string	default="tests"
+arg run_tests.filter	type=string
+arg run_tests.update_golden	type=boolean	default=false
+arg save_game.slot	type=string	required=true
+arg save_scene.path	type=string	required=true
+arg save_version.at	type=string
+arg save_version.name	type=string	required=true
+arg screen_layout.height	type=integer	default=720
+arg screen_layout.screen	type=string
+arg screen_layout.width	type=integer	default=1280
+arg screenshot.camera	type=string
+arg screenshot.debug	type=string
+arg screenshot.height	type=integer	max=8192
+arg screenshot.path	type=string
+arg screenshot.width	type=integer	max=8192
+arg select.entities	type=array
+arg select.entities[]	type=integer
+arg select.filter	type=string
+arg select.primary	type=integer
+arg set_active_scene.path	type=string	required=true
+arg set_agent_model.effort	type=string
+arg set_agent_model.model	type=string
+arg set_agent_model.provider	type=string	values=claude|codex|gemini
+arg set_art_style.style	type=string	values=realistic|low_poly|toon|anime|comic|pixel|painterly|retro|none	required=true
+arg set_audio_settings.settings	type=object	required=true
+arg set_audio_settings.settings.buses	type=object|null
+arg set_bus_volume.bus	type=string	required=true
+arg set_bus_volume.volume	type=number	required=true
+arg set_camera_bookmark.look_at	type=array	min_items=3	max_items=3
+arg set_camera_bookmark.look_at[]	type=number
+arg set_camera_bookmark.name	type=string|null	max_length=48
+arg set_camera_bookmark.ortho_size	type=number	min=0.25	max=5000
+arg set_camera_bookmark.pitch	type=number	min=-90	max=90
+arg set_camera_bookmark.position	type=array	min_items=3	max_items=3
+arg set_camera_bookmark.position[]	type=number
+arg set_camera_bookmark.projection	values=perspective|orthographic
+arg set_camera_bookmark.slot	type=integer	min=1	max=9	required=true
+arg set_camera_bookmark.yaw	type=number
+arg set_component.component	type=string	required=true
+arg set_component.entity	type=integer	required=true
+arg set_component.fields	type=object	required=true
+arg set_debug_draw.hide	type=array
+arg set_debug_draw.hide[]	type=string	values=colliders|triggers|probes|frustum|lights|audio|waypoints|contacts|chunks|hitboxes|motors|ropes|flow_field|cloth|all
+arg set_debug_draw.only	type=array
+arg set_debug_draw.only[]	type=string	values=colliders|triggers|probes|frustum|lights|audio|waypoints|contacts|chunks|hitboxes|motors|ropes|flow_field|cloth|all
+arg set_debug_draw.show	type=array
+arg set_debug_draw.show[]	type=string	values=colliders|triggers|probes|frustum|lights|audio|waypoints|contacts|chunks|hitboxes|motors|ropes|flow_field|cloth|all
+arg set_environment.environment	type=object
+arg set_environment.preset	values=noon|sunset|night
+arg set_input_map.action	type=string
+arg set_input_map.axes	type=array
+arg set_input_map.axes[]	type=string
+arg set_input_map.buttons	type=array
+arg set_input_map.buttons[]	type=string
+arg set_input_map.dead_zone	type=number
+arg set_input_map.description	type=string
+arg set_input_map.hand_names	type=array
+arg set_input_map.hand_names[]	type=string
+arg set_input_map.haptics	type=boolean
+arg set_input_map.invert	type=boolean
+arg set_input_map.join_actions	type=array	max_items=8
+arg set_input_map.join_actions[]	type=string
+arg set_input_map.join_minimum	type=integer	min=1	max=8
+arg set_input_map.join_screen	type=boolean
+arg set_input_map.keyboard_hands	type=array	max_items=4
+arg set_input_map.keyboard_hands[]	type=string
+arg set_input_map.keys	type=array
+arg set_input_map.keys[]	type=string
+arg set_input_map.kind	type=string	values=digital|axis
+arg set_input_map.local_players	type=integer	min=1	max=8
+arg set_input_map.mouse	type=array
+arg set_input_map.mouse[]	type=string
+arg set_input_map.negative_buttons	type=array
+arg set_input_map.negative_buttons[]	type=string
+arg set_input_map.negative_keys	type=array
+arg set_input_map.negative_keys[]	type=string
+arg set_input_map.remove	type=boolean	default=false
+arg set_input_map.scale	type=number
+arg set_metadata_settings.settings	type=object	required=true
+arg set_metadata_settings.settings.author	type=string|null	max_length=255
+arg set_metadata_settings.settings.icon	type=string|null	max_length=256
+arg set_metadata_settings.settings.version	type=string|null	max_length=64
+arg set_net_settings.settings	type=object	required=true
+arg set_net_settings.settings.tick_rate	values=60|30|20|15|null
+arg set_perf_settings.settings	type=object	required=true
+arg set_perf_settings.settings.budget_ms	type=number|null	min=1	max=1000
+arg set_perf_settings.settings.memory_budget_mb	type=number|null	min=16	max=262144
+arg set_physics_settings.settings	type=object	required=true
+arg set_physics_settings.settings.collision	type=object|null
+arg set_physics_settings.settings.collision.ignore	type=array|null	max_items=136
+arg set_physics_settings.settings.collision.ignore[]	type=array	min_items=2	max_items=2
+arg set_physics_settings.settings.collision.layers	type=array|null	max_items=16
+arg set_physics_settings.settings.collision.layers[]	type=string	min_length=1	max_length=23
+arg set_physics_settings.settings.gravity	type=array|null	min_items=3	max_items=3
+arg set_physics_settings.settings.gravity[]	type=number
+arg set_physics_settings.settings.mode	values=2d|3d|null
+arg set_publish_settings.settings	type=object	required=true
+arg set_publish_settings.settings.channels	type=object|null
+arg set_publish_settings.settings.itch	type=string|null
+arg set_publish_settings.settings.targets	type=array|null
+arg set_publish_settings.settings.targets[]	values=windows|installer|linux|macos|web
+arg set_publish_settings.settings.update_url	type=string|null
+arg set_rendering_settings.settings	type=object	required=true
+arg set_rendering_settings.settings.post_process	type=object|null
+arg set_rendering_settings.settings.post_process.bloom	type=number|null	min=0	max=1
+arg set_rendering_settings.settings.post_process.bloom_threshold	type=number|null	min=0	max=1000000
+arg set_rendering_settings.settings.post_process.chromatic_aberration	type=number|null	min=0	max=1
+arg set_rendering_settings.settings.post_process.color_tint	type=array|null	min_items=3	max_items=3
+arg set_rendering_settings.settings.post_process.color_tint[]	type=number	min=0	max=1024
+arg set_rendering_settings.settings.post_process.contrast	type=number|null	min=0	max=1024
+arg set_rendering_settings.settings.post_process.enabled	type=boolean|null
+arg set_rendering_settings.settings.post_process.exposure	type=number|null	min=-32	max=32
+arg set_rendering_settings.settings.post_process.film_grain	type=number|null	min=0	max=1
+arg set_rendering_settings.settings.post_process.fxaa	type=boolean|null
+arg set_rendering_settings.settings.post_process.grain_seed	type=number|null	min=-1000000	max=1000000
+arg set_rendering_settings.settings.post_process.saturation	type=number|null	min=0	max=1024
+arg set_rendering_settings.settings.post_process.tonemap	values=aces|reinhard|none|null
+arg set_rendering_settings.settings.post_process.vignette	type=number|null	min=0	max=1
+arg set_signing.macos	type=object|null
+arg set_signing.macos.identity	type=string|null
+arg set_signing.macos.notary_keychain	type=string|null
+arg set_signing.macos.notary_profile	type=string|null
+arg set_signing.windows	type=object|null
+arg set_signing.windows.pfx	type=string|null
+arg set_signing.windows.pfx_password_env	type=string|null
+arg set_signing.windows.thumbprint	type=string|null
+arg set_signing.windows.timestamp_url	type=string|null
+arg set_snap_settings.settings	type=object	required=true
+arg set_snap_settings.settings.angle_degrees	type=number|null	max=180
+arg set_snap_settings.settings.grid	type=number|null	max=1000
+arg set_snap_settings.settings.scale_step	type=number|null	max=10
+arg set_start_scene.path	type=string	required=true
+arg set_string.key	type=string	required=true
+arg set_string.remove	type=boolean	default=false
+arg set_string.value	type=string
+arg set_tag_color.color	type=string|null
+arg set_tag_color.tag	type=string	min_length=1	max_length=31	required=true
+arg set_theme.fonts	type=array
+arg set_theme.fonts[]	type=string
+arg set_theme.preset	type=string	values=clean|pixel|rounded
+arg set_theme.theme	type=object
+arg set_time_controls.pause_on_error	type=boolean
+arg set_time_controls.scale	type=number	min=0.05	max=8
+arg set_variable.add	type=boolean	default=false
+arg set_variable.declare	type=boolean	default=false
+arg set_variable.flag	type=boolean
+arg set_variable.name	type=string	required=true
+arg set_variable.number	type=number
+arg set_variable.text	type=string
+arg set_window_settings.window	type=object	required=true
+arg set_window_settings.window.fullscreen	type=boolean|null
+arg set_window_settings.window.height	type=integer|null	min=1	max=65535
+arg set_window_settings.window.title	type=string|null
+arg set_window_settings.window.vsync	type=boolean|null
+arg set_window_settings.window.width	type=integer|null	min=1	max=65535
+arg show_screen.name	type=string	required=true
+arg show_screen.toggle	type=boolean	default=false
+arg snapshot.name	type=string	required=true
+arg spawn.components	type=object
+arg spawn.name	type=string	required=true
+arg spawn.parent	type=integer
+arg spawn_now.entity	type=integer	required=true
+arg start_level.level	type=string
+arg step.frames	type=integer	max=36000	default=1
+arg transform.entities	type=array	required=true
+arg transform.entities[]	type=integer
+arg transform.mode	type=string	values=delta|absolute	default="delta"
+arg transform.position	type=array	min_items=3	max_items=3
+arg transform.position[]	type=number
+arg transform.rotation	type=array	min_items=3	max_items=3
+arg transform.rotation[]	type=number
+arg transform.scale	type=array	min_items=3	max_items=3
+arg transform.scale[]	type=number
+arg transform.space	type=string	values=world|local	default="world"
+arg tripo_check.back	type=string
+arg tripo_check.face_limit	type=integer
+arg tripo_check.front	type=string
+arg tripo_check.image	type=string
+arg tripo_check.job	type=string
+arg tripo_check.left	type=string
+arg tripo_check.model	type=string
+arg tripo_check.pbr	type=boolean
+arg tripo_check.preset	type=string	values=prop|character|character_part	required=true
+arg tripo_check.quad	type=boolean
+arg tripo_check.right	type=string
+arg tripo_check.sheet	type=string
+arg tripo_check.texture	type=boolean
+arg tripo_check.texture_quality	type=string	values=fast|standard|detailed|extreme
+arg tripo_clean.height	type=number
+arg tripo_clean.job	type=string	required=true
+arg tripo_clean.turn_degrees	type=number
+arg tripo_download.job	type=string	required=true
+arg tripo_generate.back	type=string
+arg tripo_generate.face_limit	type=integer
+arg tripo_generate.front	type=string
+arg tripo_generate.image	type=string
+arg tripo_generate.job	type=string
+arg tripo_generate.left	type=string
+arg tripo_generate.model	type=string
+arg tripo_generate.pbr	type=boolean
+arg tripo_generate.preset	type=string	values=prop|character|character_part	required=true
+arg tripo_generate.quad	type=boolean
+arg tripo_generate.right	type=string
+arg tripo_generate.sheet	type=string
+arg tripo_generate.summary	type=string	required=true
+arg tripo_generate.texture	type=boolean
+arg tripo_generate.texture_quality	type=string	values=fast|standard|detailed|extreme
+arg tripo_import.fit_height	type=number
+arg tripo_import.into	type=string
+arg tripo_import.job	type=string	required=true
+arg tripo_poll.job	type=string	required=true
+arg update_package.name	type=string	required=true
+arg update_package.rev	type=string
+arg write_publish_workflow.sign	type=boolean	default=false
+arg write_publish_workflow.targets	type=array
+arg write_publish_workflow.targets[]	values=windows-x86_64|linux-x86_64|macos-aarch64
+command add
+command agent-files
+command agent-model
+command aside
+command aside list
+command aside restore
+command asset
+command asset add
+command asset credit
+command asset fetch
+command asset ls
+command asset render
+command asset rm
+command audio
+command audio ls
+command audio set
+command bench
+command blender
+command blender check
+command blender check animation
+command blender check mesh
+command blender check rig
+command blender export
+command blender render
+command blender run
+command blender setup
+command blender stage
+command blender stages
+command blender status
+command build
+command camera
+command camera ls
+command camera rm
+command camera set
+command capture
+command check
+command cloth
+command cloth stats
+command crowd
+command crowd stats
+command docs
+command docs components
+command drive
+command drive answer
+command drive capture
+command drive decide
+command drive decide approve
+command drive decide deny
+command drive dismiss
+command drive send
+command drive status
+command drive stop
+command drive transcript
+command editor
+command environment
+command environment ls
+command environment preset
+command environment set
+command eval
+command events
+command fighter
+command fighter frames
+command fork
+command fork compare
+command fork list
+command fork main
+command fork new
+command fork switch
+command history
+command how-to
+command input
+command input controllers
+command input hands
+command input haptics
+command input haptics off
+command input haptics on
+command input join
+command input join_actions
+command input ls
+command input players
+command input rm
+command input set
+command lanes
+command lanes keep
+command lanes merge
+command lanes new
+command lanes rm
+command lanes stop
+command lua
+command mcp
+command metadata
+command metadata ls
+command metadata set
+command music
+command native
+command net
+command net host
+command net join
+command net simulate
+command network
+command network ls
+command network set
+command new
+command packages
+command packages add
+command packages ls
+command packages rm
+command packages update
+command perf
+command perf ls
+command perf set
+command permissions
+command permissions add
+command permissions bypass
+command permissions bypass off
+command permissions bypass on
+command permissions deny
+command permissions ls
+command permissions reset
+command permissions rm
+command physics
+command physics ls
+command physics set
+command planet
+command planet dig
+command planet fill
+command planet regenerate
+command planet smooth
+command planet stats
+command prefab
+command prefab apply
+command prefab instantiate
+command prefab ls
+command prefab make
+command prefab revert
+command progress
+command progress ls
+command progress reset
+command publish
+command publish ls
+command publish set
+command publish-workflow
+command redo
+command rendering
+command rendering ls
+command rendering set
+command replay
+command replay ls
+command rollback
+command rumble
+command run
+command runtimes
+command runtimes bundle
+command runtimes pin
+command scene
+command scene aim
+command scene break
+command scene duplicate
+command scene get
+command scene ls
+command scene move
+command scene place
+command scene pose
+command scene ragdoll
+command scene rename
+command scene reparent
+command scene rm
+command scene rotate
+command scene save
+command scene scale
+command scene set
+command scene spawn
+command scenes
+command scenes duplicate
+command scenes ls
+command scenes new
+command scenes rename
+command scenes rm
+command scenes start
+command schema
+command screen
+command screen layout
+command screen ls
+command screenshot
+command serve
+command sfx
+command signing
+command signing ls
+command signing set
+command signing test
+command snap
+command snap ls
+command snap set
+command snapshot
+command snapshot ls
+command sound
+command strings
+command strings ls
+command strings rm
+command strings set
+command style
+command style ls
+command style set
+command tags
+command tags ls
+command tags set
+command test
+command texture
+command theme
+command theme fonts
+command theme fonts add
+command theme ls
+command theme set
+command tool
+command tool ls
+command trail
+command tripo
+command tripo budget
+command tripo check
+command tripo clean
+command tripo download
+command tripo generate
+command tripo import
+command tripo jobs
+command tripo key
+command tripo key clear
+command tripo key set
+command tripo key status
+command tripo poll
+command trust
+command trust add
+command trust ls
+command trust rm
+command turbo
+command turbo check
+command turbo log
+command turbo ls
+command turbo new
+command ui
+command ui dump
+command ui lint
+command ui shots
+command undo
+command update
+command update check
+command update-check
+command vars
+command vars add
+command vars ls
+command vars set
+command vat
+command version
+command version delete
+command version list
+command version save
+command window
+command window ls
+command window set
+command worker
+component ActiveRagdoll
+component Animator
+component AudioListener
+component AudioOcclusion
+component AudioSource
+component Bar
+component BlendTree
+component BoneAttachment
+component Breakable
+component Buoyancy
+component Button
+component Camera
+component CharacterBody
+component Checkpoint
+component Cloth
+component ClothCollider
+component Collectible
+component Collider
+component Credits
+component Crowd
+component CrowdWaves
+component Damage
+component Decal
+component Door
+component Environment
+component FaceShading
+component FightCamera
+component FightStage
+component Fighter
+component FloatingOrigin
+component FollowCamera
+component FootIk
+component Grab
+component Health
+component HitFlash
+component Hitbox
+component Image
+component ImpactSound
+component Joint
+component Label
+component LevelSelect
+component Levels
+component Lifetime
+component Light
+component Light2D
+component Lod
+component Material
+component MeshRenderer
+component Morph
+component Mover
+component Music
+component Occluder
+component Outline
+component Panel
+component ParticleEmitter
+component Persist
+component Planet
+component PlayerController
+component PlayerSlot
+component PostProcess
+component Prefab
+component Projectile
+component ReflectionProbe
+component Replicated
+component Respawn
+component ReverbZone
+component RigidBody
+component Rope
+component SaveSlots
+component SaveTrigger
+component SceneLoader
+component Screen
+component Screens
+component Script
+component Setting
+component Shooter
+component Spawner
+component Spinner
+component Sprite
+component SpriteAnimator
+component SpriteLighting
+component SubScenes
+component Switch
+component Tag
+component Terrain
+component TerrainVolume
+component Text
+component Tilemap
+component Timer
+component Transform
+component Trigger
+component Variables
+component Vehicle
+component Water
+field ActiveRagdoll.balance	type=number	min=0	max=2	default=1
+field ActiveRagdoll.frequency	type=number	min=0.1	max=30	default=4
+field ActiveRagdoll.limp	type=boolean	default=false
+field ActiveRagdoll.max_torque	type=number	min=0	max=100000	default=20
+field ActiveRagdoll.strength	type=number	min=0	max=2	default=1
+field Animator.clip	type=string	max_length=63	default=""
+field Animator.fade	type=number	min=0	max=10	default=0
+field Animator.loop	type=boolean	default=true
+field Animator.playing	type=boolean	default=true
+field Animator.root_motion	type=boolean	default=false
+field Animator.speed	type=number	min=-10	max=10	default=1
+field Animator.step_fps	type=number	min=0	max=120	default=0
+field Animator.time	type=number	min=0	max=3600	default=0
+field AudioListener.active	type=boolean	default=true
+field AudioListener.master_volume	type=number	min=0	max=2	default=1
+field AudioOcclusion.cutoff	type=number	min=20	max=20000	default=1200
+field AudioOcclusion.enabled	type=boolean	default=true
+field AudioOcclusion.smoothing	type=number	min=0	max=10	default=0.1
+field AudioOcclusion.volume	type=number	min=0	max=1	default=0.4
+field AudioSource.attenuation	type=string	values=none|inverse|linear|exponential	default="inverse"
+field AudioSource.bus	type=string	max_length=15	default="sfx"
+field AudioSource.clip	type=string	max_length=127	default=""
+field AudioSource.doppler_factor	type=number	min=0	max=10	default=0
+field AudioSource.load	type=string	values=decode|stream	default="decode"
+field AudioSource.looping	type=boolean	default=false
+field AudioSource.max_distance	type=number	min=0.001	max=100000	default=100
+field AudioSource.min_distance	type=number	min=0.001	max=10000	default=1
+field AudioSource.pan	type=number	min=-1	max=1	default=0
+field AudioSource.pitch	type=number	min=0.05	max=8	default=1
+field AudioSource.play_on_start	type=boolean	default=true
+field AudioSource.rolloff	type=number	min=0	max=20	default=1
+field AudioSource.spatial	type=boolean	default=false
+field AudioSource.volume	type=number	min=0	max=4	default=1
+field Bar.anchor	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="top_left"
+field Bar.color	type=string	max_length=23	default=""
+field Bar.direction	type=string	values=left_to_right|right_to_left|bottom_to_top|top_to_bottom	default="left_to_right"
+field Bar.fill_color	type=string	max_length=23	default=""
+field Bar.height_mode	type=string	values=pixels|percent	default="pixels"
+field Bar.max	type=number	default=100
+field Bar.min	type=number	default=0
+field Bar.offset	type=array	min_items=2	max_items=2	default=[24,24]
+field Bar.offset[]	type=number
+field Bar.pivot	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="top_left"
+field Bar.radius	type=number	min=-1	max=256	default=-1
+field Bar.safe_area	type=boolean	default=true
+field Bar.size	type=array	min_items=2	max_items=2	default=[320,24]
+field Bar.size[]	type=number
+field Bar.source	type=string	max_length=63	default=""
+field Bar.visible	type=boolean	default=true
+field Bar.width_mode	type=string	values=pixels|percent	default="pixels"
+field BlendTree.mode	type=string	values=one_d|two_d	default="one_d"
+field BlendTree.motions	type=array	max_items=8
+field BlendTree.motions[]	type=object
+field BlendTree.motions[].clip	type=string	max_length=63	default=""
+field BlendTree.motions[].speed	type=number	min=0.01	max=10	default=1
+field BlendTree.motions[].x	type=number	min=-1000	max=1000	default=0
+field BlendTree.motions[].y	type=number	min=-1000	max=1000	default=0
+field BlendTree.name	type=string	max_length=31	default="Blend"
+field BlendTree.phase	type=number	min=0	max=1	default=0
+field BlendTree.sync	type=boolean	default=true
+field BlendTree.x	type=number	min=-1000	max=1000	default=0
+field BlendTree.y	type=number	min=-1000	max=1000	default=0
+field BoneAttachment.bone	type=string	max_length=63	default=""
+field BoneAttachment.enabled	type=boolean	default=true
+field BoneAttachment.follow_rotation	type=boolean	default=true
+field BoneAttachment.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field BoneAttachment.offset[]	type=number
+field BoneAttachment.target	type=integer|null	min=0	max=4294967294	default=null
+field Breakable.despawn_after	type=number	min=0	max=3600	default=8
+field Breakable.piece_mass	type=number	min=0.001	max=100000	default=1
+field Breakable.pieces	type=string	max_length=127	default=""
+field Breakable.reactions	type=array	max_items=4
+field Breakable.reactions[]	type=object
+field Breakable.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Breakable.reactions[].event	type=string	max_length=23	default=""
+field Breakable.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Breakable.reactions[].target	type=string	max_length=47	default=""
+field Breakable.reactions[].value	type=string	max_length=127	default=""
+field Breakable.scatter	type=number	min=0	max=1	default=0.5
+field Breakable.threshold	type=number	min=0	max=1000000000	default=10
+field Buoyancy.angular_drag	type=number	min=0	max=100	default=0.05
+field Buoyancy.buoyancy	type=number	min=0	max=20	default=1.5
+field Buoyancy.enabled	type=boolean	default=true
+field Buoyancy.flow	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Buoyancy.flow[]	type=number
+field Buoyancy.linear_drag	type=number	min=0	max=100	default=0.5
+field Buoyancy.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Buoyancy.offset[]	type=number
+field Buoyancy.size	type=array	min_items=3	max_items=3	default=[5,1,5]
+field Buoyancy.size[]	type=number
+field Button.anchor	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Button.color	type=string	max_length=23	default=""
+field Button.enabled	type=boolean	default=true
+field Button.focusable	type=boolean	default=true
+field Button.glow	type=number	min=0	max=64	default=0
+field Button.glow_color	type=string	max_length=23	default=""
+field Button.glow_strength	type=number	min=0	max=4	default=0
+field Button.height_mode	type=string	values=pixels|percent	default="pixels"
+field Button.label	type=string	max_length=191	default=""
+field Button.offset	type=array	min_items=2	max_items=2	default=[0,0]
+field Button.offset[]	type=number
+field Button.pivot	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Button.radius	type=number	min=-1	max=256	default=-1
+field Button.reactions	type=array	max_items=4
+field Button.reactions[]	type=object
+field Button.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Button.reactions[].event	type=string	max_length=23	default=""
+field Button.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Button.reactions[].target	type=string	max_length=47	default=""
+field Button.reactions[].value	type=string	max_length=127	default=""
+field Button.safe_area	type=boolean	default=false
+field Button.size	type=array	min_items=2	max_items=2	default=[260,0]
+field Button.size[]	type=number
+field Button.style	type=string	max_length=23	default=""
+field Button.text_color	type=string	max_length=23	default=""
+field Button.text_size	type=number	min=0	max=512	default=0
+field Button.visible	type=boolean	default=true
+field Button.width_mode	type=string	values=pixels|percent	default="pixels"
+field Camera.active	type=boolean	default=true
+field Camera.far	type=number	min=1	max=100000	default=1000
+field Camera.fov	type=number	min=1	max=179	default=60
+field Camera.mode	type=string	values=perspective|orthographic	default="perspective"
+field Camera.near	type=number	min=0.001	max=100	default=0.1
+field Camera.ortho_size	type=number	min=0.1	max=1000	default=10
+field Camera.priority	type=integer	min=-2147483648	max=2147483647	default=0
+field CharacterBody.collide_characters	type=boolean	default=true
+field CharacterBody.crouch	type=boolean	default=false
+field CharacterBody.crouch_height	type=number	min=0.02	max=100	default=1
+field CharacterBody.gravity_scale	type=number	min=-10	max=10	default=1
+field CharacterBody.height	type=number	min=0.02	max=100	default=1.8
+field CharacterBody.layer	type=string	max_length=23	default=""
+field CharacterBody.lock_2d	type=boolean	default=false
+field CharacterBody.mass	type=number	min=0.001	max=100000	default=70
+field CharacterBody.max_slope_deg	type=number	min=0	max=89	default=45
+field CharacterBody.radius	type=number	min=0.01	max=100	default=0.4
+field CharacterBody.step_height	type=number	min=0	max=10	default=0.3
+field Checkpoint.enabled	type=boolean	default=true
+field Checkpoint.filter_tag	type=string	max_length=31	default="player"
+field Checkpoint.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Checkpoint.offset[]	type=number
+field Checkpoint.reactions	type=array	max_items=4
+field Checkpoint.reactions[]	type=object
+field Checkpoint.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Checkpoint.reactions[].event	type=string	max_length=23	default=""
+field Checkpoint.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Checkpoint.reactions[].target	type=string	max_length=47	default=""
+field Checkpoint.reactions[].value	type=string	max_length=127	default=""
+field Checkpoint.respawn_offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Checkpoint.respawn_offset[]	type=number
+field Checkpoint.size	type=array	min_items=3	max_items=3	default=[0.5,1,0.5]
+field Checkpoint.size[]	type=number
+field Cloth.bend_compliance	type=number	min=0	max=1	default=0.0006
+field Cloth.body	type=integer|null	min=0	max=4294967294	default=null
+field Cloth.bottom_radius	type=number	min=0.01	max=10	default=0.052
+field Cloth.cast_shadows	type=boolean	default=true
+field Cloth.collide_world	type=boolean	default=true
+field Cloth.cols	type=integer	min=2	max=128	default=24
+field Cloth.damping	type=number	min=0	max=20	default=0.85
+field Cloth.density	type=number	min=0.01	max=10	default=0.22
+field Cloth.double_sided	type=boolean	default=true
+field Cloth.drag	type=number	min=0	max=2	default=0.025
+field Cloth.enabled	type=boolean	default=true
+field Cloth.friction	type=number	min=0	max=1	default=0.45
+field Cloth.height	type=number	min=0.02	max=50	default=0.94
+field Cloth.layer	type=integer	min=0	max=7	default=0
+field Cloth.material	type=string	max_length=63	default="white"
+field Cloth.max_tether	type=number	min=0	max=5	default=0
+field Cloth.mesh	type=string	max_length=95	default=""
+field Cloth.pin_mode	type=string	values=top|top_corners|left|top_and_bottom|none	default="top"
+field Cloth.preset	type=string	values=mesh|sheet|tube|skirt|pants	default="sheet"
+field Cloth.receive_shadows	type=boolean	default=true
+field Cloth.rows	type=integer	min=2	max=128	default=24
+field Cloth.self_collision	type=boolean	default=true
+field Cloth.shear_compliance	type=number	min=0	max=1	default=0.00004
+field Cloth.shrink	type=number	min=0.65	max=1.35	default=1
+field Cloth.skeleton	type=integer|null	min=0	max=4294967294	default=null
+field Cloth.stretch_compliance	type=number	min=0	max=1	default=0.000005
+field Cloth.substeps	type=integer	min=1	max=24	default=8
+field Cloth.thickness	type=number	min=0.001	max=0.1	default=0.008
+field Cloth.top_radius	type=number	min=0.01	max=10	default=0.165
+field Cloth.turbulence	type=number	min=0	max=50	default=0
+field Cloth.width	type=number	min=0.02	max=50	default=1
+field Cloth.wind	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Cloth.wind[]	type=number
+field ClothCollider.bone	type=string	max_length=63	default=""
+field ClothCollider.enabled	type=boolean	default=true
+field ClothCollider.friction	type=number	min=0	max=1	default=0.45
+field ClothCollider.kind	type=string	values=tapered_capsule|capsule|sphere|box|plane|mesh	default="tapered_capsule"
+field ClothCollider.margin	type=number	min=0	max=0.25	default=0
+field ClothCollider.offset_a	type=array	min_items=3	max_items=3	default=[0,0,0]
+field ClothCollider.offset_a[]	type=number
+field ClothCollider.offset_b	type=array	min_items=3	max_items=3	default=[0,-0.4,0]
+field ClothCollider.offset_b[]	type=number
+field ClothCollider.radius_a	type=number	min=0.002	max=20	default=0.09
+field ClothCollider.radius_b	type=number	min=0.002	max=20	default=0.06
+field ClothCollider.size	type=array	min_items=3	max_items=3	default=[0.3,0.3,0.3]
+field ClothCollider.size[]	type=number
+field ClothCollider.target	type=integer|null	min=0	max=4294967294	default=null
+field Collectible.amount	type=number	min=-1000000	max=1000000	default=1
+field Collectible.collector_tag	type=string	max_length=31	default="player"
+field Collectible.destroy_on_collect	type=boolean	default=true
+field Collectible.enabled	type=boolean	default=true
+field Collectible.radius	type=number	min=0.01	max=100	default=1
+field Collectible.reactions	type=array	max_items=4
+field Collectible.reactions[]	type=object
+field Collectible.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Collectible.reactions[].event	type=string	max_length=23	default=""
+field Collectible.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Collectible.reactions[].target	type=string	max_length=47	default=""
+field Collectible.reactions[].value	type=string	max_length=127	default=""
+field Collectible.sound	type=string	max_length=127	default=""
+field Collectible.variable	type=string	max_length=23	default="coins"
+field Collider.enabled	type=boolean	default=true
+field Collider.height	type=number	min=0.001	max=1000	default=2
+field Collider.layer	type=string	max_length=23	default=""
+field Collider.mesh	type=string	max_length=127	default=""
+field Collider.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Collider.offset[]	type=number
+field Collider.one_way	type=boolean	default=false
+field Collider.one_way_normal	type=array	min_items=3	max_items=3	default=[0,1,0]
+field Collider.one_way_normal[]	type=number
+field Collider.radius	type=number	min=0.001	max=1000	default=0.5
+field Collider.scaled	type=boolean	default=false
+field Collider.shape	type=string	values=box|sphere|capsule|plane|mesh|convex	default="box"
+field Collider.size	type=array	min_items=3	max_items=3	default=[0.5,0.5,0.5]
+field Collider.size[]	type=number
+field Credits.anchor	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Credits.empty_text	type=string	max_length=63	default=""
+field Credits.gap	type=number	min=0	max=128	default=4
+field Credits.height_mode	type=string	values=pixels|percent	default="pixels"
+field Credits.max_rows	type=integer	min=1	max=24	default=12
+field Credits.offset	type=array	min_items=2	max_items=2	default=[0,0]
+field Credits.offset[]	type=number
+field Credits.pivot	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Credits.row_height	type=number	min=8	max=256	default=40
+field Credits.row_text	type=string	max_length=63	default="{credit}"
+field Credits.safe_area	type=boolean	default=false
+field Credits.size	type=array	min_items=2	max_items=2	default=[1200,0]
+field Credits.size[]	type=number
+field Credits.text_size	type=number	min=0	max=256	default=24
+field Credits.visible	type=boolean	default=true
+field Credits.width_mode	type=string	values=pixels|percent	default="pixels"
+field Crowd.attack_clip	type=string	max_length=31	default=""
+field Crowd.attack_damage	type=number	min=0	max=1000000	default=0
+field Crowd.attack_range	type=number	min=0	max=100	default=0.6
+field Crowd.attack_tags	type=string	max_length=63	default=""
+field Crowd.avoid_layers	type=string	max_length=63	default=""
+field Crowd.capacity	type=integer	min=1	max=1000000	default=10000
+field Crowd.cell_size	type=number	min=0.25	max=16	default=1
+field Crowd.climb_clip	type=string	max_length=31	default=""
+field Crowd.climb_density	type=number	min=0.1	max=1000	default=6
+field Crowd.climb_height	type=number	min=0	max=100	default=3
+field Crowd.climb_speed	type=number	min=0	max=50	default=1.5
+field Crowd.followers	type=integer	min=0	max=15	default=0
+field Crowd.health	type=number	min=0.001	max=1000000	default=1
+field Crowd.idle_clip	type=string	max_length=31	default=""
+field Crowd.impostor_distance	type=number	min=0	max=100000	default=0
+field Crowd.lod_distance	type=number	min=0	max=100000	default=0
+field Crowd.lod_model	type=string	max_length=95	default=""
+field Crowd.look	type=string	values=material|model	default="material"
+field Crowd.material	type=string	max_length=31	default="orange"
+field Crowd.max_slope	type=number	min=0.05	max=100	default=1
+field Crowd.mesh	type=string	max_length=31	default="cube"
+field Crowd.model	type=string	max_length=95	default=""
+field Crowd.radius	type=number	min=0.05	max=10	default=0.4
+field Crowd.region_size	type=number	min=1	max=8192	default=100
+field Crowd.seed	type=integer	min=0	max=4294967295	default=1
+field Crowd.separation	type=number	min=0	max=10	default=1
+field Crowd.spawn_at_start	type=integer	min=0	max=1000000	default=0
+field Crowd.spawn_radius	type=number	min=0	max=10000	default=5
+field Crowd.speed	type=number	min=0	max=100	default=3
+field Crowd.target_tag	type=string	max_length=31	default=""
+field Crowd.tick_rate	type=number	min=1	max=120	default=30
+field Crowd.unit_height	type=number	min=0.05	max=50	default=0.8
+field Crowd.walk_clip	type=string	max_length=31	default=""
+field CrowdWaves.count	type=integer	min=0	max=1000000	default=200
+field CrowdWaves.crowd	type=integer|null	min=0	max=4294967294	default=null
+field CrowdWaves.enabled	type=boolean	default=true
+field CrowdWaves.growth	type=integer	min=0	max=1000000	default=0
+field CrowdWaves.interval	type=number	min=0.1	max=3600	default=30
+field CrowdWaves.next_in	type=number	min=0	max=3600	default=5
+field CrowdWaves.radius	type=number	min=0	max=1000	default=5
+field CrowdWaves.wave	type=integer	min=0	max=100000	default=0
+field CrowdWaves.waves	type=integer	min=0	max=100000	default=0
+field Damage.amount	type=number	min=0	max=1000000	default=10
+field Damage.cooldown	type=number	min=0	max=600	default=0.5
+field Damage.destroy_on_hit	type=boolean	default=false
+field Damage.knockback	type=number	min=0	max=1000	default=0
+field Damage.tag_filter	type=string	max_length=31	default=""
+field Decal.blend	type=string	values=alpha|multiply	default="alpha"
+field Decal.color	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field Decal.color[]	type=number
+field Decal.normal_fade	type=number	min=0	max=1	default=0.5
+field Decal.order	type=integer	min=-2147483648	max=2147483647	default=0
+field Decal.size	type=array	min_items=3	max_items=3	default=[1,1,1]
+field Decal.size[]	type=number
+field Decal.texture	type=string	max_length=127	default=""
+field Door.enabled	type=boolean	default=true
+field Door.link	type=string	max_length=31	default=""
+field Door.move	type=array	min_items=3	max_items=3	default=[0,3,0]
+field Door.move[]	type=number
+field Door.open	type=boolean	default=false
+field Door.reactions	type=array	max_items=4
+field Door.reactions[]	type=object
+field Door.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Door.reactions[].event	type=string	max_length=23	default=""
+field Door.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Door.reactions[].target	type=string	max_length=47	default=""
+field Door.reactions[].value	type=string	max_length=127	default=""
+field Door.speed	type=number	min=0.01	max=1000	default=2
+field Environment.ambient_intensity	type=number	min=0	max=10	default=1
+field Environment.atmosphere_density	type=number	min=0	max=100	default=1
+field Environment.atmosphere_height	type=number	min=0	max=1000000	default=0
+field Environment.day_length	type=number	min=0	max=86400	default=0
+field Environment.fog	type=string	values=none|linear|exponential	default="none"
+field Environment.fog_color	type=array	min_items=3	max_items=4	default=[0.32,0.4,0.52,1]
+field Environment.fog_color[]	type=number
+field Environment.fog_density	type=number	min=0	max=10	default=0.02
+field Environment.fog_end	type=number	min=0	max=100000	default=80
+field Environment.fog_height	type=number	min=-100000	max=100000	default=0
+field Environment.fog_height_falloff	type=number	min=0	max=10	default=0
+field Environment.fog_start	type=number	min=0	max=100000	default=10
+field Environment.ground_color	type=array	min_items=3	max_items=4	default=[0.1,0.09,0.08,1]
+field Environment.ground_color[]	type=number
+field Environment.hdri	type=string	max_length=127	default=""
+field Environment.hdri_rotation	type=number	min=-360	max=360	default=0
+field Environment.horizon_color	type=array	min_items=3	max_items=4	default=[0.32,0.4,0.52,1]
+field Environment.horizon_color[]	type=number
+field Environment.reflection_intensity	type=number	min=0	max=10	default=1
+field Environment.shadow_quality	type=string	values=low|medium|high	default="high"
+field Environment.sky	type=string	values=color|gradient|hdri|atmosphere	default="gradient"
+field Environment.sky_color	type=array	min_items=3	max_items=4	default=[0.3,0.45,0.7,1]
+field Environment.sky_color[]	type=number
+field Environment.sky_intensity	type=number	min=0	max=100	default=1
+field Environment.sun_intensity	type=number	min=0	max=1000	default=20
+field Environment.sun_tilt	type=number	min=-89	max=89	default=25
+field Environment.time_of_day	type=number	min=0	max=24	default=12
+field Environment.zenith_color	type=array	min_items=3	max_items=4	default=[0.06,0.16,0.45,1]
+field Environment.zenith_color[]	type=number
+field FaceShading.enabled	type=boolean	default=true
+field FaceShading.head	type=integer|null	min=0	max=4294967294	default=null
+field FaceShading.softness	type=number	min=0	max=0.5	default=0.02
+field FaceShading.texture	type=string	max_length=127	default=""
+field FightCamera.cinematic	type=boolean	default=true
+field FightCamera.cinematic_offset	type=array	min_items=3	max_items=3	default=[1.1,1.3,1.6]
+field FightCamera.cinematic_offset[]	type=number
+field FightCamera.distance	type=number	min=0.5	max=50	default=3.2
+field FightCamera.follow	type=number	min=0	max=120	default=12
+field FightCamera.height	type=number	min=-10	max=50	default=1.3
+field FightCamera.look_height	type=number	min=-10	max=50	default=1
+field FightCamera.max_distance	type=number	min=0.5	max=100	default=6.5
+field FightCamera.shake	type=number	min=0	max=0.2	default=0.006
+field FightCamera.stage	type=integer|null	min=0	max=4294967294	default=null
+field FightCamera.zoom	type=number	min=0	max=5	default=0.6
+field FightStage.advantage	type=integer	min=-200	max=200	default=0
+field FightStage.dummy	type=string	values=player|stand|crouch|jump|block_all|record|playback	default="player"
+field FightStage.fighter_a	type=integer|null	min=0	max=4294967294	default=null
+field FightStage.fighter_b	type=integer|null	min=0	max=4294967294	default=null
+field FightStage.half_width	type=number	min=1	max=100	default=4.5
+field FightStage.intro_frames	type=integer	min=0	max=600	default=60
+field FightStage.max_distance	type=number	min=0.5	max=100	default=3.5
+field FightStage.outro_frames	type=integer	min=0	max=1200	default=120
+field FightStage.phase	type=string	values=intro|fight|round_over|match_over	default="intro"
+field FightStage.round	type=integer	min=1	max=99	default=1
+field FightStage.round_seconds	type=integer	min=0	max=999	default=99
+field FightStage.rounds_to_win	type=integer	min=1	max=9	default=2
+field FightStage.start_distance	type=number	min=0.2	max=100	default=2.4
+field FightStage.time_left	type=integer	min=0	max=999	default=99
+field FightStage.training	type=boolean	default=false
+field FightStage.wins_a	type=integer	min=0	max=9	default=0
+field FightStage.wins_b	type=integer	min=0	max=9	default=0
+field Fighter.action	type=string	values=idle|walk_forward|walk_back|crouch|jump|attack|hitstun|blockstun|knockdown|landing|thrown|ko	default="idle"
+field Fighter.combo	type=integer	min=0	max=1000	default=0
+field Fighter.health	type=integer	min=0	max=1000000	default=0
+field Fighter.input_prefix	type=string	max_length=15	default=""
+field Fighter.meter	type=integer	min=0	max=1000000	default=0
+field Fighter.moveset	type=string	max_length=127	default=""
+field Fighter.player	type=integer	min=1	max=8	default=1
+field Fighter.turn_model	type=boolean	default=true
+field FloatingOrigin.cell	type=number	min=1	max=1000000	default=512
+field FloatingOrigin.enabled	type=boolean	default=true
+field FloatingOrigin.focus	type=integer|null	min=0	max=4294967294	default=null
+field FloatingOrigin.origin_x	type=integer	min=-2147483648	max=2147483647	default=0
+field FloatingOrigin.origin_y	type=integer	min=-2147483648	max=2147483647	default=0
+field FloatingOrigin.origin_z	type=integer	min=-2147483648	max=2147483647	default=0
+field FloatingOrigin.shifts	type=integer	min=0	max=4294967295	default=0
+field FloatingOrigin.threshold	type=number	min=16	max=1000000	default=1024
+field FollowCamera.bounds_max	type=array	min_items=3	max_items=3	default=[100,100,100]
+field FollowCamera.bounds_max[]	type=number
+field FollowCamera.bounds_min	type=array	min_items=3	max_items=3	default=[-100,-100,-100]
+field FollowCamera.bounds_min[]	type=number
+field FollowCamera.damping	type=number	min=0	max=60	default=6
+field FollowCamera.dead_zone	type=number	min=0	max=50	default=0
+field FollowCamera.enabled	type=boolean	default=true
+field FollowCamera.fade_near	type=number	min=0	max=10	default=1
+field FollowCamera.fade_occluders	type=boolean	default=true
+field FollowCamera.fade_opacity	type=number	min=0	max=1	default=0.25
+field FollowCamera.fade_radius	type=number	min=0	max=10	default=0.75
+field FollowCamera.look_ahead	type=number	min=0	max=50	default=0
+field FollowCamera.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field FollowCamera.offset[]	type=number
+field FollowCamera.preset	type=string	values=third_person|top_down|side_scroller|free	default="third_person"
+field FollowCamera.pull_in	type=boolean	default=true
+field FollowCamera.pull_in_radius	type=number	min=0.05	max=2	default=0.3
+field FollowCamera.target	type=integer|null	min=0	max=4294967294	default=null
+field FollowCamera.use_bounds	type=boolean	default=false
+field FootIk.enabled	type=boolean	default=true
+field FootIk.left_foot	type=string	max_length=31	default=""
+field FootIk.ray_down	type=number	min=0	max=10	default=0.5
+field FootIk.ray_up	type=number	min=0	max=10	default=0.5
+field FootIk.right_foot	type=string	max_length=31	default=""
+field FootIk.weight	type=number	min=0	max=1	default=1
+field Grab.break_force	type=number	min=0	max=1000000000	default=400
+field Grab.grab	type=boolean	default=false
+field Grab.reach	type=boolean	default=true
+field Grab.target	type=integer|null	min=0	max=4294967294	default=null
+field Health.current	type=number	min=0	max=1000000	default=100
+field Health.destroy_on_death	type=boolean	default=true
+field Health.invulnerable	type=number	min=0	max=60	default=0.5
+field Health.max	type=number	min=0	max=1000000	default=100
+field Health.reactions	type=array	max_items=4
+field Health.reactions[]	type=object
+field Health.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Health.reactions[].event	type=string	max_length=23	default=""
+field Health.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Health.reactions[].target	type=string	max_length=47	default=""
+field Health.reactions[].value	type=string	max_length=127	default=""
+field HitFlash.color	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field HitFlash.color[]	type=number
+field HitFlash.decay	type=number	min=0	max=100	default=6
+field HitFlash.strength	type=number	min=0	max=10	default=0
+field Hitbox.enabled	type=boolean	default=true
+field Hitbox.from_collider	type=boolean	default=false
+field Hitbox.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Hitbox.offset[]	type=number
+field Hitbox.size	type=array	min_items=3	max_items=3	default=[0.5,0.5,0.5]
+field Hitbox.size[]	type=number
+field Image.anchor	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Image.fit	type=string	values=stretch|contain|cover	default="contain"
+field Image.height_mode	type=string	values=pixels|percent	default="pixels"
+field Image.offset	type=array	min_items=2	max_items=2	default=[0,0]
+field Image.offset[]	type=number
+field Image.pivot	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Image.radius	type=number	min=-1	max=256	default=0
+field Image.safe_area	type=boolean	default=false
+field Image.size	type=array	min_items=2	max_items=2	default=[256,256]
+field Image.size[]	type=number
+field Image.texture	type=string	max_length=63	default=""
+field Image.tint	type=string	max_length=23	default=""
+field Image.visible	type=boolean	default=true
+field Image.width_mode	type=string	values=pixels|percent	default="pixels"
+field ImpactSound.bus	type=string	max_length=15	default=""
+field ImpactSound.clip	type=string	max_length=127	default=""
+field ImpactSound.cooldown	type=number	min=0	max=10	default=0.15
+field ImpactSound.material	type=string	max_length=15	default=""
+field ImpactSound.max_impulse	type=number	min=0.001	max=1000000	default=20
+field ImpactSound.pairs	type=array	max_items=6
+field ImpactSound.pairs[]	type=object
+field ImpactSound.pairs[].clip	type=string	max_length=127	default=""
+field ImpactSound.pairs[].other	type=string	max_length=15	default=""
+field ImpactSound.pairs[].pitch	type=number	min=0.1	max=4	default=1
+field ImpactSound.pairs[].volume	type=number	min=0	max=4	default=1
+field ImpactSound.pitch_high	type=number	min=0.1	max=4	default=1.15
+field ImpactSound.pitch_low	type=number	min=0.1	max=4	default=0.85
+field ImpactSound.threshold	type=number	min=0	max=1000000	default=0.5
+field ImpactSound.volume	type=number	min=0	max=4	default=1
+field Joint.anchor	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Joint.anchor[]	type=number
+field Joint.axis	type=array	min_items=3	max_items=3	default=[0,1,0]
+field Joint.axis[]	type=number
+field Joint.break_force	type=number	min=0	max=1000000000	default=0
+field Joint.collide_connected	type=boolean	default=false
+field Joint.cone_angle	type=number	min=0	max=179	default=45
+field Joint.enabled	type=boolean	default=true
+field Joint.friction	type=number	min=0	max=1000000000	default=0
+field Joint.kind	type=string	values=fixed|point|hinge|slider|distance|cone	default="hinge"
+field Joint.limit_max	type=number	min=-3600	max=3600	default=45
+field Joint.limit_min	type=number	min=-3600	max=3600	default=-45
+field Joint.limited	type=boolean	default=false
+field Joint.max_distance	type=number	min=0	max=10000	default=0
+field Joint.min_distance	type=number	min=0	max=10000	default=0
+field Joint.motor	type=string	values=off|velocity|position	default="off"
+field Joint.motor_max_force	type=number	min=0	max=1000000000	default=0
+field Joint.motor_target	type=number	min=-100000	max=100000	default=0
+field Joint.spring_damping	type=number	min=0	max=1	default=0.5
+field Joint.spring_frequency	type=number	min=0	max=1000	default=0
+field Joint.target	type=integer|null	min=0	max=4294967294	default=null
+field Joint.target_anchor	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Joint.target_anchor[]	type=number
+field Label.anchor	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="top_left"
+field Label.color	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field Label.color[]	type=number
+field Label.font	type=string	max_length=48	default=""
+field Label.hide_offscreen	type=boolean	default=false
+field Label.max_distance	type=number	min=0	max=10000	default=0
+field Label.offset	type=array	min_items=2	max_items=2	default=[0,0]
+field Label.offset[]	type=number
+field Label.outline	type=number	min=0	max=16	default=0
+field Label.outline_color	type=array	min_items=3	max_items=4	default=[0,0,0,1]
+field Label.outline_color[]	type=number
+field Label.shadow	type=number	min=0	max=16	default=0
+field Label.shadow_color	type=array	min_items=3	max_items=4	default=[0,0,0,0.6]
+field Label.shadow_color[]	type=number
+field Label.size	type=number	min=1	max=512	default=28
+field Label.text	type=string	max_length=255	default=""
+field Label.visible	type=boolean	default=true
+field Label.weight	type=string	values=regular|bold	default="regular"
+field Label.world	type=boolean	default=false
+field Label.world_offset	type=array	min_items=3	max_items=3	default=[0,1,0]
+field Label.world_offset[]	type=number
+field LevelSelect.anchor	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field LevelSelect.done_text	type=string	max_length=63	default="{number}. {name} - best {best_time}"
+field LevelSelect.gap	type=number	min=0	max=128	default=12
+field LevelSelect.height_mode	type=string	values=pixels|percent	default="pixels"
+field LevelSelect.locked_text	type=string	max_length=63	default="{number}. Locked"
+field LevelSelect.max_rows	type=integer	min=1	max=16	default=8
+field LevelSelect.offset	type=array	min_items=2	max_items=2	default=[0,0]
+field LevelSelect.offset[]	type=number
+field LevelSelect.pivot	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field LevelSelect.reactions	type=array	max_items=4
+field LevelSelect.reactions[]	type=object
+field LevelSelect.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field LevelSelect.reactions[].event	type=string	max_length=23	default=""
+field LevelSelect.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field LevelSelect.reactions[].target	type=string	max_length=47	default=""
+field LevelSelect.reactions[].value	type=string	max_length=127	default=""
+field LevelSelect.row_height	type=number	min=0	max=512	default=0
+field LevelSelect.row_text	type=string	max_length=63	default="{number}. {name}"
+field LevelSelect.safe_area	type=boolean	default=false
+field LevelSelect.size	type=array	min_items=2	max_items=2	default=[720,0]
+field LevelSelect.size[]	type=number
+field LevelSelect.visible	type=boolean	default=true
+field LevelSelect.width_mode	type=string	values=pixels|percent	default="pixels"
+field Levels.complete_screen	type=string	max_length=31	default="level_complete"
+field Levels.finished_screen	type=string	max_length=31	default=""
+field Levels.hud_screen	type=string	max_length=31	default="hud"
+field Levels.levels	type=array	max_items=16
+field Levels.levels[]	type=object
+field Levels.levels[].name	type=string	max_length=31	default=""
+field Levels.levels[].scene	type=string	max_length=63	default=""
+field Levels.menu_screen	type=string	max_length=31	default="title"
+field Levels.reactions	type=array	max_items=4
+field Levels.reactions[]	type=object
+field Levels.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Levels.reactions[].event	type=string	max_length=23	default=""
+field Levels.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Levels.reactions[].target	type=string	max_length=47	default=""
+field Levels.reactions[].value	type=string	max_length=127	default=""
+field Levels.score_variable	type=string	max_length=23	default=""
+field Levels.unlock	type=string	values=in_order|all	default="in_order"
+field Lifetime.destroy_on_end	type=boolean	default=true
+field Lifetime.reactions	type=array	max_items=4
+field Lifetime.reactions[]	type=object
+field Lifetime.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Lifetime.reactions[].event	type=string	max_length=23	default=""
+field Lifetime.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Lifetime.reactions[].target	type=string	max_length=47	default=""
+field Lifetime.reactions[].value	type=string	max_length=127	default=""
+field Lifetime.seconds	type=number	min=0.01	max=3600	default=1
+field Light.cascade_blend	type=number	min=0	max=0.5	default=0.1
+field Light.cast_shadows	type=boolean	default=true
+field Light.color	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field Light.color[]	type=number
+field Light.inner_cone	type=number	min=0	max=90	default=30
+field Light.intensity	type=number	min=0	max=100	default=1
+field Light.kind	type=string	values=directional|point|spot	default="directional"
+field Light.outer_cone	type=number	min=0	max=90	default=45
+field Light.range	type=number	min=0.1	max=10000	default=10
+field Light.shadow_cascades	type=integer	min=1	max=4	default=1
+field Light.shadow_distance	type=number	min=1	max=2000	default=40
+field Light.shadow_softness	type=number	min=0	max=10	default=0
+field Light2D.color	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field Light2D.color[]	type=number
+field Light2D.falloff	type=number	min=0.1	max=16	default=2
+field Light2D.height	type=number	min=0	max=1000	default=1
+field Light2D.intensity	type=number	min=0	max=100	default=1
+field Light2D.kind	type=string	values=point|ambient	default="point"
+field Light2D.radius	type=number	min=0.01	max=10000	default=5
+field Lod.cull_distance	type=number	min=0	max=100000	default=0
+field Lod.distance1	type=number	min=0	max=100000	default=20
+field Lod.distance2	type=number	min=0	max=100000	default=50
+field Lod.mesh1	type=string	max_length=127	default=""
+field Lod.mesh2	type=string	max_length=127	default=""
+field Material.alpha	type=number	min=0	max=1	default=1
+field Material.alpha_cutoff	type=number	min=0	max=1	default=0.5
+field Material.alpha_mode	type=string	values=blend|cutout|opaque	default="blend"
+field Material.anisotropy	type=number	min=0	max=1	default=0
+field Material.anisotropy_rotation	type=number	min=-360	max=360	default=0
+field Material.attenuation_color	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field Material.attenuation_color[]	type=number
+field Material.attenuation_distance	type=number	min=0	max=1000	default=0
+field Material.base_color	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field Material.base_color[]	type=number
+field Material.base_color_texture	type=string	max_length=127	default=""
+field Material.clearcoat	type=number	min=0	max=1	default=0
+field Material.clearcoat_roughness	type=number	min=0	max=1	default=0
+field Material.diffuse_transmission	type=number	min=0	max=1	default=0
+field Material.diffuse_transmission_color	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field Material.diffuse_transmission_color[]	type=number
+field Material.double_sided	type=boolean	default=false
+field Material.emissive	type=array	min_items=3	max_items=4	default=[0,0,0,1]
+field Material.emissive[]	type=number
+field Material.emissive_strength	type=number	min=0	max=100	default=1
+field Material.emissive_texture	type=string	max_length=127	default=""
+field Material.ior	type=number	min=1	max=1000	default=1.5
+field Material.iridescence	type=number	min=0	max=1	default=0
+field Material.iridescence_ior	type=number	min=1	max=5	default=1.3
+field Material.iridescence_thickness	type=number	min=0	max=5000	default=400
+field Material.keep_base	type=boolean	default=false
+field Material.metallic	type=number	min=0	max=1	default=0
+field Material.metallic_roughness_texture	type=string	max_length=127	default=""
+field Material.model	type=string	values=pbr|toon	default="pbr"
+field Material.normal_scale	type=number	min=0	max=2	default=1
+field Material.normal_texture	type=string	max_length=127	default=""
+field Material.occlusion_strength	type=number	min=0	max=1	default=1
+field Material.occlusion_texture	type=string	max_length=127	default=""
+field Material.ramp_texture	type=string	max_length=127	default=""
+field Material.rim_color	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field Material.rim_color[]	type=number
+field Material.rim_width	type=number	min=0	max=1	default=0
+field Material.roughness	type=number	min=0	max=1	default=0.5
+field Material.shader	type=string	max_length=127	default=""
+field Material.shadow_tint	type=array	min_items=3	max_items=4	default=[0.55,0.5,0.7,1]
+field Material.shadow_tint[]	type=number
+field Material.sheen_color	type=array	min_items=3	max_items=4	default=[0,0,0,1]
+field Material.sheen_color[]	type=number
+field Material.sheen_roughness	type=number	min=0	max=1	default=0.3
+field Material.specular	type=number	min=0	max=1	default=1
+field Material.specular_color	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field Material.specular_color[]	type=number
+field Material.specular_sharpness	type=number	min=0	max=1	default=0.8
+field Material.specular_size	type=number	min=0	max=1	default=0
+field Material.thickness	type=number	min=0	max=1000	default=0
+field Material.toon_bands	type=integer	min=1	max=4	default=1
+field Material.toon_softness	type=array	min_items=4	max_items=4	default=[0.04,0.04,0.04,0.04]
+field Material.toon_softness[]	type=number
+field Material.toon_thresholds	type=array	min_items=4	max_items=4	default=[0.5,0.72,0.88,0.96]
+field Material.toon_thresholds[]	type=number
+field Material.transmission	type=number	min=0	max=1	default=0
+field Material.unlit	type=boolean	default=false
+field Material.uv_offset	type=array	min_items=2	max_items=2	default=[0,0]
+field Material.uv_offset[]	type=number
+field Material.uv_scale	type=array	min_items=2	max_items=2	default=[1,1]
+field Material.uv_scale[]	type=number
+field MeshRenderer.cast_shadows	type=boolean	default=true
+field MeshRenderer.detail_levels	type=boolean	default=true
+field MeshRenderer.material	type=string	max_length=127	default=""
+field MeshRenderer.mesh	type=string	max_length=127	default=""
+field MeshRenderer.receive_shadows	type=boolean	default=true
+field MeshRenderer.variant	type=string	max_length=63	default=""
+field MeshRenderer.visible	type=boolean	default=true
+field Morph.more_weights	type=array	min_items=4	max_items=4	default=[0,0,0,0]
+field Morph.more_weights[]	type=number
+field Morph.named	type=string	max_length=239	default=""
+field Morph.replace	type=boolean	default=false
+field Morph.weights	type=array	min_items=4	max_items=4	default=[0,0,0,0]
+field Morph.weights[]	type=number
+field Mover.amplitude	type=number	min=0	max=1000	default=1
+field Mover.axis	type=array	min_items=3	max_items=3	default=[0,1,0]
+field Mover.axis[]	type=number
+field Mover.degrees_per_second	type=number	min=-3600	max=3600	default=90
+field Mover.enabled	type=boolean	default=true
+field Mover.loop	type=string	values=loop|ping_pong|once	default="loop"
+field Mover.mode	type=string	values=waypoints|oscillate|rotate|look_at	default="waypoints"
+field Mover.period	type=number	min=0.01	max=3600	default=2
+field Mover.points	type=array	max_items=8
+field Mover.points[]	type=object
+field Mover.points[].position	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Mover.points[].position[]	type=number
+field Mover.reactions	type=array	max_items=4
+field Mover.reactions[]	type=object
+field Mover.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Mover.reactions[].event	type=string	max_length=23	default=""
+field Mover.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Mover.reactions[].target	type=string	max_length=47	default=""
+field Mover.reactions[].value	type=string	max_length=127	default=""
+field Mover.speed	type=number	min=0	max=1000	default=2
+field Mover.target	type=integer|null	min=0	max=4294967294	default=null
+field Mover.turn_speed	type=number	min=0	max=3600	default=180
+field Mover.wait	type=number	min=0	max=600	default=0
+field Music.bus	type=string	max_length=15	default="music"
+field Music.fade_in	type=number	min=0	max=60	default=1
+field Music.fade_out	type=number	min=0	max=60	default=1
+field Music.looping	type=boolean	default=true
+field Music.playing	type=boolean	default=true
+field Music.track	type=string	max_length=127	default=""
+field Music.volume	type=number	min=0	max=4	default=1
+field Occluder.enabled	type=boolean	default=true
+field Outline.color	type=array	min_items=3	max_items=4	default=[0,0,0,1]
+field Outline.color[]	type=number
+field Outline.enabled	type=boolean	default=true
+field Outline.vertex_alpha_width	type=boolean	default=false
+field Outline.width	type=number	min=0	max=32	default=2
+field Panel.anchor	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Panel.border	type=number	min=0	max=64	default=0
+field Panel.border_color	type=string	max_length=23	default=""
+field Panel.color	type=string	max_length=23	default=""
+field Panel.gap	type=number	min=0	max=256	default=8
+field Panel.glow	type=number	min=0	max=64	default=0
+field Panel.glow_color	type=string	max_length=23	default=""
+field Panel.height_mode	type=string	values=pixels|percent	default="percent"
+field Panel.image	type=string	max_length=63	default=""
+field Panel.image_slice	type=number	min=0	max=512	default=0
+field Panel.layout	type=string	values=absolute|column|row	default="absolute"
+field Panel.offset	type=array	min_items=2	max_items=2	default=[0,0]
+field Panel.offset[]	type=number
+field Panel.padding	type=number	min=-1	max=256	default=-1
+field Panel.pivot	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Panel.radius	type=number	min=-1	max=256	default=-1
+field Panel.safe_area	type=boolean	default=false
+field Panel.size	type=array	min_items=2	max_items=2	default=[100,100]
+field Panel.size[]	type=number
+field Panel.style	type=string	max_length=23	default=""
+field Panel.visible	type=boolean	default=true
+field Panel.width_mode	type=string	values=pixels|percent	default="percent"
+field ParticleEmitter.blend	type=string	values=alpha|additive	default="alpha"
+field ParticleEmitter.bounce	type=number	min=0	max=1	default=0.4
+field ParticleEmitter.burst	type=integer	min=0	max=4096	default=0
+field ParticleEmitter.collision	type=string	values=none|ground|physics	default="none"
+field ParticleEmitter.color_end	type=array	min_items=3	max_items=4	default=[1,1,1,0]
+field ParticleEmitter.color_end[]	type=number
+field ParticleEmitter.color_start	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field ParticleEmitter.color_start[]	type=number
+field ParticleEmitter.die_on_collision	type=boolean	default=false
+field ParticleEmitter.direction	type=array	min_items=3	max_items=3	default=[0,1,0]
+field ParticleEmitter.direction[]	type=number
+field ParticleEmitter.drag	type=number	min=0	max=20	default=0
+field ParticleEmitter.friction	type=number	min=0	max=1	default=0.1
+field ParticleEmitter.gravity	type=array	min_items=3	max_items=3	default=[0,-9.81,0]
+field ParticleEmitter.gravity[]	type=number
+field ParticleEmitter.ground_height	type=number	min=-100000	max=100000	default=0
+field ParticleEmitter.lifetime	type=number	min=0.01	max=3600	default=1.5
+field ParticleEmitter.lifetime_jitter	type=number	min=0	max=3600	default=0
+field ParticleEmitter.local_space	type=boolean	default=false
+field ParticleEmitter.looping	type=boolean	default=true
+field ParticleEmitter.max_particles	type=integer	min=0	max=4096	default=256
+field ParticleEmitter.mesh	type=string	max_length=63	default=""
+field ParticleEmitter.playing	type=boolean	default=true
+field ParticleEmitter.rate	type=number	min=0	max=100000	default=8
+field ParticleEmitter.render	type=string	values=billboard|mesh|ribbon|trail	default="billboard"
+field ParticleEmitter.rotation_deg	type=number	min=-360	max=360	default=0
+field ParticleEmitter.rotation_jitter_deg	type=number	min=0	max=180	default=0
+field ParticleEmitter.seed	type=integer	min=0	max=4294967295	default=0
+field ParticleEmitter.shape	type=string	values=point|sphere|box	default="point"
+field ParticleEmitter.shape_size	type=array	min_items=3	max_items=3	default=[0.3,0.3,0.3]
+field ParticleEmitter.shape_size[]	type=number
+field ParticleEmitter.simulation	type=string	values=cpu|gpu	default="cpu"
+field ParticleEmitter.size_end	type=number	min=0	max=100	default=0
+field ParticleEmitter.size_start	type=number	min=0	max=100	default=0.15
+field ParticleEmitter.speed	type=number	min=0	max=1000	default=2
+field ParticleEmitter.speed_jitter	type=number	min=0	max=1000	default=0.5
+field ParticleEmitter.spin_axis	type=array	min_items=3	max_items=3	default=[0,0,0]
+field ParticleEmitter.spin_axis[]	type=number
+field ParticleEmitter.spin_deg	type=number	min=-3600	max=3600	default=0
+field ParticleEmitter.spin_jitter_deg	type=number	min=0	max=3600	default=0
+field ParticleEmitter.spread_deg	type=number	min=0	max=180	default=15
+field ParticleEmitter.sub_emit_count	type=integer	min=0	max=256	default=4
+field ParticleEmitter.sub_emit_on	type=string	values=death|collision	default="death"
+field ParticleEmitter.sub_emitter	type=integer|null	min=0	max=4294967294	default=null
+field ParticleEmitter.texture	type=string	max_length=127	default=""
+field ParticleEmitter.trail_seconds	type=number	min=0	max=10	default=0.25
+field Persist.active	type=boolean	default=true
+field Persist.key	type=string	max_length=31	default=""
+field Planet.cast_shadows	type=boolean	default=true
+field Planet.collision	type=boolean	default=true
+field Planet.detail	type=integer	min=0	max=8	default=5
+field Planet.edits	type=string	max_length=127	default=""
+field Planet.graph	type=string	max_length=127	default=""
+field Planet.lod_distance	type=number	min=0.5	max=8	default=1.5
+field Planet.material	type=string	max_length=127	default="ground"
+field Planet.max_height	type=number	min=0	max=10000	default=20
+field Planet.radius	type=number	min=1	max=100000	default=200
+field Planet.receive_shadows	type=boolean	default=true
+field Planet.resolution	type=integer	min=8	max=32	default=16
+field Planet.seed	type=integer	min=-2147483648	max=2147483647	default=1
+field Planet.structures	type=string	max_length=127	default=""
+field PlayerController.acceleration	type=number	min=0.1	max=500	default=40
+field PlayerController.air_control	type=number	min=0	max=1	default=0.6
+field PlayerController.coyote_time	type=number	min=0	max=1	default=0.12
+field PlayerController.crouch_action	type=string	max_length=23	default="crouch"
+field PlayerController.crouch_speed	type=number	min=0	max=100	default=3
+field PlayerController.enabled	type=boolean	default=true
+field PlayerController.horizontal_action	type=string	max_length=23	default="Horizontal"
+field PlayerController.jump_action	type=string	max_length=23	default="jump"
+field PlayerController.jump_buffer	type=number	min=0	max=1	default=0.12
+field PlayerController.jump_cut	type=number	min=0	max=1	default=0.4
+field PlayerController.jump_height	type=number	min=0	max=50	default=1.4
+field PlayerController.look_sensitivity	type=number	min=0	max=1440	default=180
+field PlayerController.look_x_action	type=string	max_length=23	default="LookX"
+field PlayerController.look_y_action	type=string	max_length=23	default="LookY"
+field PlayerController.pitch_max	type=number	min=0	max=89	default=80
+field PlayerController.pitch_min	type=number	min=-89	max=0	default=-80
+field PlayerController.preset	type=string	values=platformer|top_down|first_person|third_person	default="platformer"
+field PlayerController.reactions	type=array	max_items=4
+field PlayerController.reactions[]	type=object
+field PlayerController.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field PlayerController.reactions[].event	type=string	max_length=23	default=""
+field PlayerController.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field PlayerController.reactions[].target	type=string	max_length=47	default=""
+field PlayerController.reactions[].value	type=string	max_length=127	default=""
+field PlayerController.rotate_to_move	type=boolean	default=false
+field PlayerController.speed	type=number	min=0	max=100	default=6
+field PlayerController.turn_speed	type=number	min=0	max=3600	default=720
+field PlayerController.variable_jump	type=boolean	default=true
+field PlayerController.vertical_action	type=string	max_length=23	default="Vertical"
+field PlayerSlot.slot	type=integer	min=1	max=16	default=1
+field PostProcess.bloom	type=number	min=0	max=1	default=0
+field PostProcess.bloom_threshold	type=number	min=0	max=10	default=1
+field PostProcess.chromatic_aberration	type=number	min=0	max=1	default=0
+field PostProcess.color_tint	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field PostProcess.color_tint[]	type=number
+field PostProcess.contrast	type=number	min=0	max=4	default=1
+field PostProcess.crt	type=number	min=0	max=1	default=0
+field PostProcess.crt_curvature	type=number	min=0	max=1	default=0
+field PostProcess.depth_of_field	type=number	min=0	max=1	default=0
+field PostProcess.dither	type=number	min=0	max=1	default=0
+field PostProcess.edge_color	type=array	min_items=3	max_items=4	default=[0,0,0,1]
+field PostProcess.edge_color[]	type=number
+field PostProcess.edge_thickness	type=number	min=1	max=4	default=1.5
+field PostProcess.edges	type=number	min=0	max=1	default=0
+field PostProcess.enabled	type=boolean	default=true
+field PostProcess.exposure	type=number	min=-10	max=10	default=0
+field PostProcess.film_grain	type=number	min=0	max=1	default=0
+field PostProcess.focus_distance	type=number	min=0.05	max=10000	default=10
+field PostProcess.focus_range	type=number	min=0.01	max=10000	default=3
+field PostProcess.fxaa	type=boolean	default=false
+field PostProcess.god_rays	type=number	min=0	max=1	default=0
+field PostProcess.god_rays_density	type=number	min=0.5	max=1	default=0.9
+field PostProcess.grain_seed	type=number	min=0	max=1000	default=0
+field PostProcess.halftone	type=number	min=0	max=1	default=0
+field PostProcess.halftone_size	type=number	min=2	max=32	default=6
+field PostProcess.impact_frames	type=integer	min=0	max=600	default=0
+field PostProcess.impact_style	type=string	values=invert|posterize|invert_posterize	default="invert"
+field PostProcess.lut	type=string	max_length=127	default=""
+field PostProcess.lut_strength	type=number	min=0	max=1	default=1
+field PostProcess.motion_blur	type=number	min=0	max=1	default=0
+field PostProcess.painterly	type=number	min=0	max=8	default=0
+field PostProcess.pixelate	type=number	min=0	max=64	default=0
+field PostProcess.posterize	type=number	min=0	max=32	default=0
+field PostProcess.saturation	type=number	min=0	max=4	default=1
+field PostProcess.speed_lines	type=number	min=0	max=1	default=0
+field PostProcess.ssao	type=number	min=0	max=1	default=0
+field PostProcess.ssao_radius	type=number	min=0.05	max=5	default=0.5
+field PostProcess.ssr	type=number	min=0	max=1	default=0
+field PostProcess.ssr_distance	type=number	min=0.1	max=1000	default=30
+field PostProcess.ssr_max_roughness	type=number	min=0.05	max=1	default=0.5
+field PostProcess.ssr_thickness	type=number	min=0.01	max=10	default=0.25
+field PostProcess.taa	type=boolean	default=false
+field PostProcess.tonemap	type=string	values=aces|reinhard|none	default="aces"
+field PostProcess.vignette	type=number	min=0	max=1	default=0
+field Prefab.local	type=integer	min=0	max=4294967295	default=0
+field Prefab.root	type=integer|null	min=0	max=4294967294	default=null
+field Prefab.source	type=string	max_length=127	default=""
+field Projectile.damage	type=number	min=0	max=1000000	default=10
+field Projectile.destroy_on_hit	type=boolean	default=true
+field Projectile.direction	type=array	min_items=3	max_items=3	default=[0,0,-1]
+field Projectile.direction[]	type=number
+field Projectile.gravity	type=boolean	default=false
+field Projectile.hit_tag	type=string	max_length=31	default=""
+field Projectile.lifetime	type=number	min=0.01	max=600	default=3
+field Projectile.radius	type=number	min=0.001	max=100	default=0.3
+field Projectile.reactions	type=array	max_items=4
+field Projectile.reactions[]	type=object
+field Projectile.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Projectile.reactions[].event	type=string	max_length=23	default=""
+field Projectile.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Projectile.reactions[].target	type=string	max_length=47	default=""
+field Projectile.reactions[].value	type=string	max_length=127	default=""
+field Projectile.speed	type=number	min=0	max=10000	default=10
+field ReflectionProbe.intensity	type=number	min=0	max=100	default=1
+field ReflectionProbe.realtime	type=boolean	default=false
+field ReflectionProbe.resolution	type=integer	min=16	max=512	default=128
+field ReflectionProbe.size	type=array	min_items=3	max_items=3	default=[10,10,10]
+field ReflectionProbe.size[]	type=number
+field Replicated.fields	type=string	max_length=95	default=""
+field Replicated.precision	type=number	min=0.0001	max=1	default=0.001
+field Replicated.priority	type=number	min=0	max=100	default=1
+field Replicated.relevance	type=number	min=0	max=100000	default=0
+field Replicated.velocity	type=boolean	default=true
+field Respawn.delay	type=number	min=0	max=600	default=1
+field Respawn.has_point	type=boolean	default=false
+field Respawn.lives	type=integer	min=0	max=1000000	default=0
+field Respawn.point	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Respawn.point[]	type=number
+field Respawn.reactions	type=array	max_items=4
+field Respawn.reactions[]	type=object
+field Respawn.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Respawn.reactions[].event	type=string	max_length=23	default=""
+field Respawn.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Respawn.reactions[].target	type=string	max_length=47	default=""
+field Respawn.reactions[].value	type=string	max_length=127	default=""
+field Respawn.reset_health	type=boolean	default=true
+field ReverbZone.damping	type=number	min=0	max=1	default=0.5
+field ReverbZone.enabled	type=boolean	default=true
+field ReverbZone.fade	type=number	min=0	max=100	default=1
+field ReverbZone.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field ReverbZone.offset[]	type=number
+field ReverbZone.room_size	type=number	min=0	max=1	default=0.6
+field ReverbZone.size	type=array	min_items=3	max_items=3	default=[5,3,5]
+field ReverbZone.size[]	type=number
+field ReverbZone.wet	type=number	min=0	max=1	default=0.35
+field RigidBody.angular_damping	type=number	min=0	max=10	default=0.05
+field RigidBody.ccd	type=boolean	default=false
+field RigidBody.friction	type=number	min=0	max=1	default=0.5
+field RigidBody.gravity_scale	type=number	min=-10	max=10	default=1
+field RigidBody.is_trigger	type=boolean	default=false
+field RigidBody.linear_damping	type=number	min=0	max=10	default=0.05
+field RigidBody.lock_rotation	type=boolean	default=false
+field RigidBody.mass	type=number	min=0.001	max=100000	default=1
+field RigidBody.motion	type=string	values=static|kinematic|dynamic	default="dynamic"
+field RigidBody.restitution	type=number	min=0	max=1	default=0.3
+field Rope.anchor	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Rope.anchor[]	type=number
+field Rope.enabled	type=boolean	default=true
+field Rope.length	type=number	min=0.05	max=1000	default=3
+field Rope.mass	type=number	min=0.001	max=10000	default=1
+field Rope.material	type=string	max_length=31	default=""
+field Rope.radius	type=number	min=0.005	max=1	default=0.03
+field Rope.segments	type=integer	min=1	max=32	default=8
+field Rope.stiffness	type=number	min=0	max=100	default=0
+field Rope.target	type=integer|null	min=0	max=4294967294	default=null
+field Rope.target_anchor	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Rope.target_anchor[]	type=number
+field Rope.winch_speed	type=number	min=0.01	max=100	default=1
+field SaveSlots.anchor	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field SaveSlots.confirm_text	type=string	max_length=23	default="Confirm"
+field SaveSlots.delete_text	type=string	max_length=23	default="Delete"
+field SaveSlots.empty_text	type=string	max_length=63	default="No saved games"
+field SaveSlots.gap	type=number	min=0	max=128	default=12
+field SaveSlots.height_mode	type=string	values=pixels|percent	default="pixels"
+field SaveSlots.max_rows	type=integer	min=1	max=8	default=4
+field SaveSlots.mode	type=string	values=list|latest	default="list"
+field SaveSlots.offset	type=array	min_items=2	max_items=2	default=[0,0]
+field SaveSlots.offset[]	type=number
+field SaveSlots.pivot	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field SaveSlots.prompt_text	type=string	max_length=63	default="Delete {slot}?"
+field SaveSlots.reactions	type=array	max_items=4
+field SaveSlots.reactions[]	type=object
+field SaveSlots.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field SaveSlots.reactions[].event	type=string	max_length=23	default=""
+field SaveSlots.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field SaveSlots.reactions[].target	type=string	max_length=47	default=""
+field SaveSlots.reactions[].value	type=string	max_length=127	default=""
+field SaveSlots.row_height	type=number	min=0	max=512	default=0
+field SaveSlots.row_text	type=string	max_length=63	default="{slot} · {playtime}"
+field SaveSlots.safe_area	type=boolean	default=false
+field SaveSlots.size	type=array	min_items=2	max_items=2	default=[720,0]
+field SaveSlots.size[]	type=number
+field SaveSlots.visible	type=boolean	default=true
+field SaveSlots.width_mode	type=string	values=pixels|percent	default="pixels"
+field SaveTrigger.cooldown	type=number	min=0	max=600	default=2
+field SaveTrigger.enabled	type=boolean	default=true
+field SaveTrigger.filter_tag	type=string	max_length=31	default="player"
+field SaveTrigger.mode	type=string	values=save|load	default="save"
+field SaveTrigger.now	type=boolean	default=false
+field SaveTrigger.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field SaveTrigger.offset[]	type=number
+field SaveTrigger.reactions	type=array	max_items=4
+field SaveTrigger.reactions[]	type=object
+field SaveTrigger.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field SaveTrigger.reactions[].event	type=string	max_length=23	default=""
+field SaveTrigger.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field SaveTrigger.reactions[].target	type=string	max_length=47	default=""
+field SaveTrigger.reactions[].value	type=string	max_length=127	default=""
+field SaveTrigger.size	type=array	min_items=3	max_items=3	default=[0.5,1,0.5]
+field SaveTrigger.size[]	type=number
+field SaveTrigger.slot	type=string	max_length=48	default="quick"
+field SceneLoader.enabled	type=boolean	default=true
+field SceneLoader.fade	type=number	min=0	max=60	default=0.5
+field SceneLoader.fade_color	type=array	min_items=3	max_items=4	default=[0,0,0,1]
+field SceneLoader.fade_color[]	type=number
+field SceneLoader.fade_in	type=number	min=0	max=60	default=0.5
+field SceneLoader.filter_tag	type=string	max_length=31	default="player"
+field SceneLoader.load_now	type=boolean	default=false
+field SceneLoader.mode	type=string	values=replace|additive|swap	default="replace"
+field SceneLoader.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field SceneLoader.offset[]	type=number
+field SceneLoader.on_enter	type=boolean	default=true
+field SceneLoader.reactions	type=array	max_items=4
+field SceneLoader.reactions[]	type=object
+field SceneLoader.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field SceneLoader.reactions[].event	type=string	max_length=23	default=""
+field SceneLoader.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field SceneLoader.reactions[].target	type=string	max_length=47	default=""
+field SceneLoader.reactions[].value	type=string	max_length=127	default=""
+field SceneLoader.scene	type=string	max_length=127	default=""
+field SceneLoader.size	type=array	min_items=3	max_items=3	default=[0.5,0.5,0.5]
+field SceneLoader.size[]	type=number
+field Screen.captures_input	type=boolean	default=true
+field Screen.dim	type=number	min=0	max=1	default=0
+field Screen.name	type=string	max_length=31	default=""
+field Screen.order	type=integer	min=-2147483648	max=2147483647	default=0
+field Screen.pauses_world	type=boolean	default=true
+field Screen.reactions	type=array	max_items=4
+field Screen.reactions[]	type=object
+field Screen.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Screen.reactions[].event	type=string	max_length=23	default=""
+field Screen.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Screen.reactions[].target	type=string	max_length=47	default=""
+field Screen.reactions[].value	type=string	max_length=127	default=""
+field Screens.pause_action	type=string	max_length=31	default=""
+field Screens.pause_screen	type=string	max_length=31	default=""
+field Screens.screens	type=array	max_items=12
+field Screens.screens[]	type=object
+field Screens.screens[].name	type=string	max_length=31	default=""
+field Screens.screens[].path	type=string	max_length=63	default=""
+field Screens.screens[].show_on_start	type=boolean	default=false
+field Script.enabled	type=boolean	default=true
+field Script.path	type=string	max_length=127	default=""
+field Script.runs_while_paused	type=boolean	default=false
+field Setting.anchor	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Setting.height_mode	type=string	values=pixels|percent	default="pixels"
+field Setting.label	type=string	max_length=47	default="Volume"
+field Setting.offset	type=array	min_items=2	max_items=2	default=[0,0]
+field Setting.offset[]	type=number
+field Setting.pivot	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Setting.safe_area	type=boolean	default=false
+field Setting.setting	type=string	max_length=31	default="volume.master"
+field Setting.size	type=array	min_items=2	max_items=2	default=[720,0]
+field Setting.size[]	type=number
+field Setting.step	type=number	min=0.01	max=1	default=0.1
+field Setting.visible	type=boolean	default=true
+field Setting.width_mode	type=string	values=pixels|percent	default="pixels"
+field Shooter.action	type=string	max_length=23	default="fire"
+field Shooter.auto	type=boolean	default=false
+field Shooter.enabled	type=boolean	default=true
+field Shooter.muzzle	type=array	min_items=3	max_items=3	default=[0,0,-1]
+field Shooter.muzzle[]	type=number
+field Shooter.projectile	type=integer|null	min=0	max=4294967294	default=null
+field Shooter.rate	type=number	min=0.01	max=100	default=3
+field Shooter.reactions	type=array	max_items=4
+field Shooter.reactions[]	type=object
+field Shooter.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Shooter.reactions[].event	type=string	max_length=23	default=""
+field Shooter.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Shooter.reactions[].target	type=string	max_length=47	default=""
+field Shooter.reactions[].value	type=string	max_length=127	default=""
+field Spawner.area	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Spawner.area[]	type=number
+field Spawner.count	type=integer	min=0	max=1000000	default=0
+field Spawner.enabled	type=boolean	default=true
+field Spawner.interval	type=number	min=0.01	max=3600	default=2
+field Spawner.lifetime	type=number	min=0	max=3600	default=0
+field Spawner.max_alive	type=integer	min=0	max=16	default=5
+field Spawner.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Spawner.offset[]	type=number
+field Spawner.prefab	type=integer|null	min=0	max=4294967294	default=null
+field Spawner.prefab_path	type=string	max_length=127	default=""
+field Spawner.reactions	type=array	max_items=4
+field Spawner.reactions[]	type=object
+field Spawner.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Spawner.reactions[].event	type=string	max_length=23	default=""
+field Spawner.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Spawner.reactions[].target	type=string	max_length=47	default=""
+field Spawner.reactions[].value	type=string	max_length=127	default=""
+field Spinner.axis	type=array	min_items=3	max_items=3	default=[0,1,0]
+field Spinner.axis[]	type=number
+field Spinner.degrees_per_second	type=number	min=-3600	max=3600	default=90
+field Spinner.enabled	type=boolean	default=true
+field Sprite.billboard	type=boolean	default=false
+field Sprite.color	type=array	min_items=3	max_items=4	default=[1,1,1,1]
+field Sprite.color[]	type=number
+field Sprite.filter	type=string	values=linear|nearest|auto	default="auto"
+field Sprite.flip_x	type=boolean	default=false
+field Sprite.flip_y	type=boolean	default=false
+field Sprite.frame	type=integer	min=0	max=65535	default=0
+field Sprite.frames	type=array	min_items=2	max_items=2	default=[1,1]
+field Sprite.frames[]	type=number
+field Sprite.layer	type=integer	min=-2147483648	max=2147483647	default=0
+field Sprite.pivot	type=array	min_items=2	max_items=2	default=[0.5,0.5]
+field Sprite.pivot[]	type=number
+field Sprite.size	type=array	min_items=2	max_items=2	default=[1,1]
+field Sprite.size[]	type=number
+field Sprite.texture	type=string	max_length=127	default=""
+field SpriteAnimator.clips	type=array	max_items=8
+field SpriteAnimator.clips[]	type=object
+field SpriteAnimator.clips[].count	type=integer	min=1	max=65535	default=1
+field SpriteAnimator.clips[].first	type=integer	min=0	max=65535	default=0
+field SpriteAnimator.clips[].fps	type=number	min=0	max=240	default=8
+field SpriteAnimator.clips[].loop	type=boolean	default=true
+field SpriteAnimator.clips[].name	type=string	max_length=15	default=""
+field SpriteAnimator.playing	type=boolean	default=true
+field SpriteAnimator.reactions	type=array	max_items=4
+field SpriteAnimator.reactions[]	type=object
+field SpriteAnimator.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field SpriteAnimator.reactions[].event	type=string	max_length=23	default=""
+field SpriteAnimator.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field SpriteAnimator.reactions[].target	type=string	max_length=47	default=""
+field SpriteAnimator.reactions[].value	type=string	max_length=127	default=""
+field SpriteAnimator.speed	type=number	min=0	max=20	default=1
+field SpriteAnimator.state	type=string	max_length=15	default=""
+field SpriteLighting.lit	type=boolean	default=true
+field SpriteLighting.normal_map	type=string	max_length=127	default=""
+field SpriteLighting.normal_strength	type=number	min=0	max=2	default=1
+field SubScenes.scenes	type=array	max_items=7
+field SubScenes.scenes[]	type=object
+field SubScenes.scenes[].path	type=string	max_length=63	default=""
+field Switch.action	type=string	max_length=31	default="interact"
+field Switch.enabled	type=boolean	default=true
+field Switch.filter_tag	type=string	max_length=31	default="player"
+field Switch.link	type=string	max_length=31	default=""
+field Switch.momentary	type=boolean	default=false
+field Switch.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Switch.offset[]	type=number
+field Switch.reactions	type=array	max_items=4
+field Switch.reactions[]	type=object
+field Switch.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Switch.reactions[].event	type=string	max_length=23	default=""
+field Switch.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Switch.reactions[].target	type=string	max_length=47	default=""
+field Switch.reactions[].value	type=string	max_length=127	default=""
+field Switch.size	type=array	min_items=3	max_items=3	default=[0.5,0.5,0.5]
+field Switch.size[]	type=number
+field Switch.state	type=boolean	default=false
+field Switch.toggle	type=boolean	default=true
+field Switch.trigger	type=string	values=enter|interact|hit	default="enter"
+field Tag.value	type=string	max_length=31	default=""
+field Terrain.cast_shadows	type=boolean	default=true
+field Terrain.frequency	type=number	min=0.0001	max=100	default=0.05
+field Terrain.height	type=number	min=0	max=10000	default=8
+field Terrain.material	type=string	max_length=127	default="ground"
+field Terrain.octaves	type=integer	min=1	max=8	default=5
+field Terrain.receive_shadows	type=boolean	default=true
+field Terrain.resolution	type=integer	min=2	max=256	default=64
+field Terrain.seed	type=integer	min=-2147483648	max=2147483647	default=1
+field Terrain.size	type=number	min=0.1	max=100000	default=64
+field TerrainVolume.cast_shadows	type=boolean	default=true
+field TerrainVolume.collision	type=boolean	default=true
+field TerrainVolume.detail	type=integer	min=0	max=8	default=4
+field TerrainVolume.edits	type=string	max_length=127	default=""
+field TerrainVolume.graph	type=string	max_length=127	default=""
+field TerrainVolume.lod_distance	type=number	min=0.5	max=8	default=1.5
+field TerrainVolume.material	type=string	max_length=127	default="ground"
+field TerrainVolume.max_height	type=number	min=0	max=10000	default=8
+field TerrainVolume.receive_shadows	type=boolean	default=true
+field TerrainVolume.resolution	type=integer	min=8	max=32	default=16
+field TerrainVolume.seed	type=integer	min=-2147483648	max=2147483647	default=1
+field TerrainVolume.size	type=array	min_items=3	max_items=3	default=[96,32,96]
+field TerrainVolume.size[]	type=number
+field TerrainVolume.structures	type=string	max_length=127	default=""
+field Text.anchor	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Text.color	type=string	max_length=23	default=""
+field Text.font	type=string	max_length=48	default=""
+field Text.glow	type=number	min=0	max=64	default=0
+field Text.glow_color	type=string	max_length=23	default=""
+field Text.glow_strength	type=number	min=0	max=4	default=0
+field Text.height_mode	type=string	values=pixels|percent	default="percent"
+field Text.offset	type=array	min_items=2	max_items=2	default=[0,0]
+field Text.offset[]	type=number
+field Text.outline	type=number	min=0	max=16	default=0
+field Text.outline_color	type=string	max_length=23	default=""
+field Text.pivot	type=string	values=top_left|top|top_right|left|center|right|bottom_left|bottom|bottom_right	default="center"
+field Text.safe_area	type=boolean	default=false
+field Text.shadow	type=number	min=0	max=16	default=0
+field Text.size	type=array	min_items=2	max_items=2	default=[80,20]
+field Text.size[]	type=number
+field Text.style	type=string	max_length=23	default=""
+field Text.text	type=string	max_length=191	default=""
+field Text.text_align	type=string	values=left|center|right	default="center"
+field Text.text_size	type=number	min=0	max=512	default=0
+field Text.visible	type=boolean	default=true
+field Text.weight	type=string	values=regular|bold	default="regular"
+field Text.width_mode	type=string	values=pixels|percent	default="percent"
+field Text.wrap	type=boolean	default=true
+field Tilemap.auto_base	type=integer	min=0	max=65535	default=0
+field Tilemap.auto_tile	type=boolean	default=false
+field Tilemap.cell_size	type=array	min_items=2	max_items=2	default=[1,1]
+field Tilemap.cell_size[]	type=number
+field Tilemap.columns	type=integer	min=1	max=8192	default=1
+field Tilemap.filter	type=string	values=linear|nearest|auto	default="auto"
+field Tilemap.height	type=integer	min=1	max=100000	default=1
+field Tilemap.layer	type=integer	min=-2147483648	max=2147483647	default=0
+field Tilemap.map	type=string	max_length=127	default=""
+field Tilemap.solid	type=string	values=none|filled|range	default="none"
+field Tilemap.solid_depth	type=number	min=0.01	max=1000	default=1
+field Tilemap.solid_first	type=integer	min=0	max=65535	default=0
+field Tilemap.solid_last	type=integer	min=0	max=65535	default=0
+field Tilemap.solid_layer	type=string	max_length=23	default=""
+field Tilemap.tile_size	type=array	min_items=2	max_items=2	default=[16,16]
+field Tilemap.tile_size[]	type=number
+field Tilemap.tileset	type=string	max_length=127	default=""
+field Tilemap.width	type=integer	min=1	max=100000	default=1
+field Timer.duration	type=number	min=0.01	max=3600	default=1
+field Timer.mode	type=string	values=once|repeat	default="once"
+field Timer.reactions	type=array	max_items=4
+field Timer.reactions[]	type=object
+field Timer.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Timer.reactions[].event	type=string	max_length=23	default=""
+field Timer.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Timer.reactions[].target	type=string	max_length=47	default=""
+field Timer.reactions[].value	type=string	max_length=127	default=""
+field Timer.running	type=boolean	default=true
+field Transform.position	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Transform.position[]	type=number
+field Transform.rotation	type=array	min_items=4	max_items=4	default=[0,0,0,1]
+field Transform.rotation[]	type=number
+field Transform.scale	type=array	min_items=3	max_items=3	default=[1,1,1]
+field Transform.scale[]	type=number
+field Trigger.enabled	type=boolean	default=true
+field Trigger.filter_tag	type=string	max_length=31	default=""
+field Trigger.offset	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Trigger.offset[]	type=number
+field Trigger.once	type=boolean	default=false
+field Trigger.reactions	type=array	max_items=4
+field Trigger.reactions[]	type=object
+field Trigger.reactions[].do	type=string	values=destroy|set_field|add_to_variable|set_variable|play_sound|show_text|load_scene|emit_event|enable|disable|save_game|load_game|show_screen|hide_screen|toggle_screen|quit_game|rumble|start_level|complete_level|leave_level|host_game|join_game|leave_game	default="destroy"
+field Trigger.reactions[].event	type=string	max_length=23	default=""
+field Trigger.reactions[].on	type=string	values=enter|exit|stay|hit|timer|death|collect|variable|custom|arrived|loop|spawned|fire|clip_end|click|focus	default="enter"
+field Trigger.reactions[].target	type=string	max_length=47	default=""
+field Trigger.reactions[].value	type=string	max_length=127	default=""
+field Trigger.size	type=array	min_items=3	max_items=3	default=[0.5,0.5,0.5]
+field Trigger.size[]	type=number
+field Variables.vars	type=array	max_items=16
+field Variables.vars[]	type=object
+field Variables.vars[].description	type=string	max_length=63	default=""
+field Variables.vars[].flag	type=boolean	default=false
+field Variables.vars[].kind	type=string	values=number|text|flag	default="number"
+field Variables.vars[].name	type=string	max_length=23	default=""
+field Variables.vars[].number	type=number	default=0
+field Variables.vars[].text	type=string	max_length=47	default=""
+field Vehicle.anti_roll	type=number	min=0	max=1000000	default=1000
+field Vehicle.brake	type=number	min=0	max=1	default=0
+field Vehicle.brake_action	type=string	max_length=23	default=""
+field Vehicle.brake_torque	type=number	min=0	max=1000000	default=1500
+field Vehicle.drive	type=string	values=front|rear|all	default="rear"
+field Vehicle.enabled	type=boolean	default=true
+field Vehicle.engine_torque	type=number	min=0	max=1000000	default=500
+field Vehicle.front_axle	type=number	min=-50	max=50	default=-1.3
+field Vehicle.half_track	type=number	min=0	max=20	default=0.9
+field Vehicle.handbrake	type=number	min=0	max=1	default=0
+field Vehicle.handbrake_action	type=string	max_length=23	default="jump"
+field Vehicle.handbrake_torque	type=number	min=0	max=1000000	default=4000
+field Vehicle.layout	type=string	values=car|motorcycle|tracked	default="car"
+field Vehicle.max_lean_deg	type=number	min=0	max=80	default=45
+field Vehicle.max_rpm	type=number	min=1000	max=30000	default=6000
+field Vehicle.max_steer_deg	type=number	min=0	max=89	default=30
+field Vehicle.max_tilt_deg	type=number	min=1	max=180	default=60
+field Vehicle.rear_axle	type=number	min=-50	max=50	default=1.3
+field Vehicle.steer_action	type=string	max_length=23	default="Horizontal"
+field Vehicle.steering	type=number	min=-1	max=1	default=0
+field Vehicle.suspension_damping	type=number	min=0	max=1	default=0.5
+field Vehicle.suspension_frequency	type=number	min=0.1	max=20	default=1.5
+field Vehicle.suspension_max	type=number	min=0	max=10	default=0.5
+field Vehicle.suspension_min	type=number	min=0	max=10	default=0.3
+field Vehicle.throttle	type=number	min=-1	max=1	default=0
+field Vehicle.throttle_action	type=string	max_length=23	default="Vertical"
+field Vehicle.wheel_front_left	type=integer|null	min=0	max=4294967294	default=null
+field Vehicle.wheel_front_right	type=integer|null	min=0	max=4294967294	default=null
+field Vehicle.wheel_height	type=number	min=-20	max=20	default=0
+field Vehicle.wheel_radius	type=number	min=0.05	max=10	default=0.4
+field Vehicle.wheel_rear_left	type=integer|null	min=0	max=4294967294	default=null
+field Vehicle.wheel_rear_right	type=integer|null	min=0	max=4294967294	default=null
+field Vehicle.wheel_width	type=number	min=0.01	max=10	default=0.3
+field Vehicle.wheels	type=array	max_items=8
+field Vehicle.wheels[]	type=object
+field Vehicle.wheels[].driven	type=boolean	default=false
+field Vehicle.wheels[].entity	type=integer|null	min=0	max=4294967294	default=null
+field Vehicle.wheels[].handbrake	type=boolean	default=false
+field Vehicle.wheels[].position	type=array	min_items=3	max_items=3	default=[0,0,0]
+field Vehicle.wheels[].position[]	type=number
+field Vehicle.wheels[].radius	type=number	min=0	max=10	default=0
+field Vehicle.wheels[].steer	type=number	min=-1	max=1	default=0
+field Water.color	type=array	min_items=3	max_items=4	default=[0.05,0.3,0.45,0.8]
+field Water.color[]	type=number
+field Water.direction	type=number	min=-360	max=360	default=0
+field Water.resolution	type=integer	min=2	max=256	default=64
+field Water.roughness	type=number	min=0	max=1	default=0.08
+field Water.size	type=array	min_items=2	max_items=2	default=[20,20]
+field Water.size[]	type=number
+field Water.wave_height	type=number	min=0	max=100	default=0.2
+field Water.wave_length	type=number	min=0.05	max=10000	default=6
+field Water.wave_speed	type=number	min=0	max=1000	default=1.2
+flag add --json
+flag add --rev
+flag agent-files --json
+flag agent-model --agent
+flag agent-model --agent	values=claude|codex|gemini
+flag agent-model --effort
+flag aside restore --json
+flag asset --refresh
+flag asset --remove
+flag asset add --at
+flag asset add --author
+flag asset add --fit-height
+flag asset add --into
+flag asset add --json
+flag asset add --kind
+flag asset add --kind	values=texture|model|sound|font|hdri
+flag asset add --kinds
+flag asset add --license
+flag asset add --onto
+flag asset add --source
+flag asset add --within
+flag asset credit --attribution
+flag asset credit --author
+flag asset credit --license
+flag asset credit --source
+flag asset credit --title
+flag asset fetch --author
+flag asset fetch --fit-height
+flag asset fetch --into
+flag asset fetch --json
+flag asset fetch --kinds
+flag asset fetch --license
+flag asset fetch --source
+flag asset fetch --within
+flag asset ls --json
+flag asset render --frames
+flag asset render --json
+flag asset render --out
+flag asset render --size
+flag asset render --views
+flag asset rm --force
+flag bench --baseline
+flag bench --chrome-trace
+flag bench --compare
+flag bench --frames
+flag bench --json
+flag bench --reason
+flag bench --render
+flag bench --runs
+flag bench --scene
+flag bench --write-baseline
+flag blender check animation --json
+flag blender check animation --object
+flag blender check animation --params
+flag blender check mesh --json
+flag blender check mesh --object
+flag blender check mesh --params
+flag blender check rig --json
+flag blender check rig --object
+flag blender check rig --params
+flag blender export --json
+flag blender export --object
+flag blender export --to
+flag blender render --json
+flag blender render --object
+flag blender render --size
+flag blender render --views
+flag blender run --background
+flag blender run --file
+flag blender run --json
+flag blender run --params
+flag blender run --stage
+flag blender setup --force
+flag blender setup --json
+flag blender stage --json
+flag blender stage --params
+flag blender stages --json
+flag blender status --json
+flag build --deb
+flag build --installer
+flag build --mac-app
+flag build --name
+flag build --new-update-key
+flag build --out
+flag build --single-file
+flag build --target
+flag build --target	values=windows-x86_64|linux-x86_64|macos-aarch64
+flag build --targz
+flag build --update
+flag build --wasm
+flag build --web
+flag camera ls --json
+flag capture --camera
+flag capture --fps
+flag capture --no-video
+flag capture --out
+flag capture --replay
+flag capture --size
+flag capture --until
+flag cloth stats --json
+flag crowd stats --json
+flag docs components --out
+flag drive transcript --detail
+flag drive transcript --since
+flag editor --agent
+flag editor --agent	values=claude|codex|gemini
+flag editor --dangerously-skip-permissions
+flag editor --demo
+flag editor --driver
+flag editor --max-turns
+flag editor --port
+flag editor --say
+flag editor --turbo
+flag events --entity
+flag events --json
+flag events --kind
+flag events --max
+flag events --since
+flag fighter frames --json
+flag fighter frames --move
+flag fork compare --json
+flag fork new --from
+flag fork switch --delete|--keep-aside
+flag fork switch --save-first|--discard
+flag history --json
+flag history --limit
+flag how-to --detail
+flag input controllers --json
+flag input ls --json
+flag input set --axes
+flag input set --buttons
+flag input set --dead-zone
+flag input set --invert
+flag input set --keys
+flag input set --kind
+flag input set --kind	values=digital|axis
+flag input set --mouse
+flag input set --mouse	values=left
+flag input set --negative-buttons
+flag input set --negative-buttons	values=dpleft
+flag input set --negative-keys
+flag input set --scale
+flag lanes --json
+flag lanes keep --json
+flag lanes keep --max-kept
+flag lanes keep --no-upload
+flag lanes keep --upload
+flag lanes merge --entities
+flag lanes merge --files
+flag lanes merge --json
+flag lanes merge --plan
+flag lanes merge --take
+flag lanes new --agent-id
+flag lanes new --json
+flag lanes new --label
+flag lanes rm --discard
+flag lanes rm --force
+flag lanes rm --json
+flag lanes stop --json
+flag lua --json
+flag mcp --port
+flag music --bars
+flag music --from
+flag music --instruments
+flag music --intro
+flag music --json
+flag music --key
+flag music --lead
+flag music --out
+flag music --params
+flag music --seed
+flag music --tempo
+flag music --volume
+flag native --force
+flag native --json
+flag net host --delay
+flag net host --headless
+flag net host --model
+flag net host --model	values=lockstep|rollback|state_sync
+flag net host --players
+flag net host --port
+flag net host --seconds
+flag net host --ws-port
+flag net join --bot
+flag net join --delay
+flag net join --headless
+flag net join --model
+flag net join --model	values=lockstep|rollback|state_sync
+flag net join --seconds
+flag net join --seed
+flag net simulate --host-idle
+flag net simulate --jitter
+flag net simulate --json
+flag net simulate --latency
+flag net simulate --loss
+flag net simulate --model
+flag net simulate --model	values=lockstep|rollback|state_sync
+flag net simulate --peers
+flag net simulate --players
+flag net simulate --seconds
+flag net simulate --seed
+flag new --example
+flag new --example	values=mushroom_forest|sky_climb|afterimage|seedworld|swarmfall|knockabout
+flag new --name
+flag new --template
+flag new --template	values=empty|sandbox3d|platformer|top_down_2d|platformer_game
+flag packages add --json
+flag packages add --rev
+flag packages ls --json
+flag packages rm --force
+flag packages rm --json
+flag packages update --json
+flag packages update --rev
+flag permissions ls --json
+flag permissions rm --all-projects
+flag planet dig --at
+flag planet dig --json
+flag planet dig --radius
+flag planet fill --at
+flag planet fill --json
+flag planet fill --radius
+flag planet regenerate --at
+flag planet regenerate --json
+flag planet regenerate --radius
+flag planet smooth --at
+flag planet smooth --json
+flag planet smooth --radius
+flag planet stats --json
+flag prefab instantiate --at
+flag prefab instantiate --name
+flag prefab instantiate --parent
+flag prefab instantiate --standing
+flag prefab ls --json
+flag prefab make --out
+flag prefab revert --component
+flag prefab revert --field
+flag progress ls --json
+flag publish --bump
+flag publish --butler
+flag publish --json
+flag publish --upload
+flag publish-workflow --force
+flag publish-workflow --json
+flag publish-workflow --sign
+flag publish-workflow --targets
+flag rollback --delete|--keep-aside
+flag rollback --json
+flag rollback --latest
+flag rollback --save-first|--discard
+flag rumble --high
+flag rumble --json
+flag rumble --low
+flag rumble --pad
+flag rumble --player
+flag rumble --seconds
+flag run --chrome-trace
+flag run --digest
+flag run --headless
+flag run --record
+flag run --replay
+flag run --seconds
+flag run --size
+flag run --trace
+flag run --until
+flag run --watch
+flag runtimes --json
+flag runtimes bundle --out
+flag runtimes pin --out
+flag scene --flat
+flag scene move --absolute
+flag scene move --space
+flag scene move --space	values=world|local
+flag scene place --clear
+flag scene place --group
+flag scene place --scene
+flag scene pose --balance
+flag scene pose --limp|--recover
+flag scene pose --strength
+flag scene ragdoll --at
+flag scene ragdoll --name
+flag scene ragdoll --parent
+flag scene reparent --index
+flag scene reparent --local
+flag scene rotate --absolute
+flag scene rotate --space
+flag scene rotate --space	values=world|local
+flag scene scale --absolute
+flag scene scale --space
+flag scene scale --space	values=world|local
+flag scenes ls --json
+flag scenes rename --json
+flag scenes rm --force
+flag screen layout --json
+flag screen layout --size
+flag screen ls --json
+flag screenshot --camera
+flag screenshot --debug
+flag screenshot --out
+flag screenshot --out	values=p
+flag screenshot --size
+flag serve --bind
+flag serve --max-players
+flag serve --port
+flag serve --seconds
+flag serve --ws-port
+flag sfx --from
+flag sfx --json
+flag sfx --out
+flag sfx --params
+flag sfx --seed
+flag signing ls --json
+flag signing test --json
+flag sound --bus
+flag sound --pitch
+flag sound --seconds
+flag sound --volume
+flag strings ls --json
+flag style ls --json
+flag style set --json
+flag tags ls --json
+flag test --filter
+flag test --json
+flag test --junit
+flag test --no-native
+flag test --no-pictures
+flag test --scene
+flag test --update-golden
+flag texture --json
+flag texture --out
+flag texture --params
+flag texture --seed
+flag theme fonts --json
+flag theme ls --json
+flag tool --json
+flag tool ls --json
+flag trail --json
+flag trail --since
+flag tripo check --name
+flag tripo clean --fit-height
+flag tripo clean --turn
+flag tripo generate --name
+flag tripo import --fit-height
+flag tripo import --into
+flag ui dump --format
+flag ui dump --format	values=tree|json
+flag ui dump --pane
+flag ui dump --pane	values=shell|chat|preview|drawer|welcome|tour|views
+flag ui dump --scale
+flag ui dump --state
+flag ui dump --state	values=rest|hover
+flag ui dump --theme
+flag ui dump --theme	values=standard|high-contrast
+flag ui dump --ui-scale
+flag ui lint --baseline
+flag ui lint --json
+flag ui lint --pane
+flag ui lint --scale
+flag ui lint --theme
+flag ui lint --ui-scale
+flag ui shots --out
+flag ui shots --pane
+flag ui shots --scale
+flag ui shots --theme
+flag ui shots --ui-scale
+flag update check --json
+flag vars ls --json
+flag vat --clips
+flag vat --fps
+flag vat --json
+flag version delete --json
+flag version save --at
+format scene	version=1
+lua _VERSION	type=string
+lua assert	type=function
+lua coroutine	type=table
+lua coroutine.close	type=function
+lua coroutine.create	type=function
+lua coroutine.isyieldable	type=function
+lua coroutine.resume	type=function
+lua coroutine.running	type=function
+lua coroutine.status	type=function
+lua coroutine.wrap	type=function
+lua coroutine.yield	type=function
+lua entity:add	type=function
+lua entity:children	type=function
+lua entity:destroy_tree	type=function
+lua entity:find_child	type=function
+lua entity:get	type=function
+lua entity:has	type=function
+lua entity:parent	type=function
+lua entity:position	type=function
+lua entity:remove	type=function
+lua entity:rotation	type=function
+lua entity:scale	type=function
+lua entity:set	type=function
+lua entity:set_parent	type=function
+lua entity:set_position	type=function
+lua entity:set_rotation	type=function
+lua entity:set_scale	type=function
+lua entity:world_position	type=function
+lua entity:world_rotation	type=function
+lua error	type=function
+lua getmetatable	type=function
+lua handle:cancel	type=function
+lua ipairs	type=function
+lua math	type=table
+lua math.abs	type=function
+lua math.acos	type=function
+lua math.asin	type=function
+lua math.atan	type=function
+lua math.ceil	type=function
+lua math.cos	type=function
+lua math.deg	type=function
+lua math.exp	type=function
+lua math.floor	type=function
+lua math.fmod	type=function
+lua math.huge	type=number
+lua math.log	type=function
+lua math.max	type=function
+lua math.maxinteger	type=number
+lua math.min	type=function
+lua math.mininteger	type=number
+lua math.modf	type=function
+lua math.pi	type=number
+lua math.rad	type=function
+lua math.random	type=function
+lua math.randomseed	type=function
+lua math.sin	type=function
+lua math.sqrt	type=function
+lua math.tan	type=function
+lua math.tointeger	type=function
+lua math.type	type=function
+lua math.ult	type=function
+lua next	type=function
+lua pairs	type=function
+lua pcall	type=function
+lua print	type=function
+lua rawequal	type=function
+lua rawget	type=function
+lua rawlen	type=function
+lua rawset	type=function
+lua select	type=function
+lua setmetatable	type=function
+lua string	type=table
+lua string.byte	type=function
+lua string.char	type=function
+lua string.dump	type=function
+lua string.find	type=function
+lua string.format	type=function
+lua string.gmatch	type=function
+lua string.gsub	type=function
+lua string.len	type=function
+lua string.lower	type=function
+lua string.match	type=function
+lua string.pack	type=function
+lua string.packsize	type=function
+lua string.rep	type=function
+lua string.reverse	type=function
+lua string.sub	type=function
+lua string.unpack	type=function
+lua string.upper	type=function
+lua table	type=table
+lua table.concat	type=function
+lua table.insert	type=function
+lua table.move	type=function
+lua table.pack	type=function
+lua table.remove	type=function
+lua table.sort	type=function
+lua table.unpack	type=function
+lua tonumber	type=function
+lua tostring	type=function
+lua type	type=function
+lua utf8	type=table
+lua utf8.char	type=function
+lua utf8.charpattern	type=string
+lua utf8.codepoint	type=function
+lua utf8.codes	type=function
+lua utf8.len	type=function
+lua utf8.offset	type=function
+lua xpcall	type=function
+lua zigame	type=table
+lua zigame.after	type=function
+lua zigame.animation	type=table
+lua zigame.animation.bone_transform	type=function
+lua zigame.animation.clips	type=function
+lua zigame.animation.duration	type=function
+lua zigame.animation.is_finished	type=function
+lua zigame.app	type=table
+lua zigame.app.quit	type=function
+lua zigame.audio	type=table
+lua zigame.audio.get_bus_volume	type=function
+lua zigame.audio.is_bus_paused	type=function
+lua zigame.audio.is_playing	type=function
+lua zigame.audio.play	type=function
+lua zigame.audio.play_at	type=function
+lua zigame.audio.set_bus_paused	type=function
+lua zigame.audio.set_bus_volume	type=function
+lua zigame.audio.set_paused	type=function
+lua zigame.audio.set_pitch	type=function
+lua zigame.audio.set_position	type=function
+lua zigame.audio.set_volume	type=function
+lua zigame.audio.stop	type=function
+lua zigame.audio.stop_all	type=function
+lua zigame.camera	type=table
+lua zigame.camera.screen_to_ray	type=function
+lua zigame.camera.shake	type=function
+lua zigame.camera.viewport_size	type=function
+lua zigame.camera.world_to_screen	type=function
+lua zigame.cancel	type=function
+lua zigame.cloth	type=table
+lua zigame.cloth.grab	type=function
+lua zigame.cloth.impulse	type=function
+lua zigame.cloth.particle	type=function
+lua zigame.cloth.pin	type=function
+lua zigame.cloth.reset	type=function
+lua zigame.cloth.set_wind	type=function
+lua zigame.cloth.stats	type=function
+lua zigame.cloth.unpin	type=function
+lua zigame.crowd	type=table
+lua zigame.crowd.clear	type=function
+lua zigame.crowd.count	type=function
+lua zigame.crowd.count_in	type=function
+lua zigame.crowd.damage	type=function
+lua zigame.crowd.damage_unit	type=function
+lua zigame.crowd.flow_at	type=function
+lua zigame.crowd.in_cone	type=function
+lua zigame.crowd.in_radius	type=function
+lua zigame.crowd.kill	type=function
+lua zigame.crowd.nearest	type=function
+lua zigame.crowd.raycast	type=function
+lua zigame.crowd.set_target	type=function
+lua zigame.crowd.spawn	type=function
+lua zigame.crowd.stats	type=function
+lua zigame.crowd.unit	type=function
+lua zigame.emit	type=function
+lua zigame.every	type=function
+lua zigame.fields	type=function
+lua zigame.fight	type=table
+lua zigame.fight.projectiles	type=function
+lua zigame.fight.rematch	type=function
+lua zigame.fight.set_input	type=function
+lua zigame.fight.stage	type=function
+lua zigame.fight.state	type=function
+lua zigame.input	type=table
+lua zigame.input.action	type=function
+lua zigame.input.axis	type=function
+lua zigame.input.controllers	type=function
+lua zigame.input.down	type=function
+lua zigame.input.join	type=function
+lua zigame.input.joining	type=function
+lua zigame.input.local_players	type=function
+lua zigame.input.mouse_delta	type=function
+lua zigame.input.mouse_pos	type=function
+lua zigame.input.mouse_wheel	type=function
+lua zigame.input.move_controller	type=function
+lua zigame.input.player	type=function
+lua zigame.input.pressed	type=function
+lua zigame.input.released	type=function
+lua zigame.input.rumble	type=function
+lua zigame.input.seats	type=function
+lua zigame.input.set_cursor_locked	type=function
+lua zigame.input.set_cursor_visible	type=function
+lua zigame.levels	type=table
+lua zigame.levels.complete	type=function
+lua zigame.levels.current	type=function
+lua zigame.levels.leave	type=function
+lua zigame.levels.list	type=function
+lua zigame.levels.start	type=function
+lua zigame.log	type=function
+lua zigame.nav	type=table
+lua zigame.nav.find_path	type=function
+lua zigame.net	type=table
+lua zigame.net.broadcast	type=function
+lua zigame.net.host	type=function
+lua zigame.net.is_host	type=function
+lua zigame.net.is_networked	type=function
+lua zigame.net.join	type=function
+lua zigame.net.leave	type=function
+lua zigame.net.local_slot	type=function
+lua zigame.net.model	type=function
+lua zigame.net.peer_count	type=function
+lua zigame.net.players	type=function
+lua zigame.net.role	type=function
+lua zigame.net.rtt	type=function
+lua zigame.net.send	type=function
+lua zigame.on	type=function
+lua zigame.particles	type=table
+lua zigame.particles.burst	type=function
+lua zigame.particles.burst_at	type=function
+lua zigame.particles.clear	type=function
+lua zigame.particles.count	type=function
+lua zigame.physics	type=table
+lua zigame.physics.angular_velocity	type=function
+lua zigame.physics.apply_angular_impulse	type=function
+lua zigame.physics.apply_force	type=function
+lua zigame.physics.apply_force_at_point	type=function
+lua zigame.physics.apply_impulse	type=function
+lua zigame.physics.apply_impulse_at_point	type=function
+lua zigame.physics.apply_torque	type=function
+lua zigame.physics.break_now	type=function
+lua zigame.physics.crouch	type=function
+lua zigame.physics.get_angular_velocity	type=function
+lua zigame.physics.get_velocity	type=function
+lua zigame.physics.gravity	type=function
+lua zigame.physics.ground	type=function
+lua zigame.physics.is_crouched	type=function
+lua zigame.physics.is_grounded	type=function
+lua zigame.physics.joint	type=function
+lua zigame.physics.jump	type=function
+lua zigame.physics.move	type=function
+lua zigame.physics.overlap_box	type=function
+lua zigame.physics.overlap_sphere	type=function
+lua zigame.physics.overlaps	type=function
+lua zigame.physics.raycast	type=function
+lua zigame.physics.raycast_all	type=function
+lua zigame.physics.set_angular_velocity	type=function
+lua zigame.physics.set_gravity	type=function
+lua zigame.physics.set_velocity	type=function
+lua zigame.physics.sphere_cast	type=function
+lua zigame.physics.teleport	type=function
+lua zigame.physics.vehicle	type=function
+lua zigame.physics.velocity	type=function
+lua zigame.physics.wall	type=function
+lua zigame.planet	type=table
+lua zigame.planet.biome	type=function
+lua zigame.planet.density	type=function
+lua zigame.planet.dig	type=function
+lua zigame.planet.dig_box	type=function
+lua zigame.planet.fill	type=function
+lua zigame.planet.fill_box	type=function
+lua zigame.planet.ground	type=function
+lua zigame.planet.nearest_structure	type=function
+lua zigame.planet.normal	type=function
+lua zigame.planet.smooth	type=function
+lua zigame.planet.structures	type=function
+lua zigame.planet.up	type=function
+lua zigame.ragdoll	type=table
+lua zigame.ragdoll.balance	type=function
+lua zigame.ragdoll.held	type=function
+lua zigame.ragdoll.limp	type=function
+lua zigame.ragdoll.set_pose	type=function
+lua zigame.ragdoll.state	type=function
+lua zigame.ragdoll.strength	type=function
+lua zigame.require	type=function
+lua zigame.save	type=table
+lua zigame.save.delete	type=function
+lua zigame.save.list	type=function
+lua zigame.save.read	type=function
+lua zigame.save.write	type=function
+lua zigame.scene	type=table
+lua zigame.scene.load	type=function
+lua zigame.scene.loaded	type=function
+lua zigame.scene.set_persistent	type=function
+lua zigame.scene.unload	type=function
+lua zigame.spawn	type=function
+lua zigame.terrain	type=table
+lua zigame.terrain.height	type=function
+lua zigame.terrain.normal	type=function
+lua zigame.tilemap	type=table
+lua zigame.tilemap.cell_to_world	type=function
+lua zigame.tilemap.get	type=function
+lua zigame.tilemap.set	type=function
+lua zigame.tilemap.world_to_cell	type=function
+lua zigame.time	type=table
+lua zigame.time.elapsed	type=function
+lua zigame.time.paused	type=function
+lua zigame.time.scale	type=function
+lua zigame.time.set_scale	type=function
+lua zigame.time.tick	type=function
+lua zigame.ui	type=table
+lua zigame.ui.fade	type=function
+lua zigame.ui.focus	type=function
+lua zigame.ui.get_text	type=function
+lua zigame.ui.hide	type=function
+lua zigame.ui.set_bar	type=function
+lua zigame.ui.set_focus	type=function
+lua zigame.ui.set_image	type=function
+lua zigame.ui.set_text	type=function
+lua zigame.ui.set_visible	type=function
+lua zigame.ui.show	type=function
+lua zigame.ui.shown	type=function
+lua zigame.ui.toggle	type=function
+lua zigame.vars	type=table
+lua zigame.vars.add	type=function
+lua zigame.vars.get	type=function
+lua zigame.vars.set	type=function
+lua zigame.wait	type=function
+lua zigame.world	type=table
+lua zigame.world.destroy	type=function
+lua zigame.world.entities	type=function
+lua zigame.world.find	type=function
+lua zigame.world.find_by_tag	type=function
+lua zigame.world.find_in_radius	type=function
+lua zigame.world.find_with	type=function
+lua zigame.world.get	type=function
+lua zigame.world.get_many	type=function
+lua zigame.world.set_many	type=function
+lua zigame.world.spawn	type=function
+lua zigame.world.spawn_prefab	type=function
+project agent	type=object
+project agent.allow	type=array	default=[]
+project art_style	type=any	default=null
+project audio	type=object
+project audio.buses	type=object	default={}
+project author	type=string	default=null
+project collision	type=object
+project collision.ignore	type=array	default=[]
+project collision.layers	type=array	default=["default"]
+project default_scene	type=string	default="scenes/main.json"
+project editor	type=any	default=null
+project engine	type=string
+project fonts	type=object	default=null
+project gravity	type=array	default=null
+project icon	type=string	default=null
+project name	type=string
+project net	type=object
+project net.tick_rate	type=integer	default=60
+project packages	type=any	default=null
+project perf	type=object
+project perf.budget_ms	type=number	default=16.6
+project perf.memory_budget_mb	type=number	default=null
+project physics	type=string	default=null
+project publish	type=object
+project publish.channels	type=object	default=null
+project publish.itch	type=string	default=""
+project publish.keep_debug_symbols	type=boolean	default=false
+project publish.targets	type=array	default=null
+project publish.update_url	type=string	default=""
+project rendering	type=object
+project rendering.post_process	type=object
+project rendering.post_process.bloom	type=number	default=0
+project rendering.post_process.bloom_threshold	type=number	default=1
+project rendering.post_process.chromatic_aberration	type=number	default=0
+project rendering.post_process.color_tint	type=array	default=[1,1,1]
+project rendering.post_process.contrast	type=number	default=1
+project rendering.post_process.crt	type=number	default=0
+project rendering.post_process.crt_curvature	type=number	default=0
+project rendering.post_process.depth_of_field	type=number	default=0
+project rendering.post_process.dither	type=number	default=0
+project rendering.post_process.edge_color	type=array	default=[0,0,0]
+project rendering.post_process.edge_thickness	type=number	default=1.5
+project rendering.post_process.edges	type=number	default=0
+project rendering.post_process.enabled	type=boolean	default=true
+project rendering.post_process.exposure	type=number	default=0
+project rendering.post_process.film_grain	type=number	default=0
+project rendering.post_process.focus_distance	type=number	default=10
+project rendering.post_process.focus_range	type=number	default=3
+project rendering.post_process.fxaa	type=boolean	default=false
+project rendering.post_process.god_rays	type=number	default=0
+project rendering.post_process.god_rays_density	type=number	default=0.8999999761581421
+project rendering.post_process.grain_seed	type=number	default=0
+project rendering.post_process.halftone	type=number	default=0
+project rendering.post_process.halftone_size	type=number	default=6
+project rendering.post_process.motion_blur	type=number	default=0
+project rendering.post_process.painterly	type=number	default=0
+project rendering.post_process.pixelate	type=number	default=0
+project rendering.post_process.posterize	type=number	default=0
+project rendering.post_process.saturation	type=number	default=1
+project rendering.post_process.ssao	type=number	default=0
+project rendering.post_process.ssao_radius	type=number	default=0.5
+project rendering.post_process.ssr	type=number	default=0
+project rendering.post_process.ssr_distance	type=number	default=30
+project rendering.post_process.ssr_max_roughness	type=number	default=0.5
+project rendering.post_process.ssr_thickness	type=number	default=0.25
+project rendering.post_process.taa	type=boolean	default=false
+project rendering.post_process.tonemap	type=string	values=aces|reinhard|none	default="aces"
+project rendering.post_process.vignette	type=number	default=0
+project seed	type=integer	default=null
+project version	type=string	default=null
+project window	type=object
+project window.fullscreen	type=boolean	default=false
+project window.height	type=integer	default=720
+project window.title	type=string	default=""
+project window.vsync	type=boolean	default=true
+project window.width	type=integer	default=1280
+tool add_package
+tool aim
+tool allow_game_network
+tool apply_prefab
+tool approve
+tool art_check_animation
+tool art_check_mesh
+tool art_check_rig
+tool ask_person
+tool bake_vat
+tool bench
+tool blender_export
+tool blender_render
+tool blender_run
+tool blender_stage
+tool blender_stages
+tool blender_status
+tool break_now
+tool build_native
+tool call_project_tool
+tool capture
+tool check
+tool check_engine_update
+tool checkpoint
+tool cloth_stats
+tool compare
+tool controllers
+tool create_scene
+tool credit_asset
+tool crowd_damage
+tool crowd_query
+tool crowd_spawn
+tool crowd_stats
+tool delete_camera_bookmark
+tool destroy
+tool duplicate
+tool duplicate_scene
+tool edit_planet
+tool edit_trail
+tool eval
+tool events
+tool fetch_asset
+tool fighter_frames
+tool fork
+tool get_art_style
+tool get_audio_settings
+tool get_buses
+tool get_debug_draw
+tool get_entity
+tool get_environment
+tool get_input_map
+tool get_metadata_settings
+tool get_net_settings
+tool get_perf
+tool get_perf_settings
+tool get_physics_settings
+tool get_progress
+tool get_publish_settings
+tool get_rendering_settings
+tool get_schema
+tool get_screens
+tool get_selection
+tool get_signing
+tool get_snap_settings
+tool get_state
+tool get_strings
+tool get_theme
+tool get_timings
+tool get_variables
+tool get_window_settings
+tool hide_screen
+tool history
+tool how_to
+tool import_asset
+tool import_assets
+tool inject_input
+tool instantiate
+tool keep_play_changes
+tool lane_agent
+tool lane_ls
+tool lane_new
+tool lane_stop
+tool lane_wait
+tool list_aside
+tool list_assets
+tool list_camera_bookmarks
+tool list_entities
+tool list_fonts
+tool list_forks
+tool list_packages
+tool list_play_changes
+tool list_prefabs
+tool list_project_tools
+tool list_replays
+tool list_saves
+tool list_scenes
+tool list_snapshots
+tool list_tag_colors
+tool list_versions
+tool load_game
+tool load_scene
+tool load_snapshot
+tool logs
+tool make_music
+tool make_prefab
+tool make_ragdoll
+tool make_sound
+tool make_texture
+tool merge_lane
+tool net_simulate
+tool net_status
+tool pause
+tool place
+tool plan_publish
+tool plan_rollback
+tool plan_switch
+tool planet_stats
+tool play
+tool play_from_here
+tool play_sound
+tool probe_pixels
+tool publish
+tool ragdoll_pose
+tool regenerate_region
+tool remove_component
+tool remove_package
+tool rename
+tool rename_scene
+tool render_asset
+tool reparent
+tool replay
+tool reset_progress
+tool restart_from_checkpoint
+tool revert_overrides
+tool rumble
+tool run_lua
+tool run_tests
+tool save_game
+tool save_scene
+tool save_version
+tool screen_layout
+tool screenshot
+tool select
+tool set_active_scene
+tool set_agent_model
+tool set_art_style
+tool set_audio_settings
+tool set_bus_volume
+tool set_camera_bookmark
+tool set_component
+tool set_debug_draw
+tool set_environment
+tool set_input_map
+tool set_metadata_settings
+tool set_net_settings
+tool set_perf_settings
+tool set_physics_settings
+tool set_publish_settings
+tool set_rendering_settings
+tool set_signing
+tool set_snap_settings
+tool set_start_scene
+tool set_string
+tool set_tag_color
+tool set_theme
+tool set_time_controls
+tool set_variable
+tool set_window_settings
+tool show_screen
+tool snapshot
+tool spawn
+tool spawn_now
+tool start_level
+tool step
+tool stop
+tool test_signing
+tool transform
+tool tripo_check
+tool tripo_clean
+tool tripo_download
+tool tripo_generate
+tool tripo_import
+tool tripo_jobs
+tool tripo_poll
+tool update_package
+tool write_agent_files
+tool write_publish_workflow

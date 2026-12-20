@@ -1,0 +1,19 @@
+{
+  "name": "platformer",
+  "engine": "1.0.0",
+  "default_scene": "scenes/main.json",
+  "packages": [
+    {
+      "name": "camera",
+      "url": "zigame:camera",
+      "rev": "1.0.0",
+      "hash": "sha256-793a495eb0db1bf4f65411aaef77202ed95451d2ec02a9acf7bf29764f198b9d"
+    },
+    {
+      "name": "coins",
+      "url": "zigame:coins",
+      "rev": "1.0.0",
+      "hash": "sha256-723995a56bd236238781fc5069dbbc106a69d767dc11194e250d778d9fe3a30e"
+    }
+  ]
+}

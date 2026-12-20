@@ -185,13 +185,13 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "area", .display_name = "Area", .field_type = .vec3, .speed = 0.1, .tooltip = "Half-extents of the box copies are scattered in (round each point, for grid, ring and line). All zero puts them on the point." },
     .{ .name = "offset", .display_name = "Offset", .field_type = .vec3, .speed = 0.1, .tooltip = "Where the layout sits relative to the spawner, in metres (a line starts here)." },
     .{ .name = "enabled", .display_name = "Enabled", .field_type = .bool, .tooltip = "Off stops the clock and the burst at Play; spawn_now and a reaction still work." },
-    .{ .name = "burst", .display_name = "Burst", .field_type = .int, .min = 0.0, .max = @floatFromInt(max_burst), .omit_default = true, .tooltip = "Copies made all at once when the game starts, and again on spawn_now. The editor draws them where they will start; the scene file never holds them." },
-    .{ .name = "layout", .display_name = "Layout", .field_type = .enum_field, .omit_default = true, .tooltip = "Where copies go: box scatters them in Area, grid lines them up (Grid, Spacing), ring puts them round a circle (Radius), line spreads them from Offset to To." },
-    .{ .name = "grid", .display_name = "Grid", .field_type = .vec3, .speed = 1, .omit_default = true, .tooltip = "Grid layout: how many copies along x, y and z. A 0 is worked out from the burst (one layer, square on x and z)." },
-    .{ .name = "spacing", .display_name = "Spacing", .field_type = .vec3, .speed = 0.05, .omit_default = true, .tooltip = "Grid layout: metres between neighbours on x, y and z." },
-    .{ .name = "radius", .display_name = "Radius", .field_type = .float, .min = 0.0, .max = 100000.0, .speed = 0.1, .omit_default = true, .tooltip = "Ring layout: the circle's radius in metres, round the y axis." },
-    .{ .name = "to", .display_name = "To", .field_type = .vec3, .speed = 0.1, .omit_default = true, .tooltip = "Line layout: where the line ends, relative to the spawner (it starts at Offset)." },
-    .{ .name = "seed", .display_name = "Seed", .field_type = .int, .min = 0.0, .max = 4294967295.0, .omit_default = true, .tooltip = "Picks the scatter and the variations: the same seed gives the same copies everywhere. 0 uses the spawner's id." },
+    .{ .name = "burst", .display_name = "Burst", .field_type = .int, .min = 0.0, .max = @floatFromInt(max_burst), .omit_default = true, .since = "1.1.0", .tooltip = "Copies made all at once when the game starts, and again on spawn_now. The editor draws them where they will start; the scene file never holds them." },
+    .{ .name = "layout", .display_name = "Layout", .field_type = .enum_field, .omit_default = true, .since = "1.1.0", .tooltip = "Where copies go: box scatters them in Area, grid lines them up (Grid, Spacing), ring puts them round a circle (Radius), line spreads them from Offset to To." },
+    .{ .name = "grid", .display_name = "Grid", .field_type = .vec3, .speed = 1, .omit_default = true, .since = "1.1.0", .tooltip = "Grid layout: how many copies along x, y and z. A 0 is worked out from the burst (one layer, square on x and z)." },
+    .{ .name = "spacing", .display_name = "Spacing", .field_type = .vec3, .speed = 0.05, .omit_default = true, .since = "1.1.0", .tooltip = "Grid layout: metres between neighbours on x, y and z." },
+    .{ .name = "radius", .display_name = "Radius", .field_type = .float, .min = 0.0, .max = 100000.0, .speed = 0.1, .omit_default = true, .since = "1.1.0", .tooltip = "Ring layout: the circle's radius in metres, round the y axis." },
+    .{ .name = "to", .display_name = "To", .field_type = .vec3, .speed = 0.1, .omit_default = true, .since = "1.1.0", .tooltip = "Line layout: where the line ends, relative to the spawner (it starts at Offset)." },
+    .{ .name = "seed", .display_name = "Seed", .field_type = .int, .min = 0.0, .max = 4294967295.0, .omit_default = true, .since = "1.1.0", .tooltip = "Picks the scatter and the variations: the same seed gives the same copies everywhere. 0 uses the spawner's id." },
 };
 
 pub const rows = [_]RowsDescriptor{ reactions.rows_descriptor, layout.rows_descriptor };

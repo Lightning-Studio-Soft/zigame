@@ -1,0 +1,5 @@
+{
+  "name": "camera",
+  "version": "1.0.0",
+  "description": "A camera that follows the entity named Player on a spring, softer vertically so a jump does not bounce the view."
+}

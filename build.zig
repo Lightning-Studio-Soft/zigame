@@ -114,6 +114,11 @@ pub fn build(b: *std.Build) void {
     const fuzz_paths = b.addOptions();
     fuzz_paths.addOptionPath("corpus_file", b.path("tests/fuzz/corpus.zig"));
 
+    // The games older versions made, replayed by `src/ops/museum_tests.zig`
+    // (docs/TESTING.md -> "The museum"): the list, and where the folder is.
+    const museum_paths = b.addOptions();
+    museum_paths.addOptionPath("games_file", b.path("tests/museum/museum.zig"));
+
     // Native code: a project's `src/` is compiled by the Zig
     // this engine was built with, and on a developer's machine that is the
     // compiler running this build — the third place `src/native/compiler.zig`
@@ -139,6 +144,8 @@ pub fn build(b: *std.Build) void {
         .bundled_fonts = b.path("assets/fonts/bundled.zig"),
         .fuzz_corpus = b.path("tests/fuzz/corpus.zig"),
         .fuzz_paths = fuzz_paths,
+        .museum = b.path("tests/museum/museum.zig"),
+        .museum_paths = museum_paths,
         .native_guard = b.path("src/native/guard.c"),
         .native_build = native_build,
     };
@@ -582,6 +589,7 @@ pub fn build(b: *std.Build) void {
     perfCheck(b, target, optimize, test_filters, test_step, zigame_artifact, fixtures_artifact);
     // ─── The server build: `zigame-server` (docs/NETWORKING.md -> "The container")
     serverBuild(b, target, optimize, core_deps, enable_gpu, test_filters, test_step);
+    publicSurface(b, target, optimize, core_deps);
     luaPatchTests(b, test_filters, test_step);
     // ─── tools/graph: the code lookup agents run (docs/TESTING.md -> "Finding code: tools/graph")
     // The pinned compiler's own parser over the tree and no engine module;
@@ -878,6 +886,10 @@ const CoreDeps = struct {
     fuzz_corpus: std.Build.LazyPath,
     /// Where that corpus is on disk (`fuzz_paths.corpus_file`).
     fuzz_paths: *std.Build.Step.Options,
+    /// `tests/museum/museum.zig`: the list of games older versions made, and
+    /// where it is on disk (`museum_paths.games_file`).
+    museum: std.Build.LazyPath,
+    museum_paths: *std.Build.Step.Options,
     /// `src/native/guard.c`: the setjmp guard a native system runs inside, so
     /// a panic in a project's library comes back instead of ending the process
     /// (D30 (6)). Never compiled for wasm, which loads no library.
@@ -903,6 +915,8 @@ const CoreDeps = struct {
         mod.addAnonymousImport("bundled_fonts", .{ .root_source_file = self.bundled_fonts });
         mod.addAnonymousImport("fuzz_corpus", .{ .root_source_file = self.fuzz_corpus });
         mod.addOptions("fuzz_paths", self.fuzz_paths);
+        mod.addAnonymousImport("museum", .{ .root_source_file = self.museum });
+        mod.addOptions("museum_paths", self.museum_paths);
         mod.addOptions("native_build", self.native_build);
         const wasm = if (mod.resolved_target) |resolved| resolved.result.cpu.arch.isWasm() else false;
         if (!wasm) mod.linkLibrary(nativeGuardLibrary(mod, self.native_guard));
@@ -1675,6 +1689,29 @@ fn serverBuild(
     const run_check_tests = b.addRunArtifact(check_tests);
     test_step.dependOn(&run_check_tests.step);
     if (b.top_level_steps.get("test:tools")) |tools| tools.step.dependOn(&run_check_tests.step);
+}
+
+/// **The public surface** (docs/COMMANDS.md): what a project, a script, a
+/// command line or an agent can name, and whether a release's is still whole.
+///
+///   zig build surface [-- print|check|release]
+///
+/// `src/surface_main.zig` over the core modules, Lua with them. The check runs
+/// in `zig build test` too (`src/surface/surface_tests.zig`).
+fn publicSurface(b: *std.Build, target: std.Build.ResolvedTarget, optimize: std.builtin.OptimizeMode, core_deps: CoreDeps) void {
+    const module = b.createModule(.{
+        .root_source_file = b.path("src/surface_main.zig"),
+        .target = target,
+        .optimize = optimize,
+        .link_libc = true,
+    });
+    core_deps.addTo(module);
+    const run = b.addRunArtifact(b.addExecutable(.{ .name = "zigame-surface", .root_module = module }));
+    // `release` writes a file, and `print` is read from its output.
+    run.has_side_effects = true;
+    run.setCwd(b.path("."));
+    run.addPassthruArgs();
+    b.step("surface", "What projects, scripts, commands and agents can name, held to each release's (-- print|check|release)").dependOn(&run.step);
 }
 
 /// **The perf gate on this machine** (docs/TESTING.md):

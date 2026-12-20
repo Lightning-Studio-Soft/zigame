@@ -1,0 +1,13 @@
+{
+  "name": "mushroom_forest",
+  "engine": "1.0.0",
+  "default_scene": "scenes/main.json",
+  "packages": [
+    {
+      "name": "pickups",
+      "url": "zigame:pickups",
+      "rev": "1.0.0",
+      "hash": "sha256-d7c0c6e400c63271b79952ac469eb62ed75495fbb3e7b15dcac3321e9e8f4281"
+    }
+  ]
+}

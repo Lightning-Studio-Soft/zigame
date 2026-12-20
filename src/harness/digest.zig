@@ -10,7 +10,7 @@
 //! a scene reloaded from disk) still digests to the same value. Two headless
 //! runs that agree frame by frame agree on this number frame by frame.
 //!
-//! Three rules make it trustworthy:
+//! Four rules make it trustworthy:
 //!
 //! 1. **Fields, never bytes.** Values are read through the component's
 //!    `FieldDescriptor`s, so the padding between a `f32` and a 16-byte
@@ -24,6 +24,9 @@
 //! 3. **Names are part of the state.** Renaming an entity changes the digest,
 //!    because a test that asserts "the coin is gone" must not pass because the
 //!    coin was renamed.
+//! 4. **A field newer than a release is state only once it is used**
+//!    (`FieldDescriptor.since`): at its default, and a new table with no rows,
+//!    it is left out, so a replay recorded before it existed still verifies.
 const std = @import("std");
 const world_mod = @import("../ecs/world.zig");
 const component_meta = @import("../ecs/component_meta.zig");
@@ -91,9 +94,15 @@ pub fn componentDigest(meta: *const ComponentMeta, ptr: [*]const u8) u64 {
         // A draw-only field (`FieldDescriptor.presentation`) is not state:
         // two machines that draw a crowd differently still agree.
         if (descriptor.presentation) continue;
+        // A field a later release added says nothing until it is used, so a
+        // replay an older zigame recorded still verifies.
+        if (descriptor.since.len != 0) if (meta.default_bytes) |defaults| {
+            if (field_access.atDefault(descriptor, ptr, defaults.ptr)) continue;
+        };
         hashField(&hasher, descriptor, ptr);
     }
     for (meta.rows) |*table| {
+        if (table.since.len != 0 and field_access.rowCount(ptr, table) == 0) continue;
         hasher.update(table.name);
         // Eight bytes on every target: a `usize` is four on wasm32, and the
         // browser build hashed an identical world to another number.
@@ -101,7 +110,11 @@ pub fn componentDigest(meta: *const ComponentMeta, ptr: [*]const u8) u64 {
         hasher.update(std.mem.asBytes(&count));
         for (0..@as(usize, @intCast(count))) |index| {
             const row = field_access.rowPtr(ptr, table, index);
-            for (table.fields) |*descriptor| hashField(&hasher, descriptor, row);
+            for (table.fields) |*descriptor| {
+                if (descriptor.since.len != 0 and table.default_row.len == table.stride and
+                    field_access.atDefault(descriptor, row, table.default_row.ptr)) continue;
+                hashField(&hasher, descriptor, row);
+            }
         }
     }
     return hasher.final();

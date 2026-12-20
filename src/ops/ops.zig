@@ -2370,6 +2370,9 @@ test {
     // The first hour's example projects (docs/TEMPLATES.md -> "Examples"):
     // each opens as a copy that checks clean and passes its own play tests.
     _ = @import("examples_tests.zig");
+    // The games older versions made (docs/TESTING.md -> "The museum"): each opens,
+    // checks, replays to the state its version recorded and saves unchanged.
+    _ = @import("museum_tests.zig");
     // …and the screens under presses of a person's length, not one frame.
     _ = @import("screen_input_tests.zig");
     // …and a scene load in a running game: which screens come back, and the

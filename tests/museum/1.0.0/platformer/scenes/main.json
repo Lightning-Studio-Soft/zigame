@@ -1,0 +1,916 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Camera",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 6.5, 11],
+          "rotation": [-0.2509, 0, 0, 0.968],
+          "scale": [1, 1, 1]
+        },
+        "Camera": {
+          "mode": "perspective",
+          "fov": 50,
+          "ortho_size": 10,
+          "near": 0.1,
+          "far": 1000,
+          "priority": 0,
+          "active": true
+        },
+        "Script": {
+          "path": "packages/camera/scripts/camera.lua",
+          "enabled": true,
+          "offset": [0, 6, 9],
+          "stiffness": 8,
+          "stiffness_y": 3
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Sun",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 10, 0],
+          "rotation": [-0.4082, 0.2346, 0.1094, 0.8754],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "directional",
+          "color": [1, 0.96, 0.9, 1],
+          "intensity": 2,
+          "range": 10,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": true,
+          "shadow_cascades": 1,
+          "shadow_distance": 40,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Ground",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, -0.5, -4],
+          "rotation": [0, 0, 0, 1],
+          "scale": [30, 1, 30]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "ground",
+          "visible": true,
+          "cast_shadows": false,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "platform"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [15, 0.5, 15],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 3,
+      "name": "Player",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0.6, 2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.8, 1, 0.8]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "blue",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "player"
+        },
+        "CharacterBody": {
+          "radius": 0.35,
+          "height": 1,
+          "max_slope_deg": 45,
+          "step_height": 0.3,
+          "gravity_scale": 1,
+          "mass": 70,
+          "lock_2d": false,
+          "collide_characters": true,
+          "layer": ""
+        },
+        "Health": {
+          "max": 1,
+          "current": 1,
+          "invulnerable": 0.5,
+          "destroy_on_death": false,
+          "reactions": []
+        },
+        "Respawn": {
+          "delay": 0.4,
+          "reset_health": true,
+          "point": [0, 0, 0],
+          "has_point": false,
+          "lives": 0,
+          "reactions": []
+        },
+        "PlayerController": {
+          "preset": "platformer",
+          "speed": 6,
+          "acceleration": 48,
+          "air_control": 0.6,
+          "jump_height": 1.7,
+          "coyote_time": 0.12,
+          "jump_buffer": 0.12,
+          "variable_jump": true,
+          "jump_cut": 0.4,
+          "rotate_to_move": false,
+          "turn_speed": 720,
+          "look_sensitivity": 180,
+          "pitch_min": -80,
+          "pitch_max": 80,
+          "enabled": true,
+          "horizontal_action": "Horizontal",
+          "vertical_action": "Vertical",
+          "jump_action": "jump",
+          "look_x_action": "LookX",
+          "look_y_action": "LookY",
+          "reactions": []
+        },
+        "Persist": {
+          "key": "player",
+          "active": true
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Platform 1",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4, 0.5, -3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3, 1, 3]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#7fb069",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "platform"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1.5, 0.5, 1.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 5,
+      "name": "Platform 2",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4, 1.25, -8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3, 0.5, 3]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#e0a458",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "platform"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1.5, 0.25, 1.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Platform 3",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 2, -10],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3, 0.5, 3]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#7fb069",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "platform"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1.5, 0.25, 1.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Platform 4",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [4, 2.75, -8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3, 0.5, 3]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#e0a458",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "platform"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1.5, 0.25, 1.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Platform 5",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [5, 3.5, -3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [3, 0.5, 3]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#7fb069",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "platform"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1.5, 0.25, 1.5],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "Summit",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 4.5, -1],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2, 0.5, 2]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#b57edc",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "platform"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1, 0.25, 1],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 10,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2, 0.6, -0.5],
+          "rotation": [0.7071, 0, 0, 0.7071],
+          "scale": [0.35, 0.35, 0.35]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "gold",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Script": {
+          "path": "packages/coins/scripts/coin.lua",
+          "enabled": true,
+          "bob_height": 0.12,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "sound": "assets/coin.wav",
+          "spin_speed": 160,
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [2, 0.6, -0.5],
+          "rotation": [0.7071, 0, 0, 0.7071],
+          "scale": [0.35, 0.35, 0.35]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "gold",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Script": {
+          "path": "packages/coins/scripts/coin.lua",
+          "enabled": true,
+          "bob_height": 0.12,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "sound": "assets/coin.wav",
+          "spin_speed": 160,
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4, 1.7, -3],
+          "rotation": [0.7071, 0, 0, 0.7071],
+          "scale": [0.35, 0.35, 0.35]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "gold",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Script": {
+          "path": "packages/coins/scripts/coin.lua",
+          "enabled": true,
+          "bob_height": 0.12,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "sound": "assets/coin.wav",
+          "spin_speed": 160,
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4, 2.4, -5.5],
+          "rotation": [0.7071, 0, 0, 0.7071],
+          "scale": [0.35, 0.35, 0.35]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "gold",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Script": {
+          "path": "packages/coins/scripts/coin.lua",
+          "enabled": true,
+          "bob_height": 0.12,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "sound": "assets/coin.wav",
+          "spin_speed": 160,
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4, 2.2, -8],
+          "rotation": [0.7071, 0, 0, 0.7071],
+          "scale": [0.35, 0.35, 0.35]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "gold",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Script": {
+          "path": "packages/coins/scripts/coin.lua",
+          "enabled": true,
+          "bob_height": 0.12,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "sound": "assets/coin.wav",
+          "spin_speed": 160,
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 2.95, -10],
+          "rotation": [0.7071, 0, 0, 0.7071],
+          "scale": [0.35, 0.35, 0.35]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "gold",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Script": {
+          "path": "packages/coins/scripts/coin.lua",
+          "enabled": true,
+          "bob_height": 0.12,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "sound": "assets/coin.wav",
+          "spin_speed": 160,
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [4, 3.7, -8],
+          "rotation": [0.7071, 0, 0, 0.7071],
+          "scale": [0.35, 0.35, 0.35]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "gold",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Script": {
+          "path": "packages/coins/scripts/coin.lua",
+          "enabled": true,
+          "bob_height": 0.12,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "sound": "assets/coin.wav",
+          "spin_speed": 160,
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [4.5, 4.4, -5.5],
+          "rotation": [0.7071, 0, 0, 0.7071],
+          "scale": [0.35, 0.35, 0.35]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "gold",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Script": {
+          "path": "packages/coins/scripts/coin.lua",
+          "enabled": true,
+          "bob_height": 0.12,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "sound": "assets/coin.wav",
+          "spin_speed": 160,
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [5, 4.45, -3],
+          "rotation": [0.7071, 0, 0, 0.7071],
+          "scale": [0.35, 0.35, 0.35]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "gold",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Script": {
+          "path": "packages/coins/scripts/coin.lua",
+          "enabled": true,
+          "bob_height": 0.12,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "sound": "assets/coin.wav",
+          "spin_speed": 160,
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": 19,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 5.6, -1],
+          "rotation": [0.7071, 0, 0, 0.7071],
+          "scale": [0.5, 0.5, 0.5]
+        },
+        "MeshRenderer": {
+          "mesh": "torus",
+          "material": "gold",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Script": {
+          "path": "packages/coins/scripts/coin.lua",
+          "enabled": true,
+          "bob_height": 0.12,
+          "bob_speed": 2.5,
+          "pickup_range": 1,
+          "sound": "assets/coin.wav",
+          "spin_speed": 160,
+          "value": 1
+        }
+      }
+    },
+    {
+      "id": 20,
+      "name": "Score",
+      "parent": null,
+      "components": {
+        "Script": {
+          "path": "packages/coins/scripts/score.lua",
+          "enabled": true,
+          "fell_text": "Whoops! Back to the start.",
+          "win_text": "You found every coin!"
+        },
+        "Label": {
+          "text": "Coins: 0 / 10",
+          "size": 36,
+          "color": [1, 0.85, 0.4, 1],
+          "anchor": "top_left",
+          "offset": [24, 24],
+          "visible": true,
+          "world": false,
+          "world_offset": [0, 1, 0],
+          "max_distance": 0,
+          "hide_offscreen": false,
+          "font": "mono",
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": [0, 0, 0, 1],
+          "shadow": 0,
+          "shadow_color": [0, 0, 0, 0.6]
+        }
+      }
+    },
+    {
+      "id": 21,
+      "name": "Hint",
+      "parent": null,
+      "components": {
+        "Label": {
+          "text": "WASD / arrows or a gamepad stick move, Space or A jumps. Collect every coin!",
+          "size": 24,
+          "color": [1, 1, 1, 0.8],
+          "anchor": "bottom",
+          "offset": [0, -24],
+          "visible": true,
+          "world": false,
+          "world_offset": [0, 1, 0],
+          "max_distance": 0,
+          "hide_offscreen": false,
+          "font": "sans",
+          "weight": "regular",
+          "outline": 0,
+          "outline_color": [0, 0, 0, 1],
+          "shadow": 0,
+          "shadow_color": [0, 0, 0, 0.6]
+        }
+      }
+    },
+    {
+      "id": 22,
+      "name": "Start Flag",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0.6, 2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Checkpoint": {
+          "size": [1, 1.5, 1],
+          "offset": [0, 0, 0],
+          "respawn_offset": [0, 0, 0],
+          "filter_tag": "player",
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 23,
+      "name": "The Void",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, -8, -4],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Damage": {
+          "amount": 10,
+          "cooldown": 0.5,
+          "tag_filter": "player",
+          "knockback": 0,
+          "destroy_on_hit": false
+        },
+        "Hitbox": {
+          "size": [40, 1, 40],
+          "offset": [0, 0, 0],
+          "from_collider": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 24,
+      "name": "Game",
+      "parent": null,
+      "components": {
+        "Screens": {
+          "pause_screen": "pause",
+          "pause_action": "pause",
+          "screens": [
+            {
+              "name": "title",
+              "path": "ui/title.json",
+              "show_on_start": true
+            },
+            {
+              "name": "hud",
+              "path": "ui/hud.json",
+              "show_on_start": false
+            },
+            {
+              "name": "pause",
+              "path": "ui/pause.json",
+              "show_on_start": false
+            },
+            {
+              "name": "game_over",
+              "path": "ui/game_over.json",
+              "show_on_start": false
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
