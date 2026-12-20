@@ -16,6 +16,7 @@ const update = @import("../package/update.zig");
 const engine_store = @import("../package/engine_store.zig");
 const engine_job = @import("../package/engine_store_job.zig");
 const engine_start = @import("../package/engine_store_start.zig");
+const engine_keep = @import("../package/engine_store_keep.zig");
 const version = @import("../version.zig");
 
 const Allocator = std.mem.Allocator;
@@ -281,6 +282,37 @@ fn startFetch(session: *Session, host: *Host, arena: Allocator, wanted: []const 
     answer.started = true;
     answer.note = "downloading; list_engines says when it is here. It is checked against what its release published before it is kept";
     return answer;
+}
+
+/// What `keep_engine` and `zigame engine keep` answer.
+pub const KeepAnswer = struct {
+    kept: bool,
+    version: []const u8,
+    /// What it takes in the project's folder, or would take.
+    bytes: u64,
+    /// Where, from the project's root; "" when nothing is there.
+    folder: []const u8 = "",
+    note: []const u8,
+};
+
+pub fn keepAnswer(done: engine_keep.Kept) KeepAnswer {
+    return .{
+        .kept = done.outcome.ok(),
+        .version = done.version,
+        .bytes = done.bytes,
+        .folder = if (done.outcome.ok()) engine_store.project_dir else "",
+        .note = done.outcome.describe(),
+    };
+}
+
+/// `keep_engine` (the vtable entry), after the person's yes. JSON, caller frees.
+pub fn opKeepEngine(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
+    const session = from(ctx);
+    var arena_state: std.heap.ArenaAllocator = .init(session.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const store = storeOf(session, arena);
+    return reportJson(allocator, keepAnswer(try engine_keep.keep(&store, arena, session.project.root)));
 }
 
 test {

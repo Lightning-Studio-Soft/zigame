@@ -215,6 +215,7 @@ pub const Mailbox = struct {
         rollback_engine_update: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         list_engines: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         fetch_engine: struct { allocator: Allocator, version: []const u8, result: api.Error![]u8 = undefined },
+        keep_engine: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         reparent: struct { request: api.ReparentRequest, result: api.Error!void = undefined },
         duplicate: struct { allocator: Allocator, entities: []const api.Entity, result: api.Error![]api.Entity = undefined },
         list_prefabs: struct { allocator: Allocator, result: api.Error![]api.PrefabSummary = undefined },
@@ -605,6 +606,7 @@ pub const Mailbox = struct {
             .rollback_engine_update => |*call| call.result = self.direct.rollbackEngineUpdate(call.allocator),
             .list_engines => |*call| call.result = self.direct.listEngines(call.allocator),
             .fetch_engine => |*call| call.result = self.direct.fetchEngine(call.allocator, call.version),
+            .keep_engine => |*call| call.result = self.direct.keepEngine(call.allocator),
             .reparent => |*call| call.result = self.direct.reparent(call.request),
             .duplicate => |*call| call.result = self.direct.duplicate(call.allocator, call.entities),
             .list_prefabs => |*call| call.result = self.direct.listPrefabs(call.allocator),
@@ -811,6 +813,7 @@ pub const Mailbox = struct {
         .rollbackEngineUpdate = proxyRollbackEngineUpdate,
         .listEngines = proxyListEngines,
         .fetchEngine = proxyFetchEngine,
+        .keepEngine = proxyKeepEngine,
         .reparent = proxyReparent,
         .duplicate = proxyDuplicate,
         .listPrefabs = proxyListPrefabs,
@@ -1772,6 +1775,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .fetch_engine = .{ .allocator = allocator, .version = version } } };
         from(ctx).submit(&request);
         return request.call.fetch_engine.result;
+    }
+
+    fn proxyKeepEngine(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
+        var request = Request{ .call = .{ .keep_engine = .{ .allocator = allocator } } };
+        from(ctx).submit(&request);
+        return request.call.keep_engine.result;
     }
 
     fn proxyReparent(ctx: *anyopaque, move: api.ReparentRequest) api.Error!void {

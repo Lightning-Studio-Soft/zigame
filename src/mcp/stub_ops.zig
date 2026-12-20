@@ -487,6 +487,7 @@ pub const StubOps = struct {
         .rollbackEngineUpdate = rollbackEngineUpdateFn,
         .listEngines = listEnginesFn,
         .fetchEngine = fetchEngineFn,
+        .keepEngine = keepEngineFn,
         .reparent = reparentFn,
         .duplicate = duplicateFn,
         .listPrefabs = listPrefabsFn,
@@ -899,6 +900,11 @@ pub const StubOps = struct {
         return error.NotSupported;
     }
     fn listEnginesFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error![]u8 {
+        _ = ctx;
+        _ = allocator;
+        return error.NotSupported;
+    }
+    fn keepEngineFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error![]u8 {
         _ = ctx;
         _ = allocator;
         return error.NotSupported;

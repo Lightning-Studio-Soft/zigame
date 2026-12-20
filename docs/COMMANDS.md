@@ -582,6 +582,8 @@ zig-out/bin/zigame engine [ls [dir]] [--refresh] [--json]   # the zigame version
                                                # list of releases first (docs/PACKAGING.md -> "Engines kept side by side")
 zig-out/bin/zigame engine fetch <version>      # download that version from its release, check its size and SHA-256, keep it beside the
                                                # others; exit 1 when nothing was kept. The agent's fetch_engine asks you every time
+zig-out/bin/zigame engine keep <dir>           # copy the version the project runs on into its .zigame/engine/, so it opens with no
+                                               # network; says the bytes it takes; in no checkpoint and no packaged game; downloads nothing
 zig-out/bin/zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]
                                                # "Publish from GitHub" (the write_publish_workflow op/tool): writes
                                                # .github/workflows/zigame-publish.yml — on every v* tag, one job per PINNED

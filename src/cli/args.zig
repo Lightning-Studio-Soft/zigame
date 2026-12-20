@@ -340,7 +340,7 @@ pub const TrustAction = enum { ls, add, rm };
 /// maintainer's, making the release's signed `zigame-update.json`.
 pub const UpdateAction = enum { check, apply, rollback, @"finish-msi", @"new-key", sign };
 /// `zigame engine <action>`: the versions known and kept, or download one.
-pub const EngineAction = enum { ls, fetch };
+pub const EngineAction = enum { ls, fetch, keep };
 /// Turbo mode's files: the policies, one policy's rules, the run logs, a new
 /// policy copied from safe (`turbo`).
 pub const TurboAction = enum { ls, check, log, new };
@@ -1868,9 +1868,9 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = @min(found.len, 2);
             try checkArity(found.len - invocation.rest_start, switch (action) {
                 .ls => .{ .min = 0, .max = 1 },
-                .fetch => .{ .min = 1, .max = 1 },
+                .fetch, .keep => .{ .min = 1, .max = 1 },
             });
-            if (action == .ls and found.len == 3) invocation.dir = found[2];
+            if (action != .fetch and found.len == 3) invocation.dir = found[2];
         },
         .lanes => {
             if (found.len < 2) return error.MissingArgument;
@@ -2577,6 +2577,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame runtimes [ls [--json] | fetch <windows-x86_64|linux-x86_64|macos-aarch64|all>]", .text = "The zigame runtimes this engine pins for packaging to another platform (docs/PACKAGING.md -> \"Cross-packaging\"): each target's size, whether it is this machine, cached or not downloaded, and the release it comes from. fetch downloads one (or all) into the per-user cache and verifies its size and sha256; a build does the same on demand." },
     .{ .syntax = "zigame engine [ls [dir]] [--refresh] [--json]", .tool = "list_engines", .text = "The zigame versions kept side by side, so a project runs on the one its project.json names (docs/PACKAGING.md -> \"Engines kept side by side\"): the ones released, which are on this machine and what the others weigh; with a project, the version it runs on and a newer fix for it when one is known (offered, never taken by itself). Asks nobody; --refresh first reads the list of releases signed by zigame's release key, which is how a fix made after this zigame is learned of." },
     .{ .syntax = "zigame engine fetch <version>", .tool = "fetch_engine", .text = "Download that zigame version from its release and keep it beside the others (about 50 MB on macOS and Windows, 220 MB on Linux). Its size and SHA-256 must be what this zigame, or the signed list of releases, says; it is checked again before every start. A damaged one is replaced; nothing else is ever deleted. Exit 1 when nothing was kept." },
+    .{ .syntax = "zigame engine keep <dir>", .tool = "keep_engine", .text = "Copy the version a project runs on into the project, in .zigame/engine/, so it opens with no cache and no network. Says the bytes it takes: the engine's whole size. It is in no checkpoint and no packaged game, and it is checked before every start like any other. Downloads nothing: exit 1 when the version is not on this computer (zigame engine fetch first)." },
     .{ .syntax = "zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]", .text = "\"Publish from GitHub\": write .github/workflows/zigame-publish.yml into the project and make it one edit: checkpoint. On every v* tag pushed to GitHub it builds the game on each platform's own runner with that platform's tools (Windows: single-file exe + Inno Setup installer; Linux: tarball + AppImage; macOS: .app + .dmg) from the zigame runtime this engine pins, checked by sha256, and attaches them to the tag's release. Only pinned platforms get a job; --targets picks some. A workflow zigame did not write is kept unless --force. --sign signs the Windows builds with signtool and a .pfx from the repository secrets ZIGAME_SIGN_PFX (base64) and ZIGAME_SIGN_PASSWORD, and the macOS .app with codesign + notarytool from ZIGAME_MAC_P12, ZIGAME_MAC_P12_PASSWORD, ZIGAME_NOTARY_APPLE_ID, ZIGAME_NOTARY_TEAM_ID and ZIGAME_NOTARY_PASSWORD, which you set with `gh secret set <NAME>` (docs/PACKAGING.md -> \"Signing on GitHub\"). The MCP tool is write_publish_workflow (it never forces)." },
     .{ .syntax = "zigame update-check <dir>", .text = "Dev: run one update check against the zigame-launch.json in <dir> (a `zigame build` bundle) and print what it decided, staging a newer verified build under .update/ but never swapping it in — that only happens on the game's own next start." },
     .{ .syntax = "zigame update check [--json]", .text = "Is a newer zigame out? Asks GitHub once, now, for the latest release's runtimes.json (nothing else is sent; nothing installs) and prints this version, the newest and its release page; --json prints the check_engine_update answer. What it read is kept in the editor's own editor.json, so the editor's line shows a newer one when its daily check is on (docs/EDITOR.md -> \"A newer zigame\"). Exit 1 when GitHub could not be reached or its answer could not be read." },
@@ -2685,7 +2686,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownDocsWhat => "docs takes one subject: components (`zigame docs components`)",
         error.UnknownTrustAction => "trust action must be ls, add <dir> or rm <dir> (`zigame trust add ./cloned-game`)",
         error.UnknownUpdateAction => "update takes check, apply, rollback, new-key or sign (`zigame update check`: is a newer zigame out?)",
-        error.UnknownEngineAction => "engine takes ls [dir] or fetch <version> (`zigame engine fetch 1.0.0`)",
+        error.UnknownEngineAction => "engine takes ls [dir], fetch <version> or keep <dir> (`zigame engine fetch 1.0.0`)",
         error.UnknownTurboAction => "turbo action must be ls, check <policy>, log [run-id] or new <policy> (`zigame turbo check night`)",
         error.UnknownLanesAction => "lanes action must be ls, new [name], stop <name>, rm <name>, merge <name> or keep (`zigame lanes . new sky --label \"a red sky\"`)",
         error.UnknownSigningAction => "signing action must be ls, set or test (`zigame signing set '{\"windows\":{\"thumbprint\":\"<40 hex digits>\"}}'`)",

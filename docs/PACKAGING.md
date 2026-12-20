@@ -1321,6 +1321,7 @@ beside the one you installed, each as the single program its release published:
 zigame engine ls [dir]             # what is here, what was released, what a project runs on
 zigame engine ls --refresh         # read the signed list of releases first
 zigame engine fetch 1.0.0          # download that version from its release
+zigame engine keep <dir>           # copy the version a project runs on into the project
 ```
 
 Nothing is downloaded until a person asks: that command, a click, or the agent's `fetch_engine`
@@ -1342,6 +1343,15 @@ and `engine fetch` replaces it. The digests come from two places:
 
 A fix on the project's line (1.0.1 for a project on 1.0.0) is named beside it, and is never taken
 by itself: the version that runs is the one `project.json` names.
+
+**Keeping one in the project.** `zigame engine keep <dir>` (the agent's `keep_engine`, after your
+yes) copies the version a project runs on from this computer into the project's `.zigame/engine/`,
+in the same layout, so the project opens years from now with no cache and no network. It says what
+it costs: the engine's whole size, for one platform (1.0.0 is 219,324,992 bytes on Linux,
+52,502,976 on macOS and 58,138,624 on Windows). It downloads nothing. The folder is in no
+checkpoint and no packaged game, so a clone doesn't have it: copy the project's folder, or keep it
+again there. A kept engine is checked before every start like any other, wherever the project came
+from. Delete the folder to take it back.
 
 **Starting one.** A command on an older project is handed to its version (docs/PROJECT_FORMAT.md →
 "The engine version"; `cli/engine_handover.zig`). On Linux and macOS this process becomes that

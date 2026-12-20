@@ -81,3 +81,22 @@ test "engine_commands: ls with a project names the version it runs on" {
     try expectEqual(1, nowhere.code);
     try expectSays(nowhere.text, "names no engine version");
 }
+
+test "engine_commands: keep fetches nothing, says what to type, and then what it took" {
+    var fixture: testing.Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const arena = fixture.arena.allocator();
+    const root = try std.fs.path.join(arena, &.{ fixture.sandbox.path(), "game" });
+    try testing.writeFile(try std.fs.path.join(arena, &.{ root, "project.json" }), "{\"name\":\"Game\",\"engine\":\"1.0.0\"}");
+    const absent = try runOn(&fixture, &.{ "engine", "keep", root });
+    defer allocator.free(absent.text);
+    try expectEqual(1, absent.code);
+    try expectSays(absent.text, "zigame engine fetch 1.0.0");
+    try expectEqual(0, fixture.net.asked.items.len);
+    const bytes = (try fixture.fetch("1.0.0")).bytes;
+    const kept = try runOn(&fixture, &.{ "engine", "keep", root });
+    defer allocator.free(kept.text);
+    try expectEqual(0, kept.code);
+    try expectSays(kept.text, try std.fmt.allocPrint(arena, "{d} bytes", .{bytes}));
+}

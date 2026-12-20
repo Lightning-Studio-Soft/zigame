@@ -1027,6 +1027,9 @@ pub const Ops = struct {
         /// Download a zigame version into the person's store, off the frame,
         /// as JSON (caller frees). Only after the person's yes on the card.
         fetchEngine: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, version: []const u8) Error![]u8,
+        /// Copy the version the project names into the project, as JSON
+        /// (caller frees). Fetches nothing.
+        keepEngine: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]u8,
         // ─── Scene tree ──────────────────────────────────────────────────
         reparent: *const fn (ctx: *anyopaque, request: ReparentRequest) Error!void,
         /// Copy each entity with its subtree; returns the new roots (caller frees).
@@ -1811,6 +1814,12 @@ pub const Ops = struct {
     /// says how far it is. Caller frees.
     pub fn fetchEngine(self: Ops, allocator: std.mem.Allocator, version: []const u8) Error![]u8 {
         return self.vtable.fetchEngine(self.ctx, allocator, version);
+    }
+    /// **Keep the project's engine in the project** (`.zigame/engine/`), so it
+    /// opens with no network. From this computer's store: nothing is fetched.
+    /// Caller frees.
+    pub fn keepEngine(self: Ops, allocator: std.mem.Allocator) Error![]u8 {
+        return self.vtable.keepEngine(self.ctx, allocator);
     }
     /// Move an entity under another (or to the root), optionally keeping its
     /// world transform.

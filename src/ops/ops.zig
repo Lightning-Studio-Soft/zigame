@@ -1761,6 +1761,7 @@ pub const Session = struct {
         .rollbackEngineUpdate = engine_update_ops.opRollbackEngineUpdate,
         .listEngines = engine_versions_ops.opListEngines,
         .fetchEngine = engine_versions_ops.opFetchEngine,
+        .keepEngine = engine_versions_ops.opKeepEngine,
         .reparent = entity_ops.opReparent,
         .duplicate = entity_ops.opDuplicate,
         .listPrefabs = prefab_ops.opListPrefabs,

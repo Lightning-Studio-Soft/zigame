@@ -178,3 +178,25 @@ test "engine versions: the editor says why an older project opened here" {
     }
     try expectEqual(0, bench.fixture.net.asked.items.len);
 }
+
+test "engine versions: keep_engine asks for a version that is here, and says what it takes" {
+    var bench: Bench = .{};
+    try bench.init();
+    defer bench.deinit();
+    const ops = bench.session.ops();
+    const absent = try ops.keepEngine(allocator);
+    defer allocator.free(absent);
+    try expectSays(absent, "\"kept\":false");
+    try expectSays(absent, "fetch it first");
+    try expectEqual(0, bench.fixture.net.asked.items.len);
+
+    const bytes = (try bench.fixture.fetch("1.0.0")).bytes;
+    const kept = try ops.keepEngine(allocator);
+    defer allocator.free(kept);
+    try expectSays(kept, "\"kept\":true");
+    var size: [40]u8 = undefined;
+    try expectSays(kept, try std.fmt.bufPrint(&size, "\"bytes\":{d}", .{bytes}));
+    const listed = try ops.listEngines(allocator);
+    defer allocator.free(listed);
+    try expectSays(listed, "\"in_project\":true");
+}

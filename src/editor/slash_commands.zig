@@ -678,6 +678,7 @@ pub const commands = [_]Command{
     // The person's own store of engines, never the project's files.
     .{ .name = "list_engines", .tool = "list_engines", .usage = "/list_engines", .help = "The zigame versions on this computer and the one this project runs on.", .checkpoint = .never },
     .{ .name = "fetch_engine", .tool = "fetch_engine", .usage = "/fetch_engine <version>", .help = "Download a zigame version and keep it beside the others (asks first).", .positionals = &.{"version"}, .required = 1, .checkpoint = .never },
+    .{ .name = "keep_engine", .tool = "keep_engine", .usage = "/keep_engine", .help = "Keep the zigame version this project runs on in the project, so it opens with no network (asks first).", .checkpoint = .never },
 
     // ─── Publishing ────────────────────────────────────────────────────────
     .{ .name = "get_publish_settings", .tool = "get_publish_settings", .usage = "/get_publish_settings" },

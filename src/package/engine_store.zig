@@ -507,7 +507,7 @@ fn check(allocator: Allocator, io: std.Io, path: []const u8, entry: runtimes.Ent
 }
 
 /// A store and an engine's folder in it, the person's alone (`0700`).
-fn makeFolder(io: std.Io, store: []const u8, folder: []const u8) update_engine.PrivateError!void {
+pub fn makeFolder(io: std.Io, store: []const u8, folder: []const u8) update_engine.PrivateError!void {
     try update_engine.ensurePrivate(io, store);
     if (!std.mem.eql(u8, store, folder)) try update_engine.ensurePrivate(io, folder);
 }
@@ -519,7 +519,7 @@ fn partialPath(arena: Allocator, io: std.Io, path: []const u8) Allocator.Error![
 }
 
 /// Write `bytes` so that a reader sees the old file or the new one.
-fn writeWhole(arena: Allocator, io: std.Io, path: []const u8, bytes: []const u8) !void {
+pub fn writeWhole(arena: Allocator, io: std.Io, path: []const u8, bytes: []const u8) !void {
     const partial = try partialPath(arena, io, path);
     errdefer Dir.cwd().deleteFile(io, partial) catch {};
     try Dir.cwd().writeFile(io, .{ .sub_path = partial, .data = bytes });
@@ -552,4 +552,5 @@ test {
     _ = @import("engine_store_list.zig");
     _ = @import("engine_store_pins.zig");
     _ = @import("engine_store_start.zig");
+    _ = @import("engine_store_keep.zig");
 }

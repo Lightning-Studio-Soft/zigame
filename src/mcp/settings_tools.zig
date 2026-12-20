@@ -447,6 +447,13 @@ pub fn fetchEngine(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeTextResult(out, json);
 }
 
+/// `keep_engine`: the project's engine copied into the project, after the
+/// person's yes on the card (it takes the engine's whole size).
+pub fn keepEngine(ctx: Context, out: *Stringify) CallError!void {
+    const json = ctx.ops.keepEngine(ctx.arena) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
 /// `{"on":["colliders"],"layers":[{"name":"colliders","label":"Colliders","on":true,"draws":"…"}, …]}`
 pub fn getDebugDraw(ctx: Context, out: *Stringify) CallError!void {
     const current = ctx.ops.getDebugDraw() catch |err| return writeOpsError(out, err);
