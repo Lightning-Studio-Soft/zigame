@@ -39,7 +39,6 @@ const blender_command = @import("blender_command.zig");
 const tripo_command = @import("tripo_command.zig");
 const tripo_key = @import("../tripo/key.zig");
 const drive_command = @import("drive_command.zig");
-const engine_commands = @import("engine_commands.zig");
 const permissions_command = @import("permissions_command.zig");
 const turbo_command = @import("turbo_command.zig");
 const lanes_commands = @import("lanes_commands.zig");
@@ -52,6 +51,8 @@ const game_commands = @import("game_commands.zig");
 const play_commands = @import("play_commands.zig");
 const launched_game = @import("launched_game.zig");
 const build_commands = @import("build_commands.zig");
+const engine_commands = @import("engine_commands.zig");
+const engine_handover = @import("engine_handover.zig");
 const test_commands = @import("test_commands.zig");
 const ui_command = @import("ui_command.zig");
 const scene_commands = @import("scene_commands.zig");
@@ -101,7 +102,7 @@ pub fn run(init: std.process.Init) u8 {
     // From a terminal nothing changes.
     const readable = if (raw) |_| true else |_| false;
     if (parsed) |invocation| {
-        if (readable) _ = console_release.releaseIfOnlyOwner(invocation);
+        if (readable) console_released = console_release.releaseIfOnlyOwner(invocation);
     } else |_| {}
 
     var out_buffer: [8192]u8 = undefined;
@@ -133,11 +134,53 @@ pub fn run(init: std.process.Init) u8 {
         if (launched) |code| return code;
     }
 
+    // An older project is its own version's to run (`engine_handover.zig`).
+    if (engine_handover.projectOf(invocation)) |dir| {
+        const handed = handOver(init, invocation, dir, null) catch |err| {
+            std.debug.print("zigame: {s}\n", .{@errorName(err)});
+            return exit_failure;
+        };
+        if (handed) |code| return code;
+    }
     return execute(init, invocation, out) catch |err| {
         out.flush() catch {};
         std.debug.print("zigame: {s}\n", .{@errorName(err)});
         return exit_failure;
     };
+}
+
+/// Whether `run` let go of the console Windows made for this zigame alone: an
+/// engine it starts then gets none either.
+var console_released: bool = false;
+
+/// Run this command line in the version `dir`'s project names; null when the
+/// project is this zigame's to open.
+fn handOver(init: std.process.Init, invocation: Invocation, dir: []const u8, before: ?engine_handover.HandOver.Before) !?u8 {
+    const arena = init.arena.allocator();
+    const store = engine_commands.personStore(init);
+    var buffer: [512]u8 = undefined;
+    var stderr = std.Io.File.stderr().writerStreaming(init.io, &buffer);
+    defer stderr.interface.flush() catch {};
+    return engine_handover.handOver(.{
+        .allocator = init.gpa,
+        .arena = arena,
+        .store = &store,
+        .argv = try init.minimal.args.toSlice(arena),
+        .environ = init.environ_map,
+        .this_engine = engine_handover.asksForThisEngine(invocation, init.environ_map),
+        .hide_console = console_released,
+        .before = before,
+    }, dir, &stderr.interface);
+}
+
+/// Another version takes over this start: for the updater that is an editor
+/// that came up and closed. A new version on trial did start, the window that
+/// waited for it closes, and this copy is nobody's to wait for.
+fn leaveEdge(ctx: *anyopaque) void {
+    const edge: *package.update_engine_run.Edge = @ptrCast(@alignCast(ctx));
+    edge.noteShown();
+    _ = edge.end();
+    edge.close();
 }
 
 fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
@@ -396,6 +439,8 @@ fn runEditor(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         // The new program did not start: this one opens instead.
         .handoff => return exit_ok,
     }
+    // After the update's own start, which a trial counts.
+    if (is_project) if (try handOver(init, invocation, dir, .{ .ctx = &edge, .call = leaveEdge })) |code| return code;
     package.update_engine_run.Edge.current = &edge;
 
     try out.flush();

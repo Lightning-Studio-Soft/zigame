@@ -46,6 +46,9 @@ pub fn build(b: *std.Build) void {
     // `zigame` executable and turns `src/util/trace.zig`'s zones on. Off, the
     // zones are nothing at all.
     const enable_tracy = b.option(bool, "tracy", "Build the Tracy profiler client into zigame (zones in the tick and the render; free when off; needs -Dtracy-src)") orelse false;
+    // What the release workflow builds (docs/PACKAGING.md -> "Engines kept side by side"):
+    // a release starts the version a project names, a development build opens everything itself.
+    const released = b.option(bool, "release", "This is a released zigame: it starts the version a project names (release.yml passes it; a build without it opens every project itself)") orelse false;
     const tracy_src = b.option([]const u8, "tracy-src", "A checkout of wolfpld/tracy (v0.11.1) whose public/TracyClient.cpp -Dtracy=true compiles");
     // Builds a step's tests and programs without running them, into the same cache entries a
     // run uses: CI's push of a commit the merge queue already tested (docs/TESTING.md -> "CI").
@@ -205,6 +208,10 @@ pub fn build(b: *std.Build) void {
         const trace_options = b.addOptions();
         trace_options.addOption(bool, "tracy", enable_tracy);
         zigame_mod.addOptions("trace_options", trace_options);
+        // `src/main.zig` reads this to set `zigame_released` (`package/engine_store_start.zig`).
+        const release_options = b.addOptions();
+        release_options.addOption(bool, "released", released);
+        zigame_mod.addOptions("release_options", release_options);
         if (enable_tracy) linkTracy(b, zigame_mod, target, tracy_src);
 
         const zigame_exe = b.addExecutable(.{

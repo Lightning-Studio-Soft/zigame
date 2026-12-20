@@ -1343,6 +1343,13 @@ and `engine fetch` replaces it. The digests come from two places:
 A fix on the project's line (1.0.1 for a project on 1.0.0) is named beside it, and is never taken
 by itself: the version that runs is the one `project.json` names.
 
+**Starting one.** A command on an older project is handed to its version (docs/PROJECT_FORMAT.md →
+"The engine version"; `cli/engine_handover.zig`). On Linux and macOS this process becomes that
+engine; on Windows it starts it, waits, and ends with its exit code. The engine started is told so
+(`ZIGAME_ENGINE_LAUNCH`, the id of the process the mark is for), and a zigame told so never starts
+another, so two versions can't hand a project back and forth. Only a release hands over:
+`release.yml` builds with `-Drelease=true`.
+
 Maintainers: a release that fixes an older line has to be in the list on the **newest** release, or
 no zigame learns of it. `engine_store_list.render` writes the list in its signed form.
 

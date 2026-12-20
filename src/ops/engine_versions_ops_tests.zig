@@ -158,3 +158,23 @@ test "engine versions: the words say the size, the command and the fix, and what
     try expectSays(out.written(), "zigame 1.0.1 fixes 1.0.0. Nothing takes it by itself");
     try expectEqual(219, engine_versions_ops.megabytes(219_324_992));
 }
+
+test "engine versions: the editor says why an older project opened here" {
+    var bench: Bench = .{};
+    try bench.init();
+    defer bench.deinit();
+    const host = &bench.session.engine_versions_host;
+    var buffer: [256]u8 = undefined;
+    // This program is no release.
+    try expectSays(engine_versions_ops.openingNote(bench.session, &buffer).?, "a development build of 1.2.0");
+    host.released = true;
+    try expectSays(engine_versions_ops.openingNote(bench.session, &buffer).?, "opened in zigame 1.2.0 this time: this project runs on zigame 1.0.0");
+    host.store.?.pins = &.{};
+    try expectSays(engine_versions_ops.openingNote(bench.session, &buffer).?, "knows no release of");
+    // Its own version, and one from the future: nothing to say here.
+    for ([_][]const u8{ "1.0.0", "0.9.0" }) |ours| {
+        host.ours = ours;
+        try expectEqual(null, engine_versions_ops.openingNote(bench.session, &buffer));
+    }
+    try expectEqual(0, bench.fixture.net.asked.items.len);
+}

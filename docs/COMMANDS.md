@@ -184,6 +184,9 @@ zig-out/bin/zigame trust ls | add <dir> | rm <dir>   # the folders this user tru
                                                # own and is not in the list, asks at a terminal ("Trust this project? [y/N]",
                                                # stderr); a script is never asked and stays untrusted (no native code, no project
                                                # tools). --trust / ZIGAME_TRUST=1 answer ahead (docs/PRIVACY.md -> "Trusting a project")
+zig-out/bin/zigame <any command> <dir> --this-engine   # open the project in THIS zigame, this time, whatever version its project.json
+                                               # names; without it a release passes a command on an older project to that version
+                                               # (ZIGAME_THIS_ENGINE=1 is the same; docs/PROJECT_FORMAT.md -> "The engine version")
 zig-out/bin/zigame lanes <dir> [ls] | new [name] [--agent-id ID] [--label TEXT] | stop <name> | rm <name> [--force] [--discard]
                                                # the project's lanes: copies of it in .claude/worktrees/<name> on
                                                # branch lane/<name>, never part of the game. new makes one from the last checkpoint

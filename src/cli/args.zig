@@ -6,6 +6,7 @@ const std = @import("std");
 const api = @import("../ops/api.zig");
 const agent_api = @import("../agent/api.zig");
 const runtimes = @import("../package/runtimes.zig");
+const engine_store_start = @import("../package/engine_store_start.zig");
 
 pub const Command = enum {
     editor,
@@ -471,6 +472,10 @@ pub const Invocation = struct {
     /// user has not trusted is trusted (and remembered) without asking
     /// (`cli/trust_open.zig`; `ZIGAME_TRUST=1` says the same).
     trust: bool = false,
+    /// `--this-engine`: open the project in the zigame that was started, this
+    /// time, whatever version it names (`cli/engine_commands.zig`;
+    /// `ZIGAME_THIS_ENGINE=1` says the same). Nothing is written.
+    this_engine: bool = false,
     vars_action: ?VarsAction = null,
     input_action: ?InputAction = null,
     screen_action: ?ScreenAction = null,
@@ -1090,6 +1095,10 @@ pub fn parseWords(args: []const []const u8) ParseError!Invocation {
         }
         if (std.mem.eql(u8, arg, "--trust")) {
             invocation.trust = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, engine_store_start.this_engine_flag)) {
+            invocation.this_engine = true;
             continue;
         }
         if (std.mem.eql(u8, arg, "--update-golden")) {
@@ -2695,6 +2704,7 @@ test {
     // `zigame add`, `packages` and `tool`: core tier, like the parser.
     _ = @import("package_commands.zig");
     _ = @import("engine_commands.zig");
+    _ = @import("engine_handover.zig");
     // The console a double-clicked zigame lets go of: decided from the parse.
     _ = @import("console_release.zig");
     // `zigame build` lives in `src/package/`, which has no C dependencies and

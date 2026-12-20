@@ -92,9 +92,11 @@ pub const Shell = struct {
         var preview = PreviewPane.init(allocator, device, queue, instance, renderer, session);
         // What a person has to know before their first edit: a newer zigame's
         // project, or a scene that did not open (docs/PROJECT_FORMAT.md →
-        // "A file this zigame cannot read").
+        // "A file this zigame cannot read"); then an older version's project
+        // open in this one.
         var note_buffer: [256]u8 = undefined;
-        if (@import("../ops/scene_guard.zig").openingNote(session, &note_buffer)) |note| preview.setNotice(note);
+        if (@import("../ops/scene_guard.zig").openingNote(session, &note_buffer) orelse
+            @import("../ops/engine_versions_ops.zig").openingNote(session, &note_buffer)) |note| preview.setNotice(note);
         var shell: Shell = .{
             .allocator = allocator,
             .session = session,

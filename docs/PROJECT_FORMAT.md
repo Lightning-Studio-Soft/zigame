@@ -555,6 +555,33 @@ A project whose `"engine"` is later than this zigame says so when it opens ("mad
 zigame 1.4.0, and this is zigame 1.0.0: update zigame…"). What this version can read still
 opens and saves, and the project keeps its `"engine"`.
 
+### The engine version
+
+`project.json` → `"engine"` is the version of zigame the project runs on: the one that made it,
+until you write another. A newer zigame starts that version and passes the command on, so an old
+game goes on looking and playing as it was made:
+
+| The project names | What a newer zigame does |
+| --- | --- |
+| an older version that is on this computer | checks it and starts it with the same command line; its answer, its streams and its exit code are the command's |
+| an older version that is not here | opens nothing and downloads nothing; a command ends with exit 1 and the line that fetches it |
+| this version, a newer one, or none | opens it here |
+| a version nobody released, or one with no program for this computer | opens it here, and says so |
+
+A development build (one built without `-Drelease=true`) opens every project itself, and says so.
+
+- **This one time:** `--this-engine` on any command, or `ZIGAME_THIS_ENGINE=1`, opens the project
+  in the zigame you started. Nothing is remembered: the next command follows `project.json` again.
+- **Never by itself:** nothing changes `"engine"` for you, no version is downloaded without your
+  word, and a fix on the same line (1.0.1 for 1.0.0) is named and not taken. To use one, write its
+  version in `project.json`.
+- What is said about versions goes to stderr, so a script reads only the command's own answer.
+- The commands about zigame itself (`new`, `docs`, `update`, `runtimes`, `engine`, `trust`,
+  `signing`, `turbo`) are always the zigame you started.
+
+Where the versions are kept, and how one is checked: docs/PACKAGING.md → "Engines kept side by
+side".
+
 ### Sibling order
 
 The editor's scene tree shows the roots, and each parent's children, in an order a person can

@@ -15,6 +15,7 @@ const ops_mod = @import("ops.zig");
 const update = @import("../package/update.zig");
 const engine_store = @import("../package/engine_store.zig");
 const engine_job = @import("../package/engine_store_job.zig");
+const engine_start = @import("../package/engine_store_start.zig");
 const version = @import("../version.zig");
 
 const Allocator = std.mem.Allocator;
@@ -30,6 +31,8 @@ pub const Host = struct {
     now_seconds: ?i64 = null,
     /// The version this zigame is; a test may be another.
     ours: []const u8 = version.engine,
+    /// Whether it is a release; a development build opens everything itself.
+    released: bool = engine_start.released,
     job: ?*engine_job.Job = null,
 
     pub fn deinit(self: *Host) void {
@@ -141,6 +144,28 @@ pub fn writeReport(out: *std.Io.Writer, found: Report) std.Io.Writer.Error!void 
     }
     if (found.patch) |patch| try out.print("zigame {s} fixes {s}. Nothing takes it by itself: to use it, set \"engine\" to \"{s}\" in project.json\n", .{ patch, found.project.?, patch });
     if (found.folder) |folder| try out.print("kept in {s}; nothing there is ever deleted by zigame\n", .{folder});
+}
+
+/// What the editor says when an older project opened in this zigame after all,
+/// in `buffer`: a development build, a version nobody released, or the
+/// person's own choice this time. Null for a project of this version or a
+/// newer one, and when the session has nothing to say.
+pub fn openingNote(session: *Session, buffer: []u8) ?[]const u8 {
+    var arena_state: std.heap.ArenaAllocator = .init(session.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const named = session.project.manifest().engine;
+    const ours = session.engine_versions_host.ours;
+    const version_named = std.SemanticVersion.parse(named) catch return null;
+    if (version_named.order(std.SemanticVersion.parse(ours) catch return null) != .lt) return null;
+    const store = storeOf(session, arena);
+    const release = store.release(arena, named) catch return null;
+    const reason: engine_start.Reason = if (!session.engine_versions_host.released) .development else if (release) |known|
+        (if (known.entry == null) .no_build else .asked)
+    else
+        .never_released;
+    if (reason == .asked) return std.fmt.bufPrint(buffer, "opened in zigame {s} this time: this project runs on zigame {s}", .{ ours, named }) catch null;
+    return engine_start.note(.{ .reason = reason, .named = named }, ours, buffer);
 }
 
 /// Whole megabytes, at least one.

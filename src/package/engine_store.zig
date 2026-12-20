@@ -551,4 +551,5 @@ test {
     _ = @import("engine_store_tests.zig");
     _ = @import("engine_store_list.zig");
     _ = @import("engine_store_pins.zig");
+    _ = @import("engine_store_start.zig");
 }
