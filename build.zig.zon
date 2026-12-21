@@ -1,7 +1,7 @@
 .{
     .fingerprint = 0x8d3674a8b52af3ac,
     .name = .zigame,
-    .version = "1.0.0",
+    .version = "1.1.0-rc.1",
     .minimum_zig_version = "0.17.0-dev.1963+e00c6c439",
 
     .dependencies = .{

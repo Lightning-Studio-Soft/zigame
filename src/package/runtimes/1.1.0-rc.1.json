@@ -1,0 +1,6 @@
+{
+  "zigame_runtimes": 1,
+  "engine": "1.1.0-rc.1",
+  "release": "https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.1.0-rc.1",
+  "targets": {}
+}

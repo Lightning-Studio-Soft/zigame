@@ -17,9 +17,52 @@ no digit in its first seven characters needs more of them).
 The repository starts at 1.0.0, one commit tagged `v1.0.0`, so the 1.0.0 section names no
 commits; the next release lists the commits since that tag.
 
-<!-- changelog: skip -->
+<!-- changelog: skip d4ccf6c -->
 
 ## [Unreleased]
+
+## [1.1.0-rc.1] - 2026-12-21
+
+1.1 only adds: everything 1.0.0 offered is still there, and a project made with 1.0.0 keeps
+running on zigame 1.0.0 until you upgrade it.
+
+### Added
+
+#### Animation
+
+- **Layers:** up to eight clips or blend trees at once on one character, each with its weight, its bones and a fade, so it can walk while its arms swing a sword. <!-- 8accd27 -->
+- **State machines:** states, parameters, transitions with cross-fades, and events, kept in an `assets/animations/<name>.states.json` file. <!-- 28abccc -->
+- **The state graph:** a state machine drawn as boxes and arrows, lit as the game plays: the current state, a cross-fade along its arrow, the live parameters and the last events. <!-- ecfbcbf3 -->
+- **Limb IK:** hands and feet reach and hold any surface, a wall, an overhang or a ledge; the body follows and the head looks. <!-- 584095f -->
+
+#### Worlds
+
+- **Landscapes from height maps:** a 16-bit PNG, raw or tiled height map up to 8193 × 8193, drawn in tiles with detail levels and solid everywhere; `zigame.terrain.height` and `normal` in Lua. <!-- 935c8b8 -->
+- **Ground materials and growth:** up to eight ground materials by mask, slope and height, grass, rocks and trees scattered by rule and seed, and cliffs that rise without jagged steps. <!-- a04f3ff -->
+- **Spawners:** a seeded burst of varied copies in a layout, never saved, that become ordinary entities when you unpack them. <!-- 358cbb4 -->
+
+#### Versions and updates
+
+- **A project keeps its zigame version:** a newer zigame starts the version `project.json` names, kept side by side and downloaded only when you ask. <!-- 4a6339f -->
+- **`zigame upgrade`:** moves a project to a newer zigame on a copy first, reports what changed (tests, replays, pictures, frame time, memory), and one Undo takes it back; `/upgrade` in the editor, `upgrade_project` for the agent. <!-- 62a814b -->
+- **1.0 games keep working:** what 1.0.0 offered is frozen, and games made with 1.0.0 must still replay, check and save the same on every later 1.x. <!-- 7a892ab -->
+- **zigame updates itself:** download progress with Cancel, and a small updater window during the install that offers to go back. <!-- 358cbb4 44af11d -->
+
+#### The editor and the agent
+
+- **Motion:** sheets, menus, the drawer and the chat move instead of jumping, and Settings → **Reduced motion** stills them; the first screen fits a small window. <!-- afe6a24 -->
+- **Codex in the chat:** replies stream in, every step is a row, sub-agents are cards, and Stop never freezes the editor. <!-- ad30fab -->
+- **Many entities at once:** `get_entities` and `edit_entities` read or edit many entities in one call, all or nothing, as a tool, a command and `/` rows. <!-- 358cbb4 -->
+
+### Fixed
+
+- An HDRI sky, a GPU error or a lost graphics device no longer ends the editor. <!-- 358cbb4 a42f1a6 -->
+- Lit materials build on Direct3D 12, so a Windows machine without Vulkan runs zigame again. <!-- f66714a -->
+- A Codex turn starts on Windows in every mode: its command line fits cmd.exe's limit and no longer grows with each tool it approves. <!-- b3ad07c c844cea -->
+- A wheel or click on a popover over the game's picture stays with the popover. <!-- d95faaf -->
+- The edit trail credits each file to the right side, you or the agent. <!-- 5d0b370 -->
+- A save made after a load reads back the same: a load matches a saved entity only by its own key. <!-- 8b7aa56 -->
+- An entity at a far id costs memory for its own page, not for every id below it. <!-- 7689e6a -->
 
 ## [1.0.0] - 2026-12-15
 
@@ -200,5 +243,6 @@ by area.
 
 - **For work on the engine itself:** this changelog kept from the commit history (`zig build changelog`), a docs site with a link checker (`zig build docs-site`), the version written in one place, a per-machine performance gate, and the editor's layout measured as numbers (`zigame ui dump`, `zigame ui lint`).
 
-[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.1...HEAD
+[1.1.0-rc.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.1.0-rc.1
 [1.0.0]: https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.0.0

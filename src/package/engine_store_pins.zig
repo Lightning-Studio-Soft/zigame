@@ -10,6 +10,7 @@
 /// The versions, oldest first; each is a file in `runtimes/`.
 pub const versions = [_][]const u8{
     "1.0.0",
+    "1.1.0-rc.1",
 };
 
 /// Each version's pin, as committed.
