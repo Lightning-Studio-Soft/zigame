@@ -63,7 +63,7 @@ trace with frame numbers, mean/min/max luma over a rectangle — because a scree
 proves "something rendered". What should keep working becomes a `tests/*.lua` play test
 (`zigame test .`, and `zigame check .` runs them too); what should keep being fast becomes a
 `zigame bench --compare` baseline; a bug becomes a `.replay` that reproduces it in one command.
-Every template ships play tests, and CI runs them for all four on both runners ("CI").
+Every template ships play tests, and CI runs them for all four on every runner ("CI").
 
 ## Determinism — what is guaranteed and what is not
 
@@ -2518,8 +2518,8 @@ base, and `tools/ci/changes.sh` says which checks they need. The first rule a pa
 
 | A pull request that changes | runs |
 | --- | --- |
-| `src/` | the core tier's test files that import a changed file, on both runners; on Linux the binary, the play tests, the fuzz targets that import one, the docs checks and `zig build web-check` |
-| `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, `tools/ci/`, `.github/workflows/`, `.github/actions/` | the whole core tier on both runners, and on Linux all of the above with every fuzz target |
+| `src/` | the core tier's test files that import a changed file, on all three runners (Linux, Windows, an arm64 Mac); on Linux the binary, the play tests, the fuzz targets that import one, the docs checks and `zig build web-check` |
+| `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, `tools/ci/`, `.github/workflows/`, `.github/actions/` | the whole core tier on all three runners, and on Linux all of the above with every fuzz target |
 | `docs/*.md` | the docs checks and the whole core tier on Linux (the engine embeds these docs, and its tests read them) |
 | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, the rest of `docs/`, `.github/*.md` | the docs checks |
 | `THIRD_PARTY_NOTICES.md`, `LICENSE`, `tools/perf_check/` | the whole core tier on Linux |
@@ -2565,10 +2565,27 @@ repro. The seed is printed with the command that reproduces a finding. The merge
 and the nightly run add the macOS compile check, 5,000 variants of every target, the benches
 (`tools/ci/bench.sh`: the counts and the report's shape gate, three timed samples are printed,
 then the same for the scale scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets"
-above), and the Windows binary with its play tests, gate, determinism check and benches. The
-nightly run adds the coverage-guided fuzzer, each target for its own number of inputs
-("Fuzzing" above → "In CI"): only a finding fails it. `CI` being set turns frame budgets into
-measurements.
+above), the Windows binary with its play tests, gate, determinism check and benches, and the
+Mac's binary (below). The nightly run adds the coverage-guided fuzzer, each target for its own
+number of inputs ("Fuzzing" above → "In CI"): only a finding fails it. `CI` being set turns
+frame budgets into measurements.
+
+**The Mac.** `macos-latest` is an arm64 Mac, and the core tier runs there in the shards every
+runner gets, so the code under `builtin.os.tag == .macos` runs and the tests that run only on a
+Mac do: the ad-hoc `codesign` of a launcher copied out of `zigame.app` (with a stand-in
+codesign), the updater refusing an unsigned app at the real `codesign --verify`, the folders in
+`~/Library` each per-user file lives in, miniaudio built with CoreAudio, a disk that ignores case (a
+project and an output named in another case still keep the bundle out of its own copy), and the
+updater's handover, whose ticket is a file lock. The merge queue, `main` and the nightly run add
+the `macos binary` job: the play tests, the gate and the determinism check (`tools/ci/harness.sh`),
+then `tools/ci/mac_app.sh` packages the platformer as a person ships it from a Mac and checks it
+as macOS does. The `.app`'s `Info.plist` passes `plutil -lint`, its `CFBundleExecutable` is the
+one file in `Contents/MacOS` and an arm64 Mach-O, the game is in `Contents/Resources`, and its
+ad-hoc signature holds under `codesign --verify --strict --deep`. The folder bundle, the `.app`
+and the single file each play two seconds headless, with `HOME` in the job's own folder (`bash
+tools/ci/mac_app_test.sh` tests the script with stand-ins). A single file does not pass `--strict`
+(its payload comes after the signature), and it plays. Only the GPU tier's Mac code (the Metal
+surface, the editor's macOS look and keys, the windows) runs on no runner.
 
 **The GPU tier on a software GPU.** The runners have no graphics card, so the merge queue, an
 untested push to `main` and the nightly run run the GPU tier on a software one: Mesa's lavapipe
@@ -2631,6 +2648,7 @@ It needs Mesa's Vulkan drivers (`mesa-vulkan-drivers` on Debian and Ubuntu). On 
 **The two checks `main` requires**, `ubuntu-latest` and `windows-latest`, are one job each that
 passes when every job of its runner passed or had nothing to do, and fails when `changes` did
 not finish or any of them failed. They report on every pull request and every merge-queue run.
+`macos-latest` is the same for the Mac's jobs; `main` does not require it.
 A new push to a pull request cancels its running CI; no other run is ever cancelled.
 
 **A compile error fails once.** Every job fetches the packages in a step of its own
@@ -2641,7 +2659,9 @@ failing test fails at once, even one that prints the same words, and so does a b
 past its limit, after printing every process still alive and stopping its own, each parent
 before what it started: a build runner whose test process ends first starts another, and the
 times files would show a test that ended its process (`bash tools/ci/retry_test.sh` tests
-it). No other failure in CI is ever run again. On
+it). It keeps that limit's clock itself, so it holds on a Mac too, which has no `timeout`
+command (`timeout` stays as a backstop where there is one). No other failure in CI is ever
+run again. On
 Windows, Defender's real-time scanning is off for the job when it was on; a runner whose
 Defender is not running, or refuses, goes on with a warning (`bash tools/ci/defender_test.sh`,
 with pwsh). Runs on a branch (a push to `main`,

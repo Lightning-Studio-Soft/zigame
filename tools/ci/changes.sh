@@ -5,10 +5,11 @@
 #   tools/ci/changes.sh --unlisted < paths   # print the paths no rule names (tools/ci/changes_test.sh)
 #
 # Prints one `<check>=true|false` line per check, for $GITHUB_OUTPUT:
-#   full   all a pull request can run: the whole core tier on both runners; on Linux the binary,
-#          the play tests, the determinism check and every fuzz target. The merge queue, main and
-#          the nightly run add the macOS compile, the long fuzz, the benches and Windows' binary.
-#   src    the core tier's test files that import a changed file (tools/ci/plan.sh), on both
+#   full   all a pull request can run: the whole core tier on all three runners (Linux, Windows,
+#          a Mac); on Linux the binary, the play tests, the determinism check and every fuzz
+#          target. The merge queue, main and the nightly run add the macOS compile, the long fuzz,
+#          the benches, Windows' binary and the Mac's.
+#   src    the core tier's test files that import a changed file (tools/ci/plan.sh), on all three
 #          runners; the binary, the play tests and the fuzz targets that import one, on Linux
 #   core   the whole core tier on the Linux runner
 #   docs   the changelog's check and the docs site, on the Linux runner

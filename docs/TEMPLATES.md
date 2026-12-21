@@ -332,7 +332,7 @@ seven for Swarmfall, seven for the site, each walking the thing it adds: the oak
 bite respawns, the spikes respawn, the goal names the win scene, a turret at the gap wins
 the drill, a worker grabs and carries a crate, the wall falls, the bots load the truck) and
 its own three `prompts.json`, and `zigame check` is clean
-on a fresh copy; CI's template loop creates, checks and tests both on both runners.
+on a fresh copy; CI's template loop creates, checks and tests both on all three runners.
 
 ## Example prompts
 

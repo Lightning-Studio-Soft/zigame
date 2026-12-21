@@ -2,12 +2,13 @@ name: ci
 
 # What runs when (docs/TESTING.md -> "CI"):
 # - a pull request runs what its change can affect: the core tier's test files that import a
-#   changed file, split into shards on both runners, and on Linux the binary, the play tests
-#   and the fuzz targets that import one;
+#   changed file, split into shards on all three runners (Linux, Windows, an arm64 Mac), and on
+#   Linux the binary, the play tests and the fuzz targets that import one;
 # - the merge queue, a push to main and the nightly run run everything, with the macOS
-#   compile, every fuzz target, the benches and Windows' binary on top, and the nightly run
-#   the coverage-guided fuzzer too: a pull request lands only after that passes on what main
-#   will be;
+#   compile, every fuzz target, the benches, Windows' binary and the Mac's binary (its play
+#   tests and its packaged game: the .app's layout and signature, the single file) on top, and
+#   the nightly run the coverage-guided fuzzer too: a pull request lands only after that passes
+#   on what main will be;
 # - a push to main of the very commit a merge-queue run passed builds what it builds, so the
 #   caches it saves are the same, and runs no test (`changes.tested`, tools/ci/tested.sh);
 # - the merge queue, an untested push to main and the nightly run run the GPU tier on a
@@ -16,7 +17,8 @@ name: ci
 #   on Windows only the nightly run, or a run by hand with `windows_full`, runs all of the
 #   tier, and the others its Windows set (tools/ci/gpu-windows-queue.txt).
 # `ubuntu-latest` and `windows-latest`, the checks main requires, are one job each that
-# passes when every job of its runner passed or had nothing to do.
+# passes when every job of its runner passed or had nothing to do; `macos-latest` is the same
+# for the Mac's jobs, and main does not require it yet.
 on:
   push:
     branches: [main]
@@ -82,6 +84,8 @@ jobs:
       linux_matrix: ${{ steps.plan.outputs.linux_matrix || '{"include":[]}' }}
       windows: ${{ steps.plan.outputs.windows || 'false' }}
       windows_matrix: ${{ steps.plan.outputs.windows_matrix || '{"include":[]}' }}
+      macos: ${{ steps.plan.outputs.macos || 'false' }}
+      macos_matrix: ${{ steps.plan.outputs.macos_matrix || '{"include":[]}' }}
       # From the plan of the change's own code: a doc that runs Linux's whole tier fuzzes nothing.
       fuzz: ${{ steps.plan.outputs.windows_fuzz }}
     steps:
@@ -131,41 +135,45 @@ jobs:
           TESTED: ${{ steps.tested.outputs.tested }}
           GPU_ONLY: ${{ inputs.gpu_only }}
         run: |
-          linux=none windows=none extras=false checks=false gpu=false
-          if [ "$FULL" = true ]; then linux=all windows=all
-          elif [ "$SRC" = true ]; then linux=changed windows=changed; fi
+          linux=none windows=none macos=none extras=false checks=false gpu=false
+          if [ "$FULL" = true ]; then linux=all windows=all macos=all
+          elif [ "$SRC" = true ]; then linux=changed windows=changed macos=changed; fi
           [ "$CORE" = true ] && linux=all
           [ "$EVENT" != pull_request ] && extras=true
           case "$FULL$SRC$DOCS$TOOLS$WEB" in *true*) checks=true ;; esac
           # The GPU tier saves no cache, so a push the merge queue already tested skips it.
           [ "$EVENT" != pull_request ] && [ "$TESTED" != true ] && gpu=true
-          if [ "$GPU_ONLY" = true ]; then linux=none windows=none extras=false checks=false gpu=true; fi
-          printf '%s\n' "linux=$linux" "windows=$windows" "extras=$extras" "checks=$checks" "gpu=$gpu" | tee -a "$GITHUB_OUTPUT"
+          if [ "$GPU_ONLY" = true ]; then linux=none windows=none macos=none extras=false checks=false gpu=true; fi
+          printf '%s\n' "linux=$linux" "windows=$windows" "macos=$macos" "extras=$extras" "checks=$checks" "gpu=$gpu" | tee -a "$GITHUB_OUTPUT"
 
       - name: Restore the graph
-        if: steps.modes.outputs.linux != 'none' || steps.modes.outputs.windows != 'none'
+        if: steps.modes.outputs.linux != 'none' || steps.modes.outputs.windows != 'none' || steps.modes.outputs.macos != 'none'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .zig-cache/graph/bin
           key: zig-graph-baseline-${{ hashFiles('.zigversion', 'tools/graph', 'tools/code_graph/*.zig') }}
 
       - name: Set up the pinned Zig
-        if: steps.modes.outputs.linux != 'none' || steps.modes.outputs.windows != 'none'
+        if: steps.modes.outputs.linux != 'none' || steps.modes.outputs.windows != 'none' || steps.modes.outputs.macos != 'none'
         run: tools/zig_bump.sh
 
       - name: Plan the shards
         id: plan
-        if: steps.modes.outputs.linux != 'none' || steps.modes.outputs.windows != 'none'
+        if: steps.modes.outputs.linux != 'none' || steps.modes.outputs.windows != 'none' || steps.modes.outputs.macos != 'none'
         env:
           LINUX: ${{ steps.modes.outputs.linux }}
           WINDOWS: ${{ steps.modes.outputs.windows }}
+          MACOS: ${{ steps.modes.outputs.macos }}
         # Each job runs its list in shards on all of its runner's cores, the slowest tests dealt
         # out first (`-Dtest-jobs`: docs/TESTING.md -> "Shards"), so two jobs a runner are enough,
         # and a change that reaches half the tier or less (2,700 named tests) gets one: every
         # job more is one more setup and one more compile of the same binary.
         run: |
-          bash tools/ci/plan.sh linux "$LINUX" --shards 2 --shard-tests 2700 < changed.txt >> "$GITHUB_OUTPUT"
-          bash tools/ci/plan.sh windows "$WINDOWS" --shards 2 --shard-tests 2700 < changed.txt >> "$GITHUB_OUTPUT"
+          {
+            bash tools/ci/plan.sh linux "$LINUX" --shards 2 --shard-tests 2700 < changed.txt
+            bash tools/ci/plan.sh windows "$WINDOWS" --shards 2 --shard-tests 2700 < changed.txt
+            bash tools/ci/plan.sh macos "$MACOS" --shards 2 --shard-tests 2700 < changed.txt
+          } >> "$GITHUB_OUTPUT"
 
       - name: Save the graph
         if: env.SAVE_CACHES == 'true' && steps.plan.outcome == 'success'
@@ -254,6 +262,45 @@ jobs:
       - name: ${{ format('{0}{1}', needs.changes.outputs.tested == 'true' && '(build only) ' || '', matrix.kind == 'core' && format('Core tests, shard {0} ({1} tests)', matrix.name, matrix.tests) || 'The release tools, perf-check and server tests') }}
         timeout-minutes: 27
         shell: bash
+        env:
+          FILTERS: ${{ matrix.filters }}
+          STEP: ${{ matrix.kind == 'core' && 'test:core' || 'test:rest' }}
+          BUILD_ONLY: ${{ needs.changes.outputs.tested == 'true' }}
+        run: |
+          # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
+          bash tools/ci/retry.sh --hang-after 1500 zig build "$STEP" --summary new $FILTERS -Dbuild-only="$BUILD_ONLY" ${{ steps.zig.outputs.flags }}
+
+      - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && (matrix.kind == 'rest' || startsWith(matrix.name, '1/')) }}
+        uses: ./.github/actions/zig-save
+        with:
+          pkg-key: ${{ steps.zig.outputs.pkg-key }}
+          pkg-hit: ${{ steps.zig.outputs.pkg-hit }}
+          cache-key: ${{ steps.zig.outputs.cache-key }}
+          fetched: ${{ steps.zig.outputs.fetched }}
+
+  # The same shards on an arm64 Mac, where the code under `builtin.os.tag == .macos` and the
+  # tests that run only on a Mac run: the ad-hoc codesign of a launcher copy, the updater's real
+  # `codesign --verify`, the folders in ~/Library, a disk that ignores case (docs/TESTING.md ->
+  # "CI"). A Mac has no `timeout` command; tools/ci/retry.sh keeps the hang's clock itself.
+  core-macos:
+    name: core macos ${{ matrix.name }}
+    needs: changes
+    if: needs.changes.outputs.macos == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.changes.outputs.macos_matrix) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: zig
+        uses: ./.github/actions/zig-setup
+        with:
+          cache: ${{ matrix.kind }}
+
+      - name: ${{ format('{0}{1}', needs.changes.outputs.tested == 'true' && '(build only) ' || '', matrix.kind == 'core' && format('Core tests, shard {0} ({1} tests)', matrix.name, matrix.tests) || 'The release tools, perf-check and server tests') }}
+        timeout-minutes: 27
         env:
           FILTERS: ${{ matrix.filters }}
           STEP: ${{ matrix.kind == 'core' && 'test:core' || 'test:rest' }}
@@ -623,6 +670,46 @@ jobs:
           cache-key: ${{ steps.zig.outputs.cache-key }}
           fetched: ${{ steps.zig.outputs.fetched }}
 
+  # The Mac's binary and what runs on it, in the merge queue, on main and nightly: the play tests,
+  # the Phase 13 gate and determinism, then the platformer packaged as a person ships it from a
+  # Mac and checked as macOS checks it (tools/ci/mac_app.sh: the .app's layout, its ad-hoc
+  # signature under `codesign --verify --strict --deep`, the single file), each played headless.
+  macos:
+    name: macos binary
+    needs: changes
+    if: needs.changes.outputs.extras == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: zig
+        uses: ./.github/actions/zig-setup
+        with:
+          cache: checks
+
+      - name: Build the zigame binary
+        timeout-minutes: 30
+        run: bash tools/ci/retry.sh zig build ${{ steps.zig.outputs.flags }}
+
+      - name: Play tests, the Phase 13 gate and determinism
+        if: needs.changes.outputs.tested != 'true'
+        timeout-minutes: 25
+        run: bash tools/ci/harness.sh zig-out/bin/zigame
+
+      - name: The packaged game (.app, signature, single file)
+        if: needs.changes.outputs.tested != 'true'
+        timeout-minutes: 15
+        run: bash tools/ci/mac_app.sh zig-out/bin/zigame
+
+      - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' }}
+        uses: ./.github/actions/zig-save
+        with:
+          pkg-key: ${{ steps.zig.outputs.pkg-key }}
+          pkg-hit: ${{ steps.zig.outputs.pkg-hit }}
+          cache-key: ${{ steps.zig.outputs.cache-key }}
+          fetched: ${{ steps.zig.outputs.fetched }}
+
   # The two checks main requires, one per runner: red when `changes` did not finish or any job
   # of the runner failed or was cancelled, green when each passed or had nothing to do.
   ubuntu-latest:
@@ -647,6 +734,21 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Every Windows job passed or had nothing to do
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e '.changes.result == "success" and ([.[].result] | all(. == "success" or . == "skipped"))' <<< "$NEEDS" > /dev/null
+
+  # The same for the Mac's jobs. The `main` ruleset does not require it yet.
+  macos-latest:
+    name: macos-latest
+    needs: [changes, core-macos, macos]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every Mac job passed or had nothing to do
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |

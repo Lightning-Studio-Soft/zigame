@@ -17,7 +17,9 @@
 # Then the command's processes are stopped parents first (`stop_tree`): zig build starts a test
 # process again when one ends under it, as after a crash, so a test ended before its build runner
 # would read in the times files as a test that ended its process, and a new one would start.
-# `timeout` stays as a backstop a minute later.
+# The script keeps the clock itself, so a machine with no `timeout` command (a Mac has none) is
+# held to it too; `timeout`, where there is one, stays as a backstop a minute later.
+# ZIGAME_CI_TIMEOUT names the backstop to use, or `none` (tools/ci/retry_test.sh).
 set -uo pipefail
 
 hang_after=""
@@ -38,9 +40,14 @@ fetch_failed="^.*build\.zig\.zon:[0-9]+:[0-9]+: error: ($network)"
 
 timeout_cmd=""
 if [ -n "$hang_after" ]; then
-    # /usr/bin first: on Windows, System32's timeout.exe is another program.
-    if [ -x /usr/bin/timeout ]; then timeout_cmd=/usr/bin/timeout; else timeout_cmd="$(command -v timeout || true)"; fi
-    [ -n "$timeout_cmd" ] || echo "no timeout command here: running without --hang-after" >&2
+    case "${ZIGAME_CI_TIMEOUT:-}" in
+        none) ;;
+        "")
+            # /usr/bin first: on Windows, System32's timeout.exe is another program.
+            if [ -x /usr/bin/timeout ]; then timeout_cmd=/usr/bin/timeout; else timeout_cmd="$(command -v timeout || true)"; fi
+            ;;
+        *) timeout_cmd="$ZIGAME_CI_TIMEOUT" ;;
+    esac
 fi
 
 # What is still running after a hang, with its command line (`stop=1`: and stop it). On a CI
@@ -118,7 +125,7 @@ for wait in ${ZIGAME_CI_RETRY_WAITS:-20 90} last; do
     hung=0
     while kill -0 "$pid" 2> /dev/null; do
         cat <&3
-        if [ -n "$timeout_cmd" ] && [ "$SECONDS" -ge "$deadline" ]; then
+        if [ -n "$hang_after" ] && [ "$SECONDS" -ge "$deadline" ]; then
             hung=1
             echo "::error::$*: it did not finish in ${hang_after}s; still running:"
             show_and_stop
