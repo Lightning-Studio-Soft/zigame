@@ -29,9 +29,10 @@ seed="${FUZZ_SEED:-${GITHUB_RUN_NUMBER:-1}}"
 script_started=$(date +%s)
 
 corpus() { # [target]
+    # `${only[@]+…}`: a Mac's bash 3.2 calls an empty array unbound under `set -u`.
     local only=(${1:+"ZIGAME_FUZZ_ONLY=$1"})
     echo "fuzz ${1:-every target}, seed $seed -- reproduce with: ${only[*]:+${only[*]} }ZIGAME_FUZZ_SEED=$seed ZIGAME_FUZZ_ITERATIONS=$iterations zig build fuzz"
-    if ! env "${only[@]}" ZIGAME_FUZZ_SEED="$seed" ZIGAME_FUZZ_ITERATIONS="$iterations" \
+    if ! env ${only[@]+"${only[@]}"} ZIGAME_FUZZ_SEED="$seed" ZIGAME_FUZZ_ITERATIONS="$iterations" \
         ZIGAME_FUZZ_CURRENT=fuzz-current.bin zig build fuzz --summary line > fuzz-corpus.out 2>&1; then
         echo "::error::corpus-mode fuzzing found something (${1:-every target}, seed $seed)"
         cat fuzz-corpus.out
@@ -66,7 +67,7 @@ finding() { # <group's output file> <exit code>
         length="$(od -An -tu4 -N4 "$saved" | tr -d ' ')"
         tail -c +5 "$saved" | head -c "${length:-0}" > "fuzz-finding-${target:-unknown}.bin"
         echo "--- the input ($(wc -c < "fuzz-finding-${target:-unknown}.bin") bytes), base64 ---"
-        base64 "fuzz-finding-${target:-unknown}.bin"
+        base64 < "fuzz-finding-${target:-unknown}.bin" # from stdin: a Mac's base64 takes no file name
         echo "--- the same, as text ---"
         od -A d -c "fuzz-finding-${target:-unknown}.bin" | head -40
         echo "--- run it again: put the base64 above in a file and ---"
@@ -96,7 +97,8 @@ guided() {
     fi
     seconds="${GUIDED_SECONDS:-$((minutes * 60))}"
     deadline=$((script_started + seconds))
-    mapfile -t order < <(budgets | awk '{ print $2 }' | awk '!seen[$0]++')
+    # One budget a line, in the file's order; a read loop, not mapfile: a Mac's bash is 3.2.
+    while IFS= read -r budget; do order+=("$budget"); done < <(budgets | awk '{ print $2 }' | awk '!seen[$0]++')
     for budget in "${order[@]}"; do
         names="$(budgets | awk -v b="$budget" '$2 == b { print $1 }' | tr '\n' ' ')"
         names="${names% }"

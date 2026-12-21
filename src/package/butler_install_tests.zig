@@ -251,6 +251,7 @@ test "the tools folder is the engine's per-user one, and every pin is a version 
     defer allocator.free(tools);
     try expect(std.mem.endsWith(u8, tools, "tools"));
     try expect(std.mem.indexOf(u8, tools, "zigame") != null);
+    if (builtin.os.tag == .macos) try expectEqualStrings("/home/p/Library/Application Support/zigame/tools", tools);
     try expect(try butler_install.toolsDirWith(allocator, .{}) == null);
 
     for (std.enums.values(butler_install.Channel)) |channel| {

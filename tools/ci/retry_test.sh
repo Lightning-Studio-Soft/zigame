@@ -119,28 +119,35 @@ else
     failed=$((failed + 1))
 fi
 
-if command -v timeout > /dev/null || [ -x /usr/bin/timeout ]; then
-    cat > "$scratch/hang.sh" <<'EOF'
+# The script keeps the clock itself, so these run on a machine with no `timeout` command too.
+cat > "$scratch/hang.sh" <<'EOS'
 #!/usr/bin/env bash
 runs="$(( $(cat "$COUNT" 2>/dev/null || echo 0) + 1 ))"
 echo "$runs" > "$COUNT"
 [ "$runs" -le "$1" ] && sleep 30
 echo done
-EOF
-    expect "a run that hangs is stopped and fails at once with 124" 124 1 --hang-after 1 bash "$scratch/hang.sh" 9
+EOS
+# hung <name>: the last run said it hung, and was stopped before it ended.
+hung() {
     if grep -q "^::error::.*did not finish in 1s; still running:" "$scratch/out" && ! grep -qx done "$scratch/out"; then
         passed=$((passed + 1))
     else
-        echo "FAIL a run that hangs says so, and is stopped before it ends"
+        echo "FAIL $1"
         sed 's/^/  | /' "$scratch/out" | tail -8
         failed=$((failed + 1))
     fi
-    expect "a run that finishes inside --hang-after passes" 0 1 --hang-after 20 bash "$scratch/hang.sh" 0
+}
+expect "a run that hangs is stopped and fails at once with 124" 124 1 --hang-after 1 bash "$scratch/hang.sh" 9
+hung "a run that hangs says so, and is stopped before it ends"
+expect "a run that finishes inside --hang-after passes" 0 1 --hang-after 20 bash "$scratch/hang.sh" 0
+# A Mac has no `timeout`: the hang is still caught, said and stopped, not left to the job's limit.
+ZIGAME_CI_TIMEOUT=none expect "with no timeout command, a run that hangs is still stopped with 124" 124 1 --hang-after 1 bash "$scratch/hang.sh" 9
+hung "with no timeout command, a run that hangs still says so, and is stopped before it ends"
 
-    # A build runner that outlives the hang's first signal and starts its test process again
-    # whenever one ends, as zig build does when a test process crashes: the hang's stop must end
-    # the runner before its test, or the runner starts another and that test reads as a crash.
-    cat > "$scratch/runner.sh" <<'EOF'
+# A build runner that outlives the hang's first signal and starts its test process again
+# whenever one ends, as zig build does when a test process crashes: the hang's stop must end
+# the runner before its test, or the runner starts another and that test reads as a crash.
+cat > "$scratch/runner.sh" <<'EOS'
 #!/usr/bin/env bash
 trap 'echo "the runner got TERM"' TERM
 while :; do
@@ -148,27 +155,26 @@ while :; do
     sleep 30 &
     wait $!
 done
-EOF
-    export STARTS="$scratch/starts"
-    : > "$STARTS"
-    # The outer limit only bounds this test if the stop fails (KILL: the runner ignores TERM).
-    timeout -s KILL 20 bash tools/ci/retry.sh --hang-after 1 bash "$scratch/runner.sh" > "$scratch/out" 2>&1
-    code=$?
-    starts="$(grep -c start "$STARTS")"
-    # What a failed stop left: the runner (in the hang timer's own process group) and its sleep.
-    for left in $(pgrep -f "$scratch/runner.sh"); do
-        pkill -KILL -P "$left"
-        kill -KILL "$left" 2> /dev/null
-    done
-    if [ "$code" = 124 ] && [ "$starts" = 1 ]; then
-        passed=$((passed + 1))
-    else
-        echo "FAIL a hang's stop ends a build runner before its test, so it starts no other (exit $code, $starts starts)"
-        sed 's/^/  | /' "$scratch/out" | tail -8
-        failed=$((failed + 1))
-    fi
+EOS
+export STARTS="$scratch/starts"
+: > "$STARTS"
+# The outer limit only bounds this test if the stop fails (KILL: the runner ignores TERM).
+outer=()
+if command -v timeout > /dev/null; then outer=(timeout -s KILL 20); fi
+${outer[@]+"${outer[@]}"} bash tools/ci/retry.sh --hang-after 1 bash "$scratch/runner.sh" > "$scratch/out" 2>&1
+code=$?
+starts="$(grep -c start "$STARTS")"
+# What a failed stop left: the runner (in the hang timer's own process group) and its sleep.
+for left in $(pgrep -f "$scratch/runner.sh"); do
+    pkill -KILL -P "$left"
+    kill -KILL "$left" 2> /dev/null
+done
+if [ "$code" = 124 ] && [ "$starts" = 1 ]; then
+    passed=$((passed + 1))
 else
-    echo "skip: no timeout command here, so the hang tests do not run"
+    echo "FAIL a hang's stop ends a build runner before its test, so it starts no other (exit $code, $starts starts)"
+    sed 's/^/  | /' "$scratch/out" | tail -8
+    failed=$((failed + 1))
 fi
 
 bash tools/ci/retry.sh > /dev/null 2>&1

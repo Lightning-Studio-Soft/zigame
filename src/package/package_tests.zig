@@ -434,6 +434,40 @@ test "a rebuild replaces the bundle's contents and touches nothing outside it" {
     try expect(has(project_dir, &.{ "dist", "keep.txt" }));
 }
 
+test "on a disk that ignores case, a project and an output named in another case still leave the bundle out of its own copy" {
+    // A Mac's disk ignores case by default, and so does Windows'. The project
+    // and the bundle are compared by their canonical paths, which name the
+    // folders as the disk spells them; a path kept as it was typed would not
+    // match, and the bundle would be copied into itself.
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project_dir = try sandbox.project("Case Game");
+    defer allocator.free(project_dir);
+    const typed = try sandbox.sub("PROJECT");
+    defer allocator.free(typed);
+    std.Io.Dir.cwd().access(io, typed, .{}) catch return error.SkipZigTest; // this disk tells case apart
+    const executable = try sandbox.fakeExecutable();
+    defer allocator.free(executable);
+    const out_dir = try joinPath(&.{ typed, "Builds" });
+    defer allocator.free(out_dir);
+
+    var result = try bundle.build(.{
+        .allocator = allocator,
+        .io = io,
+        .project_dir = typed,
+        .out_dir = out_dir,
+        .executable = executable,
+        .customize_windows_executable = false,
+    }, null);
+    defer result.deinit();
+
+    const expected_root = try joinPath(&.{ project_dir, "Builds", "Case Game" });
+    defer allocator.free(expected_root);
+    try expectEqualStrings(expected_root, result.root);
+    try expect(has(result.root, &.{ "game", "scenes", "main.json" }));
+    try expect(!has(result.root, &.{ "game", "Builds", "Case Game" }));
+}
+
 test "a folder that is not a previous bundle is never emptied" {
     var sandbox = try Sandbox.init();
     defer sandbox.deinit();

@@ -79,6 +79,13 @@ run $'src/image/png.zig\ndocs/RENDERING.md\r\nsrc/shaders/sky.wgsl\n' windows ch
 check "changed hands the graph the paths under src/ only" "$(grep -qxF -- "plan --json --shards 5 --shard-tests 1 src/image/png.zig src/shaders/sky.wgsl" "$scratch/args"; echo $?)"
 check "a target file's names are the targets to fuzz" "$(line 'windows_fuzz=png png_chunks' && line windows=true; echo $?)"
 
+# ci.yml plans the Mac's shards as it plans the other two runners': its outputs carry its name.
+answer 0 "$two_shards"
+run $'src/package/mac_app.zig\n' macos changed --shards 2 --shard-tests 2700
+check "the Mac's plan is named macos, with the same shards and the rest" "$(line macos=true && line 'macos_matrix={"include":[{"name":"1/2","kind":"core","tests":3,"filters":"-Dtest-filter=a_tests -Dtest-filter=net.wire_tests.test"},{"name":"2/2","kind":"core","tests":2,"filters":"-Dtest-filter=b_tests"},{"name":"rest","kind":"rest","tests":0,"filters":""}]}' && grep -qxF -- "plan --json --shards 2 --shard-tests 2700 src/package/mac_app.zig" "$scratch/args"; echo $?)"
+run "" macos none
+check "a change the Mac need not test runs nothing there" "$(line macos=false && line 'macos_matrix={"include":[]}'; echo $?)"
+
 answer 0 '{"everything":false,"shards":[],"fuzz_targets":[],"fuzz_total":2,"unfindable":[]}'
 run $'src/editor/menu.zig\n' linux changed
 check "a change no test file imports still runs the rest, and no shard" "$(line 'linux_matrix={"include":[{"name":"rest","kind":"rest","tests":0,"filters":""}]}' && line linux_fuzz= && line linux=true; echo $?)"

@@ -74,6 +74,13 @@ printf 'Step: run test fuzz\nFuzz test: "fuzz.fuzz_tests.test.fuzz: %s, coverage
 echo "Build Summary: 48/48 steps succeeded; 502/572 tests passed (70 skipped)"
 EOF
 chmod +x "$scratch/bin/zig"
+# A Mac has no `timeout`, which the coverage-guided runs go through (CI runs them on Linux): a
+# stand-in that runs the command without a limit, so the tests of everything else run there too.
+# The clock test below needs the real one and skips without it.
+if ! command -v timeout > /dev/null; then
+    printf '#!/usr/bin/env bash\nshift\nexec "$@"\n' > "$scratch/bin/timeout"
+    chmod +x "$scratch/bin/timeout"
+fi
 
 # run <name>: fuzz.sh's coverage-guided runs in the tree, with the fake zig; sets $code and $out.
 run() {
@@ -108,7 +115,7 @@ if grep -qx "only=alpha beta fuzz=5000" "$FAKE_LOG"; then ok; else
     fail "the other targets still run after a finding" "$out"
 fi
 
-if command -v timeout > /dev/null; then
+if [ ! -e "$scratch/bin/timeout" ]; then
     export FAKE_SLOW=alpha
     GUIDED_SECONDS=2 run slow
     unset FAKE_SLOW

@@ -263,6 +263,11 @@ test "logged in is an API key in the environment or butler login's credentials f
     try expect(try butler.loggedIn(allocator, io, env));
     try expect(std.mem.endsWith(u8, path, "butler_creds"));
     try expect(std.mem.indexOf(u8, path, "itch") != null);
+    if (builtin.os.tag == .macos) {
+        const expected = try std.fs.path.join(allocator, &.{ home, "Library", "Application Support", "itch", "butler_creds" });
+        defer allocator.free(expected);
+        try expectEqualStrings(expected, path);
+    }
     try expectEqual(@as(?[]u8, null), try butler.credentialsPath(allocator, .{}));
 }
 
