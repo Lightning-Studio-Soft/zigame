@@ -111,7 +111,15 @@ runs:
     # It and every build after it go through tools/ci/retry.sh, which runs a command again
     # only when its output names a failed fetch (a dropped connection, a mirror's 502); a
     # compile error or a failing test fails at once.
+    # When the packages cache missed, the build script runs against a build cache of its own: with
+    # the restored one Zig has fetched every package but Lua's sources, and the packages cache
+    # saved from that failed every Linux job after it.
     - name: Fetch the packages
       id: fetch
       shell: bash
-      run: bash tools/ci/retry.sh --hang-after 600 zig build -l ${{ steps.tgt.outputs.flags }}
+      env:
+        HIT: ${{ steps.pkg.outputs.cache-hit }}
+      run: |
+        own=()
+        [ "$HIT" = true ] || own=(--cache-dir "$RUNNER_TEMP/zig-fetch-cache")
+        bash tools/ci/retry.sh --hang-after 600 zig build -l "${own[@]}" ${{ steps.tgt.outputs.flags }}

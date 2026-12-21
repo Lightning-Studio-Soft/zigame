@@ -204,17 +204,17 @@ jobs:
         shell: bash
         run: tools/zig_bump.sh
 
-      - name: Cache Zig packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # ci.yml's packages, read and never saved: a cache of this workflow's own would push the
+      # build caches out of the repository's 10 GB.
+      - name: Restore CI's Zig packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/zig
             ~/AppData/Local/zig
-            ~/Library/Caches/zig
             zig-pkg
-          key: zig-pkg-${{ runner.os }}-${{ hashFiles('**/build.zig.zon', '.zigversion') }}
-          restore-keys: |
-            zig-pkg-${{ runner.os }}-
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon', 'vendor/*/build.zig.zon', '.zigversion') }}
+          restore-keys: zig-pkg-${{ runner.os }}-
 
       # A plain build also makes the game template, which no release ships. zigame and the
       # template peak at about 11 GB and 10 GB in ReleaseFast and compile at the same time
@@ -401,15 +401,15 @@ jobs:
         shell: bash
         run: tools/zig_bump.sh
 
-      - name: Cache Zig packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore CI's Zig packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/zig
+            ~/AppData/Local/zig
             zig-pkg
-          key: zig-pkg-${{ runner.os }}-${{ hashFiles('**/build.zig.zon', '.zigversion') }}
-          restore-keys: |
-            zig-pkg-${{ runner.os }}-
+          key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon', 'vendor/*/build.zig.zon', '.zigversion') }}
+          restore-keys: zig-pkg-${{ runner.os }}-
 
       # `zig build web` is ReleaseSmall (-Dweb-optimize's default) with Jolt in.
       - name: Build the browser module
