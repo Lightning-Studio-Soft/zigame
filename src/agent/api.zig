@@ -640,9 +640,8 @@ fn autoApproves(tool: ops_api.Tool) bool {
     return false;
 }
 
-/// **Every engine tool an agent may call**: what a CLI that skips every
-/// prompt is told to run without asking (Codex's per-tool approval,
-/// `codex.mcp_tools_override_all`). Not the bridge itself.
+/// **Every engine tool an agent may call**, by bare name. Not the bridge
+/// itself.
 pub const every_engine_tool_name = buildEveryEngineToolName();
 
 fn buildEveryEngineToolName() [ops_api.tools.len - 1][]const u8 {
@@ -664,10 +663,9 @@ fn buildEveryEngineToolName() [ops_api.tools.len - 1][]const u8 {
 
 /// **Every engine tool a CLI would ask before**: the ones that mutate —
 /// Codex 0.155 asks before every MCP tool not annotated read-only and lets a
-/// read-only one through, so a
-/// session that skips every prompt approves exactly these
-/// (`codex.mcp_tools_override_all`). Naming the read-only ones too made a
-/// line cmd.exe refuses (npm's `codex.cmd`, 8,191 characters). Not the bridge.
+/// read-only one through, so a session that skips every prompt approves
+/// exactly these (`asking_engine_tool_names_skipped` is what is left). Not
+/// the bridge.
 pub const every_asking_engine_tool_name = buildEveryAskingEngineToolName();
 
 fn buildEveryAskingEngineToolName() [askingEngineToolCount()][]const u8 {
@@ -699,6 +697,65 @@ fn askingEngineToolCount() usize {
 /// A tool annotated `readOnlyHint = false` (`mcp/tools.zig`), not the bridge.
 fn asksFirst(tool: ops_api.Tool) bool {
     return tool.mutates and !std.mem.eql(u8, tool.name, "approve");
+}
+
+/// **The engine tools that still ask while a CLI approves every other one**,
+/// by bare name: what Codex's tools table names under its server's
+/// `default_tools_approval_mode = "approve"` (`codex.mcp_tools_override`).
+/// Every tool `engine_tool_names` leaves out, but a plain read-only one,
+/// which Codex lets through on its annotations alone (`plainReadOnly`; the
+/// bridge is one). Derived from the same flags, so a new read-only tool or
+/// a new `auto_approved_mutators` entry costs the CLI's command line nothing,
+/// and a new tool that asks is named here by construction.
+pub const asking_engine_tool_names = namesWhere(asksInSession);
+
+/// **What still asks with every prompt skipped**: neither in
+/// `every_asking_engine_tool_name` nor plain read-only, so a read-only tool
+/// that needs the person (`destructiveHint`), which Codex before 0.170 asks
+/// before (`codex.mcp_tools_override_all`).
+pub const asking_engine_tool_names_skipped = namesWhere(asksWhenSkipped);
+
+fn asksInSession(tool: ops_api.Tool) bool {
+    return !autoApproves(tool) and !plainReadOnly(tool);
+}
+
+fn asksWhenSkipped(tool: ops_api.Tool) bool {
+    return !asksFirst(tool) and !plainReadOnly(tool);
+}
+
+/// Annotated `readOnlyHint = true` and `destructiveHint = false`
+/// (`mcp/tools.zig` writes `!mutates` and `requires_user_interaction`):
+/// Codex's default mode (`auto`) never asks before such a tool, in every
+/// release from 0.146 to 0.179, so approving it changes nothing.
+fn plainReadOnly(tool: ops_api.Tool) bool {
+    return !tool.mutates and !tool.requires_user_interaction;
+}
+
+/// Every `ops_api.tools` name `keep` keeps, in the table's order.
+fn namesWhere(comptime keep: fn (ops_api.Tool) bool) [countWhere(keep)][]const u8 {
+    const holder = struct {
+        const list: [countWhere(keep)][]const u8 = build: {
+            @setEvalBranchQuota(20_000);
+            var out: [countWhere(keep)][]const u8 = undefined;
+            var count: usize = 0;
+            for (ops_api.tools) |tool| {
+                if (!keep(tool)) continue;
+                out[count] = tool.name;
+                count += 1;
+            }
+            break :build out;
+        };
+    };
+    return holder.list;
+}
+
+fn countWhere(comptime keep: fn (ops_api.Tool) bool) usize {
+    @setEvalBranchQuota(20_000);
+    var count: usize = 0;
+    for (ops_api.tools) |tool| {
+        if (keep(tool)) count += 1;
+    }
+    return count;
 }
 
 /// The provider's own file tools a project session may use without asking: read

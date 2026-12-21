@@ -69,8 +69,10 @@
 //! an `mcp_tool` hook that calls the engine's `approve` tool: the request
 //! arrives through `requestPermission` as the same `permission_request` a
 //! Claude prompt does, and the person answers the same card. What the Claude
-//! allowlist pre-approves is pre-approved per tool (`mcp_tools_override`) and
-//! never asks. Without the trust (no `codex app-server`, no answer in time) —
+//! allowlist pre-approves never asks: the engine's server approves every tool
+//! by default, and names the ones that still ask (`mcp_tools_override`), so
+//! the command line does not grow with the tools it approves. Without the
+//! trust (no `codex app-server`, no answer in time) —
 //! or for a read-only turn — the turn runs the old way: `--sandbox` with
 //! `approval_policy="never"`, where a tool outside the allowlist is refused
 //! rather than asked about, and the log says why once.
@@ -110,42 +112,57 @@ pub const mcp_config_file = ".zigame/codex-mcp.toml";
 /// prefix (`api.allowedToolsFor`).
 pub const default_allowed_tools = api.allowedToolsFor(tool_name_prefix);
 
-/// **Codex's `--allowedTools`**:
-/// `mcp_servers.zigame.tools={spawn.approval_mode='approve',…}`
-/// (`toolsOverrideFrom`), one entry per tool the Claude allowlist
-/// pre-approves (`api.engine_tool_names`: every read-only tool and the
-/// undoable mutators), passed per invocation like the server's URL.
+/// **Codex's `--allowedTools`, in two `-c` overrides that do not grow with
+/// it**: `mcp_default_approval_override` approves every tool of the engine's
+/// server, and the tools table names the ones that still ask
+/// (`toolsOverrideFrom`): `mcp_servers.zigame.tools={run_lua.approval_mode=
+/// 'auto',…}`, `api.asking_engine_tool_names`, the tools the Claude allowlist
+/// leaves out but the read-only bridge. `auto` is Codex's own default, so
+/// each of them asks exactly as it did when every approved tool was named
+/// instead, and each approved one runs as before: Codex takes a tool's own
+/// mode, else its server's default, else `auto` (0.146 to 0.179; the default
+/// exists since 0.122).
 ///
-/// ⚠ Without it Codex 0.155 could read a scene and change nothing: it asks
-/// before every MCP tool that is not annotated read-only (the engine annotates
-/// `readOnlyHint = !mutates`), and under `approval_policy="never"` the ask is a
-/// failure — captured: `spawn` refused with "MCP tool call requires approval,
-/// but approval policy is never" (fixtures/codex_never_policy_turn.jsonl). A
-/// tool not listed here (`fetch_asset`, `run_lua`, …) still asks, which is what
-/// the PermissionRequest hook turns into an approval card.
-pub const mcp_tools_override = buildToolsOverride();
+/// ⚠ Why approve at all: Codex asks before every MCP tool that is not
+/// annotated read-only (the engine annotates `readOnlyHint = !mutates`), and
+/// under `approval_policy="never"` the ask is a failure — captured on 0.155:
+/// `spawn` refused with "MCP tool call requires approval, but approval policy
+/// is never" (fixtures/codex_never_policy_turn.jsonl). A tool named here
+/// (`fetch_asset`, `run_lua`, …) still asks, which is what the
+/// PermissionRequest hook turns into an approval card.
+///
+/// ⚠ Why not name the approved ones: each cost its name and 25 characters,
+/// and every feature adds tools. With the hook a default-mode turn's line
+/// neared cmd.exe's 8,191 characters, past which npm's `codex.cmd` never
+/// runs; the line now grows only with the tools that ask.
+///
+/// A project's own tool (`project_<name>`, listed per project, so never
+/// named here) is approved by the default too: the engine asks the person
+/// before it runs one the CLI did not ask about (`mcp/package_tools.zig`,
+/// `approvalRefusal`), the same card the hook raised. A turn without the
+/// hook, where Codex refused one, now reaches that card as well.
+pub const mcp_tools_override = toolsOverrideFrom(&api.asking_engine_tool_names);
 
-/// **Every engine tool that would ask, approved**: a session that skips
-/// every prompt runs with `approval_policy="never"`, where any mutating MCP
-/// tool not approved here is refused — so all of them are; a read-only one
-/// never asks (`api.every_asking_engine_tool_name`). A tool the
-/// person always denies is refused at the engine's door instead
+/// **The tools table with every prompt skipped**: what neither
+/// `api.every_asking_engine_tool_name` (every mutator, approved) nor a plain
+/// read-only tool's annotations let through (`api.asking_engine_tool_names_skipped`).
+/// Such a turn runs with `approval_policy="never"`, where any tool that asks
+/// is refused; with full access Codex approves every MCP tool anyway. A tool
+/// the person always denies is refused at the engine's door instead
 /// (`mcp.tools.ToolGate.denied`), which tells the agent why.
-pub const mcp_tools_override_all = toolsOverrideFrom(&api.every_asking_engine_tool_name);
+pub const mcp_tools_override_all = toolsOverrideFrom(&api.asking_engine_tool_names_skipped);
 
-fn buildToolsOverride() []const u8 {
-    return toolsOverrideFrom(&api.engine_tool_names);
-}
+/// **Every tool of the engine's server approved unless the tools table names
+/// it** (`mcp_tools_override`): Codex's `default_tools_approval_mode`, a field
+/// of an MCP server's config since 0.122.
+pub const mcp_default_approval_override = "mcp_servers." ++ mcp_server_name ++ ".default_tools_approval_mode='approve'";
 
-/// **One `-c` override approving every tool in `names`**:
-/// `mcp_servers.zigame.tools={spawn.approval_mode='approve',…}`, a TOML
-/// inline table of dotted keys (the same table as `{spawn = {approval_mode =
-/// "approve"}, …}`), with no spaces and a literal string cmd.exe does not
-/// double. A tool costs its name and 25 characters, where the spaced form
-/// cost 34 on Windows: with the PermissionRequest hook, a default-mode
-/// turn's line was past cmd.exe's 8,191 characters, and npm's `codex.cmd`
-/// never ran. A name must be a bare TOML key, or Codex would read the line
-/// as a string.
+/// **One `-c` override naming every tool in `names` as one that asks**:
+/// `mcp_servers.zigame.tools={run_lua.approval_mode='auto',…}`, a TOML
+/// inline table of dotted keys (the same table as `{run_lua = {approval_mode
+/// = "auto"}, …}`), with no spaces and a literal string cmd.exe does not
+/// double: a tool costs its name and 22 characters. A name must be a bare
+/// TOML key, or Codex would read the line as a string.
 pub fn toolsOverrideFrom(comptime names: []const []const u8) []const u8 {
     comptime {
         @setEvalBranchQuota(400_000);
@@ -154,25 +171,41 @@ pub fn toolsOverrideFrom(comptime names: []const []const u8) []const u8 {
             for (name) |byte| {
                 if (!std.ascii.isAlphanumeric(byte) and byte != '_' and byte != '-') @compileError("not a bare TOML key: " ++ name);
             }
-            text = text ++ (if (index == 0) "" else ",") ++ name ++ tool_approval;
+            text = text ++ (if (index == 0) "" else ",") ++ name ++ tool_asks;
         }
         const done = text ++ "}";
         return done;
     }
 }
 
-/// What follows a tool's name in the tools override (`toolsOverrideFrom`).
-pub const tool_approval = ".approval_mode='approve'";
+/// What follows a tool's name in the tools table (`toolsOverrideFrom`):
+/// Codex's own default mode, which asks before a tool not annotated
+/// read-only.
+pub const tool_asks = ".approval_mode='auto'";
 
-/// Whether the tools override `override` approves exactly the tool `name`:
-/// its entry starts the table or follows a comma (`play` is not `replay`).
+/// Whether a turn with the tools table `override` approves the tool `name`
+/// (under `mcp_default_approval_override`): the table does not name it, as
+/// an entry that starts the table or follows a comma (`play` is not
+/// `replay`).
 pub fn toolsOverrideApproves(override: []const u8, name: []const u8) bool {
     var index: usize = 0;
     while (std.mem.indexOfPos(u8, override, index, name)) |at| : (index = at + 1) {
         if (at == 0 or (override[at - 1] != '{' and override[at - 1] != ',')) continue;
-        if (std.mem.startsWith(u8, override[at + name.len ..], tool_approval)) return true;
+        if (std.mem.startsWith(u8, override[at + name.len ..], tool_asks)) return false;
     }
-    return false;
+    return true;
+}
+
+/// Whether the turn `argv` approves the engine tool `name`: it passes
+/// `mcp_default_approval_override` and its tools table does not name it.
+pub fn argvApproves(argv: []const []const u8, name: []const u8) bool {
+    var default_approves = false;
+    var table: ?[]const u8 = null;
+    for (argv) |arg| {
+        if (std.mem.eql(u8, arg, mcp_default_approval_override)) default_approves = true;
+        if (std.mem.startsWith(u8, arg, "mcp_servers." ++ mcp_server_name ++ ".tools=")) table = arg;
+    }
+    return default_approves and toolsOverrideApproves(table orelse "", name);
 }
 /// **How long Codex lets one call to zigame's MCP server run**, in seconds:
 /// longer than a question card waits for the person
@@ -744,7 +777,8 @@ pub const CodexHost = struct {
     ///   ----
     ///   -c mcp_servers.zigame.url="http://127.0.0.1:<port>/mcp"
     ///   -c mcp_servers.zigame.tool_timeout_sec=900  # a card's ten minutes and more
-    ///   -c mcp_servers.zigame.tools={spawn.approval_mode='approve',…}
+    ///   -c mcp_servers.zigame.default_tools_approval_mode='approve'
+    ///   -c mcp_servers.zigame.tools={run_lua.approval_mode='auto',…}  # what asks
     ///   [-c model_auto_compact_token_limit=<n>]     # `buildTurnArgv`'s limit
     ///   -C <project dir>
     ///   [-m <model>]
@@ -806,7 +840,9 @@ pub const CodexHost = struct {
             "-c",
             mcp_tool_timeout_override,
             "-c",
-            if (config.permission_mode == .bypass) mcp_tools_override_all else mcp_tools_override,
+            mcp_default_approval_override,
+            "-c",
+            toolsOverrideFor(config.permission_mode),
         });
         if (compact_limit) |tokens| try argv.appendSlice(arena, &.{ "-c", try std.fmt.allocPrint(arena, auto_compact_key ++ "={d}", .{tokens}) });
         try argv.appendSlice(arena, &.{ "-C", config.cwd });
@@ -833,7 +869,8 @@ pub const CodexHost = struct {
     ///   [-c hooks.PermissionRequest=[…] -c hooks.state={…}]   # with the hook
     ///   -c mcp_servers.zigame.url="http://127.0.0.1:<port>/mcp"
     ///   -c mcp_servers.zigame.tool_timeout_sec=900
-    ///   -c mcp_servers.zigame.tools={spawn.approval_mode='approve',…}
+    ///   -c mcp_servers.zigame.default_tools_approval_mode='approve'
+    ///   -c mcp_servers.zigame.tools={run_lua.approval_mode='auto',…}  # what asks
     ///   [-c model_auto_compact_token_limit=<n>] [-c model_reasoning_effort="<level>"]
     /// ```
     ///
@@ -856,7 +893,9 @@ pub const CodexHost = struct {
             "-c",
             mcp_tool_timeout_override,
             "-c",
-            if (config.permission_mode == .bypass) mcp_tools_override_all else mcp_tools_override,
+            mcp_default_approval_override,
+            "-c",
+            toolsOverrideFor(config.permission_mode),
         });
         if (compact_limit) |tokens| try argv.appendSlice(arena, &.{ "-c", try std.fmt.allocPrint(arena, auto_compact_key ++ "={d}", .{tokens}) });
         if (config.effort) |level| try argv.appendSlice(arena, &.{ "-c", try std.fmt.allocPrint(arena, "model_reasoning_effort=\"{s}\"", .{level}) });
@@ -978,6 +1017,12 @@ pub const CodexHost = struct {
             .plan => "untrusted",
             .default, .accept_edits, .dont_ask, .bypass => "never",
         };
+    }
+
+    /// The tools table one of our permission modes passes beside
+    /// `mcp_default_approval_override`: what still asks.
+    pub fn toolsOverrideFor(mode: api.PermissionMode) []const u8 {
+        return if (mode == .bypass) mcp_tools_override_all else mcp_tools_override;
     }
 
     /// The prompt bytes written to the turn's stdin: the standing instructions

@@ -18,6 +18,7 @@ const std = @import("std");
 const api = @import("api.zig");
 const codex = @import("codex.zig");
 const codex_hook = @import("codex_hook.zig");
+const ops_api = @import("../ops/api.zig");
 
 const testing = std.testing;
 const expect = testing.expect;
@@ -1013,11 +1014,8 @@ test "D49 through the app-server: bypass opens the thread with full access, appr
     try expect(std.mem.indexOf(u8, skips, "\"sandbox\":\"danger-full-access\",\"approvalPolicy\":\"never\"}}\n") != null);
     try expect(std.mem.indexOf(u8, skips, "approvalsReviewer") == null);
     const argv = try codex.CodexHost.buildAppServerArgv(arena, config, &.{}, null, null);
-    var all_approved = false;
-    for (argv) |arg| {
-        if (codex.toolsOverrideApproves(arg, "run_lua")) all_approved = true;
-    }
-    try expect(all_approved);
+    try expect(codex.argvApproves(argv, "run_lua"));
+    try expect(codex.argvApproves(argv, "fetch_asset"));
     const explain = try codex.CodexHost.appServerOpening(arena, config, .read_only, null, false);
     try expect(std.mem.indexOf(u8, explain, "\"sandbox\":\"read-only\",\"approvalPolicy\":\"never\"}}\n") != null);
 }
@@ -1200,33 +1198,93 @@ fn toolsOverride(argv: []const []const u8) ?[]const u8 {
     return null;
 }
 
-/// Whether the tools override pre-approves exactly the tool `name`.
-fn preApproves(override: []const u8, name: []const u8) bool {
-    return codex.toolsOverrideApproves(override, name);
-}
-
-test "the argv pre-approves, per tool, exactly the engine tools the Claude allowlist does" {
+test "the argv approves exactly the engine tools the Claude allowlist does, and names only the ones that ask" {
     // Codex 0.155 asks before every MCP tool not annotated read-only, and
     // under approval_policy="never" that ask is a FAILURE: the real capture
     // fixtures/codex_never_policy_turn.jsonl shows `spawn` refused with "MCP
     // tool call requires approval, but approval policy is never". So Codex
-    // could read a scene and change nothing. The per-tool approval_mode is
-    // Codex's `--allowedTools`.
+    // could read a scene and change nothing. The server's default mode and
+    // the tools table are Codex's `--allowedTools`.
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const argv = try buildArgv(arena_state.allocator(), null);
+    const default_at = indexOfArg(argv, codex.mcp_default_approval_override) orelse return error.TestExpectedDefaultApproval;
+    try expectEqualStrings("-c", argv[default_at - 1]);
     const override = toolsOverride(argv) orelse return error.TestExpectedToolsOverride;
     try expectEqualStrings("-c", argv[indexOfArg(argv, override).? - 1]);
-    for (api.engine_tool_names) |name| try expect(preApproves(override, name));
+    for (api.engine_tool_names) |name| {
+        try expect(codex.argvApproves(argv, name));
+        try expect(!namesTool(override, name));
+    }
     for ([_][]const u8{ "spawn", "set_component", "checkpoint", "instantiate", "list_entities" }) |name| {
-        try expect(preApproves(override, name));
+        try expect(codex.argvApproves(argv, name));
     }
-    // What must still ask a person — and the bridge itself — is not in it;
-    // project edits (`destroy`, `save_scene`, `apply_prefab`) are, since D48.
-    for ([_][]const u8{ "destroy", "save_scene", "apply_prefab" }) |name| try expect(preApproves(override, name));
-    for ([_][]const u8{ "fetch_asset", "run_lua", "restart_from_checkpoint", "approve" }) |name| {
-        try expect(!preApproves(override, name));
+    // Project edits (`destroy`, `save_scene`, `apply_prefab`) are approved,
+    // since D48; what must still ask a person is named, in Codex's own mode.
+    for ([_][]const u8{ "destroy", "save_scene", "apply_prefab" }) |name| try expect(codex.argvApproves(argv, name));
+    for ([_][]const u8{ "fetch_asset", "run_lua", "restart_from_checkpoint", "call_project_tool", "test_signing" }) |name| {
+        try expect(!codex.argvApproves(argv, name));
+        try expect(namesTool(override, name));
     }
+    for (api.asking_engine_tool_names) |name| try expect(!codex.argvApproves(argv, name));
+    // Without the default, nothing the table leaves out is approved.
+    try expect(!codex.argvApproves(&.{override}, "spawn"));
+}
+
+/// Codex's approval mode for one engine tool (`AppToolApproval`): the tool's
+/// own entry, else its server's default, else `auto`.
+const CodexMode = enum { auto, approve };
+
+/// The mode a tools table gave `name` before, when it named every approved
+/// tool and left the rest to Codex's default.
+fn modeWhenNamed(approved: []const []const u8, name: []const u8) CodexMode {
+    for (approved) |each| if (std.mem.eql(u8, each, name)) return .approve;
+    return .auto;
+}
+
+/// The mode the turn `argv` gives `name` now.
+fn modeNow(argv: []const []const u8, name: []const u8) CodexMode {
+    return if (codex.argvApproves(argv, name)) .approve else .auto;
+}
+
+test "every engine tool asks or runs in every Codex mode exactly as when every approved tool was named" {
+    // The line used to name each approved tool and leave the rest to Codex's
+    // `auto`; now the server approves by default and names the rest as
+    // `auto`. For each tool, in each permission mode, for exec and for the
+    // app-server, the mode must be the same, but for a plain read-only tool
+    // (`readOnlyHint` without `destructiveHint`: `mcp/tools.zig` writes
+    // `!mutates` and `requires_user_interaction`), which Codex's `auto` lets
+    // through in every release from 0.146 to 0.179: there `approve` and
+    // `auto` both run it unasked. The bridge itself is one.
+    var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var moved_plain: usize = 0;
+    for ([_]api.PermissionMode{ .default, .accept_edits, .plan, .dont_ask, .bypass }) |mode| {
+        const approved_before: []const []const u8 = if (mode == .bypass) &api.every_asking_engine_tool_name else &api.engine_tool_names;
+        const trust_arg: ?[]const u8 = if (mode == .bypass) null else real_trust_arg;
+        const config = npmCodexConfig(mode);
+        const lines = [_][]const []const u8{
+            try codex.CodexHost.buildTurnArgv(arena, config, .workspace_write, null, &.{}, trust_arg, null),
+            try codex.CodexHost.buildAppServerArgv(arena, config, &.{}, trust_arg, null),
+            // Without the hook's trust, and a read-only (Explain) turn.
+            try codex.CodexHost.buildTurnArgv(arena, config, .read_only, null, &.{}, null, null),
+        };
+        for (lines) |argv| for (ops_api.tools) |tool| {
+            const before = modeWhenNamed(approved_before, tool.name);
+            const now = modeNow(argv, tool.name);
+            if (before == now) continue;
+            const plain_read_only = !tool.mutates and !tool.requires_user_interaction;
+            if (!(plain_read_only and before == .auto and now == .approve)) {
+                std.debug.print("{s} {s}: {s} was {s}, now {s}\n", .{ argv[1], @tagName(mode), tool.name, @tagName(before), @tagName(now) });
+                return error.TestApprovalChanged;
+            }
+            moved_plain += 1;
+        };
+    }
+    // Every mode but bypass named the plain read-only tools already, but the
+    // bridge; bypass left them all to `auto`.
+    try expect(moved_plain > 0);
 }
 
 test "a known thread id becomes the resume subcommand, still ending in the stdin prompt" {
@@ -1300,36 +1358,56 @@ fn npmCodexConfig(mode: api.PermissionMode) api.SpawnConfig {
     };
 }
 
-test "a Codex turn's command line keeps room under cmd.exe's 8,191 characters for 20 more approved tools" {
-    // Every mode but bypass runs with the PermissionRequest hook, and with it
-    // the default mode's line was 8,486 characters: Codex did not start
-    // through npm's codex.cmd. Each approved tool must cost little enough
-    // that the list can grow, for an exec turn and for the app-server.
-    const grown_all = comptime codex.toolsOverrideFrom(&(api.every_asking_engine_tool_name ++ tools_to_come));
-    const grown = comptime codex.toolsOverrideFrom(&(api.engine_tool_names ++ tools_to_come));
+/// Whether the tools table `override` has an entry for exactly `name`,
+/// whatever its mode: one that starts the table or follows a comma (`play`
+/// is not `replay`).
+fn namesTool(override: []const u8, name: []const u8) bool {
+    var index: usize = 0;
+    while (std.mem.indexOfPos(u8, override, index, name)) |at| : (index = at + 1) {
+        if (at == 0 or (override[at - 1] != '{' and override[at - 1] != ',')) continue;
+        if (std.mem.startsWith(u8, override[at + name.len ..], ".approval_mode=")) return true;
+    }
+    return false;
+}
+
+/// What a tool that still asks costs on the line besides its name and its
+/// comma: Codex's own default, named (`codex.tool_asks`).
+const asking_entry = ".approval_mode='auto'";
+
+test "a Codex turn's command line does not grow with the tools it approves, and keeps room under cmd.exe's 8,191 characters for 20 more that ask" {
+    // Each approved engine tool used to cost its name and 25 characters
+    // (`spawn.approval_mode='approve'`), and every feature adds tools: with
+    // the PermissionRequest hook a default-mode exec turn's line was 7,180
+    // characters, and 20 more approved tools took it to the edge of cmd.exe's
+    // 8,191, past which npm's codex.cmd never starts. Now no approved tool is
+    // named, so their number cannot move the line; only a tool that asks
+    // costs room, for an exec turn and for the app-server, in every mode.
     var arena_state = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    var over = false;
+    var more_asking: usize = 0;
+    for (tools_to_come) |name| more_asking += name.len + asking_entry.len + 1;
+    var wrong = false;
     for ([_]api.PermissionMode{ .default, .accept_edits, .plan, .dont_ask, .bypass }) |mode| {
         const config = npmCodexConfig(mode);
         const trust_arg: ?[]const u8 = if (mode == .bypass) null else real_trust_arg;
+        const approved: []const []const u8 = if (mode == .bypass) &api.every_asking_engine_tool_name else &api.engine_tool_names;
         const lines = [_][]const []const u8{
             try codex.CodexHost.buildTurnArgv(arena, config, .workspace_write, "01a0673e-8f54-7671-bd63-6632328bce4a", &.{}, trust_arg, 300_000),
             try codex.CodexHost.buildAppServerArgv(arena, config, &.{}, trust_arg, 300_000),
         };
         for (lines) |argv| {
             const override = toolsOverride(argv) orelse return error.TestExpectedToolsOverride;
-            const with_more = if (std.mem.eql(u8, override, codex.mcp_tools_override_all)) grown_all else grown;
-            const length = cmdLineLength(argv) - override.len - std.mem.count(u8, override, "\"") +
-                with_more.len + std.mem.count(u8, with_more, "\"");
-            if (length > cmd_line_limit) {
-                std.debug.print("{s} {s}: a {d}-character line with 20 more tools, over cmd.exe's {d} (today {d})\n", .{ argv[1], @tagName(mode), length, cmd_line_limit, cmdLineLength(argv) });
-                over = true;
+            var named: usize = 0;
+            for (approved) |name| named += @intFromBool(namesTool(override, name));
+            const length = cmdLineLength(argv);
+            if (named > 0 or length + more_asking > cmd_line_limit) {
+                std.debug.print("{s} {s}: a {d}-character line, {d} with 20 more tools that ask; {d} of {d} approved tools named\n", .{ argv[1], @tagName(mode), length, length + more_asking, named, approved.len });
+                wrong = true;
             }
         }
     }
-    try expect(!over);
+    try expect(!wrong);
 }
 
 test "a default-mode Codex turn with the hook starts npm's codex.cmd through cmd.exe" {
