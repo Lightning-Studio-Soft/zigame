@@ -73,6 +73,8 @@ pub const auto_tag = "settings.update_auto";
 pub const settings_update_tag = "settings.update_apply";
 pub const go_back_tag = "settings.update_go_back";
 pub const install_words_tag = "settings.update_install_words";
+/// The update channel's switch (`engine_release.Channel`).
+pub const channel_tag = "settings.update_channel";
 pub const update_label = "Update and restart";
 pub const auto_label = "Install updates automatically";
 pub const auto_caption = "With the daily check on, a newer zigame downloads in the background and goes in the next time zigame starts. Your projects keep the engine version they name.";
@@ -87,6 +89,8 @@ pub const no_note = "No version checks. Settings → General → Privacy has Che
 pub const daily_label = "Check for new versions of zigame once a day";
 pub const daily_caption = "Asks GitHub which version is newest and sends nothing else.";
 pub const checking_words = "Checking…";
+pub const channel_label = "Offer betas and release candidates";
+pub const channel_caption = "They come before a full release and can be unfinished. Turned off, the next version offered is a full release newer than this one.";
 
 // ─── Where a link goes ───────────────────────────────────────────────────────
 
@@ -112,7 +116,8 @@ pub const LinkRecorder = struct {
 /// Open `url` in the person's browser (or a test's recorder). Only the pages
 /// `engine_release` keeps reach here: its own repository's releases.
 pub fn openPage(url: []const u8) bool {
-    if (!engine_release.validPage(url) and !std.mem.eql(u8, url, engine_release.latest_page)) return false;
+    const listed = std.mem.eql(u8, url, engine_release.latest_page) or std.mem.eql(u8, url, engine_release.releases_page);
+    if (!engine_release.validPage(url) and !listed) return false;
     if (shared.links) |recorder| {
         recorder.keep(url);
         return true;
@@ -126,13 +131,16 @@ pub fn openPage(url: []const u8) bool {
 const Phase = enum(u8) { idle, running, done };
 
 /// **One check at a time, on its own thread.** The worker reads GitHub
-/// (`engine_release.fetchLatest`) and leaves what it got here; the frame loop
+/// (`engine_release.fetchChannel`) and leaves what it got here; the frame loop
 /// keeps it in `editor.json` (`poll`, on the UI thread). One per process
 /// (`shared`), so a check outlives the project it started under.
 pub const Checker = struct {
     phase: std.atomic.Value(u8) = .init(@backingInt(Phase.idle)),
     /// Written by the worker before `phase` turns `done`.
     fetched: engine_release.Fetched = .offline,
+    /// The channel the running (or finished) check reads: an answer kept only
+    /// while it is still the person's (`poll`).
+    channel: engine_release.Channel = .stable,
     /// The running (or finished) check is one a person asked for.
     manual: bool = false,
     /// The daily check has started in this run (UI thread only).
@@ -160,21 +168,23 @@ pub const Checker = struct {
     pub fn startDaily(self: *Checker, state: *const State, io: std.Io) bool {
         if (self.daily_started or state.choice != .on) return false;
         if (!engine_release.shouldFetch(state, self.clock(io), .daily)) return false;
-        if (!self.start(false)) return false;
+        if (!self.start(false, state.channel)) return false;
         self.daily_started = true;
         return true;
     }
 
     /// **Check for updates**: a check now, whatever the setting — the click
-    /// is the consent. False while one is already under way.
-    pub fn checkNow(self: *Checker) bool {
+    /// is the consent; it reads `channel`, the person's. False while one is
+    /// already under way.
+    pub fn checkNow(self: *Checker, channel: engine_release.Channel) bool {
         self.shown = null;
-        return self.start(true);
+        return self.start(true, channel);
     }
 
-    fn start(self: *Checker, manual: bool) bool {
+    fn start(self: *Checker, manual: bool, channel: engine_release.Channel) bool {
         if (self.phase.load(.acquire) != @backingInt(Phase.idle)) return false;
         self.manual = manual;
+        self.channel = channel;
         self.phase.store(@backingInt(Phase.running), .release);
         if (comptime builtin.single_threaded) {
             run(self);
@@ -191,12 +201,12 @@ pub const Checker = struct {
     }
 
     fn run(self: *Checker) void {
-        self.fetched = fetch(self.fetcher);
+        self.fetched = fetch(self.fetcher, self.channel);
         self.phase.store(@backingInt(Phase.done), .release);
     }
 
-    fn fetch(fake: ?update.Fetcher) engine_release.Fetched {
-        if (fake) |given| return engine_release.fetchLatest(std.heap.page_allocator, given);
+    fn fetch(fake: ?update.Fetcher, channel: engine_release.Channel) engine_release.Fetched {
+        if (fake) |given| return engine_release.fetchChannel(std.heap.page_allocator, given, channel);
         if (builtin.is_test) return .offline;
         // A real (not single-threaded) Io: the request's budget races a timer.
         var threaded: std.Io.Threaded = .init(std.heap.page_allocator, .{});
@@ -207,7 +217,7 @@ pub const Checker = struct {
             .budget_ms = engine_release.budget_ms,
             .user_agent = engine_release.user_agent,
         };
-        return engine_release.fetchLatest(std.heap.page_allocator, http.fetcher());
+        return engine_release.fetchChannel(std.heap.page_allocator, http.fetcher(), channel);
     }
 
     /// **Keep a finished check** in `state` (the UI thread, once a frame).
@@ -216,6 +226,13 @@ pub const Checker = struct {
         // zigame updating itself keeps its own work on the same frame.
         if (self == &shared) installer.poll(state);
         if (self.phase.load(.acquire) != @backingInt(Phase.done)) return false;
+        if (self.channel != state.channel) {
+            // The person changed the channel while it ran: what it read is
+            // the other channel's answer, so nothing is kept or shown.
+            log.info("version check: read the {s} channel, which is no longer the person's", .{self.channel.word()});
+            self.phase.store(@backingInt(Phase.idle), .release);
+            return true;
+        }
         engine_release.record(state, self.fetched, self.clock(io));
         if (self.manual) self.shown = self.fetched;
         log.info("version check: {s}", .{@tagName(engine_release.verdict(self.fetched, version.engine))});
@@ -441,7 +458,8 @@ fn lineWords() dvui.Options {
 
 // ─── Settings → General → Privacy ────────────────────────────────────────────
 
-/// The switch, **Check for updates**, its words and the release links.
+/// The switch, the channel, **Check for updates**, its words and the release
+/// links.
 /// True when the setting changed (the sheet saves).
 pub fn drawSettings(state: *State) bool {
     const theme = ds.tokens.current;
@@ -468,6 +486,7 @@ pub fn drawSettings(state: *State) bool {
         .font = ds.font(theme.font_size_md),
         .color_text = .{ .color = theme_dvui.onGlass(.weak) },
     });
+    if (drawChannelSettings(state)) changed = true;
     if (drawInstallSettings(state)) changed = true;
     const result = resultWords(state);
     {
@@ -477,10 +496,10 @@ pub fn drawSettings(state: *State) bool {
         });
         defer row.deinit();
         if (layout.button(@src(), "Check for updates", .outlined).tag(check_now_tag).gravityY(0.5).draw()) {
-            _ = shared.checkNow();
+            _ = shared.checkNow(state.channel);
         }
         if (layout.button(@src(), "Release notes", .ghost).tag(notes_tag).gravityY(0.5).draw()) {
-            _ = openPage(engine_release.latest_page);
+            _ = openPage(state.notesPage());
         }
         // Download sits with the buttons, last, not beside the words: a
         // button after a sentence of its own width made a near-miss column
@@ -505,6 +524,36 @@ pub fn drawSettings(state: *State) bool {
     }
     // Under the answer it belongs with, not between the buttons and it.
     drawGoBack();
+    return changed;
+}
+
+/// **Offer betas and release candidates** (`engine_release.Channel`): the
+/// check, Update and restart and the automatic download read the channel's
+/// lists. True when the setting changed.
+fn drawChannelSettings(state: *State) bool {
+    const theme = ds.tokens.current;
+    var changed = false;
+    {
+        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
+            .expand = .horizontal,
+            .min_size_content = .{ .w = 0, .h = layout.control_height },
+        });
+        defer row.deinit();
+        var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
+            .min_size_content = .{ .w = 0, .h = layout.control_height },
+            .gravity_y = 0.5,
+            .tag = channel_tag,
+        });
+        defer cell.deinit();
+        var pre_release = state.channel == .pre_release;
+        if (ds.checkbox(@src(), &pre_release).size(.sm).label(channel_label).draw()) {
+            changed = engine_release.setChannel(state, if (pre_release) .pre_release else .stable);
+        }
+    }
+    theme_dvui.words(@src(), channel_caption, .{
+        .font = ds.font(theme.font_size_md),
+        .color_text = .{ .color = theme_dvui.onGlass(.weak) },
+    });
     return changed;
 }
 
@@ -630,6 +679,9 @@ pub const Installer = struct {
     app_check: ?update_engine.AppCheck = null,
     /// A test's window: counts the closes instead of closing.
     closes: ?*usize = null,
+    /// The person's channel as the last frame read it (`poll`): the list a
+    /// download started now reads.
+    channel: engine_release.Channel = .stable,
     /// How much of the download has arrived, and its Cancel (reset for each).
     watch: update.Watch = .{},
 
@@ -742,6 +794,8 @@ pub const Installer = struct {
         /// Started by itself, not by a click: the version this install went
         /// back from is skipped.
         auto: bool,
+        /// The channel whose list it reads, as it was when it started.
+        channel: engine_release.Channel,
     };
 
     fn start(self: *Installer, restart_after: bool) bool {
@@ -755,6 +809,7 @@ pub const Installer = struct {
                 return false;
             },
             .auto = !restart_after,
+            .channel = self.channel,
         };
         self.restart_after = restart_after;
         self.watch = .{};
@@ -778,13 +833,13 @@ pub const Installer = struct {
 
     fn runDownload(job: *Job) void {
         const self = job.installer;
-        self.staged = download(self, &job.install, job.auto);
+        self.staged = download(self, &job.install, job.auto, job.channel);
         job.install.deinit(std.heap.page_allocator);
         std.heap.page_allocator.destroy(job);
         self.work.store(@backingInt(Work.done), .release);
     }
 
-    fn download(self: *Installer, found: *const update_engine.Install, auto: bool) update_engine.Staged {
+    fn download(self: *Installer, found: *const update_engine.Install, auto: bool, channel: engine_release.Channel) update_engine.Staged {
         // A worker's own `Io`: the Session's is single-caller, and the
         // request's budget races a timer. It spawns (macOS's codesign), so
         // it carries the process's environment.
@@ -807,7 +862,7 @@ pub const Installer = struct {
             .fetcher = fetcher,
             .install = found,
             .public_key = self.public_key orelse update_engine.public_key,
-            .manifest_url = self.manifest_url orelse update_engine.latest_manifest_url,
+            .manifest_url = self.manifest_url orelse update_engine.manifestUrl(channel),
             .current_version = self.current_version,
             .skip = skip.slice(),
             .app_check = self.app_check,
@@ -832,8 +887,10 @@ pub const Installer = struct {
     /// **Once a frame** (UI thread): end a lasting start's trial, start the
     /// automatic download when it is on and a newer version is known, and
     /// keep a finished download: restart for a click, wait for the next
-    /// start otherwise.
+    /// start otherwise. On `stable`, a pre-release waiting for the next start
+    /// is dropped (the person turned betas and release candidates off).
     pub fn poll(self: *Installer, state: *const State) void {
+        self.channel = state.channel;
         const edge = self.edgeOf() orelse return;
         if (!self.registered and self.edge == null) {
             engine_update_ops.registered = self.updater();
@@ -845,7 +902,21 @@ pub const Installer = struct {
         } else if (self.wantsAuto(state)) {
             self.auto_started = true;
             _ = self.start(false);
+        } else if (self.channel == .stable and !self.downloading()) {
+            self.dropPreRelease();
         }
+    }
+
+    /// A beta or release candidate staged for the next start, not the
+    /// person's Go back, goes once the channel is `stable`.
+    fn dropPreRelease(self: *Installer) void {
+        const status = self.readStatus();
+        if (status.pending_back or !engine_release.isPreRelease(status.pending.slice())) return;
+        const found = self.install() orelse return;
+        if (!update_swap.dropPreRelease(std.heap.page_allocator, ioOf(self), found)) return;
+        self.status = null;
+        self.restart_after = false;
+        self.say("zigame {s} will not go in: betas and release candidates are off.", .{status.pending.slice()});
     }
 
     fn wantsAuto(self: *Installer, state: *const State) bool {
@@ -865,7 +936,11 @@ pub const Installer = struct {
         self.work.store(@backingInt(Work.idle), .release);
         switch (staged.outcome) {
             .staged => {
-                if (self.restart_after) {
+                if (self.channel == .stable and engine_release.isPreRelease(staged.version.slice())) {
+                    // Turned back to stable while it downloaded: it never
+                    // goes in, and no restart puts it there.
+                    self.dropPreRelease();
+                } else if (self.restart_after) {
                     self.say("zigame {s} is downloaded and checked: restarting…", .{staged.version.slice()});
                     self.restartNow();
                 } else {

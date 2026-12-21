@@ -213,6 +213,7 @@ pub const Mailbox = struct {
         check_engine_update: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         apply_engine_update: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         rollback_engine_update: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
+        set_update_channel: struct { allocator: Allocator, channel: []const u8, result: api.Error![]u8 = undefined },
         list_engines: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         fetch_engine: struct { allocator: Allocator, version: []const u8, result: api.Error![]u8 = undefined },
         keep_engine: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
@@ -608,6 +609,7 @@ pub const Mailbox = struct {
             .check_engine_update => |*call| call.result = self.direct.checkEngineUpdate(call.allocator),
             .apply_engine_update => |*call| call.result = self.direct.applyEngineUpdate(call.allocator),
             .rollback_engine_update => |*call| call.result = self.direct.rollbackEngineUpdate(call.allocator),
+            .set_update_channel => |*call| call.result = self.direct.setUpdateChannel(call.allocator, call.channel),
             .list_engines => |*call| call.result = self.direct.listEngines(call.allocator),
             .fetch_engine => |*call| call.result = self.direct.fetchEngine(call.allocator, call.version),
             .keep_engine => |*call| call.result = self.direct.keepEngine(call.allocator),
@@ -819,6 +821,7 @@ pub const Mailbox = struct {
         .checkEngineUpdate = proxyCheckEngineUpdate,
         .applyEngineUpdate = proxyApplyEngineUpdate,
         .rollbackEngineUpdate = proxyRollbackEngineUpdate,
+        .setUpdateChannel = proxySetUpdateChannel,
         .listEngines = proxyListEngines,
         .fetchEngine = proxyFetchEngine,
         .keepEngine = proxyKeepEngine,
@@ -1775,6 +1778,12 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .rollback_engine_update = .{ .allocator = allocator } } };
         from(ctx).submit(&request);
         return request.call.rollback_engine_update.result;
+    }
+
+    fn proxySetUpdateChannel(ctx: *anyopaque, allocator: Allocator, channel: []const u8) api.Error![]u8 {
+        var request = Request{ .call = .{ .set_update_channel = .{ .allocator = allocator, .channel = channel } } };
+        from(ctx).submit(&request);
+        return request.call.set_update_channel.result;
     }
 
     fn proxyListEngines(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {

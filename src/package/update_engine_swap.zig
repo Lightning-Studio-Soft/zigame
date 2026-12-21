@@ -360,6 +360,23 @@ fn prepare(options: Options, pending: engine.Pending) ![]u8 {
     return source;
 }
 
+/// **The stable channel keeps no pre-release waiting**: a beta or release
+/// candidate staged for the next start (not the person's Go back) is
+/// dropped with its download, as when the person turns betas and release
+/// candidates off before it went in. True when one was dropped. While a
+/// download or a swap holds the stage lock nothing is dropped (false): the
+/// caller asks again.
+pub fn dropPreRelease(allocator: Allocator, io: std.Io, install: *const Install) bool {
+    var lock = (engine.takeLock(allocator, io, install.work, engine.stage_lock_name, .exclusive) catch return false) orelse return false;
+    defer lock.close(io);
+    var parsed = engine.readMarker(engine.Pending, allocator, io, install, engine.pending_name) orelse return false;
+    defer parsed.deinit();
+    if (parsed.value.back or !engine_release.isPreRelease(parsed.value.version)) return false;
+    log.info("zigame {s} was staged on the pre-release channel; the channel is stable now, so it is dropped", .{parsed.value.version});
+    dropPending(allocator, io, install, false);
+    return true;
+}
+
 fn dropPending(allocator: Allocator, io: std.Io, install: *const Install, back: bool) void {
     engine.clearMarker(allocator, io, install, engine.pending_name);
     if (back) return;

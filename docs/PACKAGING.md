@@ -1174,6 +1174,22 @@ running app's Team ID (skipped only when `codesign` says the running app is not 
 Anything else leaves nothing behind and the installed version untouched. `runtimes.json` stays
 the runtimes' pin and is not what an update trusts.
 
+**Which releases: the channel.** `stable`, the default, reads GitHub's latest release
+(`releases/latest/download/zigame-update.json`), which is never a pre-release. `pre-release`
+(Settings → General → Privacy → **Offer betas and release candidates**, `zigame update channel
+pre-release`, the agent's `set_update_channel`) reads the fixed release `channel-pre`
+(`releases/download/channel-pre/zigame-update.json`, and its `runtimes.json` for the version
+check), whose files are copies of the newest release's, full or pre-release (below, "Signing a
+release's list"). The same key, expiry and checks apply to both, and either way only a version
+newer than the one running is offered, by SemVer's order (`1.1.0-rc.1` < `1.1.0-rc.2` <
+`1.1.0-rc.10` < `1.1.0`, `update.isNewer`): back on `stable` while a release candidate runs,
+nothing is offered until a newer full release, and a pre-release staged for the next start (not a
+Go back) is dropped with its download (`update_engine_swap.dropPreRelease`, by the editor each
+frame and by `zigame update channel stable`, since the next start would put it in place first).
+The channel is kept in `editor.json` (`update_check.channel`), never in a project; a word a later
+zigame writes there reads as `stable`. Changing it forgets what the last check found, so the next
+check reads the new channel at once.
+
 **Believed again at the swap.** The signed list is kept beside the download, as it was signed
 (`list.json`), and the swap believes nothing else: before anything moves it checks the list's
 signature and the download's size and digest again, checks that the version is newer than the one
@@ -1317,6 +1333,20 @@ signed `.dmg` and `.app.tar.gz`), then runs `zigame update sign <downloads-dir> 
 whose download is not in the folder is left out of the list, and those installs keep the
 Download link. The list is good for 180 days (its signed `expires`): a release still the newest
 after that is signed again and its list replaced, or installs stop updating to it.
+
+Then, for every release, full ones too, the pre-release channel is pointed at it:
+
+```bash
+tools/release/channel_pre.sh v1.1.0-rc.1      # needs gh (allowed to write releases) and jq; no key
+```
+
+It copies the release's signed `zigame-update.json`, then its `runtimes.json`, to `channel-pre`
+(`gh release upload --clobber`), making that release the first time as a GitHub pre-release that
+is never "latest", so every `releases/latest/...` URL keeps naming the newest full release. It
+refuses, and changes nothing, when the files name another version than the tag, the list is not
+zigame's or is past its expiry, or `channel-pre` names a newer version already; a list signed again
+for the same release is copied again. Nothing is signed there: zigame believes the copy only by
+its signature (`tools/ci/channel_pre_test.sh` runs it against a fake `gh`).
 
 ### Engines kept side by side
 
@@ -1740,7 +1770,8 @@ can fail a launch, and both are silent unless something is worth a log line:
    so a slow or unreachable server can never delay a frame: fetch `latest.json` (3 s
    budget) → verify the signature → compare versions (`update.isNewer`: dotted numbers
    left to right, missing components read as 0, a `-pre` release sorts below the same
-   numbers, `+build` metadata is ignored, and anything unparseable sorts low so a malformed
+   numbers and pre-releases by SemVer's order (`rc.9` < `rc.10`, `beta` < `rc`), `+build`
+   metadata is ignored, and anything unparseable sorts low so a malformed
    manifest can never look newer than what is installed) → download the artefact for this
    os/arch into `<exe dir>/.update/<version>/` → verify `size` **and** `sha256` → write
    `<exe dir>/.update/pending.json`, the marker step 1 reads on the *next* start. Staging

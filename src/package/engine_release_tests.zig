@@ -10,11 +10,14 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
-/// **GitHub as a test sees it**: one answer for `latest_url`, a refusal for
+/// **GitHub as a test sees it**: one answer for `latest_url`, another for the
+/// pre-release channel's `pre_release_url` (when given), a refusal for
 /// anything else, every URL asked for recorded. Public: the ops and editor
 /// tests answer with it too.
 pub const FakeGitHub = struct {
     body: []const u8 = "",
+    /// The `channel-pre` release's `runtimes.json`; empty is none (a refusal).
+    pre_body: []const u8 = "",
     /// Every request fails, the way a machine with no network answers.
     offline: bool = false,
     calls: usize = 0,
@@ -35,8 +38,13 @@ pub const FakeGitHub = struct {
         self.last_url_len = @min(url.len, self.last_url.len);
         @memcpy(self.last_url[0..self.last_url_len], url[0..self.last_url_len]);
         if (self.offline) return update.FetchError.FetchFailed;
-        if (!std.mem.eql(u8, url, engine_release.latest_url)) return update.FetchError.FetchFailed;
-        sink.writeAll(self.body) catch return update.FetchError.WriteFailed;
+        const answer = if (std.mem.eql(u8, url, engine_release.latest_url))
+            self.body
+        else if (self.pre_body.len > 0 and std.mem.eql(u8, url, engine_release.pre_release_url))
+            self.pre_body
+        else
+            return update.FetchError.FetchFailed;
+        sink.writeAll(answer) catch return update.FetchError.WriteFailed;
     }
 };
 
@@ -285,4 +293,143 @@ test "zigame update check's words: newer with its page, the newest, or GitHub ou
     try engine_release.writeWords(&out.writer, &state, done, "1.0.0");
     try expectEqualStrings("Couldn't reach GitHub\nthis zigame: 1.0.0\n", out.written());
     try expectEqual(@as(usize, 3), github.calls);
+}
+
+// ─── The channel ─────────────────────────────────────────────────────────────
+
+test "the stable channel never sees a pre-release: it asks GitHub's latest, never channel-pre" {
+    var latest_buffer: [512]u8 = undefined;
+    var pre_buffer: [512]u8 = undefined;
+    var github: FakeGitHub = .{
+        .body = releaseBody(&latest_buffer, "1.0.0"),
+        .pre_body = releaseBody(&pre_buffer, "1.1.0-rc.1"),
+    };
+    var state: engine_release.State = .{ .choice = .on };
+    try expectEqual(engine_release.Channel.stable, state.channel);
+    for ([_]engine_release.Mode{ .daily, .now }) |mode| {
+        state.checked_at = 0;
+        const done = engine_release.refresh(allocator, &state, github.fetcher(), start, mode);
+        try expectEqualStrings(engine_release.latest_url, github.lastUrl());
+        try expectEqualStrings("1.0.0", state.newest.slice());
+        try expectEqual(engine_release.Verdict.newest, engine_release.verdict(done.fetched.?, "1.0.0"));
+        try expect(engine_release.bannerVersion(&state, "1.0.0") == null);
+    }
+}
+
+test "the pre-release channel takes rc.2 over rc.1, and 1.1.0 over rc.2" {
+    var latest_buffer: [512]u8 = undefined;
+    var pre_buffer: [512]u8 = undefined;
+    const steps = [_]struct { running: []const u8, newest: []const u8 }{
+        .{ .running = "1.0.0", .newest = "1.1.0-rc.1" },
+        .{ .running = "1.1.0-rc.1", .newest = "1.1.0-rc.2" },
+        .{ .running = "1.1.0-rc.2", .newest = "1.1.0" },
+    };
+    for (steps) |step| {
+        var github: FakeGitHub = .{
+            .body = releaseBody(&latest_buffer, "1.0.0"),
+            .pre_body = releaseBody(&pre_buffer, step.newest),
+        };
+        var state: engine_release.State = .{ .choice = .on, .channel = .pre_release };
+        const done = engine_release.refresh(allocator, &state, github.fetcher(), start, .daily);
+        try expectEqualStrings(engine_release.pre_release_url, github.lastUrl());
+        try expectEqualStrings(step.newest, state.newest.slice());
+        try expectEqual(engine_release.Verdict.newer, engine_release.verdict(done.fetched.?, step.running));
+        try expectEqualStrings(step.newest, engine_release.bannerVersion(&state, step.running).?);
+    }
+    // The release candidate running is the newest: never offered again.
+    var github: FakeGitHub = .{ .pre_body = releaseBody(&pre_buffer, "1.1.0-rc.2") };
+    var state: engine_release.State = .{ .choice = .on, .channel = .pre_release };
+    const done = engine_release.refresh(allocator, &state, github.fetcher(), start, .now);
+    try expectEqual(engine_release.Verdict.newest, engine_release.verdict(done.fetched.?, "1.1.0-rc.2"));
+}
+
+test "back to stable on rc.1 offers nothing until 1.1.0, and forgets what channel-pre said" {
+    var latest_buffer: [512]u8 = undefined;
+    var pre_buffer: [512]u8 = undefined;
+    var state: engine_release.State = .{ .choice = .on, .channel = .pre_release };
+    var github: FakeGitHub = .{
+        .body = releaseBody(&latest_buffer, "1.0.0"),
+        .pre_body = releaseBody(&pre_buffer, "1.1.0-rc.2"),
+    };
+    _ = engine_release.refresh(allocator, &state, github.fetcher(), start, .daily);
+    try expectEqualStrings("1.1.0-rc.2", engine_release.bannerVersion(&state, "1.1.0-rc.1").?);
+    state.dismissed = .of("1.0.9");
+
+    try expect(engine_release.setChannel(&state, .stable));
+    try expectEqual(engine_release.Channel.stable, state.channel);
+    // What channel-pre said is not the stable channel's answer: forgotten,
+    // and the daily check is due at once on the new channel.
+    try expectEqual(@as(u8, 0), state.newest.len);
+    try expectEqual(@as(u8, 0), state.page.len);
+    try expectEqual(@as(i64, 0), state.checked_at);
+    try expect(engine_release.bannerVersion(&state, "1.1.0-rc.1") == null);
+    try expect(engine_release.shouldFetch(&state, start + 60, .daily));
+    // The person's other answers stay.
+    try expectEqual(engine_release.Choice.on, state.choice);
+    try expectEqualStrings("1.0.9", state.dismissed.slice());
+    // The same channel again changes nothing.
+    state.checked_at = start;
+    try expect(!engine_release.setChannel(&state, .stable));
+    try expectEqual(start, state.checked_at);
+
+    // Stable says 1.0.0: older than the release candidate running, never a downgrade.
+    state.checked_at = 0;
+    var done = engine_release.refresh(allocator, &state, github.fetcher(), start + 60, .daily);
+    try expectEqualStrings(engine_release.latest_url, github.lastUrl());
+    try expectEqual(engine_release.Verdict.newest, engine_release.verdict(done.fetched.?, "1.1.0-rc.1"));
+    try expect(engine_release.bannerVersion(&state, "1.1.0-rc.1") == null);
+    // 1.1.0 is out: that one is offered.
+    github.body = releaseBody(&latest_buffer, "1.1.0");
+    done = engine_release.refresh(allocator, &state, github.fetcher(), start + 60 + day, .daily);
+    try expectEqual(engine_release.Verdict.newer, engine_release.verdict(done.fetched.?, "1.1.0-rc.1"));
+    try expectEqualStrings("1.1.0", engine_release.bannerVersion(&state, "1.1.0-rc.1").?);
+}
+
+test "the channel's words, its JSON, and a word this zigame does not know reads as stable" {
+    try expectEqualStrings("stable", engine_release.Channel.stable.word());
+    try expectEqualStrings("pre-release", engine_release.Channel.pre_release.word());
+    try expectEqual(engine_release.Channel.pre_release, engine_release.Channel.parse("pre-release").?);
+    try expect(engine_release.Channel.parse("beta") == null);
+    try expect(engine_release.Channel.parse("pre_release") == null);
+    try expectEqualStrings(engine_release.latest_url, engine_release.channelUrl(.stable));
+    try expectEqualStrings(engine_release.pre_release_url, engine_release.channelUrl(.pre_release));
+    try expectEqualStrings(
+        "https://github.com/Lightning-Studio-Soft/zigame/releases/download/channel-pre/runtimes.json",
+        engine_release.pre_release_url,
+    );
+
+    const original: engine_release.State = .{ .choice = .on, .channel = .pre_release };
+    const json = try std.json.Stringify.valueAlloc(allocator, original, .{});
+    defer allocator.free(json);
+    try expect(std.mem.indexOf(u8, json, "\"channel\":\"pre-release\"") != null);
+    var parsed = try std.json.parseFromSlice(engine_release.State, allocator, json, .{});
+    defer parsed.deinit();
+    try expectEqual(engine_release.Channel.pre_release, parsed.value.channel);
+    // A file written before the channel existed is stable.
+    var older = try std.json.parseFromSlice(engine_release.State, allocator, "{\"choice\":\"on\"}", .{});
+    defer older.deinit();
+    try expectEqual(engine_release.Channel.stable, older.value.channel);
+    // A word a later zigame may write, or a hand edit, is stable, and the
+    // rest of the block still reads.
+    var later = try std.json.parseFromSlice(engine_release.State, allocator, "{\"choice\":\"on\",\"channel\":\"nightly\"}", .{});
+    defer later.deinit();
+    try expectEqual(engine_release.Channel.stable, later.value.channel);
+    try expectEqual(engine_release.Choice.on, later.value.choice);
+}
+
+test "the agent's answer names the channel, and Release notes on channel-pre opens every release" {
+    var state: engine_release.State = .{ .choice = .on, .channel = .pre_release };
+    const json = try engine_release.reportJson(allocator, &state, .{}, "1.1.0-rc.1");
+    defer allocator.free(json);
+    try expect(std.mem.indexOf(u8, json, "\"channel\":\"pre-release\"") != null);
+    // Before a check kept a page, the pre-release channel's notes are every
+    // release's (GitHub's latest page would be the stable one's).
+    try expectEqualStrings(engine_release.releases_page, state.notesPage());
+    try expectEqualStrings(engine_release.releases_page, state.downloadPage());
+    state.page = .of("https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.1.0-rc.2");
+    try expectEqualStrings(state.page.slice(), state.notesPage());
+    state.channel = .stable;
+    state.page = .{};
+    try expectEqualStrings(engine_release.latest_page, state.notesPage());
+    try expectEqualStrings(engine_release.latest_page, state.downloadPage());
 }

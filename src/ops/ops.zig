@@ -1785,6 +1785,7 @@ pub const Session = struct {
         .checkEngineUpdate = engine_update_ops.opCheckEngineUpdate,
         .applyEngineUpdate = engine_update_ops.opApplyEngineUpdate,
         .rollbackEngineUpdate = engine_update_ops.opRollbackEngineUpdate,
+        .setUpdateChannel = engine_update_ops.opSetUpdateChannel,
         .listEngines = engine_versions_ops.opListEngines,
         .fetchEngine = engine_versions_ops.opFetchEngine,
         .keepEngine = engine_versions_ops.opKeepEngine,

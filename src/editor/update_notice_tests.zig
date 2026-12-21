@@ -399,7 +399,7 @@ test "the version question, the line and the Settings rows lint clean at 1.0 and
         try line.init(.{ .choice = .on, .checked_at = start, .newest = .of(far_version), .page = .of(far_page) });
         defer line.deinit();
         var rows: SettingsRows = .{ .state = .{ .choice = .on } };
-        try expect(update_notice.shared.checkNow());
+        try expect(update_notice.shared.checkNow(.stable));
         try finish(&rows.state);
         inline for (.{ "question", "line", "settings" }) |name| {
             const body = if (comptime std.mem.eql(u8, name, "question")) &question else if (comptime std.mem.eql(u8, name, "line")) &line else &rows;
@@ -682,7 +682,7 @@ test "the update rows lint clean at 1.0 and 1.75" {
         try line.init(.{ .choice = .on, .checked_at = start, .newest = .of(far_version), .page = .of(far_page) });
         defer line.deinit();
         var rows: SettingsRows = .{ .state = .{ .choice = .on, .auto_install = true } };
-        try expect(update_notice.shared.checkNow());
+        try expect(update_notice.shared.checkNow(.stable));
         try finish(&rows.state);
         inline for (.{ "self-line", "self-settings", "self-note" }) |name| {
             const body = if (comptime std.mem.eql(u8, name, "self-settings")) &rows else &line;
@@ -817,4 +817,129 @@ test "a download under way finishes on its own copy of the install after the edi
     update_run.restart.clear();
     world.net.deinit();
     world.sandbox.deinit();
+}
+
+// ─── The update channel ──────────────────────────────────────────────────────
+
+const pre_version = "999.1.0-rc.1";
+const pre_page = engine_release.page_prefix ++ "tag/v" ++ pre_version;
+
+test "Offer betas and release candidates switches the channel; Check for updates and Release notes follow it" {
+    defer update_notice.shared = .{};
+    var latest_buffer: [512]u8 = undefined;
+    var pre_buffer: [512]u8 = undefined;
+    var github: FakeGitHub = .{
+        .body = release_tests.releaseBody(&latest_buffer, far_version),
+        .pre_body = release_tests.releaseBody(&pre_buffer, pre_version),
+    };
+    var links: update_notice.LinkRecorder = .{};
+    resetChecker(&github, &links, start);
+    var harness = try harness_mod.openShared(allocator, 640, 560);
+    defer harness.deinit();
+    var rows: SettingsRows = .{ .state = .{ .choice = .on, .checked_at = start, .newest = .of(far_version), .page = .of(far_page) } };
+    try harness.settle(&rows, 3);
+    try expect(shown(&harness, update_notice.channel_tag));
+    try expectEqual(engine_release.Channel.stable, rows.state.channel);
+
+    try clickIn(&rows, &harness, update_notice.channel_tag);
+    try expectEqual(engine_release.Channel.pre_release, rows.state.channel);
+    try expectEqual(@as(usize, 1), rows.changed);
+    // What the stable channel said is forgotten; nothing was fetched yet.
+    try expectEqual(@as(u8, 0), rows.state.newest.len);
+    try expectEqual(@as(usize, 0), github.calls);
+    // Before a check, Release notes opens every release.
+    try clickIn(&rows, &harness, update_notice.notes_tag);
+    try expectEqualStrings(engine_release.releases_page, links.opened());
+
+    try clickIn(&rows, &harness, update_notice.check_now_tag);
+    try finish(&rows.state);
+    try harness.settle(&rows, 3);
+    try expectEqualStrings(engine_release.pre_release_url, github.lastUrl());
+    try expectEqualStrings(pre_version, rows.state.newest.slice());
+    try clickIn(&rows, &harness, update_notice.notes_tag);
+    try expectEqualStrings(pre_page, links.opened());
+
+    // Off again: stable, and the release candidate it read is forgotten.
+    try clickIn(&rows, &harness, update_notice.channel_tag);
+    try expectEqual(engine_release.Channel.stable, rows.state.channel);
+    try expectEqual(@as(u8, 0), rows.state.newest.len);
+    try expectEqual(@as(usize, 2), rows.changed);
+    try clickIn(&rows, &harness, update_notice.notes_tag);
+    try expectEqualStrings(engine_release.latest_page, links.opened());
+}
+
+test "a check that read the channel the person has since left keeps nothing" {
+    defer update_notice.shared = .{};
+    var pre_buffer: [512]u8 = undefined;
+    var github: FakeGitHub = .{ .pre_body = release_tests.releaseBody(&pre_buffer, pre_version) };
+    resetChecker(&github, null, start);
+    var state: engine_release.State = .{ .choice = .on, .channel = .pre_release };
+    try expect(update_notice.shared.checkNow(state.channel));
+    var patience: Patience = .start(io, "the update check's worker");
+    while (update_notice.shared.running()) {
+        _ = patience.due();
+        try std.Io.sleep(io, .fromMilliseconds(1), .awake);
+    }
+    // Back to stable before the frame keeps the answer.
+    try expect(engine_release.setChannel(&state, .stable));
+    try expect(update_notice.shared.poll(&state, io));
+    try expectEqualStrings(engine_release.pre_release_url, github.lastUrl());
+    try expectEqual(@as(u8, 0), state.newest.len);
+    try expectEqual(@as(i64, 0), state.checked_at);
+    try expect(update_notice.shared.shown == null);
+}
+
+/// `world` serving `version` at the pre-release channel's list, and the
+/// installer reading the channel's list rather than a test's.
+fn servePreRelease(world: *SelfUpdate, version: []const u8) !void {
+    world.net.deinit();
+    world.net = .{ .list_at = update_engine.pre_release_manifest_url };
+    try update_testing.serveRelease(&world.net, &world.sandbox, .windows_folder, version, .{ .version = version });
+    update_notice.installer.manifest_url = null;
+}
+
+test "on the pre-release channel the automatic download reads channel-pre; back on stable the release candidate it staged never goes in" {
+    var world: SelfUpdate = undefined;
+    try world.init();
+    defer world.deinit();
+    try servePreRelease(&world, "1.2.0-rc.1");
+    var state: engine_release.State = .{ .choice = .on, .channel = .pre_release, .checked_at = start, .newest = .of("1.2.0-rc.1"), .auto_install = true };
+    update_notice.installer.poll(&state);
+    try finishDownload(&state);
+    try expect(world.net.askedFor(update_engine.pre_release_manifest_url));
+    try expect(!world.net.askedFor(update_engine.latest_manifest_url));
+    try expect(world.has(update_engine.pending_name));
+    try expect(std.mem.indexOf(u8, update_notice.installer.words(), "next time zigame starts") != null);
+
+    // The person turns betas and release candidates off before the next start.
+    try expect(engine_release.setChannel(&state, .stable));
+    update_notice.installer.poll(&state);
+    try expect(!world.has(update_engine.pending_name));
+    try expect(std.mem.indexOf(u8, update_notice.installer.words(), "will not go in") != null);
+    // The next start puts nothing in place: 1.1.0 runs on.
+    try expectEqual(update_run.Before.run, world.edge.begin());
+    const label = try world.live();
+    defer allocator.free(label);
+    try expectEqualStrings("1.1.0", label);
+}
+
+test "turned back to stable while Update and restart downloads a release candidate: no restart, and it never goes in" {
+    var world: SelfUpdate = undefined;
+    try world.init();
+    defer world.deinit();
+    try servePreRelease(&world, "1.2.0-rc.1");
+    var hold: std.atomic.Value(bool) = .init(true);
+    world.net.hold = &hold;
+    var state: engine_release.State = .{ .choice = .on, .channel = .pre_release, .checked_at = start, .newest = .of("1.2.0-rc.1") };
+    update_notice.installer.poll(&state);
+    try expect(update_notice.installer.updateAndRestart());
+    try expect(update_notice.installer.downloading());
+    try expect(engine_release.setChannel(&state, .stable));
+    update_notice.installer.poll(&state);
+    hold.store(false, .release);
+    try finishDownload(&state);
+    try expectEqual(@as(usize, 0), world.closes);
+    try expect(!update_run.restart.isRequested());
+    try expect(!world.has(update_engine.pending_name));
+    try expect(world.net.askedFor(update_engine.pre_release_manifest_url));
 }

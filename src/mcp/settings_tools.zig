@@ -433,6 +433,13 @@ pub fn rollbackEngineUpdate(ctx: Context, out: *Stringify) CallError!void {
     try writeTextResult(out, json);
 }
 
+/// `set_update_channel`: which releases are offered, after the person's yes
+/// on the card (`requires_user_interaction`, every time).
+pub fn setUpdateChannel(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const json = ctx.ops.setUpdateChannel(ctx.arena, try args.requiredString("channel")) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
 /// `list_engines`: the zigame versions on this machine and the one the
 /// project names (read-only; it asks nobody).
 pub fn listEngines(ctx: Context, out: *Stringify) CallError!void {

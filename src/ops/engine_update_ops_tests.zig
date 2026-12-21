@@ -15,6 +15,7 @@ const FakeGitHub = release_tests.FakeGitHub;
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
+const expectEqualStrings = std.testing.expectEqualStrings;
 
 const start: i64 = 1_800_000_000;
 
@@ -171,4 +172,57 @@ test "the agent's update and go-back tools ask every time: the card offers no Al
         // The person may still deny them for good.
         try expect(permissions.isDeniable(name));
     }
+}
+
+test "set_update_channel switches what the check reads, forgets the other channel's answer, and refuses a word it does not know" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    var latest_buffer: [512]u8 = undefined;
+    var pre_buffer: [512]u8 = undefined;
+    var github: FakeGitHub = .{
+        .body = release_tests.releaseBody(&latest_buffer, "1.0.0"),
+        .pre_body = release_tests.releaseBody(&pre_buffer, "999.1.0-rc.1"),
+    };
+    var state: engine_release.State = .{ .choice = .on, .checked_at = start, .newest = .of("1.0.0") };
+    fixture.session.engine_update_host = .{ .state = &state, .fetcher = github.fetcher(), .now = start + 60 };
+
+    const switched = try fixture.session.ops().setUpdateChannel(allocator, "pre-release");
+    defer allocator.free(switched);
+    try expect(contains(switched, "\"channel\":\"pre-release\""));
+    try expect(contains(switched, "\"changed\":true"));
+    try expectEqual(engine_release.Channel.pre_release, state.channel);
+    // Nothing was fetched by the switch; the other channel's answer is gone.
+    try expectEqual(@as(usize, 0), github.calls);
+    try expectEqual(@as(u8, 0), state.newest.len);
+    // The next daily check is due at once, and reads channel-pre.
+    const asked = try fixture.ask();
+    defer allocator.free(asked);
+    try expectEqual(@as(usize, 1), github.calls);
+    try expect(std.mem.eql(u8, engine_release.pre_release_url, github.lastUrl()));
+    try expect(contains(asked, "\"channel\":\"pre-release\""));
+    try expect(contains(asked, "\"newest\":\"999.1.0-rc.1\""));
+
+    // The same channel again changes nothing.
+    const again = try fixture.session.ops().setUpdateChannel(allocator, "pre-release");
+    defer allocator.free(again);
+    try expect(contains(again, "\"changed\":false"));
+    try expectEqualStrings("999.1.0-rc.1", state.newest.slice());
+
+    // A word that names no channel changes nothing and says which words do.
+    const unknown = try fixture.session.ops().setUpdateChannel(allocator, "nightly");
+    defer allocator.free(unknown);
+    try expect(contains(unknown, "\"changed\":false"));
+    try expect(contains(unknown, "names no channel"));
+    try expectEqual(engine_release.Channel.pre_release, state.channel);
+
+    const back = try fixture.session.ops().setUpdateChannel(allocator, "stable");
+    defer allocator.free(back);
+    try expect(contains(back, "\"channel\":\"stable\""));
+    try expectEqual(engine_release.Channel.stable, state.channel);
+
+    // A host without the editor's settings keeps no channel.
+    fixture.session.engine_update_host = .{};
+    const none = try fixture.session.ops().setUpdateChannel(allocator, "pre-release");
+    defer allocator.free(none);
+    try expectEqualStrings(engine_update_ops.no_channel_json, none);
 }

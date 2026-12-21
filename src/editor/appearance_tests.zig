@@ -409,3 +409,47 @@ test "the tool bar's compact rung comes after the narrow one, and nothing comes 
     without.chips_compact = 0;
     try expect(!preview_mod.planBar(without).compact);
 }
+
+test "Privacy's update rows lint clean in the Settings sheet at 1280x720, 1.0 and 1.75, and are photographed for review" {
+    const update_notice = @import("update_notice.zig");
+    const headless = @import("../gpu/headless.zig");
+    const ui_dump = @import("ui_dump.zig");
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(1280 * scale), @intFromFloat(720 * scale));
+        defer harness.deinit();
+        harness.scale = scale;
+        harness.fixed_clock = true;
+        var fixture = try SheetFixture.init(&harness);
+        defer fixture.deinit();
+        try fixture.settle(4);
+        fixture.preview.openSettings();
+        try fixture.settle(24);
+        // Check for updates is the rows' last line: every row above it is in view.
+        try fixture.reveal(update_notice.check_now_tag);
+        // The wheel left the pointer over a row: off the sheet, so every row
+        // is drawn at rest.
+        try harness.open();
+        try harness.moveTo(4, @as(f32, @floatFromInt(harness.height)) / 2);
+        fixture.draw();
+        try harness.close();
+        try fixture.settle(24);
+        var lint = try harness.lintUi(&fixture, allocator);
+        defer lint.findings.deinit();
+        defer lint.dump.deinit();
+        var ours: usize = 0;
+        for (lint.findings.items) |finding| {
+            const mine = std.mem.endsWith(u8, finding.src_file, "settings_sheet.zig") or std.mem.endsWith(u8, finding.src_file, "update_notice.zig");
+            if (!mine) continue;
+            std.debug.print("privacy @{d}: {s}:{d} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
+            ours += 1;
+        }
+        try expectEqual(@as(usize, 0), ours);
+        // For a person reviewing the look (not a golden): the lint is the
+        // measurement, this is what it measured.
+        const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        defer allocator.free(pixels);
+        var path_buffer: [96]u8 = undefined;
+        const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/settings-privacy@{d}.png", .{scale});
+        try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, path);
+    }
+}
