@@ -2040,7 +2040,7 @@ downloaded binary carries them, and THIRD_PARTY_NOTICES.md credits them; under 2
 
 **Left:** a state machine's blend-tree axes from its parameters (a state plays a tree as its `BlendTree` sets it), sub-machines and a transition that waits for a fade to end; a pelvis offset for foot IK (a foot climbs a step but reaches below the entity's
 floor only as far as the leg's slack); for limb IK, a climbing controller (which hold
-next: the route is a script's), a limb that keeps clear of the rock between holds, a smooth
+next: the route is a script's), the fingers, head and spine kept clear of the rock (the arms and legs are), a smooth
 motion presentation of the planted contacts, and the climb on voxel rock (`TerrainVolume`); root motion's rotation (a
 turning clip's yaw stays in the pose — only horizontal travel moves the entity) and a root
 bone other than the skin's topmost joint; GPU morphing (the CPU writes a morphed copy per
