@@ -34,6 +34,8 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .update_check,
         .runtimes,
         .engine,
+        // Plays the project on its own version and on this one.
+        .upgrade,
         .trust,
         .signing,
         .turbo,

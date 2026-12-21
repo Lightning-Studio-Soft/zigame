@@ -31,6 +31,8 @@ pub fn historyIcon(kind: history_cards.RowKind) ds.Source {
         .redo => ds.Source.namedIcon("hist-redo", ds.icons.redo),
         // A lane merged back: one checkpoint (`history_cards.Row.lane`).
         .merge => ds.Source.namedIcon("hist-merge", ds.icons.git_merge),
+        // An upgrade taken: one checkpoint, the engine with the files.
+        .upgrade => ds.Source.namedIcon("hist-upgrade", ds.icons.circle_arrow_up),
         .version => ds.Source.namedIcon("hist-version", ds.icons.tag),
         .fork_point => ds.Source.namedIcon("hist-fork", ds.icons.git_branch),
         .other => ds.Source.namedIcon("hist-other", ds.icons.circle),

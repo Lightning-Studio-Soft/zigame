@@ -1,0 +1,330 @@
+//! **The upgrade card** (`/upgrade`): the open project's upgrade to this
+//! zigame, tried on a copy and shown before it is taken (docs/PACKAGING.md →
+//! "Upgrading a project"). Try it on a copy starts the try off the frame;
+//! the card says how far it is, then lists the differences worst first, with
+//! Take it, Play it again and Leave it. Every click is one `upgrade_ops.act`,
+//! the op `zigame upgrade` and the agent's `upgrade_project` call too. Nothing
+//! here downloads, and nothing starts an agent turn.
+const std = @import("std");
+const dvui = @import("dvui");
+const ds = @import("dvui_ds");
+const api = @import("../ops/api.zig");
+const Session = @import("../ops/ops.zig").Session;
+const upgrade_ops = @import("../ops/upgrade_ops.zig");
+const upgrade = @import("../project/upgrade.zig");
+const engine_store = @import("../package/engine_store.zig");
+const layout = @import("layout.zig");
+const chrome = @import("theme_dvui.zig");
+
+const Allocator = std.mem.Allocator;
+
+pub const card_tag = "upgrade-card";
+pub const try_tag = "upgrade.try";
+pub const stop_tag = "upgrade.stop";
+pub const take_tag = "upgrade.take";
+pub const again_tag = "upgrade.again";
+pub const leave_tag = "upgrade.leave";
+pub const done_tag = "upgrade.done";
+pub const close_tag = "upgrade.close";
+/// The rows a report shows; the rest are counted under them.
+pub const max_rows = 30;
+
+/// What the pane does after a frame of the card.
+pub const Outcome = enum { none, close, taken };
+
+pub const UpgradeCard = struct {
+    open: bool = false,
+    /// Holds `answer` and `problem`; reset at each click.
+    arena: ?std.heap.ArenaAllocator = null,
+    /// What the op last said about the project's try.
+    answer: ?upgrade_ops.Answer = null,
+    /// Why the last click was refused, as a sentence.
+    problem: ?[]const u8 = null,
+    /// How far the try under way is, read each frame.
+    phase: ?upgrade_ops.Phase = null,
+
+    pub fn deinit(self: *UpgradeCard) void {
+        if (self.arena) |*arena| arena.deinit();
+        self.* = .{};
+    }
+
+    /// Open it on the project's try as it is now: none, under way, or
+    /// reported.
+    pub fn show(self: *UpgradeCard, session: *Session) void {
+        self.open = true;
+        self.click(session, .{ .action = .report, .detail = true });
+    }
+
+    /// One click: `request` to the op. A refusal is kept as the card's
+    /// problem, over the try as it then is.
+    pub fn click(self: *UpgradeCard, session: *Session, request: api.UpgradeRequest) void {
+        if (self.arena) |*arena| _ = arena.reset(.retain_capacity) else self.arena = .init(session.allocator);
+        const arena = self.arena.?.allocator();
+        self.problem = null;
+        const answer = upgrade_ops.act(session, arena, request) catch |err| failed: {
+            self.problem = std.fmt.allocPrint(arena, "The upgrade could not {s} ({s}). The log says more.", .{ @tagName(request.action), @errorName(err) }) catch "The upgrade did not answer.";
+            break :failed upgrade_ops.Answer{ .state = "none", .note = "" };
+        };
+        if (std.mem.eql(u8, answer.state, "refused")) {
+            self.problem = sentence(arena, answer.note);
+            self.answer = upgrade_ops.act(session, arena, .{ .action = .report, .detail = true }) catch answer;
+        } else if (std.mem.eql(u8, answer.state, "left")) {
+            // Left, there is no try: the card starts over.
+            self.answer = upgrade_ops.act(session, arena, .{ .action = .report, .detail = true }) catch answer;
+        } else {
+            self.answer = answer;
+        }
+        self.phase = upgrade_ops.progress(session);
+    }
+
+    /// A try that runs is followed each frame, and its report read once it ends.
+    fn poll(self: *UpgradeCard, session: *Session) void {
+        const answer = self.answer orelse return;
+        if (!runs(answer)) return;
+        self.phase = upgrade_ops.progress(session);
+        if (self.phase == null) self.click(session, .{ .action = .report, .detail = true });
+    }
+
+    pub fn draw(self: *UpgradeCard, session: *Session, scene: ds.GlassSceneHandle, rect: dvui.Rect) Outcome {
+        if (self.answer == null) self.show(session);
+        self.poll(session);
+        const theme = ds.tokens.current;
+        var sheet = ds.glass(@src()).rect(rect).scene(scene).tag(card_tag).padding(layout.snap(theme.space_lg)).gap(layout.snap(theme.space_sm)).radius(theme.radius_lg).draw();
+        defer sheet.deinit();
+        chrome.focusGlassOnPress(sheet);
+        var outcome: Outcome = .none;
+        {
+            var header = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .w = 0, .h = layout.control_height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height } });
+            defer header.deinit();
+            dvui.labelNoFmt(@src(), "Upgrade", .{}, .{ .font = ds.fontMedium(theme.font_size_lg), .gravity_y = 0.5, .color_text = .{ .color = chrome.onGlass(.primary) } });
+            ds.spacer(@src());
+            if (ds.iconButton(@src(), close_tag, ds.icons.x).variant(.ghost).tag(close_tag).draw()) outcome = .close;
+        }
+        const answer = self.answer orelse upgrade_ops.Answer{ .state = "none", .note = "" };
+        const arena = self.arena.?.allocator();
+        const from = if (answer.from.len > 0) answer.from else session.project.manifest().engine;
+        const to = if (answer.to.len > 0) answer.to else session.engine_versions_host.ours;
+        if (from.len > 0) dvui.labelNoFmt(@src(), fmt(arena, "zigame {s} → {s}", .{ from, to }), .{}, .{ .font = ds.fontMedium(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .padding = dvui.Rect.all(0) });
+        var body = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .both });
+        defer body.deinit();
+        if (self.problem) |why| banner(@src(), why, theme.destructive);
+
+        const next: Outcome = if (runs(answer))
+            self.drawRunning(session, answer)
+        else if (std.mem.eql(u8, answer.state, "reported"))
+            self.drawReport(session, answer)
+        else if (std.mem.eql(u8, answer.state, "taken"))
+            drawTaken(answer)
+        else if (std.mem.eql(u8, answer.state, "failed"))
+            self.drawFailed(session, answer)
+        else
+            self.drawStart(session, from, to);
+        if (next != .none) outcome = next;
+
+        for (dvui.events()) |*event| {
+            if (event.handled or event.evt != .key) continue;
+            if (event.evt.key.action == .down and event.evt.key.code == .escape) {
+                event.handled = true;
+                outcome = .close;
+            }
+        }
+        return outcome;
+    }
+
+    /// No try yet: what one does, and the button that starts it.
+    fn drawStart(self: *UpgradeCard, session: *Session, from: []const u8, to: []const u8) Outcome {
+        const arena = self.arena.?.allocator();
+        if (from.len == 0) {
+            paragraph(@src(), "This project's project.json names no zigame version, so there is nothing to upgrade from.", .secondary);
+            return closeRow();
+        }
+        if (engine_store.versionOrder(to, from) != .gt) {
+            paragraph(@src(), fmt(arena, "Nothing to upgrade: this project runs on zigame {s}, and this is zigame {s}.", .{ from, to }), .secondary);
+            return closeRow();
+        }
+        paragraph(@src(), fmt(arena, "A copy of the project is played on zigame {s}, brought forward to {s} and played again. Each scene's picture, the screens, the play tests, the replays and a short bench are put side by side, and every difference is listed here, the worst first.", .{ from, to }), .secondary);
+        paragraph(@src(), "The project is not touched until you take it, and Undo brings it back. Nothing is downloaded.", .muted);
+        var row = buttonRow();
+        defer row.deinit();
+        if (ds.button(@src(), "Try it on a copy").variant(.filled).size(.sm).tag(try_tag).draw()) self.click(session, .{ .action = .start });
+        if (ds.button(@src(), "Close").variant(.ghost).size(.sm).tag(done_tag).draw()) return .close;
+        return .none;
+    }
+
+    fn drawRunning(self: *UpgradeCard, session: *Session, answer: upgrade_ops.Answer) Outcome {
+        const arena = self.arena.?.allocator();
+        const phase = if (self.phase) |known| known.words() else answer.phase;
+        paragraph(@src(), sentence(arena, fmt(arena, "trying it on a copy: {s}…", .{phase})), .secondary);
+        paragraph(@src(), "The project is not touched. You can close this card; the try goes on, and the card shows it again.", .muted);
+        var row = buttonRow();
+        defer row.deinit();
+        if (ds.button(@src(), "Stop").variant(.outlined).size(.sm).tag(stop_tag).draw()) self.click(session, .{ .action = .leave });
+        return .none;
+    }
+
+    fn drawReport(self: *UpgradeCard, session: *Session, answer: upgrade_ops.Answer) Outcome {
+        const arena = self.arena.?.allocator();
+        const found = answer.report orelse upgrade.Report{ .from = answer.from, .to = answer.to };
+        const real = found.real();
+        const summary = if (real > 0)
+            fmt(arena, "{d} difference{s}, the worst first.", .{ real, plural(real) })
+        else if (found.one_sided)
+            fmt(arena, "Nothing failed on zigame {s}.", .{found.to})
+        else
+            fmt(arena, "No differences: it plays the same on zigame {s}.", .{found.to});
+        paragraph(@src(), summary, .primary);
+        if (found.one_sided) banner(@src(), sentence(arena, fmt(arena, "only zigame {s} played it, so nothing is compared with {s}. {s}", .{ found.to, found.from, found.one_sided_reason })), ds.tokens.current.warning);
+        {
+            var scroll = ds.scrollArea(@src()).expand(.both).draw();
+            defer scroll.deinit();
+            var list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(ds.tokens.current.space_sm) }, .{ .expand = .horizontal });
+            defer list.deinit();
+            const shown = found.differences[0..@min(found.differences.len, max_rows)];
+            for (shown, 0..) |difference, index| differenceRow(arena, difference, index);
+            if (answer.differences > shown.len) paragraph(@src(), fmt(arena, "And {d} more.", .{answer.differences - shown.len}), .muted);
+            if (!found.one_sided) {
+                const compared = found.compared;
+                paragraph(@src(), fmt(arena, "Compared: {d} picture{s}, {d} screen{s}, {d} test{s}, {d} replay{s}{s}.", .{
+                    compared.pictures,                            plural(compared.pictures),
+                    compared.screens,                             plural(compared.screens),
+                    compared.tests,                               plural(compared.tests),
+                    compared.replays,                             plural(compared.replays),
+                    if (compared.bench) " and the bench" else "",
+                }), .muted);
+            }
+            for (found.steps) |step| {
+                var names: std.ArrayList(u8) = .empty;
+                for (step.changed, 0..) |change, at| names.print(arena, "{s}{s}", .{ if (at > 0) ", " else "", change.path }) catch {};
+                paragraph(@src(), fmt(arena, "Brought forward {s} → {s}: {s}.", .{ step.from, step.to, if (names.items.len > 0) names.items else "no file changed" }), .muted);
+            }
+            paragraph(@src(), "Fix what is named in the copy, then play it again: only the copy changes.", .muted);
+            // A path, as long as the computer makes it: cut in a narrow card.
+            chrome.oneLine(@src(), answer.copy, .{}, .{ .font = ds.fontMono(ds.tokens.current.font_size_sm), .color_text = .{ .color = chrome.onGlass(.muted) }, .padding = dvui.Rect.all(0), .expand = .horizontal });
+        }
+        var row = buttonRow();
+        defer row.deinit();
+        if (ds.button(@src(), "Take it").variant(.filled).size(.sm).tag(take_tag).draw()) {
+            self.click(session, .{ .action = .take });
+            if (self.answer) |now| if (std.mem.eql(u8, now.state, "taken")) return .taken;
+        }
+        if (ds.button(@src(), "Play it again").variant(.outlined).size(.sm).tag(again_tag).draw()) self.click(session, .{ .action = .again });
+        if (ds.button(@src(), "Leave it").variant(.ghost).size(.sm).tag(leave_tag).draw()) {
+            self.click(session, .{ .action = .leave });
+            return .close;
+        }
+        return .none;
+    }
+
+    fn drawFailed(self: *UpgradeCard, session: *Session, answer: upgrade_ops.Answer) Outcome {
+        banner(@src(), sentence(self.arena.?.allocator(), answer.note), ds.tokens.current.destructive);
+        paragraph(@src(), "Leave it to delete the copy, then try again.", .muted);
+        var row = buttonRow();
+        defer row.deinit();
+        if (ds.button(@src(), "Leave it").variant(.outlined).size(.sm).tag(leave_tag).draw()) self.click(session, .{ .action = .leave });
+        if (ds.button(@src(), "Close").variant(.ghost).size(.sm).tag(done_tag).draw()) return .close;
+        return .none;
+    }
+};
+
+fn drawTaken(answer: upgrade_ops.Answer) Outcome {
+    var buffer: [256]u8 = undefined;
+    const said = std.fmt.bufPrint(&buffer, "The project runs on zigame {s} now, as one checkpoint. Undo brings back {s}.", .{ answer.to, answer.from }) catch "The project runs on the new zigame now, as one checkpoint.";
+    paragraph(@src(), said, .primary);
+    return closeRow();
+}
+
+fn closeRow() Outcome {
+    var row = buttonRow();
+    defer row.deinit();
+    if (ds.button(@src(), "Close").variant(.outlined).size(.sm).tag(done_tag).draw()) return .close;
+    return .none;
+}
+
+fn runs(answer: upgrade_ops.Answer) bool {
+    return std.mem.eql(u8, answer.state, "started") or std.mem.eql(u8, answer.state, "running");
+}
+
+/// One difference, as one paragraph that wraps: its severity in its colour,
+/// then what it is about and what changed. One paragraph, not a pill beside
+/// words, so every row's words start on the card's one text column.
+fn differenceRow(arena: Allocator, difference: upgrade.Difference, index: usize) void {
+    const theme = ds.tokens.current;
+    const bad = difference.severity == .broken or difference.severity == .diverged;
+    const font = ds.font(theme.font_size_md);
+    var words = dvui.textLayout(@src(), .{ .break_lines = true }, .{ .expand = .horizontal, .background = false, .margin = dvui.Rect.all(0), .padding = dvui.Rect.all(0), .font = font, .id_extra = index });
+    defer words.deinit();
+    words.addText(severityWord(difference.severity), .{ .font = ds.fontMedium(theme.font_size_md), .color_text = .{ .color = if (bad) theme.destructive else chrome.onGlass(.primary) } });
+    words.addText("  ", .{});
+    const about = kindWord(difference.kind);
+    words.addText(sentence(arena, fmt(arena, "{s}{s}{s}: {s}", .{ about, if (about.len > 0) " " else "", difference.name, difference.what })), .{ .color_text = .{ .color = chrome.onGlass(.secondary) } });
+}
+
+/// What a difference is about, before its name; none where the name says it
+/// ("frame time", "memory").
+pub fn kindWord(kind: upgrade.Kind) []const u8 {
+    return switch (kind) {
+        .@"test" => "test",
+        .replay => "replay",
+        .picture => "scene",
+        .screen => "screen",
+        .speed, .memory => "",
+        .file => "file",
+        .engine => "engine",
+    };
+}
+
+pub fn severityWord(severity: upgrade.Severity) []const u8 {
+    return switch (severity) {
+        .broken => "Broken",
+        .diverged => "Diverged",
+        .looks => "Looks different",
+        .slower => "Slower",
+        .note => "Note",
+    };
+}
+
+fn buttonRow() *dvui.BoxWidget {
+    return dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(ds.tokens.current.space_sm) }, .{ .expand = .horizontal });
+}
+
+fn paragraph(src: std.builtin.SourceLocation, text: []const u8, style: ds.LabelStyle) void {
+    chrome.words(src, text, .{ .font = ds.font(ds.tokens.current.font_size_md), .color_text = .{ .color = chrome.onGlass(style) }, .padding = dvui.Rect.all(0) });
+}
+
+/// Words on a tint of `tint`, edged with it: a refusal, or a side that
+/// could not play.
+fn banner(src: std.builtin.SourceLocation, text: []const u8, tint: dvui.Color) void {
+    const theme = ds.tokens.current;
+    var box = dvui.box(src, .{ .dir = .vertical }, .{
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = .{ .color = theme.statusWash(tint) },
+        .color_border = .{ .color = tint },
+        .border = ds.border(theme.border_width),
+        .corners = dvui.CornerRect.round(theme.radius_md),
+        .padding = dvui.Rect.all(layout.snap(theme.space_sm)),
+    });
+    defer box.deinit();
+    chrome.words(@src(), text, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .padding = dvui.Rect.all(0) });
+}
+
+fn fmt(arena: Allocator, comptime format: []const u8, values: anytype) []const u8 {
+    return std.fmt.allocPrint(arena, format, values) catch "";
+}
+
+/// The op's words, made a sentence of their own: a capital and a full stop.
+fn sentence(arena: Allocator, words: []const u8) []const u8 {
+    if (words.len == 0) return words;
+    const ends = std.mem.endsWith(u8, words, ".") or std.mem.endsWith(u8, words, "…");
+    const text = std.fmt.allocPrint(arena, "{s}{s}", .{ words, if (ends) "" else "." }) catch return words;
+    text[0] = std.ascii.toUpper(text[0]);
+    return text;
+}
+
+fn plural(count: usize) []const u8 {
+    return if (count == 1) "" else "s";
+}
+
+test {
+    _ = @import("upgrade_card_tests.zig");
+}

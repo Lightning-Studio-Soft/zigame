@@ -576,9 +576,13 @@ A development build (one built without `-Drelease=true`) opens every project its
 - **Never by itself:** nothing changes `"engine"` for you, no version is downloaded without your
   word, and a fix on the same line (1.0.1 for 1.0.0) is named and not taken. To use one, write its
   version in `project.json`.
+- **Moving to a newer version:** `zigame upgrade <dir>` (the editor's `/upgrade`) tries it on a copy
+  first, on both versions, and sets `"engine"` only when you take it, as one checkpoint that Undo
+  reverts (docs/PACKAGING.md → "Upgrading a project").
 - What is said about versions goes to stderr, so a script reads only the command's own answer.
 - The commands about zigame itself (`new`, `docs`, `update`, `runtimes`, `engine`, `trust`,
-  `signing`, `turbo`) are always the zigame you started.
+  `signing`, `turbo`) are always the zigame you started, and so is `upgrade`, which plays the
+  project on both versions.
 
 Where the versions are kept, and how one is checked: docs/PACKAGING.md → "Engines kept side by
 side".

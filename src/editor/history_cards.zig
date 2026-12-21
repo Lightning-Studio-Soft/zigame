@@ -84,6 +84,9 @@ pub const RowKind = enum {
     /// A lane merged back (`merge: <lane>: …`): one checkpoint, so Undo
     /// takes the whole merge back. `Row.lane` names the lane.
     merge,
+    /// An upgrade taken (`upgrade: 1.0.0 → 1.1.0`): one checkpoint, so Undo
+    /// brings back the files and the old engine.
+    upgrade,
     version,
     fork_point,
     other,
@@ -101,6 +104,7 @@ pub fn rowKind(kind: api.HistoryKind, direction: api.HistoryDirection) RowKind {
         .restore => .restore,
         .undo => .undo,
         .merge => .merge,
+        .upgrade => .upgrade,
         .version => .version,
         .fork_point => .fork_point,
         .other => .other,
@@ -118,6 +122,7 @@ pub fn kindLabel(kind: RowKind) []const u8 {
         .undo => "Undo",
         .redo => "Redo",
         .merge => "Merge",
+        .upgrade => "Upgrade",
         .version => "Version",
         .fork_point => "Fork point",
         .other => "Commit",

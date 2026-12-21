@@ -454,6 +454,23 @@ pub fn keepEngine(ctx: Context, out: *Stringify) CallError!void {
     try writeTextResult(out, json);
 }
 
+/// `upgrade_project`: an upgrade tried on a copy, played again, taken or
+/// left, after the person's yes on the card. Answers at once.
+pub fn upgradeProject(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const word = try args.optionalString("action") orelse "start";
+    const action = std.meta.stringToEnum(api.UpgradeAction, word) orelse return args.fail("action must be start, again, take or leave, not {s}", .{word});
+    if (action == .report) return args.fail("upgrade_report says what the try found", .{});
+    const json = ctx.ops.upgradeProject(ctx.arena, .{ .action = action, .to = try args.optionalString("to") }) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
+/// `upgrade_report`: what the try found, or how far it is (read-only).
+pub fn upgradeReport(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const detail = try args.optionalBool("detail") orelse false;
+    const json = ctx.ops.upgradeProject(ctx.arena, .{ .action = .report, .detail = detail }) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
 /// `{"on":["colliders"],"layers":[{"name":"colliders","label":"Colliders","on":true,"draws":"…"}, …]}`
 pub fn getDebugDraw(ctx: Context, out: *Stringify) CallError!void {
     const current = ctx.ops.getDebugDraw() catch |err| return writeOpsError(out, err);

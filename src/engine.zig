@@ -373,6 +373,9 @@ test {
     // `zigame-server`'s dispatch (`src/server_main.zig` is its own binary): its
     // tests run in this one too, so the reachability scan finds them.
     _ = @import("cli/server_commands.zig");
+    // `zigame upgrade` opens a Session, so its tests ride here, not on the
+    // parser's core-tier block (which must not reach `commands.zig`).
+    _ = @import("cli/upgrade_commands.zig");
     // `refAllDecls` references a module's decls but does not pull in its `test`
     // blocks; the HUD's tests need naming here to run.
     _ = @import("gpu/hud.zig");
@@ -396,6 +399,9 @@ test {
     // render_asset's pictures (docs/ASSETS.md -> "The engine's own views"): the views on a
     // real device, named here for the same reason as the gate above.
     _ = @import("ops/asset_render_gpu_tests.zig");
+    // An upgrade's comparison on one real picture (docs/PACKAGING.md ->
+    // "Upgrading a project"), named here for the same reason.
+    _ = @import("ops/upgrade_ops_render_tests.zig");
     // The crowd's draw path (Phase 25, docs/SCALE.md): rows to pixels on a
     // real device, so it is named here rather than from `crowd/crowd.zig`.
     _ = @import("crowd/render_tests.zig");

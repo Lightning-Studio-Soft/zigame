@@ -893,6 +893,16 @@ test "a subject reads as applies, reverts or neither, through both revert spelli
     try expectEqualStrings("edit: Moved Cube", history.read(reverted("edit: Moved Cube")).inner);
 }
 
+test "an upgrade taken is a checkpoint: Undo takes it back, and it lists as an upgrade captioned with its versions" {
+    try expectEqualStrings("upgrade: ", history.prefix.upgrade);
+    try expectEqual(history.Direction.applies, history.read("upgrade: 1.0.0 → 1.2.0").direction);
+    try expectEqual(history.Direction.reverts, history.read(reverted("upgrade: 1.0.0 → 1.2.0")).direction);
+    try expectEqual(history.Kind.upgrade, history.classify("upgrade: 1.0.0 → 1.2.0", &.{}, &.{}));
+    try expectEqualStrings("1.0.0 → 1.2.0", history.captionOf("upgrade: 1.0.0 → 1.2.0"));
+    var subjects = [_][]const u8{ "upgrade: 1.0.0 → 1.2.0", "edit: A", first_commit };
+    try expectEqual(@as(?usize, 0), history.undoTarget(&subjects));
+}
+
 test "undo walks back over its own reverts, so Ctrl+Z repeats" {
     // Three checkpoints, nothing undone: Undo takes the newest.
     var subjects = [_][]const u8{ "edit: C", "edit: B", "edit: A", first_commit };

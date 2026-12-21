@@ -229,6 +229,19 @@ version nobody released, and any older project in a development build, opens in 
 started, with a line over the preview saying so. How versions are kept and checked: docs/PACKAGING.md
 → "Engines kept side by side".
 
+**Moving it to this version.** Open it here this time, then type `/upgrade`. The card tries the
+upgrade on a copy first, and the project stays as it was until you take it:
+
+- **Try it on a copy** plays the copy on the project's version and on this one. The card says how far
+  it is, then lists every difference, the worst first.
+- **Take it** writes the upgrade into the project as one checkpoint, which Undo reverts.
+- **Play it again** plays the copy again, after a fix made in it.
+- **Leave it**, or **Stop** while it runs, deletes the copy.
+
+When the project's version is not on this computer, nothing is downloaded, and the card says the
+report is one-sided. What a try compares, and when taking it is refused: docs/PACKAGING.md →
+"Upgrading a project".
+
 ## Sheets
 
 | Command | What |
@@ -237,6 +250,7 @@ started, with a line over the preview saying so. How versions are kept and check
 | `/style`, `/sounds` | the art style, the sound designer |
 | `/input` | the game's actions and keys, and whether a key arrived |
 | `/publish` | build, sign and upload |
+| `/upgrade` | try the project on this zigame on a copy, then take it or leave it |
 | `/settings` | preferences, permissions and the project's settings |
 
 A sheet sits on a scrim over the picture: what it covers is blurred under a dim (over the lane grid,

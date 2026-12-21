@@ -206,6 +206,10 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
             self.sheet_request = .{ .which = .publish };
             break :blk "Publish: bump the version, build a release, then upload it to itch.io.";
         },
+        .upgrade => blk: {
+            self.sheet_request = .{ .which = .upgrade };
+            break :blk "Upgrade: try this project on this zigame on a copy, see every difference, then take it or leave it.";
+        },
         .history => |filter| blk: {
             var sheet: HistorySheet = .{ .tab = .checkpoints };
             const length = @min(filter.len, sheet.filter.len - 1);

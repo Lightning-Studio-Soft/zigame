@@ -42,6 +42,7 @@ ops layer must write exactly these** (`history.prefix`):
 | `rollback: ` | `rollback` | `History.rollback`, `returnToLatest` |
 | `restore: ` | `restore` | `History.restoreAside` |
 | `merge: ` | `merge`, a checkpoint (direction `applies`): Undo takes it back; `history.mergeOf` reads its lane back out, under any `Revert "` wrapper | `merge.apply`, i.e. `merge_lane` ("Merging" below) |
+| `upgrade: ` | `upgrade`, a checkpoint (direction `applies`): `upgrade: 1.0.0 → 1.2.0` holds every file an upgrade changed, `engine` in `project.json` with them, so Undo brings the old version back | `upgrade_project`'s take (docs/PACKAGING.md → "Upgrading a project") |
 | `Revert "` | `undo` | `git revert --no-edit`, i.e. `undoLastCheckpoint` |
 | `Reapply "` | `undo` (direction `applies`) | `git revert` of a revert on **git ≥ 2.36**, i.e. `redoLastUndo` |
 

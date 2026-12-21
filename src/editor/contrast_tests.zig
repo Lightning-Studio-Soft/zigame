@@ -229,7 +229,7 @@ const ProjectDir = struct {
 
 /// The sheets drawn over the picture, each opened the way its `/` command
 /// opens it, plus the two the tool bar opens (`F1`, Load snapshot).
-const Sheet = enum { settings, input, assets, theme, camera, prefabs, sounds, screens, scenes, publish, shortcuts, snapshots, history };
+const Sheet = enum { settings, input, assets, theme, camera, prefabs, sounds, screens, scenes, publish, upgrade, shortcuts, snapshots, history };
 
 fn openSheet(run: *ui_dump.Run, sheet: Sheet) void {
     const preview = &run.scene.preview;
@@ -244,6 +244,7 @@ fn openSheet(run: *ui_dump.Run, sheet: Sheet) void {
         .screens => preview.openScreens(),
         .scenes => preview.openScenes(),
         .publish => preview.openPublish(),
+        .upgrade => preview.openUpgrade(),
         .shortcuts => preview.show_shortcuts = true,
         .snapshots => preview.show_snapshots = true,
         .history => run.scene.chat.sheet = .{ .tab = .checkpoints },
@@ -262,6 +263,7 @@ fn closeSheets(run: *ui_dump.Run) void {
     preview.screens_sheet.open = false;
     preview.scenes_sheet.open = false;
     preview.publish_sheet.open = false;
+    preview.upgrade_card.open = false;
     preview.show_shortcuts = false;
     preview.show_snapshots = false;
     run.scene.chat.sheet = null;

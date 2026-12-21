@@ -96,6 +96,10 @@ pub const Kind = enum {
     /// `merge: <lane>: <caption>` — a lane merged back as one checkpoint
     /// (`merge_lane`); Undo takes it back like any other.
     merge,
+    /// `upgrade: <old> → <new>` — an upgrade tried on a copy and taken as one
+    /// checkpoint (`upgrade_project`); Undo brings back the files and so the
+    /// old `engine`.
+    upgrade,
     /// No engine prefix, but a `v/<slug>` tag points here.
     version,
     /// No engine prefix, but a `fork/<slug>` branch tip is here.
@@ -126,6 +130,9 @@ pub const prefix = struct {
     /// `edit: `, so Undo takes a merge back; its `Kind` is `merge` (`mergeOf`
     /// reads the lane back out).
     pub const merge = "merge: ";
+    /// Written by `upgrade_project` when the person takes an upgrade:
+    /// `upgrade: 1.0.0 → 1.1.0`. A checkpoint like `merge: `.
+    pub const upgrade = "upgrade: ";
 };
 
 // ─── The undo/redo stack (docs/HISTORY.md → "Undo and redo") ───────────
@@ -182,9 +189,11 @@ pub fn read(subject: []const u8) Reading {
     // Both engine-written checkpoint prefixes count: a gizmo drag committed as
     // `edit: ` is exactly as undoable as an agent turn.
     // So does a lane merged back (`merge: `): Undo takes the whole merge back.
+    // And an upgrade taken (`upgrade: `): Undo brings back the old `engine`.
     const is_checkpoint = std.mem.startsWith(u8, inner, prefix.agent_turn) or
         std.mem.startsWith(u8, inner, prefix.direct_edit) or
-        std.mem.startsWith(u8, inner, prefix.merge);
+        std.mem.startsWith(u8, inner, prefix.merge) or
+        std.mem.startsWith(u8, inner, prefix.upgrade);
     if (!is_checkpoint) return .{ .direction = .not_a_checkpoint, .wrappers = wrappers, .inner = inner };
     return .{ .direction = if (applies) .applies else .reverts, .wrappers = wrappers, .inner = inner };
 }
@@ -2174,6 +2183,7 @@ pub fn classify(subject: []const u8, versions: []const []const u8, forks: []cons
     if (std.mem.startsWith(u8, subject, prefix.rollback)) return .rollback;
     if (std.mem.startsWith(u8, subject, prefix.restore)) return .restore;
     if (std.mem.startsWith(u8, subject, prefix.merge)) return .merge;
+    if (std.mem.startsWith(u8, subject, prefix.upgrade)) return .upgrade;
     // An undo and a redo are the same KIND of commit -- a revert -- in opposite
     // directions; `Checkpoint.direction` is what tells them apart.
     if (std.mem.startsWith(u8, subject, prefix.undo) or std.mem.startsWith(u8, subject, prefix.redo)) return .undo;
@@ -2185,7 +2195,7 @@ pub fn classify(subject: []const u8, versions: []const []const u8, forks: []cons
 /// The subject without its prefix — the row's caption. An undo shows what it
 /// undid (`Revert "agent: add a script"` reads "add a script").
 pub fn captionOf(subject: []const u8) []const u8 {
-    inline for (.{ prefix.agent_turn, prefix.direct_edit, prefix.rollback, prefix.restore, prefix.merge }) |known| {
+    inline for (.{ prefix.agent_turn, prefix.direct_edit, prefix.rollback, prefix.restore, prefix.merge, prefix.upgrade }) |known| {
         if (std.mem.startsWith(u8, subject, known)) return subject[known.len..];
     }
     inline for (.{ prefix.undo, prefix.redo }) |wrapper| {

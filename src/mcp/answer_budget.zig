@@ -5,7 +5,7 @@
 //! rows once its text reaches `rows_chars` and says how to read the rest, which
 //! keeps it under `ceiling`, the budget `lean_answers_tests.zig` holds each of
 //! the lean tools to (`list_entities`, `list_assets`, `import_assets` and
-//! `fetch_asset`, `get_schema`, `run_tests`, `run_lua`, `logs`, and
+//! `fetch_asset`, `get_schema`, `run_tests`, `run_lua`, `logs`, `upgrade_report`, and
 //! `get_art_style`, whose default is each style's name, label and summary).
 const std = @import("std");
 

@@ -271,6 +271,7 @@ pub const commands = [_]Command{
     .{ .name = "screens", .usage = "/screens", .help = "Open a menu or HUD for editing, or return to the game scene." },
     .{ .name = "scenes", .usage = "/scenes", .help = "Every scene file: open, load under, start, new, duplicate, rename." },
     .{ .name = "publish", .usage = "/publish", .help = "Build a release (version, changelog, each ticked platform's game with its icon) and upload it to itch.io." },
+    .{ .name = "upgrade", .usage = "/upgrade", .help = "Try the project on this zigame on a copy, see every difference worst first, then take it as one checkpoint or leave it." },
     .{ .name = "history", .usage = "/history [filter]", .help = "Every checkpoint, with rollback, versions and forks." },
     .{ .name = "versions", .usage = "/versions", .help = "Named versions and forks." },
     .{ .name = "undo", .usage = "/undo", .help = "Revert the last checkpoint." },
@@ -349,6 +350,8 @@ pub const ParsedCommand = union(enum) {
     scenes,
     /// Open the `/publish` sheet: build a release, upload it.
     publish,
+    /// Open the `/upgrade` card: an upgrade tried on a copy, then taken or left.
+    upgrade,
     /// Open the `/history` sheet on the checkpoints; the argument pre-fills
     /// its filter ("" leaves it empty).
     history: []const u8,
@@ -409,6 +412,7 @@ pub fn parseCommand(text: []const u8) ?ParsedCommand {
     if (std.mem.eql(u8, head, "screens")) return .screens;
     if (std.mem.eql(u8, head, "scenes")) return .scenes;
     if (std.mem.eql(u8, head, "publish")) return .publish;
+    if (std.mem.eql(u8, head, "upgrade")) return .upgrade;
     if (std.mem.eql(u8, head, "history")) return .{ .history = tail };
     if (std.mem.eql(u8, head, "versions")) return .versions;
     if (std.mem.eql(u8, head, "undo")) return .undo;

@@ -1363,6 +1363,78 @@ another, so two versions can't hand a project back and forth. Only a release han
 Maintainers: a release that fixes an older line has to be in the list on the **newest** release, or
 no zigame learns of it. `engine_store_list.render` writes the list in its signed form.
 
+### Upgrading a project
+
+`zigame upgrade` moves a project to a newer zigame only after trying it on a copy:
+
+```bash
+zigame upgrade <dir> --try         # try it on a copy, report, and stop there
+zigame upgrade <dir>               # try it, report, and take it
+zigame upgrade <dir> report        # what the try found (--json: all of it)
+zigame upgrade <dir> again         # play the copy again, after a fix made in it
+zigame upgrade <dir> take          # take what was tried; Undo brings the old version back
+zigame upgrade <dir> leave         # delete the copy, change nothing
+zigame upgrade <dir> --to 1.1.0    # a version between the project's and this one
+```
+
+The editor's `/upgrade` card does the same with buttons. The agent has `upgrade_project` (with your
+yes on its approval card, every time) and `upgrade_report`. All of them call one op
+(`ops/upgrade_ops.zig`).
+
+**What a try does.**
+
+1. It copies the project to `<cache>/zigame/upgrades/<name>-<16 hex of its path>/copy/`, beside
+   `engines/`, leaving out `.git`, `.zigame`, `.zig-cache` and `zig-out`. The project is not
+   touched until you take it. A project has one try at a time.
+2. The project's own engine, from the store above, plays the copy and records:
+   - a 640×360 picture of each scene;
+   - each screen's layout at 1280×720;
+   - the play tests;
+   - each `.replay`, with the digest of every frame;
+   - a 120-frame bench, with the most memory its process held.
+3. The copy is brought forward one version at a time, oldest first (`project/upgrade_migrate.zig`'s
+   chain; no version needs a change to a project's files yet). Then `engine` is set to the new
+   version. The report names every file each step changed.
+4. The new engine plays the same things, and the two records are put side by side.
+
+Each engine runs as its own program on the copy. Each is told it was started for this
+(`ZIGAME_ENGINE_LAUNCH`), so it does not hand the copy on to another version. The project's code
+runs, so a project you have not trusted is refused (docs/PRIVACY.md → "Trusting a project").
+
+**The report** lists the differences worst first, as words, or as JSON with `--json`. The agent's
+answer gives the worst ones that fit its budget, 12 at most, with long sentences cut, unless it
+asks for `detail`.
+
+| Severity | What it means |
+| --- | --- |
+| broken | A test that passed fails, or a scene, screen or bench that ran cannot. |
+| diverged | A replay plays differently. The report gives the first frame that differs. |
+| looks | A picture differs past the tolerance a project's own pictures have (`t.expect_golden`'s, docs/TESTING.md → "Pictures"), or a widget moved or changed size by more than 1 px. |
+| slower | A frame takes more than 20% and 0.25 ms longer, or the process holds more than 20% and 8 MB more memory. |
+| note | Nothing lost: a test that now passes, a faster frame, a file brought forward, a fix made in the copy. |
+
+**When the project's engine is not on this computer**, nothing is downloaded. The new engine plays
+the copy alone, and the report says it is one-sided and how to get the old engine
+(`zigame engine fetch 1.0.0`, with its size). It then names what fails on the new side by itself: a
+failing test, a replay that leaves its recording, a scene that cannot be drawn.
+
+**Fixing it in the copy.** Fix what the report names in `copy/`; the path is in the report. Then run
+`again`. The new engine plays the copy again, the old engine's record is kept, and the report names
+each file changed in the copy as a note. Taking it brings those changes too.
+
+**Taking it** writes the files the copy changed into the project as one checkpoint,
+`upgrade: 1.0.0 → 1.2.0`, and deletes the copy. The open scene is saved first. Changes to those
+files that are in no checkpoint yet become one of their own, `edit: saved before upgrading …`, so
+Undo of the upgrade keeps them. Taking it is refused, with nothing written, in these cases:
+
+- the game is playing;
+- the project has no checkpoints yet;
+- a file it would write was changed in the project since the copy was made. Leave the try and start
+  again.
+
+Undo of an upgrade brings back every file, and `engine` with them, so the project runs on its old
+version again (docs/HISTORY.md).
+
 ## Platform tools
 
 `zigame build` runs the tool that finishes an artefact when it is on the machine
