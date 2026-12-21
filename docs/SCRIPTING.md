@@ -249,6 +249,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `BlendTree` | `name` (string: what `Animator.clip` plays it by, `"Blend"`), `mode` (`"one_d"`/`"two_d"`), `x`, `y` (the parameters), `sync` (bool), `phase` (0..1) + a `motions` table (`clip`, `x`, `y`, `speed`) — blends clips by a speed or a stick, docs/RENDERING.md → "Animation" → "Blend trees" |
 | `AnimationLayers` | a `layers` table of up to 8 (`name`, `clip` (a clip or a tree's name), `weight` (0..1), `bones` (`"Spine, -Head"`), `mode` (`"override"`/`"additive"`), `reference`, `speed`, `loop`, `fade`, `playing`, `time`, `root_motion`) — clips over the `Animator`'s; change one with `zigame.animation.set_layer`, docs/RENDERING.md → "Animation" → "Layers" |
 | `AnimationStates` | `machine` (a `.states.json` under `assets/`) + a `parameters` table (`name`, `value`) and a `layers` table (`layer`, `state`, `time`, a running transition's `from`, `from_time`, `fade`, `fade_time`) the engine writes — the character's half of a state machine; set a parameter with `zigame.animation.set_param`, docs/RENDERING.md → "Animation" → "State machines" |
+| `LimbIk` | a `limbs` table of up to 8 (`name`, `bone` (the end bone), `bends`, `mode` (`"free"`/`"reach"`/`"find"`), `target`, `normal`, `cast`, `weight`, `fade`, `pole`, `sole`, `pad`, `turn`, `bend`, `fingers` (`"Index1, Middle1"`), `curl`, `grip`, `plant`, `step`, `step_time`, `step_height`, `radius`, and the state `planted`, `goal`, `stand_in`…), `body`, `body_reach`, `body_speed`, `look_bones` (`"Neck 30, Head 50"`), `look_target`, `look_entity`, `look_weight`, `enabled` — hands and feet that reach and hold, the head that looks; change a limb with `zigame.animation.reach`, `find`, `plant`, `release` or `set_limb`, docs/RENDERING.md → "Animation" → "Limb IK" |
 | `ParticleEmitter` | `rate`, `burst` (int), `lifetime`, `lifetime_jitter`, `speed`, `speed_jitter`, `direction` (vec3), `spread_deg`, `gravity` (vec3), `drag`, `size_start`, `size_end`, `color_start`/`color_end` (colors), `shape` (`"point"`/`"sphere"`/`"box"`), `shape_size` (vec3), `local_space`, `looping`, `playing` (bools), `max_particles` (int), `blend` (`"alpha"`/`"additive"`), `texture` (string), `seed` (int), `rotation_deg`, `rotation_jitter_deg`, `spin_deg`, `spin_jitter_deg`, `sub_emitter` (entity), `sub_emit_on` (`"death"`/`"collision"`), `sub_emit_count` (int), `collision` (`"none"`/`"ground"`/`"physics"`), `ground_height`, `bounce`, `friction`, `die_on_collision` (bool), `render` (`"billboard"`/`"mesh"`/`"ribbon"`/`"trail"`), `mesh` (string), `spin_axis` (vec3), `trail_seconds`, `simulation` (`"cpu"`/`"gpu"`) — a particle fountain/burst, docs/RENDERING.md → "Particles" |
 | `Sprite` | `texture` (string), `size`/`pivot` (vec2), `color`, `flip_x`/`flip_y` (bools), `frame` (int), `frames` (vec2), `layer` (int), `billboard` (bool), `filter` (`"linear"`/`"nearest"`) — a flat textured quad, docs/RENDERING.md → "Sprites and tilemaps" |
 | `Tilemap` | `tileset` (string), `tile_size` (vec2), `columns`/`width`/`height` (int), `cell_size` (vec2), `layer` (int), `map` (string), `filter` (`"linear"`/`"nearest"`) — a grid of tiles cut from one sheet, docs/RENDERING.md → "Sprites and tilemaps" |
@@ -343,6 +344,25 @@ function on_update(self, dt)
   zigame.animation.set_param(self, "grounded", self.state.grounded)
   if zigame.input.pressed("jump") then zigame.animation.fire(self, "jump") end
   local state, seconds = zigame.animation.state(self) -- "Run", 1.25
+end
+```
+
+Limbs bend after all of that, with `LimbIk` (docs/RENDERING.md → "Animation" → "Limb IK"): a
+hand that grabs a hold, a foot on a step, the head that follows the player. Its limbs are a row
+table too, so a script moves one with `zigame.animation.reach` (a point in the world, and the
+surface's normal there) or `find` (the surface a ray finds near a point, of any angle); it
+plants where it arrives, holds that point while the body moves, and steps when the script
+names another:
+
+```lua
+function on_update(self, dt)
+  if zigame.input.pressed("grab") then
+    local ledge = zigame.world.find("Ledge"):get("Transform").position
+    zigame.animation.find(self, "RightHand", ledge)   -- palm on the ledge, fingers over it
+  end
+  zigame.animation.look_at(self, zigame.world.find("Player"))
+  local hand = zigame.animation.limb(self, "RightHand")
+  if hand.planted and hand.reach > 1 then zigame.animation.release(self, "RightHand") end
 end
 ```
 
@@ -1305,6 +1325,13 @@ docs/RENDERING.md); these ask about it:
 | `zigame.animation.fire(entity, trigger)` | fire a trigger: it waits until a transition takes it, then is spent. A parameter that is no trigger is an error |
 | `zigame.animation.param(entity, name)` | the parameter's value on the entity, its own or the machine's default: a number, or a boolean for a `bool` or a trigger; `nil` without a machine |
 | `zigame.animation.state(entity [, layer])` | the state that layer's machine is in and the seconds in it (`"Walk", 1.25`), the `Animator`'s without a layer; `nil` before its first step. A layer the machine plays nothing on is an error that names the nearest. The `animation_event` event is `{entity, name, state}`, and `layer` for a layer's |
+| `zigame.animation.reach(entity, limb, point [, normal])` | send a `LimbIk` limb (its `name`, its bone's name, or its number from 1) to `point` in the world, its palm or sole turned to `normal`; it plants where it arrives. A new point steps there; the same point again changes nothing, so a script may say it every frame |
+| `zigame.animation.find(entity, limb, point [, direction])` | the limb finds the surface near `point` by a ray (along `direction` through it, or from the limb's first joint through it) and goes there, turned to the surface, fingers closing until they touch |
+| `zigame.animation.plant(entity, limb [, point, normal])` | hold `point` (or where the limb touches now) in the world, whatever the body does, until it is sent elsewhere or released |
+| `zigame.animation.release(entity, limb)` | let go: the clip takes the limb back over its `fade` |
+| `zigame.animation.set_limb(entity, limb, fields)` | change some fields of one limb: `{ weight = 0.5, fingers = "Index1, Middle1" }`. A wrong limb, field or bone is an error that names the nearest real one |
+| `zigame.animation.look_at(entity, target [, weight])` | turn the `LimbIk`'s `look_bones` toward an entity or a point, by `weight` (1); `nil` looks where the clip does |
+| `zigame.animation.limb(entity, limb)` | the limb's fields and what the last tick measured: `reach` (over 1 is out of reach), `gap` (metres from its goal), `drift` (metres the planted contact slid that tick), `palm` (degrees from the surface), `surface` (metres from it), `touching` (fingers), `contact`, `stepping`, `found`, `missing`; or `nil` |
 | `zigame.animation.bone_transform(entity, bone)` | `{position, rotation}` of a named bone in the world, or `nil`; to fix a thing to a bone use `BoneAttachment` |
 
 ## Tilemaps

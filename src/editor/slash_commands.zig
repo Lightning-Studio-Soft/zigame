@@ -617,6 +617,7 @@ pub const commands = [_]Command{
     .{ .name = "cloth_stats", .tool = "cloth_stats", .usage = "/cloth_stats" },
     .{ .name = "animation_states", .tool = "animation_states", .usage = "/animation_states <entity> [--frames N]", .positionals = &.{"entity"}, .required = 1, .options = &.{opt(.frames, "frames")} },
     .{ .name = "animation_graph", .tool = "animation_graph", .usage = "/animation_graph [entity] [--file assets/x.states.json] [--out x.png] [--scale S]", .positionals = &.{"entity"}, .options = &.{ opt(.file, "file"), opt(.out, "out"), opt(.scale, "scale") }, .checkpoint = .never },
+    .{ .name = "limb_stats", .tool = "limb_stats", .usage = "/limb_stats [filter]", .positionals = &.{"filter"} },
     .{ .name = "get_debug_draw", .tool = "get_debug_draw", .usage = "/get_debug_draw" },
     .{ .name = "set_debug_draw", .tool = "set_debug_draw", .usage = "/set_debug_draw show|hide|only <colliders,triggers,…|all>", .builder = .debug_draw },
 

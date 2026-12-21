@@ -517,9 +517,9 @@ pub const all = [_]Recipe{
     },
     .{
         .key = "animation",
-        .title = "Animation: clips, trees, layers and state machines",
-        .when = "before a clip, a blend of gaits, arms that act while the legs walk, or idle-walk-run-jump",
-        .budget = 7 * 1024,
+        .title = "Animation: clips, trees, layers, state machines, limbs",
+        .when = "before a clip, gait blends, arms acting as legs walk, idle-walk-run-jump, or a grab",
+        .budget = 7 * 1024 + 512,
         .intro =
         \\`Animator` plays one clip of the model, or a `BlendTree` by its `name` (idle, walk and run
         \\by speed). What plays OVER it is `AnimationLayers` on the same entity, up to 8 rows, the
@@ -548,9 +548,16 @@ pub const all = [_]Recipe{
         \\`animation.bones(Hero)`. `check` names an unknown clip, bone, state, parameter or layer
         \\with the nearest real one. A script without a machine plays a layer itself:
         \\`zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })`.
+        \\
+        \\`LimbIk` bends up to 8 limbs AFTER the clips and layers: an end `bone` (a hand, a foot)
+        \\reaches a `target` (`mode` reach) or `find`s a surface by ray, palm or sole to it (`pad`),
+        \\`fingers` closing on it. It plants, holds while the body moves, then steps;
+        \\what no limb reaches moves the hips (`body_reach`). `look_bones` ("Neck 30, Head 50")
+        \\turn to `look_target`. From a script: `zigame.animation.reach(self, "Hand", {x = 0.5,
+        \\y = 1.5, z = 0.6})`, `find`, `plant`, `release`, `look_at`; `limb_stats` measures each limb.
         ,
         .category = "Animation",
-        .tools = &.{ "set_component", "eval", "animation_states", "animation_graph", "check" },
+        .tools = &.{ "set_component", "eval", "animation_states", "animation_graph", "check", "limb_stats" },
         .commands = &.{"zigame animation . states 2 --frames 120"},
         .files = &.{
             .{
@@ -613,9 +620,10 @@ pub const all = [_]Recipe{
             .{ .tool = "eval", .args = "{\"expression\":\"animation.clips(Hero)\"}", .note = "the names a state's clip takes" },
             .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"AnimationLayers\",\"fields\":{\"layers\":[{\"name\":\"Arms\",\"clip\":\"\",\"bones\":\"Spine, -Head\",\"loop\":false},{\"name\":\"Breath\",\"clip\":\"Breathe\",\"mode\":\"additive\",\"weight\":0.5}]}}", .note = "the machine plays Arms; Breath plays over both" },
             .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"AnimationStates\",\"fields\":{\"machine\":\"assets/animations/hero.states.json\"}}" },
+            .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"LimbIk\",\"fields\":{\"limbs\":[{\"name\":\"Hand\",\"bone\":\"Hand\"}],\"look_bones\":\"Head 50\",\"look_target\":[0,1.6,3],\"look_weight\":1}}", .note = "a hand a script reaches with; the head looks ahead" },
         },
         .verify = &.{
-            .{ .tool = "check", .note = "every clip, bone, state, parameter and layer named" },
+            .{ .tool = "check", .note = "every clip, bone, state, parameter, layer and limb named" },
             .{ .tool = "play" },
             .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"up\",\"phase\":\"hold\"}" },
             .{ .tool = "step", .args = "{\"frames\":90}" },
@@ -626,6 +634,7 @@ pub const all = [_]Recipe{
             .{ .tool = "animation_states", .args = "{\"entity\":2}", .note = "Jump and Arms Attack now; Idle > Walk > Run > Jump taken" },
             .{ .tool = "animation_graph", .args = "{\"entity\":2}", .note = "the machine as boxes and arrows, Jump and Attack lit: look at it", .runs = false },
             .{ .tool = "events", .args = "{\"kind\":\"script_event\"}", .note = "\"hit\", a quarter second into the swing" },
+            .{ .tool = "limb_stats", .note = "Hand: free (nothing reached yet)" },
             .{ .tool = "stop" },
             .{ .tool = "checkpoint", .args = "{\"summary\":\"The hero walks, runs, jumps and swings\"}" },
         },

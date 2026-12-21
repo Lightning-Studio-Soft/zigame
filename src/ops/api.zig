@@ -277,6 +277,8 @@ pub const AnimationStateTaken = api_systems.AnimationStateTaken;
 pub const AnimationStatesReport = api_systems.AnimationStatesReport;
 pub const AnimationGraphRequest = api_systems.AnimationGraphRequest;
 pub const AnimationGraphResult = api_systems.AnimationGraphResult;
+pub const LimbStat = api_systems.LimbStat;
+pub const LimbStats = api_systems.LimbStats;
 pub const CrowdSpawnRequest = api_systems.CrowdSpawnRequest;
 pub const CrowdSpawnResult = api_systems.CrowdSpawnResult;
 pub const CrowdDamageRequest = api_systems.CrowdDamageRequest;
@@ -1067,6 +1069,8 @@ pub const Ops = struct {
         animationStates: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: AnimationStatesRequest) Error!AnimationStatesReport,
         /// An animation state machine drawn as a graph into a PNG (caller frees the result's strings).
         animationGraph: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: AnimationGraphRequest) Error!AnimationGraphResult,
+        /// Every `LimbIk` limb and what the last tick measured (caller frees).
+        limbStats: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!LimbStats,
         /// Units into a crowd; live state, never a checkpoint.
         crowdSpawn: *const fn (ctx: *anyopaque, request: CrowdSpawnRequest) Error!CrowdSpawnResult,
         /// Hurt or kill the units in a radius; the deaths are trace rows.
@@ -1898,6 +1902,11 @@ pub const Ops = struct {
     /// state graph"): a character's, lit where it is, or a machine file's.
     pub fn animationGraph(self: Ops, allocator: std.mem.Allocator, request: AnimationGraphRequest) Error!AnimationGraphResult {
         return self.vtable.animationGraph(self.ctx, allocator, request);
+    }
+
+    /// Every `LimbIk` limb: its goal, reach, contact drift and palm angle (docs/RENDERING.md).
+    pub fn limbStats(self: Ops, allocator: std.mem.Allocator) Error!LimbStats {
+        return self.vtable.limbStats(self.ctx, allocator);
     }
     /// Units into a crowd, in a disc on the ground.
     pub fn crowdSpawn(self: Ops, request: CrowdSpawnRequest) Error!CrowdSpawnResult {

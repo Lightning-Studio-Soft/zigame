@@ -501,6 +501,7 @@ pub const StubOps = struct {
         .clothStats = clothStatsFn,
         .animationStates = animationStatesFn,
         .animationGraph = animationGraphFn,
+        .limbStats = limbStatsFn,
         .crowdSpawn = crowdSpawnFn,
         .crowdDamage = crowdDamageFn,
         .crowdQuery = crowdQueryFn,
@@ -1107,6 +1108,15 @@ pub const StubOps = struct {
         defer self.mutex.unlock(self.io);
         self.note("error", "animation_graph: the stub has no renderer", .{}) catch {};
         return error.NotSupported;
+    }
+
+    /// `limb_stats`: the stub has no world, so no limbs.
+    fn limbStatsFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error!api.LimbStats {
+        const self = fromCtx(ctx);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.note("info", "limb_stats: the stub has no limbs", .{}) catch {};
+        return .{ .playing = false, .limbs = try allocator.alloc(api.LimbStat, 0) };
     }
 
     /// `crowd_spawn`, `crowd_damage`, `crowd_query`: no crowd to reach.

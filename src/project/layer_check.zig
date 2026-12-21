@@ -94,11 +94,12 @@ fn checkLayer(allocator: Allocator, collector: anytype, world: *const World, ent
 }
 
 /// `, did you mean "Spine"?` in a message's middle, or nothing.
-const Hint = struct {
+pub const Hint = struct {
     buffer: [128]u8 = undefined,
     length: usize = 0,
 
-    fn of(nearest: ?[]const u8) Hint {
+    /// The hint for `nearest` (nothing for null).
+    pub fn of(nearest: ?[]const u8) Hint {
         var hint: Hint = .{};
         const name = nearest orelse return hint;
         const written = std.fmt.bufPrint(&hint.buffer, " (did you mean \"{s}\"?)", .{name}) catch return hint;
@@ -106,7 +107,8 @@ const Hint = struct {
         return hint;
     }
 
-    fn text(self: *const Hint) []const u8 {
+    /// The words to put in the message.
+    pub fn text(self: *const Hint) []const u8 {
         return self.buffer[0..self.length];
     }
 };
@@ -118,6 +120,7 @@ pub const Loaded = struct {
     path_length: usize = 0,
     model: ?gltf.Model = null,
 
+    /// The model at `path`, loaded if it is not the last one; null when it will not load.
     pub fn get(self: *Loaded, allocator: Allocator, project: *const project_mod.Project, path: []const u8) error{OutOfMemory}!?*const gltf.Model {
         if (path.len > self.path_buffer.len) return null;
         if (!std.mem.eql(u8, self.path_buffer[0..self.path_length], path)) {
@@ -142,6 +145,7 @@ pub const Loaded = struct {
         };
     }
 
+    /// Let the model go.
     pub fn deinit(self: *Loaded) void {
         if (self.model) |*model| model.deinit();
         self.model = null;
@@ -155,7 +159,8 @@ fn layerLabel(buffer: []u8, layer: *const Layer, index: usize) []const u8 {
     return std.fmt.bufPrint(buffer, "{d}", .{index + 1}) catch "?";
 }
 
-fn labelOf(world: *const World, entity: Entity, buffer: []u8) []const u8 {
+/// `"Name" (id 3)`, or `entity 3` for one with no name: who a message is about.
+pub fn labelOf(world: *const World, entity: Entity, buffer: []u8) []const u8 {
     if (world.getName(entity)) |name| {
         return std.fmt.bufPrint(buffer, "\"{s}\" (id {d})", .{ name, entity }) catch "entity";
     }

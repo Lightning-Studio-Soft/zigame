@@ -205,12 +205,15 @@ test "the animation recipe, run as printed: the machine walks, runs, jumps and s
     defer last.deinit();
     try runRecipe(&fresh, recipes.find("animation") orelse return error.RecipeMissing, &last);
     const checked = try lastReply(&last, "check");
-    for ([_][]const u8{ "layer", "state", "parameter", "clip" }) |word| {
+    for ([_][]const u8{ "layer", "state", "parameter", "clip", "limb" }) |word| {
         if (std.mem.indexOf(u8, checked, word) != null) {
             std.debug.print("the animation recipe's check: {s}\n", .{checked});
             return error.CheckNotClean;
         }
     }
+    // The hand is there to reach with, every bone of it found.
+    try expect(std.mem.indexOf(u8, try lastReply(&last, "limb_stats"), "\"limb\":\"Hand\"") != null);
+    try expect(std.mem.indexOf(u8, try lastReply(&last, "limb_stats"), "missing") == null);
     // Held up, the hero walked, then ran; jump and fire took it into the
     // jump with the arms swinging over it.
     const report = try lastReply(&last, "animation_states");

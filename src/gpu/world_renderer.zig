@@ -1615,6 +1615,8 @@ test {
     _ = @import("animation_layers_render_tests.zig");
     // Foot IK bends the drawn leg toward the tick's targets.
     _ = @import("foot_ik_render_tests.zig");
+    // The limb IK gate, drawn: the climb as a strip (docs/RENDERING.md).
+    _ = @import("climb_render_tests.zig");
     // Morph targets move the vertices their weights say.
     _ = @import("morph_render_tests.zig");
     // GPU-simulated particles: counted on the device, drawn, not the world's.

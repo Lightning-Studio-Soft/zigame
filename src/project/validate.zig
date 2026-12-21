@@ -29,6 +29,7 @@ const render_check = @import("render_check.zig");
 const skin_check = @import("skin_check.zig");
 const layer_check = @import("layer_check.zig");
 const states_check = @import("states_check.zig");
+const limb_check = @import("limb_check.zig");
 const procgen_check = @import("procgen_check.zig");
 const fight_check = @import("fight_check.zig");
 const agent_files = @import("agent_files.zig");
@@ -720,6 +721,8 @@ fn checkScene(allocator: std.mem.Allocator, collector: *Collector, project: *con
     try layer_check.check(allocator, collector, project, &world, rel);
     // Animation state machines: the file, its names, the clips and layers (docs/RENDERING.md).
     try states_check.check(allocator, collector, project, &world, rel);
+    // Limb IK: the bones its limbs, fingers, body and look name (docs/RENDERING.md).
+    try limb_check.check(allocator, collector, project, &world, rel);
     // The procedural worlds: graph files, edit logs, a relief taller than its
     // planet (docs/PROCGEN.md).
     try procgen_check.check(allocator, collector, project, &world, rel);

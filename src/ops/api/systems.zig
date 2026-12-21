@@ -558,6 +558,52 @@ pub const AnimationGraphResult = struct {
     where: []const u8 = "",
 };
 
+// ─── Limb IK (docs/RENDERING.md -> "Limb IK") ─────────────────────────────
+
+/// One limb of a `LimbIk` and what the last tick measured (`limb_stats`).
+pub const LimbStat = struct {
+    entity: Entity,
+    /// The entity's name, or "".
+    name: []const u8,
+    /// The limb's own name, or "".
+    limb: []const u8,
+    bone: []const u8,
+    /// `free`, `reach` or `find`.
+    mode: []const u8,
+    /// Where it was told to go, in the world.
+    target: [3]f32,
+    /// Where it is held or going, in the world.
+    goal: [3]f32,
+    planted: bool,
+    stepping: bool,
+    /// How much of the IK shows, 0 to 1.
+    shown: f32,
+    /// The goal's distance from the chain's first joint over the chain's
+    /// length: over 1 is out of reach.
+    reach: f32,
+    /// Metres from the palm or sole to its goal.
+    gap: f32,
+    /// Millimetres the planted contact slid in the last tick.
+    drift_mm: f32,
+    /// Degrees between the palm or sole and the surface; null with no surface.
+    palm: ?f32,
+    /// Metres from the contact to the surface under it; null with none found.
+    surface: ?f32,
+    /// Fingers that touch.
+    touching: u8,
+    /// `find` hit a surface.
+    found: bool,
+    /// A bone it names is not in the model: it does nothing.
+    missing: bool,
+};
+
+/// `limb_stats`: every limb in the open world. Free with `Session.freeLimbStats`.
+pub const LimbStats = struct {
+    /// Whether the game is running: stopped, nothing is measured.
+    playing: bool,
+    limbs: []const LimbStat,
+};
+
 /// `crowd_spawn`: units into a crowd, in a disc on the ground.
 pub const CrowdSpawnRequest = struct {
     /// The entity carrying the `Crowd`.

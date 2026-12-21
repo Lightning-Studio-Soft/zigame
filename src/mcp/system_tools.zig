@@ -6,6 +6,7 @@ const std = @import("std");
 const api = @import("../ops/api.zig");
 const tools = @import("tools.zig");
 const tool_args = @import("tool_args.zig");
+const answer_budget = @import("answer_budget.zig");
 
 const Stringify = std.json.Stringify;
 const Context = tools.Context;
@@ -386,6 +387,119 @@ pub fn writeAnimationGraph(json: *Stringify, result: api.AnimationGraphResult) S
     }
     try json.objectField("where");
     try json.write(result.where);
+    try json.endObject();
+}
+
+// ─── Limb IK (docs/RENDERING.md -> "Limb IK") ─────────────────────────────
+
+/// `limb_stats`: every `LimbIk` limb with what the last tick measured. A lean
+/// answer (`answer_budget`): the rows stop at the budget and `next` says how
+/// to read the rest — `filter` (part of the entity's or the limb's name), or
+/// `detail` for every row with its target, goal and fingers.
+pub fn limbStats(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const filter = (try args.optionalString("filter")) orelse "";
+    const detail = (try args.optionalBool("detail")) orelse false;
+    const result = ctx.ops.limbStats(ctx.arena) catch |err| return writeOpsError(out, err);
+    var document: std.Io.Writer.Allocating = .init(ctx.arena);
+    var json: Stringify = .{ .writer = &document.writer };
+    try writeLimbStats(&json, result, .{ .filter = filter, .detail = detail, .budget = &document });
+    try writeTextResult(out, document.written());
+}
+
+/// Which rows `writeLimbStats` writes, and how much of each.
+pub const LimbStatsView = struct {
+    /// Part of the entity's or the limb's name, any case; "" is every limb.
+    filter: []const u8 = "",
+    /// Every row, and every field of it.
+    detail: bool = false,
+    /// The document being written, to stop at the budget (null: no budget).
+    budget: ?*std.Io.Writer.Allocating = null,
+};
+
+/// The `limb_stats` document: `{"playing", "total", "limbs": [...], "more", "next"}`.
+pub fn writeLimbStats(json: *Stringify, result: api.LimbStats, view: LimbStatsView) Stringify.Error!void {
+    var matched: usize = 0;
+    for (result.limbs) |stat| {
+        if (limbMatches(stat, view.filter)) matched += 1;
+    }
+    try json.beginObject();
+    try json.objectField("playing");
+    try json.write(result.playing);
+    try json.objectField("total");
+    try json.write(result.limbs.len);
+    if (view.filter.len > 0) {
+        try json.objectField("matched");
+        try json.write(matched);
+    }
+    try json.objectField("limbs");
+    try json.beginArray();
+    var shown: usize = 0;
+    for (result.limbs) |stat| {
+        if (!limbMatches(stat, view.filter)) continue;
+        if (view.budget) |document| {
+            if (!view.detail and document.written().len >= answer_budget.rows_chars) break;
+        }
+        try writeLimb(json, stat, view.detail);
+        shown += 1;
+    }
+    try json.endArray();
+    if (matched > shown) {
+        try json.objectField("more");
+        try json.write(matched - shown);
+        try json.objectField("next");
+        try json.print("\"{d} of {d} shown: filter (part of an entity's or a limb's name) narrows; detail: true answers every row\"", .{ shown, matched });
+    }
+    try json.endObject();
+}
+
+fn limbMatches(stat: api.LimbStat, filter: []const u8) bool {
+    return answer_budget.matches(stat.name, filter) or answer_budget.matches(stat.limb, filter);
+}
+
+fn writeLimb(json: *Stringify, stat: api.LimbStat, detail: bool) Stringify.Error!void {
+    try json.beginObject();
+    try json.objectField("entity");
+    try json.write(stat.entity);
+    try json.objectField("name");
+    try json.write(stat.name);
+    try json.objectField("limb");
+    try json.write(stat.limb);
+    try json.objectField("bone");
+    try json.write(stat.bone);
+    try json.objectField("mode");
+    try json.write(stat.mode);
+    try json.objectField("planted");
+    try json.write(stat.planted);
+    try json.objectField("reach");
+    try json.print("{d:.3}", .{stat.reach});
+    try json.objectField("gap");
+    try json.print("{d:.4}", .{stat.gap});
+    try json.objectField("drift_mm");
+    try json.print("{d:.3}", .{stat.drift_mm});
+    try json.objectField("palm");
+    if (stat.palm) |degrees| try json.print("{d:.2}", .{degrees}) else try json.write(null);
+    try json.objectField("surface");
+    if (stat.surface) |metres| try json.print("{d:.4}", .{metres}) else try json.write(null);
+    if (stat.missing) {
+        try json.objectField("missing");
+        try json.write(true);
+    }
+    if (stat.stepping) {
+        try json.objectField("stepping");
+        try json.write(true);
+    }
+    if (detail) {
+        try json.objectField("target");
+        try json.write(stat.target);
+        try json.objectField("goal");
+        try json.write(stat.goal);
+        try json.objectField("shown");
+        try json.write(stat.shown);
+        try json.objectField("touching");
+        try json.write(stat.touching);
+        try json.objectField("found");
+        try json.write(stat.found);
+    }
     try json.endObject();
 }
 

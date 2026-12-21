@@ -73,6 +73,7 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .fighter,
         .vat,
         .animation,
+        .limbs,
         .sfx,
         .music,
         .texture,

@@ -211,6 +211,8 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     const flash_store = world.getStore(components.typeId(components.HitFlash));
     // And for `AnimationLayers`: only an entity that has them asks for a plan.
     const layers_store = animation.layers.storeOf(world);
+    // And for limb IK: only a world where a tick bent a limb looks one up.
+    const limbs_store = animation.layers.limbStoreOf(world);
     for (world.entitiesWith(components.MeshRenderer)) |entity| {
         const renderer = world.getComponent(entity, components.MeshRenderer) orelse continue;
         if (!renderer.visible) continue;
@@ -299,9 +301,16 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
             // of the model shares it (and the pose cache shares the pose).
             const recipe: ?animation.Recipe = if (animator_component) |state| animation.motion.recipeFor(&asset.model, state, world.getComponent(entity, components.BlendTree)) else null;
             const layered = if (layers_store) |store| store.getPtr(entity) != null else false;
-            const plan: ?animation.Plan = if (layered)
+            var plan: ?animation.Plan = if (layered)
                 self.planFor(arena, world, entity, &asset.model, recipe, animator_component)
             else if (recipe) |base| .{ .base = base } else null;
+            // The limbs the tick bent (`LimbIk`), after the clips and layers.
+            if (limbs_store != null) {
+                if (animation.layers.limbsOf(world, entity)) |solve| {
+                    if (plan == null) plan = .{ .base = .{} };
+                    plan.?.limbs = solve;
+                }
+            }
             // Where the tick found this entity's feet should go (foot IK),
             // or null — then the clip is drawn as it is.
             const ik: ?*const animation.foot_ik.Targets = if (world.getComponent(entity, animation.foot_ik.Targets)) |targets| (if (targets.any() and targets.weight > 0) targets else null) else null;

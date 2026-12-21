@@ -484,6 +484,11 @@ zig-out/bin/zigame animation <dir> graph <entity|file> [--out g.png] [--frames N
                                                # --frames N of play, lit, with its parameters and last events; a file as it starts. Prints the
                                                # path (default .zigame/graphs/<name>.png), size, counts, overlaps (0: nothing crosses) and
                                                # where each layer is — the animation_graph op / `/animation_graph` (docs/EDITOR.md -> "The state graph")
+zig-out/bin/zigame limbs <dir> [--seconds N] [--json]  # every LimbIk limb in the start scene: its mode, whether it is planted, reach
+                                               # (over 1 is out of reach), gap to its goal, contact drift in mm per frame, palm or
+                                               # sole angle to the surface and the contact's distance from it — the limb_stats op /
+                                               # `/limb_stats` (docs/RENDERING.md → "Limb IK"). --seconds N plays that long headless
+                                               # first; without it the limbs are listed as the scene has them, nothing measured
 zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--json]
                                                # N sessions of the project in THIS process through a simulated network (one seed: the same run
                                                # everywhere), random inputs per player, in lockstep or rollback: in sync, or the first desync

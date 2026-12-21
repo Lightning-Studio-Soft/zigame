@@ -24,6 +24,7 @@ const animation_layers = @import("../components/animation_layers.zig");
 const motion = @import("motion.zig");
 const pose_mod = @import("pose.zig");
 const root_motion = @import("root_motion.zig");
+const limb_ik = @import("limb_ik.zig");
 
 const Allocator = std.mem.Allocator;
 const World = world_mod.World;
@@ -64,11 +65,27 @@ comptime {
 }
 
 /// Everything an entity's skeleton plays: the `Animator`'s recipe (empty, the
-/// rest pose, when it plays nothing) and the layers over it.
+/// rest pose, when it plays nothing), the layers over it, and the limbs its
+/// `LimbIk` bends after them (the tick's `limb_ik.Solve`, or none).
 pub const Plan = struct {
     base: motion.Recipe,
     layers: []const Playing = &.{},
+    limbs: ?*const limb_ik.Solve = null,
 };
+
+/// The limbs the last tick left beside `entity` (`limb_ik.Solve`), or null
+/// when they change nothing.
+pub fn limbsOf(world: *const World, entity: Entity) ?*const limb_ik.Solve {
+    const solve = world.getComponent(entity, limb_ik.Solve) orelse return null;
+    return if (solve.any()) solve else null;
+}
+
+/// The store of `limb_ik.Solve`, or null when no tick bent a limb: a frame
+/// asks it once, so a world without limb IK pays one lookup in all.
+pub fn limbStoreOf(world: *const World) ?*@import("../ecs/erased_store.zig").ErasedStore {
+    const store = world.getStore(component_meta.typeId(limb_ik.Solve)) orelse return null;
+    return if (store.entities().len > 0) store else null;
+}
 
 /// The store of `AnimationLayers`, or null when nobody has one — asked once a
 /// tick or a frame, so a world without layers pays one lookup in all.
@@ -178,10 +195,19 @@ fn treeOf(world: *const World, entity: Entity, name: []const u8) ?*const BlendTr
     return world.getComponent(treeEntity(world, entity, name) orelse return null, BlendTree);
 }
 
-/// What `entity` plays on `model` this frame: its `Animator`, its `BlendTree`
-/// and its `AnimationLayers`, as they stand. Null when that is nothing and the
-/// model is at rest. The layers live in `scratch`.
+/// What `entity` plays on `model` this frame: its `Animator`, its `BlendTree`,
+/// its `AnimationLayers` and its limbs, as they stand. Null when that is
+/// nothing and the model is at rest. The layers live in `scratch`.
 pub fn planOf(scratch: Allocator, world: *const World, entity: Entity, model: *const gltf.Model) ?Plan {
+    const limbs = limbsOf(world, entity);
+    var plan = clipPlanOf(scratch, world, entity, model) orelse (if (limbs != null) Plan{ .base = .{} } else return null);
+    plan.limbs = limbs;
+    return plan;
+}
+
+/// `planOf` without the limbs: what the clips and layers alone play (what
+/// limb IK bends from).
+pub fn clipPlanOf(scratch: Allocator, world: *const World, entity: Entity, model: *const gltf.Model) ?Plan {
     const state = world.getComponent(entity, components.Animator);
     const base: ?motion.Recipe = if (state) |animator| motion.recipeFor(model, animator, world.getComponent(entity, BlendTree)) else null;
     const stack = world.getComponent(entity, AnimationLayers) orelse return .{ .base = base orelse return null };
@@ -273,6 +299,9 @@ pub fn evaluate(allocator: Allocator, model: *const gltf.Model, plan: *const Pla
     var pose = try motion.evaluatePose(allocator, model, &plan.base);
     errdefer pose.deinit(allocator);
     try apply(allocator, model, &pose, plan.layers);
+    // The limbs bend what the clips and layers made (docs/RENDERING.md →
+    // "Limb IK").
+    if (plan.limbs) |solve| try limb_ik.apply(allocator, model, &pose, solve);
     return pose;
 }
 
