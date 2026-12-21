@@ -6,7 +6,9 @@
 //! or off, and **Check for updates** there (or `zigame update check`) asks now.
 //! What is fetched is the `runtimes.json` every release carries,
 //! `<release_repository>/releases/latest/download/runtimes.json` (GitHub's
-//! "latest" skips pre-releases): its `engine` is the version, its `release`
+//! "latest" skips pre-releases), or on the pre-release channel (`Channel`) the
+//! copy the fixed `channel-pre` release keeps of the newest release's, full or
+//! pre-release: its `engine` is the version, its `release`
 //! the page. Nothing else is sent: no id, no engine version, a fixed
 //! `user-agent`. Nothing installs itself either; a newer version is a line
 //! with a Download link that opens the release page.
@@ -103,9 +105,90 @@ pub const Choice = enum {
     off,
 };
 
+/// **Which releases are offered** (Settings → General → Privacy, `zigame
+/// update channel`): the version check, Update and restart and the automatic
+/// download all read the channel's lists. Whatever the channel, only a
+/// version newer than the running one is offered, so going back to `stable`
+/// from a release candidate offers nothing until a newer full release.
+pub const Channel = enum {
+    /// Full releases only: GitHub's "latest" (the default).
+    stable,
+    /// Betas and release candidates too: the fixed `channel-pre` release,
+    /// whose files are always the newest release's, full or pre-release.
+    pre_release,
+
+    /// The word a person types and the files keep.
+    pub fn word(self: Channel) []const u8 {
+        return switch (self) {
+            .stable => "stable",
+            .pre_release => "pre-release",
+        };
+    }
+
+    /// The channel `text` names, or null.
+    pub fn parse(text: []const u8) ?Channel {
+        inline for (std.meta.tags(Channel)) |channel| {
+            if (std.mem.eql(u8, text, channel.word())) return channel;
+        }
+        return null;
+    }
+
+    /// A word this zigame does not know (a hand edit, a later channel) reads
+    /// as `stable`, rather than failing the whole `editor.json`.
+    pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) !Channel {
+        const text = try std.json.innerParse([]const u8, allocator, source, options);
+        return parse(text) orelse .stable;
+    }
+
+    pub fn jsonParseFromValue(allocator: Allocator, source: std.json.Value, options: std.json.ParseOptions) !Channel {
+        const text = try std.json.innerParseFromValue([]const u8, allocator, source, options);
+        return parse(text) orelse .stable;
+    }
+
+    pub fn jsonStringify(self: Channel, stringify: anytype) !void {
+        try stringify.write(self.word());
+    }
+};
+
+/// The fixed release the pre-release channel reads: its `runtimes.json` and
+/// `zigame-update.json` are copies of the newest release's
+/// (`tools/release/channel_pre.sh`, docs/PACKAGING.md → "Signing a release's
+/// list"). A GitHub pre-release that is never "latest".
+pub const pre_release_tag = "channel-pre";
+/// What the pre-release channel's check fetches.
+pub const pre_release_url = runtimes.release_repository ++ "/releases/download/" ++ pre_release_tag ++ "/" ++ runtimes.release_manifest_name;
+/// Every release, pre-releases first: Release notes on the pre-release
+/// channel before a check kept a page.
+pub const releases_page = runtimes.release_repository ++ "/releases";
+
+/// The `runtimes.json` the check reads on `channel`.
+pub fn channelUrl(channel: Channel) []const u8 {
+    return switch (channel) {
+        .stable => latest_url,
+        .pre_release => pre_release_url,
+    };
+}
+
+/// The page with the newest release of `channel`, before a check kept one.
+pub fn channelPage(channel: Channel) []const u8 {
+    return switch (channel) {
+        .stable => latest_page,
+        .pre_release => releases_page,
+    };
+}
+
+/// A version this module keeps with a `-pre` part: a beta or a release
+/// candidate.
+pub fn isPreRelease(text: []const u8) bool {
+    return validVersion(text) and std.mem.indexOfScalar(u8, text, '-') != null;
+}
+
 /// What `editor.json` keeps under `"update_check"`.
 pub const State = struct {
     choice: Choice = .not_asked,
+    /// Which releases are offered: `stable` unless the person chose betas
+    /// and release candidates.
+    channel: Channel = .stable,
     /// Unix seconds of the last check GitHub answered (0: never).
     checked_at: i64 = 0,
     /// The newest version that check read ("" when none).
@@ -130,10 +213,20 @@ pub const State = struct {
     }
 
     /// The page Download opens for the newest version: the one kept, else
-    /// the latest release's.
+    /// the channel's newest (`channelPage`).
     pub fn downloadPage(self: *const State) []const u8 {
         const kept = self.page.slice();
-        return if (kept.len > 0 and validPage(kept)) kept else latest_page;
+        return if (kept.len > 0 and validPage(kept)) kept else channelPage(self.channel);
+    }
+
+    /// The page Release notes opens: on `stable` the latest release's, as
+    /// always; on `pre_release` the newest kept one's, which may be a
+    /// release candidate's, else every release.
+    pub fn notesPage(self: *const State) []const u8 {
+        return switch (self.channel) {
+            .stable => latest_page,
+            .pre_release => self.downloadPage(),
+        };
     }
 };
 
@@ -243,12 +336,12 @@ pub fn parseRelease(allocator: Allocator, bytes: []const u8) ?Release {
     return .{ .version = .of(engine), .page = .of(page) };
 }
 
-/// GET `latest_url` through `fetcher` and read it. At most `max_bytes` are
-/// taken; a longer answer is `unreadable`.
-pub fn fetchLatest(allocator: Allocator, fetcher: update.Fetcher) Fetched {
+/// GET `channel`'s `runtimes.json` (`channelUrl`) through `fetcher` and read
+/// it. At most `max_bytes` are taken; a longer answer is `unreadable`.
+pub fn fetchChannel(allocator: Allocator, fetcher: update.Fetcher, channel: Channel) Fetched {
     var buffer: [max_bytes]u8 = undefined;
     var sink: std.Io.Writer = .fixed(&buffer);
-    fetcher.fetch(latest_url, &sink) catch |err| return switch (err) {
+    fetcher.fetch(channelUrl(channel), &sink) catch |err| return switch (err) {
         // The answer outgrew the buffer: GitHub said something, too much.
         error.WriteFailed => .unreadable,
         else => .offline,
@@ -307,6 +400,21 @@ pub const Refresh = struct {
     fetched: ?Fetched = null,
 };
 
+/// **The one function behind every door that changes the channel** (the
+/// Settings row, `zigame update channel`, the agent's `set_update_channel`).
+/// What the last check kept is the other channel's answer, so it is
+/// forgotten and the daily check is due at once; the person's other answers
+/// (the daily check, Install updates automatically, a dismissed version)
+/// stay. True when it changed.
+pub fn setChannel(state: *State, channel: Channel) bool {
+    if (state.channel == channel) return false;
+    state.channel = channel;
+    state.checked_at = 0;
+    state.newest = .{};
+    state.page = .{};
+    return true;
+}
+
 /// Whether `mode` fetches now.
 pub fn shouldFetch(state: *const State, now: i64, mode: Mode) bool {
     return switch (mode) {
@@ -320,7 +428,7 @@ pub fn shouldFetch(state: *const State, now: i64, mode: Mode) bool {
 /// build that forgot its fake): `offline`, without a request.
 pub fn refresh(allocator: Allocator, state: *State, fetcher: ?update.Fetcher, now: i64, mode: Mode) Refresh {
     if (!shouldFetch(state, now, mode)) return .{};
-    const fetched: Fetched = if (fetcher) |live| fetchLatest(allocator, live) else .offline;
+    const fetched: Fetched = if (fetcher) |live| fetchChannel(allocator, live, state.channel) else .offline;
     record(state, fetched, now);
     return .{ .fetched = fetched };
 }
@@ -336,6 +444,7 @@ pub fn writeWords(out: *std.Io.Writer, state: *const State, done: Refresh, curre
     var buffer: [96]u8 = undefined;
     try out.print("{s}\n", .{said.sentence(&buffer, current, state.newest.slice())});
     try out.print("this zigame: {s}\n", .{current});
+    if (state.channel == .pre_release) try out.writeAll("channel:     pre-release (betas and release candidates)\n");
     switch (fetched) {
         .found => |release| {
             try out.print("newest:      {s}\nrelease:     {s}\n", .{ release.version.slice(), state.downloadPage() });
@@ -362,6 +471,8 @@ fn writeReport(json: *std.json.Stringify, state: *const State, done: Refresh, cu
     try json.write(current);
     try json.objectField("daily_check");
     try json.write(@tagName(state.choice));
+    try json.objectField("channel");
+    try json.write(state.channel.word());
     try json.objectField("checked_now");
     try json.write(done.fetched != null);
     if (done.fetched) |fetched| {

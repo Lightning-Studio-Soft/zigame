@@ -458,11 +458,43 @@ pub fn isNewer(candidate: []const u8, current: []const u8) bool {
         if (left_value != right_value) return left_value > right_value;
     }
     // Same numbers: a release beats a pre-release, and one pre-release beats
-    // another by plain text order (`rc.2` > `rc.1`, `beta` < `rc`).
+    // another by SemVer's precedence (`preReleaseOrder`).
     if (left.pre_release == null and right.pre_release == null) return false;
     if (left.pre_release == null) return true;
     if (right.pre_release == null) return false;
-    return std.mem.order(u8, left.pre_release.?, right.pre_release.?) == .gt;
+    return preReleaseOrder(left.pre_release.?, right.pre_release.?) == .gt;
+}
+
+/// SemVer's order of two pre-release parts: dot-separated identifiers
+/// compared left to right, digits-only ones as numbers (`rc.10` > `rc.9`),
+/// below any with a letter (`1` < `alpha`), others as text (`beta` < `rc`);
+/// when every identifier matches, the one with more is newer (`rc.1` > `rc`).
+fn preReleaseOrder(left: []const u8, right: []const u8) std.math.Order {
+    var left_parts = std.mem.splitScalar(u8, left, '.');
+    var right_parts = std.mem.splitScalar(u8, right, '.');
+    while (true) {
+        const left_part = left_parts.next() orelse return if (right_parts.next() == null) .eq else .lt;
+        const right_part = right_parts.next() orelse return .gt;
+        const left_number = numericIdentifier(left_part);
+        const right_number = numericIdentifier(right_part);
+        const order: std.math.Order = if (left_number != null and right_number != null)
+            std.math.order(left_number.?, right_number.?)
+        else if (left_number != null)
+            .lt
+        else if (right_number != null)
+            .gt
+        else
+            std.mem.order(u8, left_part, right_part);
+        if (order != .eq) return order;
+    }
+}
+
+/// The value of a digits-only identifier, or null for any other (one too long
+/// for a u64 sorts as text, after every number).
+fn numericIdentifier(part: []const u8) ?u64 {
+    if (part.len == 0) return null;
+    for (part) |char| if (!std.ascii.isDigit(char)) return null;
+    return std.fmt.parseInt(u64, part, 10) catch null;
 }
 
 const VersionParts = struct {

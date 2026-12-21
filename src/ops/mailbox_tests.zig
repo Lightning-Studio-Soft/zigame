@@ -746,6 +746,9 @@ const StubOps = struct {
     fn applyEngineUpdate(_: *anyopaque, _: std.mem.Allocator) api.Error![]u8 {
         return error.NotSupported;
     }
+    fn setUpdateChannel(_: *anyopaque, _: std.mem.Allocator, _: []const u8) api.Error![]u8 {
+        return error.NotSupported;
+    }
     fn rollbackEngineUpdate(_: *anyopaque, _: std.mem.Allocator) api.Error![]u8 {
         return error.NotSupported;
     }
@@ -767,6 +770,7 @@ const StubOps = struct {
         .checkEngineUpdate = checkEngineUpdate,
         .applyEngineUpdate = applyEngineUpdate,
         .rollbackEngineUpdate = rollbackEngineUpdate,
+        .setUpdateChannel = setUpdateChannel,
         .listEngines = listEngines,
         .fetchEngine = fetchEngine,
         .keepEngine = keepEngine,

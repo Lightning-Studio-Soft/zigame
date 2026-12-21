@@ -1034,6 +1034,10 @@ pub const Ops = struct {
         /// Go back to the version the last update replaced, restarting into
         /// it, as JSON (caller frees). Only after the person's yes on the card.
         rollbackEngineUpdate: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]u8,
+        /// Which releases the version check and zigame's own update read
+        /// (`stable` or `pre-release`), as JSON (caller frees). Only after the
+        /// person's yes on the card.
+        setUpdateChannel: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, channel: []const u8) Error![]u8,
         /// The zigame versions kept on this machine, the one the project
         /// names and a download under way, as JSON (caller frees).
         listEngines: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]u8,
@@ -1823,6 +1827,13 @@ pub const Ops = struct {
     /// download), restarting into it. Caller frees.
     pub fn rollbackEngineUpdate(self: Ops, allocator: std.mem.Allocator) Error![]u8 {
         return self.vtable.rollbackEngineUpdate(self.ctx, allocator);
+    }
+    /// **The update channel**: `stable` (full releases only) or
+    /// `pre-release` (betas and release candidates too), for the version
+    /// check, Update and restart and the automatic download. Only a newer
+    /// version is ever offered. Caller frees.
+    pub fn setUpdateChannel(self: Ops, allocator: std.mem.Allocator, channel: []const u8) Error![]u8 {
+        return self.vtable.setUpdateChannel(self.ctx, allocator, channel);
     }
     /// **The zigame versions side by side** (docs/PACKAGING.md → "Engines kept
     /// side by side"): the one running, the one the project names, the ones

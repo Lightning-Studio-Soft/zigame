@@ -1,6 +1,7 @@
 const std = @import("std");
 const expect = std.testing.expect;
 const settings = @import("settings.zig");
+const engine_release = @import("../package/engine_release.zig");
 
 test "settings round-trip through JSON" {
     const original = settings.Settings{ .split_ratio = 0.55 };
@@ -63,4 +64,35 @@ test "a hand-edited compaction window is clamped into the 100k-1M Claude Code ac
     // The choices the sheet offers, in its order: 200k, 300k, 400k, Auto.
     try std.testing.expectEqual(@as(usize, 4), settings.agent_compact_choices.len);
     try std.testing.expectEqual(@as(?u32, null), settings.agent_compact_choices[3]);
+}
+
+test "the update channel survives a restart, and a word a later zigame writes reads as stable" {
+    const allocator = std.testing.allocator;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(std.testing.io, &buffer);
+    const file = try std.fs.path.join(allocator, &.{ buffer[0..length], settings.file_name });
+    defer allocator.free(file);
+    {
+        var store = settings.Store.loadPath(allocator, file);
+        defer store.deinit();
+        try std.testing.expectEqual(engine_release.Channel.stable, store.current.update_check.channel);
+        try expect(engine_release.setChannel(&store.current.update_check, .pre_release));
+        store.save();
+    }
+    {
+        // The next start reads it back.
+        var store = settings.Store.loadPath(allocator, file);
+        defer store.deinit();
+        try std.testing.expectEqual(engine_release.Channel.pre_release, store.current.update_check.channel);
+    }
+    const json = try settings.encode(allocator, .{ .update_check = .{ .channel = .pre_release } });
+    defer allocator.free(json);
+    try expect(std.mem.indexOf(u8, json, "\"channel\": \"pre-release\"") != null);
+    // A word this zigame does not know: stable, and the rest of the file still reads.
+    const later = try settings.parse(allocator, "{\"split_ratio\": 0.5, \"update_check\": {\"choice\": \"on\", \"channel\": \"nightly\"}}");
+    try std.testing.expectEqual(engine_release.Channel.stable, later.update_check.channel);
+    try std.testing.expectEqual(engine_release.Choice.on, later.update_check.choice);
+    try expect(later.split_ratio == 0.5);
 }

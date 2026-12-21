@@ -678,6 +678,7 @@ pub const commands = [_]Command{
     // zigame's own install, never the project: nothing to checkpoint.
     .{ .name = "apply_engine_update", .tool = "apply_engine_update", .usage = "/apply_engine_update", .help = "Update zigame and restart into the new version (asks first).", .checkpoint = .never },
     .{ .name = "rollback_engine_update", .tool = "rollback_engine_update", .usage = "/rollback_engine_update", .help = "Go back to the zigame version the last update replaced (asks first).", .checkpoint = .never },
+    .{ .name = "set_update_channel", .tool = "set_update_channel", .usage = "/set_update_channel stable|pre-release", .help = "Offer betas and release candidates too (pre-release), or full releases only (stable); asks first.", .positionals = &.{"channel"}, .checkpoint = .never },
     // The person's own store of engines, never the project's files.
     .{ .name = "list_engines", .tool = "list_engines", .usage = "/list_engines", .help = "The zigame versions on this computer and the one this project runs on.", .checkpoint = .never },
     .{ .name = "fetch_engine", .tool = "fetch_engine", .usage = "/fetch_engine <version>", .help = "Download a zigame version and keep it beside the others (asks first).", .positionals = &.{"version"}, .required = 1, .checkpoint = .never },

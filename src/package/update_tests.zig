@@ -191,6 +191,32 @@ test "version comparison is semver-ish and never promotes rubbish" {
     }
 }
 
+test "pre-releases order by SemVer: a numbered identifier by its number, rc.10 after rc.9" {
+    const table = [_]struct { candidate: []const u8, current: []const u8, newer: bool }{
+        .{ .candidate = "1.1.0-rc.10", .current = "1.1.0-rc.9", .newer = true },
+        .{ .candidate = "1.1.0-rc.9", .current = "1.1.0-rc.10", .newer = false },
+        .{ .candidate = "1.1.0-beta.11", .current = "1.1.0-beta.2", .newer = true },
+        .{ .candidate = "1.1.0-rc.1", .current = "1.1.0-beta.11", .newer = true },
+        // More identifiers, the rest equal: newer.
+        .{ .candidate = "1.1.0-rc.1", .current = "1.1.0-rc", .newer = true },
+        .{ .candidate = "1.1.0-rc", .current = "1.1.0-rc.1", .newer = false },
+        // A number sorts before letters.
+        .{ .candidate = "1.1.0-alpha", .current = "1.1.0-1", .newer = true },
+        .{ .candidate = "1.1.0-1", .current = "1.1.0-alpha", .newer = false },
+        .{ .candidate = "1.1.0-rc.2", .current = "1.1.0-rc.2", .newer = false },
+        // A release still beats every one of its pre-releases.
+        .{ .candidate = "1.1.0", .current = "1.1.0-rc.10", .newer = true },
+        .{ .candidate = "1.1.0-rc.10", .current = "1.1.0", .newer = false },
+    };
+    for (table) |row| {
+        const actual = update.isNewer(row.candidate, row.current);
+        if (actual != row.newer) {
+            std.debug.print("isNewer(\"{s}\", \"{s}\") = {}, expected {}\n", .{ row.candidate, row.current, actual, row.newer });
+            return error.TestUnexpectedResult;
+        }
+    }
+}
+
 test "an artefact's kind comes from its URL" {
     try expectEqual(update.Kind.bundle, update.kindFromUrl("https://x.dev/My_Game-1.0.0-linux-x86_64.tar.gz"));
     try expectEqual(update.Kind.bundle, update.kindFromUrl("https://x.dev/g.tar?token=1"));

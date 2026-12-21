@@ -1518,3 +1518,17 @@ test "update apply and rollback take nothing; the helper takes its folder; new-k
         try expect(std.mem.indexOf(u8, out.written(), syntax) != null);
     }
 }
+
+test "update channel prints the channel, or takes stable or pre-release" {
+    const shown = try parse(&.{ "update", "channel" });
+    try expectEqual(args.UpdateAction.channel, shown.update_action.?);
+    try expectEqual(@as(usize, 0), shown.rest().len);
+    const chosen = try parse(&.{ "update", "channel", "pre-release" });
+    try expectEqualStrings("pre-release", chosen.rest()[0]);
+    try expect(chosen.dir == null);
+    try expectError(error.TooManyArguments, parse(&.{ "update", "channel", "stable", "extra" }));
+    var out: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer out.deinit();
+    try args.usage(&out.writer);
+    try expect(std.mem.indexOf(u8, out.written(), "zigame update channel [stable|pre-release]") != null);
+}

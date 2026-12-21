@@ -11,7 +11,10 @@
 //!   size and SHA-256, and is signed with the key whose public half is built
 //!   in (`update_release_key.zig`). A build with no key never updates itself.
 //!   It is not `runtimes.json`: that file is the pin embedded in the binary,
-//!   so it cannot name the downloads the binary ships in.
+//!   so it cannot name the downloads the binary ships in. The person's
+//!   channel (`engine_release.Channel`, `manifestUrl`) picks whose list:
+//!   GitHub's latest release, or the fixed `channel-pre` release's copy of
+//!   the newest one, full or pre-release.
 //! - **The work folder** is the person's own: `<data>/zigame/update/<id>`
 //!   (`%LOCALAPPDATA%`, `~/Library/Application Support`, `$XDG_STATE_HOME` or
 //!   `~/.local/state`; `<id>` names the install), made `0700` and refused when
@@ -54,6 +57,18 @@ const log = @import("../util/log.zig").scoped(.update);
 pub const manifest_name = "zigame-update.json";
 /// Where the newest release's list is (GitHub's "latest" skips pre-releases).
 pub const latest_manifest_url = runtimes.release_repository ++ "/releases/latest/download/" ++ manifest_name;
+/// The pre-release channel's list: the fixed `channel-pre` release's copy of
+/// the newest release's, full or pre-release (`engine_release.Channel`),
+/// signed with the same key and believed by the same rules.
+pub const pre_release_manifest_url = runtimes.release_repository ++ "/releases/download/" ++ engine_release.pre_release_tag ++ "/" ++ manifest_name;
+
+/// The list `channel` reads.
+pub fn manifestUrl(channel: engine_release.Channel) []const u8 {
+    return switch (channel) {
+        .stable => latest_manifest_url,
+        .pre_release => pre_release_manifest_url,
+    };
+}
 /// The built-in public key; empty in a build without one.
 pub const public_key: []const u8 = release_key.public_key;
 /// The folder beside the swapped entries (`Install.side`), made only when a

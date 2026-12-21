@@ -237,6 +237,9 @@ pub fn downloadFor(sandbox: *const Sandbox, kind: Kind, label: []const u8) ![]u8
 
 /// A fake network: the list at `list_url`, one download at its URL.
 pub const FakeNet = struct {
+    /// Where the list is served: a channel's own URL, for a test that follows
+    /// one.
+    list_at: []const u8 = list_url,
     list: []const u8 = "",
     download_url: []const u8 = "",
     download: []const u8 = "",
@@ -272,7 +275,7 @@ pub const FakeNet = struct {
             return error.OutOfMemory;
         };
         if (self.offline) return error.FetchFailed;
-        if (std.mem.eql(u8, url, list_url)) {
+        if (std.mem.eql(u8, url, self.list_at)) {
             sink.writeAll(self.list) catch return error.WriteFailed;
             return;
         }

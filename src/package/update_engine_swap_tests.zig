@@ -17,7 +17,8 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
-/// An install of `kind` running 1.1.0, with 1.2.0 staged.
+/// An install of `kind` running 1.1.0, with 1.2.0 (or `initWith`'s version)
+/// staged.
 const World = struct {
     sandbox: Sandbox,
     install: engine.Install,
@@ -26,13 +27,17 @@ const World = struct {
     app_check: testing_support.FakeAppCheck = .{},
 
     fn init(kind: Kind) !World {
+        return initWith(kind, "1.2.0");
+    }
+
+    fn initWith(kind: Kind, version: []const u8) !World {
         var sandbox = try Sandbox.init();
         errdefer sandbox.deinit();
         var install = try testing_support.installed(&sandbox, kind, "1.1.0");
         errdefer install.deinit(allocator);
         var net: FakeNet = .{};
         defer net.deinit();
-        try testing_support.serveRelease(&net, &sandbox, kind, "1.2.0", .{});
+        try testing_support.serveRelease(&net, &sandbox, kind, version, .{ .version = version });
         var app_check: testing_support.FakeAppCheck = .{};
         const public = try testing_support.testPublic(7);
         const staged = engine.stage(.{
@@ -351,4 +356,40 @@ test "an MSI install hands the update to Windows Installer and swaps no file" {
     var buffer: [64]u8 = undefined;
     try expectEqualStrings("1.1.0", try world.live(&buffer));
     try expect(world.has(engine.pending_name));
+}
+
+test "on the stable channel a staged release candidate is dropped; a full release and a Go back stay" {
+    {
+        var world = try World.initWith(.linux_folder, "1.2.0-rc.1");
+        defer world.deinit();
+        try expect(world.has(engine.pending_name));
+        try expect(swap.dropPreRelease(allocator, io, &world.install));
+        try expect(!world.has(engine.pending_name));
+        try expect(!world.has(engine.staged_dir_name));
+        // The next start puts nothing in place, and there is nothing left to drop.
+        try expectEqual(swap.Outcome.nothing, swap.applyPending(world.options("1.1.0")).outcome);
+        try expect(!swap.dropPreRelease(allocator, io, &world.install));
+        var buffer: [64]u8 = undefined;
+        try expectEqualStrings("1.1.0", try world.live(&buffer));
+    }
+    {
+        var world = try World.init(.linux_folder);
+        defer world.deinit();
+        try expect(!swap.dropPreRelease(allocator, io, &world.install));
+        try expect(world.has(engine.pending_name));
+        try expect(world.has(engine.staged_dir_name));
+    }
+    {
+        // The person's Go back to a release candidate is theirs: it stays.
+        var world = try World.init(.linux_folder);
+        defer world.deinit();
+        try engine.writeMarker(allocator, io, &world.install, engine.pending_name, engine.Pending{
+            .zigame_engine_update = engine.format_version,
+            .version = "1.1.0-rc.2",
+            .kind = @tagName(Kind.linux_folder),
+            .back = true,
+        });
+        try expect(!swap.dropPreRelease(allocator, io, &world.install));
+        try expect(world.has(engine.pending_name));
+    }
 }

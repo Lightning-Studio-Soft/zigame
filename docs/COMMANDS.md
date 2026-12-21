@@ -157,7 +157,8 @@ zig-out/bin/zigame docs components [--out <file>]            # the component ref
 zig-out/bin/zigame --version                                 # `zigame <engine version>` (src/version.zig; `zigame version` is the NAMED versions)
 zig-out/bin/zigame update check [--json]                     # is a newer zigame out? asks GitHub once, now (the editor's Check for updates):
                                                # this version, the newest and its release page; installs nothing; exit 1 when
-                                               # GitHub could not be reached or read. Kept in your editor.json, never a project
+                                               # GitHub could not be reached or read. Kept in your editor.json, never a project.
+                                               # Reads the channel `update channel` names
 zig-out/bin/zigame update apply                              # update this copy of zigame (PACKAGING.md -> "zigame updates itself"): download
                                                # the newest release for this kind of install, check it against the signed
                                                # zigame-update.json, put it in place with no editor of it open (else at its next
@@ -165,6 +166,10 @@ zig-out/bin/zigame update apply                              # update this copy 
                                                # command exits. A package manager's copy or a folder you cannot write: says so, exit 1
                                                # Text only: the updater window shows only at the editor's own edges and in finish-msi
 zig-out/bin/zigame update rollback                           # go back to the version the last update replaced (kept on disk, no download)
+zig-out/bin/zigame update channel [stable|pre-release]       # which releases are offered, kept in your editor.json: stable (full releases only,
+                                               # the default) or pre-release (betas and release candidates too); no word prints it.
+                                               # check, apply and the editor follow it; only a newer version is ever offered, and
+                                               # back on stable a pre-release staged for the next start is dropped. Fetches nothing
 zig-out/bin/zigame update new-key <secret-key-file>          # maintainers: make the release key; the secret half to the file (never over one),
                                                # the public half printed, for src/package/update_release_key.zig
 zig-out/bin/zigame update sign <downloads-dir> <version> <secret-key-file>   # maintainers: write the release's signed

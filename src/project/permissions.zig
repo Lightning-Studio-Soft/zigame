@@ -84,9 +84,10 @@ pub const never_remembered = [_][]const u8{ "approve", "ExitPlanMode", "AskUserQ
 /// **Asked every time**: no "Always allow", and skipping every prompt skips
 /// none of them, though the person may always deny them. Replacing zigame
 /// itself, or going back to the version before, closes the editor and
-/// changes the program every project runs on; fetching another version
+/// changes the program every project runs on; the update channel decides
+/// which versions are offered to install; fetching another version
 /// brings a program onto the machine (docs/PRIVACY.md).
-pub const asked_every_time = [_][]const u8{ "apply_engine_update", "rollback_engine_update", "fetch_engine" };
+pub const asked_every_time = [_][]const u8{ "apply_engine_update", "rollback_engine_update", "set_update_channel", "fetch_engine" };
 
 fn askedEveryTime(key: []const u8) bool {
     for (asked_every_time) |name| {

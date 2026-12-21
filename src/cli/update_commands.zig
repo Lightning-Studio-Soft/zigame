@@ -1,4 +1,4 @@
-//! `zigame update apply | rollback | finish-msi | new-key | sign`: zigame
+//! `zigame update apply | rollback | channel | finish-msi | new-key | sign`: zigame
 //! updating itself, and the maintainer's half, the release's signed list
 //! (docs/PACKAGING.md → "zigame updates itself"). `update check` is in
 //! `commands.zig`.
@@ -7,6 +7,7 @@ const args_mod = @import("args.zig");
 const commands = @import("commands.zig");
 const package = @import("../package/package.zig");
 const updater_window = @import("../updater/window.zig");
+const editor_settings = @import("../editor/settings.zig");
 
 const Invocation = args_mod.Invocation;
 const Writer = std.Io.Writer;
@@ -16,6 +17,8 @@ const engine = package.update_engine;
 const run_mod = package.update_engine_run;
 const msi = package.update_engine_msi;
 const publish = package.update_engine_publish;
+const engine_release = package.engine_release;
+const swap = package.update_engine_swap;
 
 pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     const rest = invocation.rest();
@@ -30,6 +33,8 @@ pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
                 .io = init.io,
                 .found = &found,
                 .fetcher = run_mod.httpFetcher(&http, init.gpa, init.io),
+                // The list of the channel the person chose (`update channel`).
+                .manifest_url = engine.manifestUrl(editor_settings.readCurrent(init.gpa).update_check.channel),
             };
             const done = if (invocation.update_action.? == .apply)
                 try run_mod.applyCommand(options, out)
@@ -37,6 +42,7 @@ pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
                 try run_mod.rollbackCommand(options, out);
             return if (done) exit_ok else exit_failure;
         },
+        .channel => return runChannel(init, rest, out),
         .@"finish-msi" => {
             // Windows Installer's progress, and the started zigame's first frame,
             // in the updater window.
@@ -91,3 +97,47 @@ pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
 }
 
 const Found = engine.Found;
+
+/// `zigame update channel [stable|pre-release]`: print the channel, or set it
+/// in the person's `editor.json` through `engine_release.setChannel`, the
+/// function behind the Settings row and `set_update_channel`. Back on
+/// `stable`, a pre-release this install staged for its next start is dropped
+/// here: that start puts it in place before any editor could.
+fn runChannel(init: std.process.Init, rest: []const []const u8, out: *Writer) !u8 {
+    var store = editor_settings.Store.load(init.gpa);
+    defer store.deinit();
+    const state = &store.current.update_check;
+    if (rest.len == 0) {
+        try writeChannel(out, state.channel);
+        return exit_ok;
+    }
+    const chosen = engine_release.Channel.parse(rest[0]) orelse {
+        try out.print("zigame: {s} names no channel: stable (full releases only) or pre-release (betas and release candidates too)\n", .{rest[0]});
+        return exit_failure;
+    };
+    const changed = engine_release.setChannel(state, chosen);
+    store.save();
+    try writeChannel(out, chosen);
+    if (!changed) return exit_ok;
+    if (chosen == .stable) {
+        try out.writeAll("Only a full release newer than this zigame is offered now.\n");
+        var found = engine.detectSelf(init.gpa, init.io, .ofProcess(init.environ_map)) catch Found{ .none = .other_layout };
+        defer found.deinit(init.gpa);
+        switch (found) {
+            .install => |*install| if (swap.dropPreRelease(init.gpa, init.io, install)) {
+                try out.writeAll("The pre-release downloaded for the next start was dropped.\n");
+            },
+            .none => {},
+        }
+    } else {
+        try out.writeAll("The next check reads betas and release candidates too. Nothing downloads before Update and restart, zigame update apply, or Install updates automatically.\n");
+    }
+    return exit_ok;
+}
+
+fn writeChannel(out: *Writer, channel: engine_release.Channel) !void {
+    try out.print("zigame update channel: {s} ({s})\n", .{ channel.word(), switch (channel) {
+        .stable => "full releases only",
+        .pre_release => "betas and release candidates too",
+    } });
+}

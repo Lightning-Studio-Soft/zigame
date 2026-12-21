@@ -106,6 +106,43 @@ pub fn opRollbackEngineUpdate(ctx: *anyopaque, allocator: Allocator) api.Error![
     return updater.vtable.rollback(updater.context, allocator) catch error.OutOfMemory;
 }
 
+// ─── The update channel ──────────────────────────────────────────────────────
+
+/// The answer of a host that keeps no setting (`zigame mcp`).
+pub const no_channel_json = "{\"changed\":false,\"note\":\"the update channel is the editor's setting and this host has none; the person can run `zigame update channel stable` or `zigame update channel pre-release`\"}";
+
+/// `set_update_channel` (the vtable entry), after the person's yes on the
+/// card: `engine_release.setChannel` on the editor's live block, which the
+/// editor saves and its installer follows (a staged pre-release is dropped
+/// on `stable`). Nothing is fetched or downloaded here. JSON, caller frees.
+pub fn opSetUpdateChannel(ctx: *anyopaque, allocator: Allocator, word: []const u8) api.Error![]u8 {
+    const session = from(ctx);
+    const state = session.engine_update_host.state orelse return allocator.dupe(u8, no_channel_json) catch error.OutOfMemory;
+    const channel = engine_release.Channel.parse(word);
+    const changed = if (channel) |chosen| engine_release.setChannel(state, chosen) else false;
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    var json: std.json.Stringify = .{ .writer = &out.writer };
+    writeChannel(&json, state.channel, changed, channel == null) catch return error.OutOfMemory;
+    return out.toOwnedSlice() catch error.OutOfMemory;
+}
+
+fn writeChannel(json: *std.json.Stringify, channel: engine_release.Channel, changed: bool, unknown: bool) std.Io.Writer.Error!void {
+    try json.beginObject();
+    try json.objectField("channel");
+    try json.write(channel.word());
+    try json.objectField("changed");
+    try json.write(changed);
+    try json.objectField("note");
+    try json.write(if (unknown)
+        "that names no channel: stable (full releases only) or pre-release (betas and release candidates too)"
+    else switch (channel) {
+        .stable => "full releases only: a newer full release is offered, never an older version, so a release candidate running stays until one is out",
+        .pre_release => "betas and release candidates are offered too, from the next check; nothing downloads before Update and restart, or Install updates automatically when the person turned it on",
+    });
+    try json.endObject();
+}
+
 test {
     _ = @import("engine_update_ops_tests.zig");
 }

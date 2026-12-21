@@ -207,6 +207,15 @@ is not asked again. Settings → General → Privacy turns the daily check on or
 1.0.0 is the newest" or "Couldn't reach GitHub") and **Release notes** (the latest release's page).
 `zigame update check` does the same from a terminal.
 
+**Offer betas and release candidates**, in the same section and off by default, moves you to the
+pre-release channel: the check, Update and restart and Install updates automatically then offer the
+newest release, full or pre-release (`1.1.0-rc.1`, then `1.1.0-rc.2`, then `1.1.0`), and Release
+notes opens that version's page. Only a version newer than the one running is ever offered, so
+turning it off while you run a release candidate offers nothing until a newer full release, and a
+pre-release already downloaded for the next start is dropped. Turning it on or off forgets what the
+last check found, so the next one reads the new channel. `zigame update channel stable|pre-release`
+does the same from a terminal, and the agent's `set_update_channel` asks you first.
+
 With the daily check on, a newer version shows a line over the conversation: **Update and restart**
 downloads it, checks it, closes the editor and opens the new version; **Download** opens its
 release page in your browser; **Dismiss** hides that version. While it downloads, the line says how
@@ -227,9 +236,9 @@ version they name. A copy zigame cannot update (one
 from a package manager, a build from source, a folder you cannot write) says why and keeps
 Download. How it works: docs/PACKAGING.md → "zigame updates itself".
 
-The agent's `check_engine_update` reports the setting and the last result; its
-`apply_engine_update` and `rollback_engine_update` ask you on the approval card every time: the
-card offers no Always allow for them, and skipping every prompt skips neither.
+The agent's `check_engine_update` reports the setting, the channel and the last result; its
+`apply_engine_update`, `rollback_engine_update` and `set_update_channel` ask you on the approval
+card every time: the card offers no Always allow for them, and skipping every prompt skips none.
 `zigame update apply` and `zigame update rollback` do the same from a terminal. What is sent is
 in docs/PRIVACY.md.
 
