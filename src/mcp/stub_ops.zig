@@ -500,6 +500,7 @@ pub const StubOps = struct {
         .crowdStats = crowdStatsFn,
         .clothStats = clothStatsFn,
         .animationStates = animationStatesFn,
+        .animationGraph = animationGraphFn,
         .crowdSpawn = crowdSpawnFn,
         .crowdDamage = crowdDamageFn,
         .crowdQuery = crowdQueryFn,
@@ -1095,6 +1096,17 @@ pub const StubOps = struct {
         defer self.mutex.unlock(self.io);
         self.note("error", "animation_states: the stub has no AnimationStates on {d}", .{request.entity}) catch {};
         return error.InvalidComponent;
+    }
+
+    /// `animation_graph`: the stub draws nothing.
+    fn animationGraphFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.AnimationGraphRequest) api.Error!api.AnimationGraphResult {
+        _ = allocator;
+        _ = request;
+        const self = fromCtx(ctx);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.note("error", "animation_graph: the stub has no renderer", .{}) catch {};
+        return error.NotSupported;
     }
 
     /// `crowd_spawn`, `crowd_damage`, `crowd_query`: no crowd to reach.

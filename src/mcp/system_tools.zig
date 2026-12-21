@@ -327,6 +327,68 @@ pub fn writeAnimationStates(json: *Stringify, report: api.AnimationStatesReport)
     try json.endObject();
 }
 
+/// `animation_graph`: one machine drawn as the editor's state graph shows it,
+/// to a PNG (the `animation_graph` op). The answer is the path, the layout's
+/// numbers and where each layer is — a few hundred bytes — and the picture
+/// itself, inline, as `screenshot` answers.
+pub fn animationGraph(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const result = ctx.ops.animationGraph(ctx.arena, .{
+        .entity = try args.optionalEntity("entity"),
+        .file = try args.optionalString("file"),
+        .out = try args.optionalString("out"),
+        .scale = try args.optionalF32("scale", 1),
+    }) catch |err| return writeOpsError(out, err);
+    const png: ?[]u8 = tools.readProjectFile(ctx, result.path) catch null;
+    var document: std.Io.Writer.Allocating = .init(ctx.arena);
+    var json: Stringify = .{ .writer = &document.writer };
+    try writeAnimationGraph(&json, result);
+    try out.beginObject();
+    try out.objectField("content");
+    try out.beginArray();
+    try tool_args.writeTextBlock(out, document.written());
+    if (png) |bytes| {
+        const encoder = std.base64.standard.Encoder;
+        const encoded = encoder.encode(try ctx.arena.alloc(u8, encoder.calcSize(bytes.len)), bytes);
+        try out.beginObject();
+        try out.objectField("type");
+        try out.write("image");
+        try out.objectField("data");
+        try out.write(encoded);
+        try out.objectField("mimeType");
+        try out.write("image/png");
+        try out.endObject();
+    }
+    try out.endArray();
+    try out.endObject();
+}
+
+/// The `animation_graph` document. `unshown` only when a transition could not
+/// be drawn.
+pub fn writeAnimationGraph(json: *Stringify, result: api.AnimationGraphResult) Stringify.Error!void {
+    try json.beginObject();
+    try json.objectField("path");
+    try json.write(result.path);
+    try json.objectField("machine");
+    try json.write(result.machine);
+    try json.objectField("width");
+    try json.write(result.width);
+    try json.objectField("height");
+    try json.write(result.height);
+    try json.objectField("states");
+    try json.write(result.states);
+    try json.objectField("transitions");
+    try json.write(result.transitions);
+    try json.objectField("overlaps");
+    try json.write(result.overlaps);
+    if (result.unshown > 0) {
+        try json.objectField("unshown");
+        try json.write(result.unshown);
+    }
+    try json.objectField("where");
+    try json.write(result.where);
+    try json.endObject();
+}
+
 /// `crowd_spawn`: units into a crowd; answers how many fit.
 pub fn crowdSpawn(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const result = ctx.ops.crowdSpawn(.{

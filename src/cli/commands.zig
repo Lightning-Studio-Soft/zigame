@@ -819,6 +819,8 @@ fn runMcp(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
     };
     defer if (renderer) |*live| live.deinit();
     if (renderer) |*live| session.setRenderer(live.renderer());
+    // The state graph's picture (`animation_graph`): a GPU of its own per call.
+    @import("../editor/state_graph_png.zig").install(session);
 
     // Lanes: a worker process per lane, started by lane_new.
     const lane_workers = try @import("../lanes/workers.zig").Workers.create(init.gpa, init.io, .{ .exe_path = try selfExePath(arena, init.io) });

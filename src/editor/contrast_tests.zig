@@ -229,7 +229,7 @@ const ProjectDir = struct {
 
 /// The sheets drawn over the picture, each opened the way its `/` command
 /// opens it, plus the two the tool bar opens (`F1`, Load snapshot).
-const Sheet = enum { settings, input, assets, theme, camera, prefabs, sounds, screens, scenes, publish, upgrade, shortcuts, snapshots, history };
+const Sheet = enum { settings, input, assets, theme, camera, prefabs, sounds, graph, screens, scenes, publish, upgrade, shortcuts, snapshots, history };
 
 fn openSheet(run: *ui_dump.Run, sheet: Sheet) void {
     const preview = &run.scene.preview;
@@ -241,6 +241,8 @@ fn openSheet(run: *ui_dump.Run, sheet: Sheet) void {
         .camera => preview.openCamera(),
         .prefabs => preview.openPrefabs(),
         .sounds => preview.openSounds(),
+        // Out of memory leaves it shut, and a sheet that did not open fails the sweep.
+        .graph => run.openGraphDemo() catch {},
         .screens => preview.openScreens(),
         .scenes => preview.openScenes(),
         .publish => preview.openPublish(),
@@ -260,6 +262,7 @@ fn closeSheets(run: *ui_dump.Run) void {
     preview.camera_sheet.open = false;
     preview.prefabs_sheet.open = false;
     preview.sound_sheet.open = false;
+    preview.state_graph_sheet.open = false;
     preview.screens_sheet.open = false;
     preview.scenes_sheet.open = false;
     preview.publish_sheet.open = false;

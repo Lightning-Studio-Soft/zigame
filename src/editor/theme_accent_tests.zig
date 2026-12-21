@@ -90,7 +90,7 @@ const Rule = struct {
     }
 };
 
-const accent_pairs = "theme.accentSoft()/accentSoftHover()/accentOnSoft(), or theme_dvui.overlayAccent() over the picture";
+const accent_pairs = "theme.accentSoft()/accentSoftHover()/accentOnSoft(), or theme_dvui.overlayAccent() over the picture, theme_dvui.strokeAccent() for a line";
 const status_pairs = "theme.statusSoft(base) for a chip, theme.statusWash(base) for a PANEL, theme.onStatusSoft(base) for its ink (or the danger/warning/success wrappers)";
 
 /// Spellings that mean "I built a tinted surface myself". Each is the exact

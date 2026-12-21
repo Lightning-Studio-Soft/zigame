@@ -223,6 +223,23 @@ pub fn overlayAccent(alpha: f32) Color {
     return ds.tokens.current.accent.opacity(alpha);
 }
 
+/// **Accent ink for a LINE that fades**, at `alpha`: a stroke a couple of
+/// pixels wide, never a fill. The state graph's running arrow and the ring
+/// round each lit state (`state_graph_view.zig`) are the lines it is for.
+///
+/// The derived pairs exist for SURFACES: a low-alpha accent under text
+/// composites to navy, and a box, a pill or a card takes `theme.accentSoft()`.
+/// A 2 px line carries no text; its alpha is what it says (the ring dims as a
+/// cross-fade leaves its state, the arrow under the progress is the road still
+/// to go). And the canvas it is drawn on sits on glass, over the picture, so
+/// there is no one opaque colour to mix it towards: an alpha is the only fade
+/// that is right over whatever is behind. Named here, beside `overlayAccent`,
+/// rather than as a `theme.accent.opacity(…)` in the drawing code
+/// (`theme_accent_tests.zig`).
+pub fn strokeAccent(alpha: f32) Color {
+    return ds.tokens.current.accent.opacity(std.math.clamp(alpha, 0, 1));
+}
+
 /// **The approval card's fill**: `ds.chat.approvalCard`'s own mix, for the
 /// editor's card of the same look (`approval_card.zig`, which shows the whole
 /// request where the design system's cuts it to a line).

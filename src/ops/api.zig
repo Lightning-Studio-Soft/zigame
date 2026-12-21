@@ -275,6 +275,8 @@ pub const AnimationStateRow = api_systems.AnimationStateRow;
 pub const AnimationStateParameter = api_systems.AnimationStateParameter;
 pub const AnimationStateTaken = api_systems.AnimationStateTaken;
 pub const AnimationStatesReport = api_systems.AnimationStatesReport;
+pub const AnimationGraphRequest = api_systems.AnimationGraphRequest;
+pub const AnimationGraphResult = api_systems.AnimationGraphResult;
 pub const CrowdSpawnRequest = api_systems.CrowdSpawnRequest;
 pub const CrowdSpawnResult = api_systems.CrowdSpawnResult;
 pub const CrowdDamageRequest = api_systems.CrowdDamageRequest;
@@ -1063,6 +1065,8 @@ pub const Ops = struct {
         clothStats: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!ClothStats,
         /// A character's animation state machine: states, parameters, the last transitions (caller frees).
         animationStates: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: AnimationStatesRequest) Error!AnimationStatesReport,
+        /// An animation state machine drawn as a graph into a PNG (caller frees the result's strings).
+        animationGraph: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: AnimationGraphRequest) Error!AnimationGraphResult,
         /// Units into a crowd; live state, never a checkpoint.
         crowdSpawn: *const fn (ctx: *anyopaque, request: CrowdSpawnRequest) Error!CrowdSpawnResult,
         /// Hurt or kill the units in a radius; the deaths are trace rows.
@@ -1888,6 +1892,12 @@ pub const Ops = struct {
     /// and the transitions of the last `request.frames` frames.
     pub fn animationStates(self: Ops, allocator: std.mem.Allocator, request: AnimationStatesRequest) Error!AnimationStatesReport {
         return self.vtable.animationStates(self.ctx, allocator, request);
+    }
+
+    /// An animation state machine as a graph in a PNG (docs/EDITOR.md → "The
+    /// state graph"): a character's, lit where it is, or a machine file's.
+    pub fn animationGraph(self: Ops, allocator: std.mem.Allocator, request: AnimationGraphRequest) Error!AnimationGraphResult {
+        return self.vtable.animationGraph(self.ctx, allocator, request);
     }
     /// Units into a crowd, in a disc on the ground.
     pub fn crowdSpawn(self: Ops, request: CrowdSpawnRequest) Error!CrowdSpawnResult {

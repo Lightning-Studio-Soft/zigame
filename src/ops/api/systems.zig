@@ -522,6 +522,42 @@ pub const AnimationStatesReport = struct {
     older: u32 = 0,
 };
 
+/// `animation_graph`: an animation state machine drawn as a graph, to a PNG
+/// (docs/EDITOR.md → "The state graph"). Exactly one of `entity` and `file`.
+pub const AnimationGraphRequest = struct {
+    /// A character with an `AnimationStates`: its machine, lit where it is.
+    entity: ?Entity = null,
+    /// A machine file (`assets/animations/x.states.json`), as it starts.
+    file: ?[]const u8 = null,
+    /// Where the PNG goes. Inside the project and a `.png` unless
+    /// `allow_outside_project`; null is `.zigame/graphs/<name>.png`.
+    out: ?[]const u8 = null,
+    /// The command line's own `--out`: any path the person names.
+    allow_outside_project: bool = false,
+    /// Physical pixels per logical pixel: 1, 1.75 or 2 as a display has it.
+    scale: f32 = 1,
+};
+
+/// What `animation_graph` drew. `path` and `machine` are the caller's to free
+/// (`Session.freeAnimationGraph`).
+pub const AnimationGraphResult = struct {
+    /// Project-relative when inside the project, else as asked.
+    path: []const u8 = "",
+    machine: []const u8 = "",
+    width: u32 = 0,
+    height: u32 = 0,
+    states: u32 = 0,
+    transitions: u32 = 0,
+    /// Boxes, pills and arrows that overlap: 0 is what the layout promises.
+    overlaps: u32 = 0,
+    /// Transitions not drawn (a name the machine has no state for, or across
+    /// layers: `zigame check` says which).
+    unshown: u32 = 0,
+    /// The state each layer is in, "Walk · Arms: Attack → Rest 40%" (the
+    /// inspector's State line); "" for a file.
+    where: []const u8 = "",
+};
+
 /// `crowd_spawn`: units into a crowd, in a disc on the ground.
 pub const CrowdSpawnRequest = struct {
     /// The entity carrying the `Crowd`.

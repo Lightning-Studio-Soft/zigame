@@ -259,5 +259,6 @@ fn paneOf(pane: args_mod.UiPane) ui_dump.Pane {
         .welcome => .welcome,
         .tour => .tour,
         .views => .views,
+        .graph => .graph,
     };
 }

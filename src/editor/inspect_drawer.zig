@@ -655,6 +655,9 @@ pub const InspectDrawer = struct {
     /// A double click (or the row menu's Frame) asked the camera to frame this
     /// entity. Drained by the preview through `takeFocusRequest`.
     focus_request: ?Entity = null,
+    /// The State line's Graph button asked for the state graph of this
+    /// entity. Drained by the preview through `takeGraphRequest`.
+    graph_request: ?Entity = null,
     /// Where the palette spawns. Null is the origin; the preview writes the
     /// camera's look point here through `setPlacement`.
     placement: ?Vec = null,
@@ -930,6 +933,15 @@ pub const InspectDrawer = struct {
     pub fn takeFocusRequest(self: *InspectDrawer) ?Entity {
         const request = self.focus_request;
         self.focus_request = null;
+        return request;
+    }
+
+    /// **For the preview's sheets.** The entity whose State line's Graph
+    /// button was pressed, taken once: the preview opens the state graph on
+    /// it (`openStateGraph`).
+    pub fn takeGraphRequest(self: *InspectDrawer) ?Entity {
+        const request = self.graph_request;
+        self.graph_request = null;
         return request;
     }
 

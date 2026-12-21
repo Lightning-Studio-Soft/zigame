@@ -303,6 +303,7 @@ pub const Shell = struct {
             .camera => preview.openCamera(),
             .prefabs => preview.openPrefabs(),
             .sounds => preview.openSounds(),
+            .graph => preview.openStateGraph(null),
         };
     }
 

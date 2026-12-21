@@ -662,7 +662,7 @@ pub fn textFieldEx(
     // total exact and never squeezes the line box.
     const pad_y = layout.snapDown(@max(0, (height - line - 2 * edge) / 2));
     const content_h = @max(line, height - 2 * pad_y - 2 * edge);
-    const pad_x: f32 = if (opts.fill_cell) lane_padding_x else 10;
+    const pad_x: f32 = if (opts.fill_cell) lane_padding_x else text_pad_x;
     options.padding = ds.paddingXY(pad_x, pad_y);
     options.border = dvui.Rect.all(edge);
     // The same 4 px every other value widget is given (`value_margin`): dvui's
@@ -789,6 +789,11 @@ pub fn textFieldEx(
 /// their captions and the label column fit a 360 px drawer.
 pub const field_min_width: f32 = 34;
 
+/// A text field's inset from its border to its words, left and right (a
+/// lane's is `lane_padding_x`). A read-only line whose words should start
+/// where a field's do pads by this plus the border (`drawer_states`).
+pub const text_pad_x: f32 = 10;
+
 /// **The width a text field needs to show `text` whole**, margin to margin:
 /// the glyphs in the field's face, its 10 px insets, the caret's slack, the
 /// border and `value_margin` each side — what `textFieldEx` itself floors a
@@ -797,7 +802,7 @@ pub const field_min_width: f32 = 34;
 pub fn textFieldWanted(text: []const u8) f32 {
     const theme = ds.tokens.current;
     const glyphs = ds.font(theme.font_size_md).textSize(text).w;
-    return glyphs + 2 * 10 + text_caret_slack + 2 * layout.snap(theme.border_width) + 2 * layout.snap(value_margin);
+    return glyphs + 2 * text_pad_x + text_caret_slack + 2 * layout.snap(theme.border_width) + 2 * layout.snap(value_margin);
 }
 
 /// Overwrite a NUL-terminated field buffer with `text` (clipped to fit).

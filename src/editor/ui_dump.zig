@@ -55,6 +55,7 @@ const context_mod = @import("context.zig");
 const window_keys = @import("window_keys.zig");
 const tour_mod = @import("tour.zig");
 const lane_views_demo = @import("lane_views_demo.zig");
+const state_graph_demo = @import("state_graph_demo.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
 const title_bar = @import("title_bar.zig");
 const host_look = @import("host_look.zig");
@@ -100,6 +101,11 @@ pub const Pane = enum {
     /// pretend lanes (`lane_views_demo.uiDumpViews`), so the grid, its labels
     /// and its pictures are measured with no worker running.
     views,
+    /// **The state graph sheet** over the shell, on a machine made by hand
+    /// (`state_graph_demo.zig`: eight states on two layers, caught mid
+    /// cross-fade), so its boxes, pills and band are measured with no project
+    /// behind them.
+    graph,
 
     /// The file the pane's outermost widget is created in, or null for the
     /// whole frame.
@@ -116,6 +122,7 @@ pub const Pane = enum {
             .welcome => "welcome.zig",
             .tour => "tour.zig",
             .views => "lane_views.zig",
+            .graph => "state_graph_sheet.zig",
         };
     }
 
@@ -961,6 +968,8 @@ pub const Run = struct {
     /// The body drawn instead of `scene` when the pane is a sheet
     /// (`Pane.isSheet`). Null for the four shell panes.
     welcome: ?WelcomeScene = null,
+    /// The machine the `graph` pane's sheet shows (`state_graph_demo.zig`).
+    graph_demo: ?*state_graph_demo.Shown = null,
     pane: Pane,
 
     /// Settling frames before anything is measured. dvui's layout is two-pass
@@ -1057,12 +1066,23 @@ pub const Run = struct {
             .welcome = if (pane.isSheet()) WelcomeScene.init(allocator) else null,
             .pane = pane,
         };
+        errdefer if (run.graph_demo) |shown| shown.destroy(allocator);
+        if (pane == .graph) try run.openGraphDemo();
         try run.settle(settle_frames);
         if (state == .hover) {
             try run.hoverPreview();
             try run.settle(settle_frames);
         }
         return run;
+    }
+
+    /// **Open the state graph sheet on the demo machine**
+    /// (`state_graph_demo.zig`), made the first time and kept until `deinit`:
+    /// the `graph` pane, and a sweep that opens every sheet in turn.
+    pub fn openGraphDemo(self: *Run) !void {
+        if (self.graph_demo == null) self.graph_demo = try state_graph_demo.Shown.create(self.scene.allocator);
+        self.scene.preview.openStateGraph(null);
+        self.scene.preview.state_graph_sheet.fixed = self.graph_demo.?.fixed();
     }
 
     /// The body this run draws: the sheet when the pane is one, the shell
@@ -1098,8 +1118,11 @@ pub const Run = struct {
     }
 
     pub fn deinit(self: *Run) void {
+        const allocator = self.scene.allocator;
         if (self.welcome) |*sheet| sheet.deinit();
         self.scene.deinit();
+        // After the scene: its sheet points into the demo until then.
+        if (self.graph_demo) |shown| shown.destroy(allocator);
         // The design system's tokens are a process global: a high-contrast run
         // must not leave the next test drawing in its palette.
         if (appearance.installed()) |theme| {

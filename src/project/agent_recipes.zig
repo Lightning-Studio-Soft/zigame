@@ -550,7 +550,7 @@ pub const all = [_]Recipe{
         \\`zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })`.
         ,
         .category = "Animation",
-        .tools = &.{ "set_component", "eval", "animation_states", "check" },
+        .tools = &.{ "set_component", "eval", "animation_states", "animation_graph", "check" },
         .commands = &.{"zigame animation . states 2 --frames 120"},
         .files = &.{
             .{
@@ -624,6 +624,7 @@ pub const all = [_]Recipe{
             .{ .tool = "step", .args = "{\"frames\":20}" },
             .{ .tool = "screenshot", .note = "mid-jump, the arms swinging", .runs = false },
             .{ .tool = "animation_states", .args = "{\"entity\":2}", .note = "Jump and Arms Attack now; Idle > Walk > Run > Jump taken" },
+            .{ .tool = "animation_graph", .args = "{\"entity\":2}", .note = "the machine as boxes and arrows, Jump and Attack lit: look at it", .runs = false },
             .{ .tool = "events", .args = "{\"kind\":\"script_event\"}", .note = "\"hit\", a quarter second into the swing" },
             .{ .tool = "stop" },
             .{ .tool = "checkpoint", .args = "{\"summary\":\"The hero walks, runs, jumps and swings\"}" },
