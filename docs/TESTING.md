@@ -2532,9 +2532,11 @@ nixpkgs through `nix shell` (`tools/linux/nested_session.sh`).
 
 `.github/workflows/ci.yml` runs on every pull request, in the merge queue, on every push to
 `main` and every night. A pull request runs only what its change can affect; the merge queue
-runs everything on what `main` will be, so a pull request lands only when all of it passes.
+runs everything on what `main` will be, so a pull request lands only when all of it passes. The
+one exception is a change to nothing but the release workflow, its scripts and the root Markdown
+files, which the queue checks as its pull request was (`tools/ci/changes.sh --light`).
 The push that merge makes is of the very commit the queue tested, so it runs no test: when
-`tools/ci/tested.sh` finds a successful merge-queue run of that commit through the API, every
+`tools/ci/tested.sh` finds a merge-queue run of that commit whose required checks passed, every
 job builds what it builds with `-Dbuild-only`, and the caches it saves hold the compiled tests.
 Any other push, or an answer it cannot read, runs everything (`bash tools/ci/tested_test.sh`).
 
@@ -2544,7 +2546,8 @@ base, and `tools/ci/changes.sh` says which checks they need. The first rule a pa
 | A pull request that changes | runs |
 | --- | --- |
 | `src/` | the core tier's test files that import a changed file, on all three runners (Linux, Windows, an arm64 Mac); on Linux the binary, the play tests, the fuzz targets that import one, the docs checks and `zig build web-check` |
-| `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, `tools/ci/`, `.github/workflows/`, `.github/actions/` | the whole core tier on all three runners, and on Linux all of the above with every fuzz target |
+| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh` | `zig build test:tools`; the release scripts' own tests run in the `changes` job |
+| `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, the rest of `tools/ci/` and `.github/workflows/`, `.github/actions/` | the whole core tier on all three runners, and on Linux all of the above with every fuzz target |
 | `docs/*.md` | the docs checks and the whole core tier on Linux (the engine embeds these docs, and its tests read them) |
 | `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, the rest of `docs/`, `.github/*.md` | the docs checks |
 | `THIRD_PARTY_NOTICES.md`, `LICENSE`, `tools/perf_check/` | the whole core tier on Linux |
@@ -2620,7 +2623,7 @@ fallback adapter (the CPU kind) even on a machine that has a GPU beside it, and 
 adapter" from a skip into a failure of every GPU test, so a runner whose driver did not install
 fails instead of passing on skips; an unknown value is refused (`gpu/headless.zig`).
 
-- **Linux** runs all of `test:all` in three jobs that split the binary's 12 shards
+- **Linux** runs all of `test:all` in six jobs that split the binary's 24 shards
   (`-Dtest-part`, "Shards" above): the first runs `zig build test:all`, which compiles the
   browser game too, and the others `zig build test:engine`, the engine's test binary alone. They
   deal the shards by lavapipe's own weights (`-Dtest-weights`, "Shards" above).

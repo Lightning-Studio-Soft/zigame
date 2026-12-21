@@ -5,10 +5,12 @@
 #
 # When the merge queue merges a pull request, main becomes the very commit its merge_group run
 # tested, and the push run that follows exists only to save the caches. So a push whose commit
-# has a successful merge_group run of this same workflow is `tested`: its jobs build what they
-# build, so the caches they save are the same, and run no test. Anything else runs every test:
-# another event, a push with no such run (an admin's bypass, a run by hand), a run that failed,
-# was cancelled or is still going, a failed call or an answer it cannot read. Never a guess.
+# has a merge_group run of this same workflow whose required checks passed is `tested`: its jobs
+# build what they build, so the caches they save are the same, and run no test. The required
+# checks decide, as they do for the queue: an optional one (a Mac that got no runner) may fail, or
+# still be going when the queue merges. Anything else runs every test: another event, a push with
+# no such run (an admin's bypass, a run by hand), a run whose required checks did not all pass, a
+# failed call or an answer it cannot read. Never a guess.
 #
 #   GH_TOKEN=<token with actions: read> bash tools/ci/tested.sh
 #
@@ -38,15 +40,31 @@ workflow="${workflow#"$repo"/}"
 command -v jq > /dev/null || no "no jq to read the answer with"
 command -v "$gh" > /dev/null || no "no $gh to ask with"
 
-url="repos/$repo/actions/workflows/${workflow##*/}/runs?head_sha=$sha&event=merge_group&status=success&per_page=100"
+# The checks main requires; each is a job of ci.yml that sums up its runner's jobs.
+required='["ubuntu-latest", "windows-latest"]'
+
+url="repos/$repo/actions/workflows/${workflow##*/}/runs?head_sha=$sha&event=merge_group&per_page=100"
 # gh's own words about a failure go to the log, on stderr.
 answer="$("$gh" api "$url")" || no "the call failed with exit code $?: ${answer:0:300}"
 # The answer is checked whole, not trusted for the query's filters.
-run="$(jq -r --arg sha "$sha" --arg path "$workflow" '
-    first(.workflow_runs[] | select(.head_sha == $sha and .event == "merge_group" and .path == $path
-        and .status == "completed" and .conclusion == "success") | .html_url) // empty' <<< "$answer" 2>&1)" ||
-    no "the answer is not a list of runs: ${run:0:300}"
-[ -n "$run" ] || no "no successful merge-queue run of $workflow tested $sha"
+runs="$(jq -r --arg sha "$sha" --arg path "$workflow" '
+    .workflow_runs[] | select(.head_sha == $sha and .event == "merge_group" and .path == $path)
+    | "\(.id) \(.conclusion // .status) \(.html_url)"' <<< "$answer" 2>&1)" ||
+    no "the answer is not a list of runs: ${runs:0:300}"
+
+run=""
+while read -r id conclusion link; do
+    [ -n "$id" ] || continue
+    if [ "$conclusion" != success ]; then
+        [[ "$id" =~ ^[0-9]+$ ]] || no "'$id' is not a run's id"
+        jobs="$("$gh" api "repos/$repo/actions/runs/$id/jobs?per_page=100")" || no "the call failed with exit code $?: ${jobs:0:300}"
+        jq -e --argjson required "$required" '
+            [.jobs[] | select(.conclusion == "success") | .name] as $passed | all($required[]; IN($passed[]))' <<< "$jobs" > /dev/null 2>&1 || continue
+    fi
+    run="$link"
+    break
+done <<< "$runs"
+[ -n "$run" ] || no "no merge-queue run of $workflow whose required checks passed tested $sha"
 
 echo "the merge queue tested $sha in $run: every job builds what it builds and runs no test" >&2
 echo "tested=true"

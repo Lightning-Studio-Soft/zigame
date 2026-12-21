@@ -3,6 +3,7 @@
 #
 #   git diff --no-renames --name-only <base> <head> | tools/ci/changes.sh
 #   tools/ci/changes.sh --unlisted < paths   # print the paths no rule names (tools/ci/changes_test.sh)
+#   tools/ci/changes.sh --light < paths      # `true` when no path needs the merge queue's whole run
 #
 # Prints one `<check>=true|false` line per check, for $GITHUB_OUTPUT:
 #   full   all a pull request can run: the whole core tier on all three runners (Linux, Windows,
@@ -23,6 +24,8 @@ set -euo pipefail
 
 # <ERE over the whole repo-relative path>  <checks, or - for none>
 rules='
+^\.github/workflows/release\.yml$                      tools
+^tools/ci/(release_[a-z_]+|channel_pre_test)\.sh$      tools
 ^\.github/(workflows|actions)/                        full
 ^\.github/[^/]+\.md$                                  docs tools
 ^\.github/                                            -
@@ -47,13 +50,30 @@ rules='
 ^Taskfile\.yml$                                       -
 '
 
+# What a merge-queue run may treat as a pull request does, when it is all a change holds: files no
+# test of the engine reads and no job but the release's runs. Anything else in the queue runs
+# everything.
+light='^(\.github/workflows/release\.yml|tools/ci/(release_[a-z_]+|channel_pre_test)\.sh|tools/release/.+|(README|AGENTS|CHANGELOG|CONTRIBUTING|CLAUDE)\.md|\.github/[^/]+\.md|\.claude/.+)$'
+
 checks="full core src docs tools web"
+
+if [ "${1:-}" = --light ]; then
+    paths=0
+    while IFS= read -r path || [ -n "$path" ]; do
+        path="${path%$'\r'}"
+        [ -n "$path" ] || continue
+        paths=$((paths + 1))
+        [[ "$path" =~ $light ]] || { echo "$path: the merge queue runs everything" >&2; echo false; exit 0; }
+    done
+    if [ "$paths" -gt 0 ]; then echo true; else echo false; fi
+    exit 0
+fi
 
 unlisted_only=0
 case "${1:-}" in
     --unlisted) unlisted_only=1 ;;
     "") ;;
-    *) echo "usage: tools/ci/changes.sh [--unlisted] < paths" >&2; exit 2 ;;
+    *) echo "usage: tools/ci/changes.sh [--unlisted | --light] < paths" >&2; exit 2 ;;
 esac
 
 # The checks the path in $1 needs, or "unlisted".

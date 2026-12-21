@@ -130,10 +130,7 @@ jobs:
             # An AppImage and a tarball bundle no libc, so the runtime inherits
             # the glibc of the machine that built it: the oldest hosted runner.
             os: ubuntu-22.04
-            # One compile at a time: zigame and the game template in ReleaseFast
-            # peak at about 11 GB and 10 GB, and at once they outgrow the 16 GB
-            # runner (it stopped answering an hour in). Windows and macOS page.
-            flags: "-j1"
+            flags: ""
             binary: zigame
             asset: zigame-linux-x86_64
           - target: macos-aarch64
@@ -192,11 +189,17 @@ jobs:
           restore-keys: |
             zig-pkg-${{ runner.os }}-
 
+      # A plain build also makes the game template, which no release ships. zigame and the
+      # template peak at about 11 GB and 10 GB in ReleaseFast and compile at the same time
+      # (Zig's -j1 still runs two steps at once), which outgrows the 16 GB Linux runner: it is
+      # shut down mid-build. So the template is built from an empty game.
       - name: Build the runtime (ReleaseFast)
         shell: bash
         run: |
+          mkdir -p zig-out/empty-game
+          echo 'pub fn main() void {}' > zig-out/empty-game/game.zig
           for wait in 20 90 0; do
-            zig build -Doptimize=fast -Drelease=true ${{ matrix.flags }} && exit 0
+            zig build -Doptimize=fast -Drelease=true -Dgame=zig-out/empty-game --summary all ${{ matrix.flags }} && exit 0
             [ "$wait" = 0 ] && exit 1
             echo "::warning::zig build failed; retrying in ${wait}s in case a package fetch dropped"
             sleep "$wait"

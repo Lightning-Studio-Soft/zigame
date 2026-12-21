@@ -82,14 +82,21 @@ else
     entry_ok "the engine archive" "$temp/pin/web_archive.json" web_archive libzigame-web.a "$work/web/zig-out/web/libzigame-web.a"
 fi
 
-# The Linux runtime builds one compile at a time. zigame and the game template in ReleaseFast peak
-# at about 11 GB and 10 GB; at once they outgrow the 16 GB Linux runner, which stopped answering
-# an hour into the 1.1.0-rc.1 build. (Windows and macOS grow their page files and finish.)
-linux_flags="$(awk '/- target: linux-x86_64/ { found = 1 } found && /flags:/ { print; exit }' "$workflow")"
-if printf '%s\n' "$linux_flags" | grep -q -- '-j1'; then
+# The runtime builds zigame without the game template. A plain build makes both, about 11 GB and
+# 10 GB in ReleaseFast; at once they outgrow the 16 GB Linux runner, which is shut down mid-build.
+# `-j1` doesn't keep them apart: this Zig counts the steps its worker threads run and not the one
+# the main thread runs, so it still runs two. The step runs here with a `zig` that notes what it
+# is given.
+build="$(step "Build the runtime (ReleaseFast)")"
+mkdir -p "$work/build" "$work/bin"
+printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "%s"\n' "$work/zig-args" > "$work/bin/zig"
+chmod +x "$work/bin/zig"
+(cd "$work/build" && PATH="$work/bin:$PATH" bash -c "${build//\$\{\{ matrix.flags \}\}/}") > /dev/null 2>&1
+game="$(sed -n 's/^-Dgame=//p' "$work/zig-args" 2>/dev/null)"
+if [ -n "$game" ] && [ -f "$work/build/$game/game.zig" ] && ! grep -q '@import' "$work/build/$game/game.zig"; then
     pass
 else
-    fail "the linux-x86_64 runtime builds with -j1 (its line: $(printf "%s" "$linux_flags" | sed "s/^ *//"))"
+    fail "the runtime is built with -Dgame naming a game that imports nothing (it got \"$game\")"
 fi
 
 echo "tools/ci/release_runtime_test.sh: $passed passed, $failed failed"

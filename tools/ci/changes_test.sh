@@ -61,7 +61,7 @@ expect "the Zig installer runs everything" all tools/zig_bump.sh
 expect "the Zig checksums run everything" all tools/zig_sums.txt
 expect "a tools file named like the wrapper is just a tool" "tools" tools/zigzag.sh
 expect "the workflows run everything" all .github/workflows/ci.yml
-expect "the release workflow runs everything" all .github/workflows/release.yml
+expect "the release workflow and its tests run the tools tests: no other job reads them" "tools" .github/workflows/release.yml tools/ci/release_flags.sh tools/ci/release_runtime_test.sh tools/ci/channel_pre_test.sh
 expect "this table runs everything" all tools/ci/changes.sh
 
 # Tools and the browser build.
@@ -82,6 +82,22 @@ got="$(printf 'docs/EDITOR.md\r\n' | bash tools/ci/changes.sh 2>/dev/null | tr '
 if [ "$got" = "full=false core=true src=false docs=true tools=true web=false " ]; then passed=$((passed + 1)); else echo "FAIL a CRLF path is read as its path: $got"; failed=$((failed + 1)); fi
 
 # Every file in the tree is named by a rule, so the fallback is never what decides.
+# The merge queue runs everything unless every path is one no engine test and no other job reads.
+light() { # <name> <true|false> <path>...
+    local name="$1" want="$2" got
+    shift 2
+    got="$(printf '%s\n' "$@" | bash tools/ci/changes.sh --light 2>/dev/null)"
+    if [ "$got" = "$want" ]; then passed=$((passed + 1)); else echo "FAIL $name: got '$got'"; failed=$((failed + 1)); fi
+}
+light "a release-only change is light in the queue" true .github/workflows/release.yml tools/ci/release_runtime_test.sh tools/release/channel_pre.sh CHANGELOG.md
+light "the README alone is light" true README.md
+light "one engine file beside them runs everything" false .github/workflows/release.yml src/version.zig
+light "the CI workflow runs everything" false .github/workflows/ci.yml
+light "the test runner runs everything" false tools/test_runner/slow-tests-lavapipe.tsv
+light "a doc the engine embeds runs everything" false docs/EDITOR.md
+light "the build script runs everything" false build.zig
+light "no paths read runs everything" false ""
+
 unlisted="$(git ls-tree -r --name-only HEAD | bash tools/ci/changes.sh --unlisted)"
 if [ -z "$unlisted" ]; then
     passed=$((passed + 1))
