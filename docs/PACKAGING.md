@@ -1088,6 +1088,11 @@ tools/ci/release_flags_test.sh`), and it has no MSI. `releases/latest` and every
 `releases/latest/download/<asset>` link (the install links, the updater, the version check)
 keep naming the newest full release.
 
+A **trial** of the whole workflow runs every night and on a pull request that changes it: it builds,
+smoke-tests and packages every platform and attaches nothing, so a break in the release build
+shows before a tag does. (`bash tools/ci/release_runtime_test.sh` checks that no step can publish
+from one.)
+
 ### The editor's downloads
 
 What a person installs is zigame itself, wrapped for its platform by `zigame runtimes bundle
