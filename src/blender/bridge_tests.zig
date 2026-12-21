@@ -131,6 +131,7 @@ test "the session file: where it lives per platform, what it holds, and what is 
     const path = (try bridge.sessionFilePath(allocator, .{ .app_data = "C:/Users/p/AppData/Roaming", .home = "/home/p", .xdg_config_home = "/home/p/.config" })).?;
     defer allocator.free(path);
     try expect(std.mem.endsWith(u8, path, "zigame" ++ std.fs.path.sep_str ++ "blender-session.json"));
+    if (builtin.os.tag == .macos) try expectEqualStrings("/home/p/Library/Application Support/zigame/blender-session.json", path);
     try expect(try bridge.sessionFilePath(allocator, .{}) == null);
 
     const session = bridge.parseSession(allocator, "{\"port\": 41234, \"token\": \"abc123\", \"pid\": 77, \"blender\": \"5.2.2\", \"file\": \"C:/art/hero.blend\"}").?;

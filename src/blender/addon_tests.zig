@@ -17,7 +17,7 @@ test "userScriptsDir is Blender's own per-platform path for the series, and null
     defer allocator.free(dir);
     switch (builtin.os.tag) {
         .windows => try expect(std.mem.indexOf(u8, dir, "Blender Foundation") != null and std.mem.endsWith(u8, dir, "5.2" ++ std.fs.path.sep_str ++ "scripts")),
-        .macos => try expect(std.mem.indexOf(u8, dir, "Application Support/Blender/5.2/scripts") != null),
+        .macos => try expectEqualStrings("/home/p/Library/Application Support/Blender/5.2/scripts", dir),
         else => try expectEqualStrings("/home/p/.config/blender/5.2/scripts", dir),
     }
     try expect(try addon.userScriptsDir(allocator, .{}, "5.2") == null);

@@ -292,6 +292,8 @@ test "the runtime cache is per user, and each runtime's folder is named by its d
         defer allocator.free(local);
         try expectEqualStrings("D:\\Local\\zigame\\runtimes", local);
     }
+    // A Mac keeps what can be downloaded again in ~/Library/Caches.
+    if (@import("builtin").os.tag == .macos) try expectEqualStrings("/home/player/Library/Caches/zigame/runtimes", from_home);
 
     const entry = runtimes.Entry{ .url = "https://x.test/zigame-linux-x86_64", .size = 5, .sha256 = &sha256Hex(linux_runtime) };
     const path = try runtimes.cachedPath(allocator, "cache", .linux_x86_64, entry);

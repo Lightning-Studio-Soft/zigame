@@ -154,6 +154,23 @@ test "codesign's team is read from its words, and an unsigned app has none" {
     try expectEqualStrings("", engine.teamIdentifier("code object is not signed at all"));
 }
 
+test "on a Mac, the real check refuses a staged app that is not signed at all, at codesign, before Gatekeeper is asked" {
+    // Mac-only: `/usr/bin/codesign` exists nowhere else. It only reads the
+    // folder here (`--verify`): nothing is signed, and with the signature
+    // refused `spctl`, which may ask Apple's servers, is never run.
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(io, "zigame.app/Contents/MacOS");
+    try tmp.dir.writeFile(io, .{ .sub_path = "zigame.app/Contents/MacOS/zigame", .data = "#!/bin/sh\nexit 0\n" });
+    try tmp.dir.writeFile(io, .{ .sub_path = "zigame.app/Contents/Info.plist", .data = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>zigame</string></dict></plist>\n" });
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const length = try tmp.dir.realPath(io, &buffer);
+    const app = try std.fs.path.join(allocator, &.{ buffer[0..length], "zigame.app" });
+    defer allocator.free(app);
+    try std.testing.expectError(error.SignatureInvalid, engine.AppCheck.system.run(null, allocator, io, app, app));
+}
+
 // ─── Staging: what it accepts ────────────────────────────────────────────────
 
 test "every kind stages a newer release, checks it, and keeps it with its signed list" {
