@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Tests for release.yml's pin entries: each runtime's `{"target","asset","size","sha256"}` line is
+# Tests for release.yml's runtime jobs. Each pin entry, `{"target","asset","size","sha256"}`, is
 # JSON with the asset's real size and SHA-256, whatever its path holds. A Windows runner's
 # RUNNER_TEMP is a path with backslashes; GNU sha256sum given such a name starts its line with
 # "\", and the entry that kept it ("sha256":"\45b2…") was not JSON, so `runtimes.json` failed to
 # assemble. The steps are taken out of the workflow and run here as written, with a RUNNER_TEMP
 # like Windows' (docs/PACKAGING.md -> "The engine's release").
 #
-#   bash tools/ci/release_pin_test.sh
+#   bash tools/ci/release_runtime_test.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
 root="$PWD"
@@ -82,5 +82,15 @@ else
     entry_ok "the engine archive" "$temp/pin/web_archive.json" web_archive libzigame-web.a "$work/web/zig-out/web/libzigame-web.a"
 fi
 
-echo "tools/ci/release_pin_test.sh: $passed passed, $failed failed"
+# The Linux runtime builds one compile at a time. zigame and the game template in ReleaseFast peak
+# at about 11 GB and 10 GB; at once they outgrow the 16 GB Linux runner, which stopped answering
+# an hour into the 1.1.0-rc.1 build. (Windows and macOS grow their page files and finish.)
+linux_flags="$(awk '/- target: linux-x86_64/ { found = 1 } found && /flags:/ { print; exit }' "$workflow")"
+if printf '%s\n' "$linux_flags" | grep -q -- '-j1'; then
+    pass
+else
+    fail "the linux-x86_64 runtime builds with -j1 (its line: $(printf "%s" "$linux_flags" | sed "s/^ *//"))"
+fi
+
+echo "tools/ci/release_runtime_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]
