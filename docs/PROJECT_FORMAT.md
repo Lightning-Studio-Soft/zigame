@@ -3021,6 +3021,8 @@ its type, range, words and default, written from that release's own code and nev
 afterwards. `zig build test` compares this engine with every release of its major version and
 fails on a line that is gone or narrower, naming it (`src/surface/compare.zig` has the rules).
 To change such a thing, add the new name beside the old one and keep the old one working.
+A pre-release (`1.1.0-rc.1`) promises nothing, so it has no file and no museum games: `surface
+-- release` refuses it, and the release it leads to freezes what that release ships.
 
 ```
 tools/zig build surface               # what changed since each release: adds, and breaks (exit 1)

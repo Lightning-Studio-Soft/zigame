@@ -14,6 +14,14 @@ pub const all = [_]Release{
     .{ .version = "1.0.0", .surface = @embedFile("1.0.0.txt") },
 };
 
+/// Whether an engine of version `engine` has its surface frozen here, with its
+/// museum games in `tests/museum/<version>/`: a release does; a pre-release
+/// (`1.1.0-rc.1`) never does. Semantic versioning promises nothing for a
+/// pre-release, so the release it leads to freezes what that release ships.
+pub fn freezes(engine: std.SemanticVersion) bool {
+    return engine.pre == null;
+}
+
 /// Whether an engine of version `newer` owes `release` its whole surface: a
 /// later one of the same major version does.
 pub fn holds(newer: std.SemanticVersion, release: Release) bool {

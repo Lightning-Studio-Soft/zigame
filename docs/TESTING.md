@@ -2222,10 +2222,10 @@ surface is kept without such a game, or a game that lost a field, fails.
 what an old project can contain. A field added to an existing component is the usual cause:
 mark it `.since` ("The state digest").
 
-**A release adds its own games**: make them with that release's download, not with a build of the
-tree, let it replay a list of inputs with `--digest`, put every 30th digest in the recording as a
-`{"frame":N,"digest":"…"}` row, then add the folder and list it in `museum.zig`. The test prints the
-hash to write there. Its `every_component` is built through that release's own commands (`scene
+**A release adds its own games** (a pre-release adds none, as it freezes no surface): make them
+with that release's download, not with a build of the tree, let it replay a list of inputs with
+`--digest`, put every 30th digest in the recording as a `{"frame":N,"digest":"…"}` row, then add
+the folder and list it in `museum.zig`. The test prints the hash to write there. Its `every_component` is built through that release's own commands (`scene
 place` with a row per component, `scene set` for the entity references, `prefab make`, `scene
 ragdoll`, `asset add`), so every file is as that release writes it; `check` must pass on it.
 
