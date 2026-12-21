@@ -282,12 +282,13 @@ jobs:
   # tests that run only on a Mac run: the ad-hoc codesign of a launcher copy, the updater's real
   # `codesign --verify`, the folders in ~/Library, a disk that ignores case (docs/TESTING.md ->
   # "CI"). A Mac has no `timeout` command; tools/ci/retry.sh keeps the hang's clock itself.
+  # Its limits are wider: a runner has three cores, and with no cache a shard compiles ~17 min.
   core-macos:
     name: core macos ${{ matrix.name }}
     needs: changes
     if: needs.changes.outputs.macos == 'true'
     runs-on: macos-latest
-    timeout-minutes: 35
+    timeout-minutes: 50
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.macos_matrix) }}
@@ -300,14 +301,14 @@ jobs:
           cache: ${{ matrix.kind }}
 
       - name: ${{ format('{0}{1}', needs.changes.outputs.tested == 'true' && '(build only) ' || '', matrix.kind == 'core' && format('Core tests, shard {0} ({1} tests)', matrix.name, matrix.tests) || 'The release tools, perf-check and server tests') }}
-        timeout-minutes: 27
+        timeout-minutes: 42
         env:
           FILTERS: ${{ matrix.filters }}
           STEP: ${{ matrix.kind == 'core' && 'test:core' || 'test:rest' }}
           BUILD_ONLY: ${{ needs.changes.outputs.tested == 'true' }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1500 zig build "$STEP" --summary new $FILTERS -Dbuild-only="$BUILD_ONLY" ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 2400 zig build "$STEP" --summary new $FILTERS -Dbuild-only="$BUILD_ONLY" ${{ steps.zig.outputs.flags }}
 
       - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && (matrix.kind == 'rest' || startsWith(matrix.name, '1/')) }}
         uses: ./.github/actions/zig-save
