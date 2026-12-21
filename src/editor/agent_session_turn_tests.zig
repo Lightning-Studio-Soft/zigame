@@ -106,12 +106,28 @@ const Drained = struct {
     }
 };
 
-/// Poll until the stand-in has exited (or `until_init` saw an `init`), with
-/// no deadline.
-fn drain(live: *AgentSession, until_init: bool) !Drained {
+/// What `drain` waits for, besides the stand-in's exit.
+const Until = enum {
+    /// The exit alone.
+    exit,
+    /// An `init`.
+    init,
+    /// An `init` and the `ARGS` line. The stand-in prints the line on
+    /// stderr before its init on stdout, but each pipe has its own reader,
+    /// so on a busy machine the init can come first.
+    init_and_args,
+};
+
+/// Poll until the stand-in has exited, or saw what `until` names, with no
+/// deadline.
+fn drain(live: *AgentSession, until: Until) !Drained {
     var seen: Drained = .{};
     errdefer seen.deinit();
-    var patience: Patience = .start(std.testing.io, if (until_init) "the stand-in's init" else "the stand-in to end");
+    var patience: Patience = .start(std.testing.io, switch (until) {
+        .exit => "the stand-in to end",
+        .init => "the stand-in's init",
+        .init_and_args => "the stand-in's init and argv",
+    });
     while (true) {
         const events = try live.poll(allocator);
         defer live.freeEvents(allocator, events);
@@ -130,7 +146,11 @@ fn drain(live: *AgentSession, until_init: bool) !Drained {
             else => {},
         };
         if (seen.exited) return seen;
-        if (until_init and seen.init_model != null) return seen;
+        switch (until) {
+            .exit => {},
+            .init => if (seen.init_model != null) return seen,
+            .init_and_args => if (seen.init_model != null and seen.args != null) return seen,
+        }
         _ = patience.due();
         try std.Io.sleep(std.testing.io, .fromMilliseconds(10), .awake);
     }
@@ -226,7 +246,7 @@ test "the picked model reaches the CLI at the next spawn: Claude's --model, Code
     defer claude.destroy();
     _ = try claude.setModelChoice("sonnet");
     try claude.spawn();
-    var seen = try drain(claude, false);
+    var seen = try drain(claude, .exit);
     defer seen.deinit();
     const args = seen.args orelse return error.NoArgv;
     try expect(std.mem.indexOf(u8, args, "--model sonnet") != null);
@@ -234,7 +254,7 @@ test "the picked model reaches the CLI at the next spawn: Claude's --model, Code
     // With the CLI's default, no flag at all.
     _ = try claude.setModelChoice(null);
     try claude.spawn();
-    var bare = try drain(claude, false);
+    var bare = try drain(claude, .exit);
     defer bare.deinit();
     try expect(std.mem.indexOf(u8, bare.args orelse return error.NoArgv, "--model") == null);
 
@@ -244,7 +264,7 @@ test "the picked model reaches the CLI at the next spawn: Claude's --model, Code
     defer codex.destroy();
     _ = try codex.setModelChoice("gpt-5.5");
     try codex.spawn();
-    var opened = try drain(codex, true);
+    var opened = try drain(codex, .init);
     defer opened.deinit();
     try expectEqualStrings("gpt-5.5", opened.init_model.?);
 }
@@ -257,7 +277,7 @@ test "a conversation nobody wrote in is never resumed, by a restart or a reopene
     const live = try fixture.session(.claude, cli);
     defer live.destroy();
     try live.spawn();
-    var first = try drain(live, true);
+    var first = try drain(live, .init);
     first.deinit();
     {
         var saved = live.loadState();
@@ -269,7 +289,7 @@ test "a conversation nobody wrote in is never resumed, by a restart or a reopene
     // resume, so it starts a new one, and nothing is said about a lost one.
     _ = try live.setModelChoice("opus");
     try live.restart();
-    var second = try drain(live, true);
+    var second = try drain(live, .init_and_args);
     defer second.deinit();
     try expect(std.mem.indexOf(u8, second.args orelse return error.NoArgs, "--resume") == null);
     try expect(std.mem.indexOf(u8, second.args.?, "--model opus") != null);
@@ -293,7 +313,7 @@ test "restarting a RUNNING session for a new model resumes the same conversation
     try live.rememberSessionId("fake-session-1");
     try live.saveState();
     try live.spawn();
-    var first = try drain(live, true);
+    var first = try drain(live, .init);
     first.deinit();
     try expectEqualStrings("fake-session-1", live.session_id.?);
 
@@ -399,7 +419,7 @@ test "each turn's cost is the step in the running total, and a reopened conversa
         const live = try fixture.session(.claude, cli);
         defer live.destroy();
         try live.spawn();
-        var seen = try drain(live, false);
+        var seen = try drain(live, .exit);
         defer seen.deinit();
         try expectEqual(@as(usize, 2), seen.cost_count);
         try std.testing.expectApproxEqAbs(@as(f64, 0.30), seen.costs[0].?, 1e-9);
@@ -419,7 +439,7 @@ test "each turn's cost is the step in the running total, and a reopened conversa
     defer reopened.destroy();
     try reopened.spawn();
     try expect(reopened.resumed);
-    var seen = try drain(reopened, false);
+    var seen = try drain(reopened, .exit);
     defer seen.deinit();
     try expectEqual(@as(usize, 1), seen.cost_count);
     try std.testing.expectApproxEqAbs(@as(f64, 0.05), seen.costs[0].?, 1e-9);

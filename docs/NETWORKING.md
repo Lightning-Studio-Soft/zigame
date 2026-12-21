@@ -942,7 +942,8 @@ both: `serving <game> on 127.0.0.1:4242 and ws://127.0.0.1:4243 (state sync, up 
 join: zigame net join <dir> 127.0.0.1:4242, or from a page
 ?join=ws://127.0.0.1:4243`. A page whose link asks for another model (`&model=lockstep`) is
 refused and told which (→ "Sessions"). `src/net/server_tests.zig` (`server_ws`) plays a UDP
-bot and a `ws://` bot on one server; `node tools/web/net_check.mjs --serve` (docs/WEB.md ->
+bot and a `ws://` bot on one server, again with its frames 1 ms apart (`server_ws_lag`), so
+what crosses the sockets takes more of them, as on a busy machine; `node tools/web/net_check.mjs --serve` (docs/WEB.md ->
 "Joining a match") adds headless Chromium (or Firefox, `--firefox`) beside them, offline.
 Measured 2026-12-08, every link and bot naming no model: the page
 plays the server's state sync 367 ms (Chromium 156) / 469 ms (Firefox 157) after it opens,
@@ -1084,6 +1085,11 @@ image):
   between two players arrives as a correction (server-authoritative prediction of the
   whole world, Track A's fourth model, is later); `Replicated` fields in the property grid
   beyond the component's own five; the `net_status` numbers as a graph in the editor;
+- a smooth start on a dedicated server: a joiner's own body is the server's copy as it was
+  when its spawn left, so the joiner's first correction is how far the body went on the
+  server meanwhile (the client's lead and the spawn's trip: tens of cm for a body that
+  walked), smoothed in like any other, and one mostly up or down on a body that lands
+  meanwhile can keep it bobbing a few cm for a second and more;
 - relevance by line of sight, by rooms or by team (it is a radius today), and a
   project-wide default radius (it is set per entity or prefab); non-replicated children of a
   relevance-limited entity coming back with it;

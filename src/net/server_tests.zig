@@ -5,6 +5,8 @@ const std = @import("std");
 const live_mod = @import("live.zig");
 const server = @import("server.zig");
 const sim_network = @import("sim_network.zig");
+const state_sync = @import("state_sync.zig");
+const bot_mod = @import("bot.zig");
 const sync_project = @import("state_sync_test_project.zig");
 const ops_mod = @import("../ops/ops.zig");
 const components = @import("../components/mod.zig");
@@ -196,21 +198,23 @@ test "server_tick_times: p50 and p99 of the kept ticks" {
     try expectEqual(@as(u32, 100), times.max_us);
 }
 
-/// Every session advances one display frame, then a short sleep for the
-/// sockets' threads, until `until.done()`. Never a number of frames: those
-/// threads take what a busy machine gives them, so a frame budget fails a
-/// slow machine, not a bug (CI's hang stop names a wait that never ends, and
-/// each minute of it prints `until.what`). No peer times out either
-/// (`neverTimeOut`), and a match that stops fails here at once rather than
-/// being waited for.
-fn pumpUdp(sessions: []const *Session, until: anytype) !void {
+/// Every session advances one display frame, then a pause of `pause_ms` for
+/// the sockets' threads, until `until.done()`. Never a number of frames:
+/// those threads take what a busy machine gives them, so a frame budget
+/// fails a slow machine, not a bug (CI's hang stop names a wait that never
+/// ends, and each minute of it prints `until.what`). No peer times out
+/// either (`neverTimeOut`), and a match that stops fails here at once rather
+/// than being waited for. The sessions' clock is these frames, so what
+/// crosses a socket takes more of them on a busy machine, or with a shorter
+/// pause.
+fn pumpUdp(sessions: []const *Session, until: anytype, pause_ms: u32) !void {
     for (sessions) |session| neverTimeOut(session);
     var patience: Patience = .start(std.testing.io, until.what);
     while (!try until.done()) {
         _ = patience.due();
         for (sessions) |session| if (session.net_live) |live| if (live.stopped) return error.MatchStopped;
         for (sessions) |session| _ = session.advance(1.0 / 60.0);
-        try std.Io.sleep(std.testing.io, .fromMilliseconds(4), .awake);
+        try std.Io.sleep(std.testing.io, .fromMilliseconds(pause_ms), .awake);
     }
 }
 
@@ -292,7 +296,7 @@ test "server_udp: the serve op on 127.0.0.1 takes two joiners over real sockets,
         .bodies = &.{ "One", "Two" },
         .gone = &.{"Three"},
         .numbers = true,
-    });
+    }, 4);
     try expect(first.net_live.?.isRunning());
     try expect(second.net_live.?.isRunning());
     const slots = [_]u8{ first.net_live.?.net.local_slot, second.net_live.?.net.local_slot };
@@ -320,15 +324,60 @@ fn groundDistance(a: @Vector(4, f32), b: @Vector(4, f32)) f32 {
     return std.math.hypot(a[0] - b[0], a[2] - b[2]);
 }
 
+/// A bot's state-sync client.
+fn syncClient(bot: *Session) *state_sync.Client {
+    return bot.net_live.?.driver.?.syncClient().?;
+}
+
+/// Each bot plays the server's copy of its own body, and the newest snapshot
+/// it held its body against is `ticks` past the bot's tick when the server
+/// heard it has the copy. A server fills a slot with a copy of the scene's
+/// body when a player takes it, and the joiner's own scene body goes: the
+/// copy starts where the server made it, the client's lead and the spawn's
+/// trip behind the present, so its first correction is how far the body
+/// went meanwhile (docs/NETWORKING.md -> "What is not here yet"). That
+/// correction comes a lead after the copy does: a snapshot is held against
+/// what the client predicted for the same tick, and for the ticks before the
+/// copy came that was the scene's body.
+const Settled = struct {
+    what: []const u8 = "each bot to play the server's copy of its own body, and the server's word on it",
+    host: *Session,
+    bots: [2]*Session,
+    bodies: [2][]const u8,
+    ticks: u64 = 10,
+    /// A bot's tick when the server heard it has the copy.
+    acknowledged: [2]?u64 = .{ null, null },
+
+    fn done(self: *Settled) !bool {
+        const sync_host = self.host.net_live.?.driver.?.syncHost().?;
+        var all = true;
+        for (&self.acknowledged, self.bots, self.bodies) |*acknowledged, bot, body| {
+            const client = syncClient(bot);
+            if (acknowledged.* == null) {
+                const copy = self.host.findEntityByName(body).?;
+                const link = sync_host.linkFor(bot.net_live.?.net.local_slot).?;
+                if (link.known.get(copy) == true) acknowledged.* = client.tick;
+            }
+            const since = acknowledged.* orelse {
+                all = false;
+                continue;
+            };
+            if ((client.last_reconciled orelse 0) < since + self.ticks) all = false;
+        }
+        return all;
+    }
+};
+
 /// Each bot's body has gone more than 20 cm from `from` on the host (the
 /// farthest it got is kept in `went`), and each bot has read more than 30
-/// snapshots.
+/// snapshots since `before`.
 const Walked = struct {
     what: []const u8 = "each bot's body to walk 20 cm on the server, and 30 snapshots on each bot",
     host: *Session,
     bots: [2]*Session,
     bodies: [2][]const u8,
     from: [2]@Vector(4, f32) = undefined,
+    before: [2]state_sync.Stats = undefined,
     went: [2]f32 = .{ 0, 0 },
 
     fn done(self: *Walked) !bool {
@@ -337,16 +386,26 @@ const Walked = struct {
             went.* = @max(went.*, groundDistance(bodyAt(self.host, body).?, from));
             if (went.* <= 0.2) all = false;
         }
-        for (self.bots) |bot| {
-            const said = try bot.ops().netStatus(allocator);
-            defer Session.freeNetStatus(allocator, said);
-            if (said.snapshots <= 30) all = false;
+        for (self.bots, self.before) |bot, before| {
+            if (syncClient(bot).stats.snapshots_received - before.snapshots_received <= 30) all = false;
         }
         return all;
     }
+
+    /// The corrections a bot had while it walked: how many and their mean (cm).
+    fn corrections(self: *const Walked, index: usize) struct { count: u64, mean_cm: f64 } {
+        const now = syncClient(self.bots[index]).stats;
+        const count = now.corrections - self.before[index].corrections;
+        const sum = now.correction_sum_cm - self.before[index].correction_sum_cm;
+        return .{ .count = count, .mean_cm = if (count == 0) 0 else sum / @as(f64, @floatFromInt(count)) };
+    }
 };
 
-test "server_ws: serve with a WebSocket port takes a bot over UDP and a bot over ws://, and each one's body walks on the server" {
+/// **A server with a WebSocket port takes a bot over UDP and a bot over
+/// ws://**, the frames pumped `pause_ms` apart: each one's walk moves its
+/// own body on the server, and on average the bot's body stays where it
+/// predicted while it walks.
+fn twoBotsWalk(pause_ms: u32) !void {
     if (!@import("udp.zig").available or !@import("ws.zig").available) return error.SkipZigTest;
     var project = try sync_project.create();
     defer project.deinit();
@@ -370,19 +429,39 @@ test "server_ws: serve with a WebSocket port takes a bot over UDP and a bot over
     defer by_ws.deinit();
     try by_udp.netJoin(status.address, .{ .model = .state_sync, .bot_seed = 1 });
     try by_ws.netJoin(url, .{ .model = .state_sync, .bot_seed = 2 });
+    const bots = [_]*Session{ by_udp, by_ws };
+    // Each bot's hands are held until it plays the server's copy of its own
+    // body (`Settled`): until then its body is the join's, not the walk's. A
+    // body that walked meanwhile, jumps and all, is corrected by however far
+    // it went, and a large correction up or down on a body that lands
+    // meanwhile can keep it bobbing for a second and more (docs/NETWORKING.md
+    // -> "What is not here yet"). Then its walk starts from its first frame.
+    var walks: [2]bot_mod.Walk = undefined;
+    for (&walks, bots) |*walk, bot| {
+        walk.* = bot.net_live.?.bot.?;
+        bot.net_live.?.bot = null;
+    }
     const names = [_][]const u8{ "One", "Two", "Three" };
     const all = [_]*Session{ host, by_udp, by_ws };
-    try pumpUdp(&all, Joined{ .what = "both bots in, each one's body on the server", .host = host, .joiners = &.{ by_udp, by_ws }, .slot_names = &names });
+    try pumpUdp(&all, Joined{ .what = "both bots in, each one's body on the server", .host = host, .joiners = &bots, .slot_names = &names }, pause_ms);
     try expect(by_udp.net_live.?.isRunning());
     try expect(by_ws.net_live.?.isRunning());
     const udp_body = names[by_udp.net_live.?.net.local_slot - 1];
     const ws_body = names[by_ws.net_live.?.net.local_slot - 1];
     try expect(!std.mem.eql(u8, udp_body, ws_body));
+    const bodies = [_][]const u8{ udp_body, ws_body };
+    var settled = Settled{ .host = host, .bots = bots, .bodies = bodies };
+    try pumpUdp(&all, &settled, pause_ms);
+
     // Each bot's random walk moves its own body on the server, and each bot
     // reads the server's snapshots.
-    var walked = Walked{ .host = host, .bots = .{ by_udp, by_ws }, .bodies = .{ udp_body, ws_body } };
-    walked.from = .{ bodyAt(host, udp_body).?, bodyAt(host, ws_body).? };
-    try pumpUdp(&all, &walked);
+    var walked = Walked{ .host = host, .bots = bots, .bodies = bodies };
+    for (&walked.from, &walked.before, walks, bots, bodies) |*from, *before, walk, bot, body| {
+        from.* = bodyAt(host, body).?;
+        before.* = syncClient(bot).stats;
+        bot.net_live.?.bot = walk;
+    }
+    try pumpUdp(&all, &walked, pause_ms);
     try expect(walked.went[0] > 0.2);
     try expect(walked.went[1] > 0.2);
 
@@ -394,13 +473,34 @@ test "server_ws: serve with a WebSocket port takes a bot over UDP and a bot over
     try expectEqual(@as(u32, 1), over_ws);
     // A bot that bumps a body drawn in the past (a crate) is corrected by
     // tens of cm now and then, over UDP as over ws:// (docs/NETWORKING.md ->
-    // "What is not here yet"); on average its body stays where it predicted.
-    for ([_]*Session{ by_udp, by_ws }) |bot| {
-        const said = try bot.ops().netStatus(allocator);
-        defer Session.freeNetStatus(allocator, said);
-        try expect(said.snapshots > 30);
-        try expect(said.correction_mean_cm < 5);
+    // "What is not here yet"); on average its body stays where it predicted
+    // while it walks. Its join is not in that mean: how far its body went
+    // before the server's copy came is how many frames the copy's trip took,
+    // and a busy machine, or a shorter pause, makes those more.
+    const sync_host = host.net_live.?.driver.?.syncHost().?;
+    for (bots, [_][]const u8{ "udp", "ws" }, 0..) |bot, transport, index| {
+        const walk = walked.corrections(index);
+        const steady = walk.count > 0 and walk.mean_cm < 5;
+        if (!steady) {
+            const stats = syncClient(bot).stats;
+            const slot = bot.net_live.?.net.local_slot;
+            const late = if (sync_host.linkFor(slot)) |link| link.late else 0;
+            std.debug.print("the bot over {s} (slot {d}): {d} corrections while it walked, mean {d:.2} cm; {d} in all, mean {d:.2} cm, the largest {d:.2} cm at tick {d}; {d} snapshots; its tick {d}, the server's {d}; the server holds its frames {d} ticks and had {d} of them late\n", .{
+                transport,                slot,                        walk.count,                walk.mean_cm,             stats.corrections,
+                stats.correctionMeanCm(), stats.correction_max_cm,     stats.correction_max_tick, stats.snapshots_received, syncClient(bot).tick,
+                sync_host.tick,           sync_host.stats.input_delay, late,
+            });
+        }
+        try expect(steady);
     }
+}
+
+test "server_ws: serve with a WebSocket port takes a bot over UDP and a bot over ws://, and each one's body walks on the server" {
+    try twoBotsWalk(4);
+}
+
+test "server_ws_lag: with a 1 ms pause between frames, what crosses the sockets takes more frames, as on a busy machine, and each bot still walks where it predicted" {
+    try twoBotsWalk(1);
 }
 
 test "server_refuses: no slots, too many, or an address that is not this machine's" {
