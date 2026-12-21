@@ -2198,6 +2198,15 @@ engine:
 It covers what the public surface cannot (docs/PROJECT_FORMAT.md → "What a version promises"):
 a name that is still there and behaves differently.
 
+**One game per release holds the whole surface:** `<version>/every_component/` has every component
+and every field of `src/surface/<version>.txt`, each away from its default on some entity, and
+plays for 600 frames (bodies fall and break, a spawner and a turret fire, the walker crosses the
+terrain, animations, particles, cloth and a crowd run, a timer and a script count). The others
+use a few components each; with this one, a field whose digest moves on any component of that
+release is a game that stops matching. A test opens it and names each component no entity has
+and each field held only at its default (rows of a row table count), so a release whose
+surface is kept without such a game, or a game that lost a field, fails.
+
 **A game that stops matching is a break, not a digest to re-pin.** Keep the old behaviour for
 what an old project can contain. A field added to an existing component is the usual cause:
 mark it `.since` ("The state digest").
@@ -2205,7 +2214,9 @@ mark it `.since` ("The state digest").
 **A release adds its own games**: make them with that release's download, not with a build of the
 tree, let it replay a list of inputs with `--digest`, put every 30th digest in the recording as a
 `{"frame":N,"digest":"…"}` row, then add the folder and list it in `museum.zig`. The test prints the
-hash to write there.
+hash to write there. Its `every_component` is built through that release's own commands (`scene
+place` with a row per component, `scene set` for the entity references, `prefab make`, `scene
+ragdoll`, `asset add`), so every file is as that release writes it; `check` must pass on it.
 
 ## The web build's digest check
 

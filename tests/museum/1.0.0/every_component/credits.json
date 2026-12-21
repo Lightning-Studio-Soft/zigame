@@ -1,0 +1,16 @@
+{
+  "credits": [
+    {
+      "path": "assets/sounds/blip.wav",
+      "title": "blip",
+      "source": "made with zigame's make_sound (blip, seed 3)",
+      "license": "own"
+    },
+    {
+      "path": "assets/textures/dot.png",
+      "title": "dot",
+      "source": "made with zigame's make_texture (dot, 16 px)",
+      "license": "own"
+    }
+  ]
+}

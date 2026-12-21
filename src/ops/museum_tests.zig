@@ -9,8 +9,15 @@ const ops_mod = @import("ops.zig");
 const releases = @import("../surface/releases.zig");
 const tree = @import("../package/tree.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const field_access = @import("../ecs/field_access.zig");
+const component_meta = @import("../ecs/component_meta.zig");
+const World = @import("../ecs/world.zig").World;
+const ComponentRegistry = @import("../ecs/component_registry.zig").ComponentRegistry;
 
 const Session = ops_mod.Session;
+const ComponentMeta = component_meta.ComponentMeta;
+const FieldDescriptor = component_meta.FieldDescriptor;
+const RowsDescriptor = component_meta.RowsDescriptor;
 const Dir = std.Io.Dir;
 const allocator = std.testing.allocator;
 const expect = std.testing.expect;
@@ -42,6 +49,12 @@ const Visit = struct {
         _ = try tree.copyDir(allocator, std.testing.io, frozen, root);
         const session = try Session.open(allocator, blocking_io.io(), root);
         return .{ .tmp = tmp, .root = root, .session = session };
+    }
+
+    /// Open the game's start scene, as it is opened to play: prefab
+    /// instances expanded, its sub-scenes loaded under it.
+    fn loadStart(self: *Visit) !void {
+        try self.session.ops().loadScene(self.session.project.defaultScenePath());
     }
 
     fn close(self: *Visit) void {
@@ -117,6 +130,128 @@ test "museum: every game is the one that was frozen, and every folder is listed"
     try expectEqual(@as(usize, 0), wrong);
 }
 
+/// The game of that version and name.
+fn gameNamed(version: []const u8, name: []const u8) museum.Game {
+    for (museum.games) |game| {
+        if (std.mem.eql(u8, game.version, version) and std.mem.eql(u8, game.name, name)) return game;
+    }
+    std.debug.panic("tests/museum/{s}/{s} is not in tests/museum/museum.zig", .{ version, name });
+}
+
+/// The game each release makes with every component and field of its surface.
+const every_component = "every_component";
+
+/// Whether some entity of `world` carries `meta` with `descriptor` away from
+/// its default; with `table`, `descriptor` is a field of that table's rows and
+/// some row of some entity must hold it away from the default row's.
+fn heldAway(world: *const World, meta: *const ComponentMeta, table: ?*const RowsDescriptor, descriptor: *const FieldDescriptor) bool {
+    var entities = world.entityIterator();
+    while (entities.next()) |entity| {
+        const ptr = world.getComponentByMeta(entity, meta) orelse continue;
+        if (table) |rows| {
+            if (rows.default_row.len != rows.stride) return false;
+            for (0..field_access.rowCount(ptr, rows)) |index| {
+                if (!field_access.atDefault(descriptor, field_access.rowPtr(ptr, rows, index), rows.default_row.ptr)) return true;
+            }
+        } else if (meta.default_bytes) |defaults| {
+            if (!field_access.atDefault(descriptor, ptr, defaults.ptr)) return true;
+        }
+    }
+    return false;
+}
+
+/// Whether some entity of `world` carries `meta` (with a row in `table`).
+fn held(world: *const World, meta: *const ComponentMeta, table: ?*const RowsDescriptor) bool {
+    var entities = world.entityIterator();
+    while (entities.next()) |entity| {
+        const ptr = world.getComponentByMeta(entity, meta) orelse continue;
+        if (table) |rows| {
+            if (field_access.rowCount(ptr, rows) != 0) return true;
+        } else return true;
+    }
+    return false;
+}
+
+/// What is missing from `world` of the `component` and `field` lines of a
+/// surface, each printed when `loud`; 0 when every component is there and
+/// every field is away from its default on some entity (so the digest reads a
+/// value the release recorded, not one it shares with every other game).
+fn missingFromSurface(world: *const World, registry: *const ComponentRegistry, surface: []const u8, game: museum.Game, loud: bool) usize {
+    var missing: usize = 0;
+    var lines = std.mem.tokenizeScalar(u8, surface, '\n');
+    while (lines.next()) |line| {
+        const space = std.mem.indexOfScalar(u8, line, ' ') orelse continue;
+        const kind = line[0..space];
+        const rest = line[space + 1 ..];
+        const name = rest[0 .. std.mem.indexOfScalar(u8, rest, '\t') orelse rest.len];
+        const is_component = std.mem.eql(u8, kind, "component");
+        if (!is_component and !std.mem.eql(u8, kind, "field")) continue;
+        // `Transform.position[]` is the type of a vector's numbers, not a field.
+        if (std.mem.endsWith(u8, name, "[]")) continue;
+        const dot = if (is_component) name.len else std.mem.indexOfScalar(u8, name, '.') orelse name.len;
+        const meta = registry.getMetaByName(name[0..dot]) orelse {
+            if (loud) std.debug.print("{s} {s}: {s} {s} is not a component today\n", .{ game.version, game.name, kind, name });
+            missing += 1;
+            continue;
+        };
+        if (is_component) {
+            if (held(world, meta, null)) continue;
+            if (loud) std.debug.print("{s} {s}: no entity has {s}\n", .{ game.version, game.name, name });
+            missing += 1;
+            continue;
+        }
+        const path = name[dot + 1 ..];
+        // `Health.reactions[].do`: a field of a row table's rows.
+        const ok = if (std.mem.indexOf(u8, path, "[].")) |at| blk: {
+            const rows = meta.rowTable(path[0..at]) orelse break :blk false;
+            const sub = for (rows.fields) |*descriptor| {
+                if (std.mem.eql(u8, descriptor.name, path[at + 3 ..])) break descriptor;
+            } else break :blk false;
+            break :blk heldAway(world, meta, rows, sub);
+        } else if (meta.field(path)) |descriptor|
+            heldAway(world, meta, null, descriptor)
+        else if (meta.rowTable(path)) |rows|
+            held(world, meta, rows)
+        else
+            false;
+        if (ok) continue;
+        if (loud) std.debug.print("{s} {s}: {s} is absent or at its default on every entity\n", .{ game.version, game.name, name });
+        missing += 1;
+    }
+    return missing;
+}
+
+test "museum: each release's every_component game holds its whole surface, every field away from its default" {
+    for (releases.all) |release| {
+        const game = for (museum.games) |game| {
+            if (std.mem.eql(u8, game.version, release.version) and std.mem.eql(u8, game.name, every_component)) break game;
+        } else {
+            std.debug.print("tests/museum/{s}/{s} is missing: {s} made no game with every component\n", .{ release.version, every_component, release.version });
+            return error.TestUnexpectedResult;
+        };
+        var visit = try Visit.open(game);
+        defer visit.close();
+        try visit.loadStart();
+        try expectEqual(@as(usize, 0), missingFromSurface(&visit.session.world, &visit.session.registry, release.surface, game, true));
+    }
+}
+
+test "museum: the surface check names a component no entity has, a field at its default and one that is gone" {
+    // The empty game has a Camera, at priority 0 as every camera starts, and
+    // no Terrain.
+    const game = gameNamed("1.0.0", "empty");
+    var visit = try Visit.open(game);
+    defer visit.close();
+    try visit.loadStart();
+    const world = &visit.session.world;
+    const registry = &visit.session.registry;
+    try expectEqual(@as(usize, 0), missingFromSurface(world, registry, "component Camera\nfield Camera.fov\ttype=number\n", game, false));
+    try expectEqual(@as(usize, 1), missingFromSurface(world, registry, "component Terrain\n", game, false));
+    try expectEqual(@as(usize, 1), missingFromSurface(world, registry, "field Camera.priority\ttype=integer\n", game, false));
+    try expectEqual(@as(usize, 1), missingFromSurface(world, registry, "field Camera.nothing\ttype=integer\n", game, false));
+    try expectEqual(@as(usize, 1), missingFromSurface(world, registry, "field Nothing.at_all\ttype=integer\n", game, false));
+}
+
 test "museum: every game plays to the state its own version recorded" {
     var wrong: usize = 0;
     for (museum.games) |game| {
@@ -136,16 +271,19 @@ test "museum: every game plays to the state its own version recorded" {
 }
 
 test "museum: a recording with one digest changed is refused, so a match means something" {
-    var visit = try Visit.open(museum.games[1]);
-    defer visit.close();
-    const bytes = try visit.session.project.readFile(allocator, "play.replay", max_file);
-    defer allocator.free(bytes);
-    const last = std.mem.lastIndexOf(u8, bytes, "\"digest\":\"").? + "\"digest\":\"".len;
-    bytes[last] = if (bytes[last] == '0') '1' else '0';
-    try visit.session.project.writeFile("play.replay", bytes);
-    const result = try visit.session.ops().replay(allocator, .{ .path = "play.replay" });
-    defer Session.freeReplayResult(allocator, result);
-    try expectEqual(@as(?u64, 600), result.diverged_frame);
+    // The game with the fewest states and the one with every component.
+    for ([_][]const u8{ "empty", every_component }) |name| {
+        var visit = try Visit.open(gameNamed("1.0.0", name));
+        defer visit.close();
+        const bytes = try visit.session.project.readFile(allocator, "play.replay", max_file);
+        defer allocator.free(bytes);
+        const last = std.mem.lastIndexOf(u8, bytes, "\"digest\":\"").? + "\"digest\":\"".len;
+        bytes[last] = if (bytes[last] == '0') '1' else '0';
+        try visit.session.project.writeFile("play.replay", bytes);
+        const result = try visit.session.ops().replay(allocator, .{ .path = "play.replay" });
+        defer Session.freeReplayResult(allocator, result);
+        try expectEqual(@as(?u64, 600), result.diverged_frame);
+    }
 }
 
 test "museum: every game checks without an error, and saving its scenes changes no byte" {

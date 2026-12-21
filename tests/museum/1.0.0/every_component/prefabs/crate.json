@@ -1,0 +1,71 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Crate Template",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#bc6c25",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "crate"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.3, 0.3, 0.3],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Crate Lid",
+      "parent": 0,
+      "components": {
+        "Transform": {
+          "position": [0, 0.35, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.7, 0.1, 0.7]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#dda15e",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        }
+      }
+    }
+  ]
+}

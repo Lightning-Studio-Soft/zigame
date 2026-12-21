@@ -1,0 +1,3 @@
+{"version": 1, "edits": [
+  {"op": "dig", "shape": "sphere", "at": [0, 3, 0], "radius": 1}
+]}
