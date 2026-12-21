@@ -37,6 +37,13 @@ pub const states_condition = @import("states_condition.zig");
 pub const states_file = @import("states_file.zig");
 pub const Machine = states_machine.Machine;
 pub const EventHook = states.EventHook;
+/// Any limb to a point on a surface, the palm or sole turned to it, the
+/// fingers closed, the body after what a limb cannot reach (`LimbIk`).
+pub const limb_ik = @import("limb_ik.zig");
+/// The head and eyes toward a point, each bone within its limit.
+pub const look_at = @import("look_at.zig");
+/// Where each limb goes this tick, whether it holds or steps, what it measured.
+pub const limb_ik_tick = @import("limb_ik_tick.zig");
 
 pub const evaluateLocals = animator.evaluateLocals;
 pub const worldMatrices = animator.worldMatrices;

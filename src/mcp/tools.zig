@@ -624,6 +624,7 @@ const ToolName = enum {
     cloth_stats,
     animation_states,
     animation_graph,
+    limb_stats,
     instantiate,
     apply_prefab,
     revert_overrides,
@@ -1090,6 +1091,7 @@ fn callTool(
         .cloth_stats => try system_tools.clothStats(ctx, out),
         .animation_states => try system_tools.animationStates(ctx, args, out),
         .animation_graph => try system_tools.animationGraph(ctx, args, out),
+        .limb_stats => try system_tools.limbStats(ctx, args, out),
         .apply_prefab => try scene_tools.applyPrefab(ctx, args, out),
         .revert_overrides => try scene_tools.revertOverrides(ctx, args, out),
         .transform => try scene_tools.transform(ctx, args, out),
@@ -1305,6 +1307,8 @@ pub const writeCrowdStats = system_tools.writeCrowdStats;
 pub const writeClothStats = system_tools.writeClothStats;
 pub const writeAnimationStates = system_tools.writeAnimationStates;
 pub const writeAnimationGraph = system_tools.writeAnimationGraph;
+pub const writeLimbStats = system_tools.writeLimbStats;
+pub const LimbStatsView = system_tools.LimbStatsView;
 pub const describePackageError = package_tools.describePackageError;
 pub const writePackageListJson = package_tools.writePackageListJson;
 pub const writeProjectToolsJson = package_tools.writeProjectToolsJson;

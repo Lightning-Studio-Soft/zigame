@@ -123,6 +123,9 @@ pub const Command = enum {
     /// `zigame animation <dir> graph <entity|file> [--out g.png] [--frames N]` —
     /// the machine drawn to a PNG (`animation_graph` op).
     animation,
+    /// `zigame limbs <dir> [--seconds N] [--json]` — every `LimbIk` limb with
+    /// its reach, contact drift and palm angle (`limb_stats` op).
+    limbs,
     /// `zigame progress <dir> ls [--json] | reset` — the game's levels with
     /// what the player earned in each and the options they chose
     /// (`progress.json` beside the saves; docs/PROJECT_FORMAT.md -> "Levels
@@ -1592,6 +1595,12 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.rest_start = 3;
             try checkArity(found.len - 3, .{ .min = 1, .max = 1 });
         },
+        .limbs => {
+            if (found.len < 2) return error.MissingArgument;
+            invocation.dir = found[1];
+            invocation.rest_start = 2;
+            try checkArity(found.len - 2, .{ .min = 0, .max = 0 });
+        },
         .progress => {
             if (found.len < 3) return error.MissingArgument;
             invocation.dir = found[1];
@@ -2521,6 +2530,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame cloth <dir> stats [--json]", .tool = "cloth_stats" },
     .{ .syntax = "zigame animation <dir> states <entity> [--frames N] [--json]", .tool = "animation_states" },
     .{ .syntax = "zigame animation <dir> graph <entity|file> [--out g.png] [--frames N] [--scale S] [--json]", .tool = "animation_graph" },
+    .{ .syntax = "zigame limbs <dir> [--seconds N] [--json]", .tool = "limb_stats" },
     .{ .syntax = "zigame progress <dir> ls [--json]", .tool = "get_progress" },
     .{ .syntax = "zigame progress <dir> reset", .tool = "reset_progress" },
     .{ .syntax = "zigame scene <dir> reparent <id> <parent|none> [--index N] [--local]", .tool = "reparent" },

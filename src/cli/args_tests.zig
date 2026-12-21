@@ -1387,6 +1387,19 @@ test "animation states parses the project, the entity, --frames and --json" {
     try expectError(error.TooManyArguments, parse(&.{ "animation", "demo", "states", "3", "4" }));
 }
 
+test "limbs parses the project dir, --seconds and --json, and nothing more" {
+    const plain = try parse(&.{ "limbs", "demo" });
+    try expectEqual(args.Command.limbs, plain.command);
+    try expectEqualStrings("demo", plain.dir.?);
+    try expect(plain.seconds == null and !plain.json);
+    const played = try parse(&.{ "limbs", "demo", "--seconds", "2", "--json" });
+    try expectEqual(@as(f64, 2), played.seconds.?);
+    try expect(played.json);
+    try expectError(error.MissingArgument, parse(&.{"limbs"}));
+    try expectError(error.TooManyArguments, parse(&.{ "limbs", "demo", "extra" }));
+    try expectError(error.InvalidOptionValue, parse(&.{ "limbs", "demo", "--seconds", "0" }));
+}
+
 test "D49: permissions add, deny and bypass take --all-projects where it means something, and the editor takes --dangerously-skip-permissions" {
     const added = try parse(&.{ "permissions", "demo", "add", "Bash", "--all-projects" });
     try expectEqual(args.PermissionsAction.add, added.permissions_action.?);

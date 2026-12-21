@@ -118,6 +118,7 @@ pub const animation_layers_mod = @import("animation_layers.zig");
 pub const animation_states_mod = @import("animation_states.zig");
 pub const terrain_materials_mod = @import("terrain_materials.zig");
 pub const terrain_scatter_mod = @import("terrain_scatter.zig");
+pub const limb_ik_mod = @import("limb_ik.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -313,6 +314,10 @@ pub const TerrainScatter = terrain_scatter_mod.TerrainScatter;
 pub const GroundMaterial = terrain_materials_mod.GroundMaterial;
 /// One rule of `TerrainScatter`.
 pub const ScatterRule = terrain_scatter_mod.ScatterRule;
+/// Hands and feet that reach, find surfaces, plant and step; the body follows; the head looks.
+pub const LimbIk = limb_ik_mod.LimbIk;
+pub const LimbIkLimb = limb_ik_mod.Limb;
+pub const LimbIkMode = limb_ik_mod.LimbMode;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -428,6 +433,7 @@ pub const animation_layers_meta = animation_layers_mod.meta;
 pub const animation_states_meta = animation_states_mod.meta;
 pub const terrain_materials_meta = terrain_materials_mod.meta;
 pub const terrain_scatter_meta = terrain_scatter_mod.meta;
+pub const limb_ik_meta = limb_ik_mod.meta;
 
 /// Every built-in meta, in registration (and scene file) order.
 pub const builtin_metas = [_]ComponentMeta{
@@ -529,6 +535,7 @@ pub const builtin_metas = [_]ComponentMeta{
     animation_states_meta,
     terrain_materials_meta,
     terrain_scatter_meta,
+    limb_ik_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -628,4 +635,5 @@ test {
     _ = @import("cloth_collider.zig");
     _ = @import("animation_layers.zig");
     _ = @import("animation_states.zig");
+    _ = @import("limb_ik.zig");
 }

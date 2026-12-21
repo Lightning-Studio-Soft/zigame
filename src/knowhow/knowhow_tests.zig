@@ -112,6 +112,9 @@ const plain = [_]Mined{
     .{ .ask = "lock a door until the player has a key", .hits = &.{"Door"} },
     .{ .ask = "quit button", .hits = &.{"zigame.app.quit"} },
     .{ .ask = "translate the game into german", .hits = &.{ "set_strings", "get_strings" } },
+    .{ .ask = "climb a wall with hands and feet", .hits = &.{ "LimbIk", "zigame.animation.find", "zigame.animation.reach" } },
+    .{ .ask = "make the head look at the player", .hits = &.{ "zigame.animation.look_at", "LimbIk" } },
+    .{ .ask = "put a hand on a ledge", .hits = &.{ "LimbIk", "zigame.animation.find", "zigame.animation.reach" } },
 };
 
 const Found = struct {

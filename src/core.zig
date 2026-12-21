@@ -462,6 +462,7 @@ test {
     _ = @import("project/layer_check.zig");
     // `check` for an animation state machine: its file, states, conditions, clips and layers.
     _ = @import("project/states_check.zig");
+    _ = @import("project/limb_check.zig");
     _ = @import("util/nearest_name.zig");
     // `check` for fights: movesets, fighters, stages, the clips a model lacks
     // (reached otherwise only through validate.zig's body, so its tests never ran).

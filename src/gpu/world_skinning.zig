@@ -45,6 +45,10 @@ const PoseCacheKey = extern struct {
     /// part of the key, so the primitives of one planted character share a
     /// pose and two characters on different ground never do.
     ik: IkKey = .{},
+    /// The limbs the pose was bent by (`animation.limb_ik.Solve`), digested
+    /// in two halves; zero for none. A hit compares the solve itself
+    /// (`PoseCacheEntry.limbs`).
+    limbs: [2]u32 = .{ 0, 0 },
 
     pub fn eql(self: *const PoseCacheKey, other: *const PoseCacheKey) bool {
         return std.mem.eql(u8, std.mem.asBytes(self), std.mem.asBytes(other));
@@ -78,7 +82,19 @@ const IkKey = extern struct {
 
 comptime {
     std.debug.assert(@sizeOf(IkKey) == 72);
-    std.debug.assert(@sizeOf(PoseCacheKey) == @sizeOf(usize) + 8 + @sizeOf(animation.Recipe) + @sizeOf(IkKey));
+    std.debug.assert(@sizeOf(PoseCacheKey) == @sizeOf(usize) + 8 + @sizeOf(animation.Recipe) + @sizeOf(IkKey) + 8);
+}
+
+fn limbsKey(solve: ?*const animation.limb_ik.Solve) [2]u32 {
+    const limbs = solve orelse return .{ 0, 0 };
+    const digest = limbs.digest();
+    return .{ @truncate(digest), @truncate(digest >> 32) };
+}
+
+/// Whether two poses were bent by the same limbs, byte for byte.
+fn sameLimbs(first: ?*const animation.limb_ik.Solve, second: ?*const animation.limb_ik.Solve) bool {
+    if (first == null or second == null) return first == null and second == null;
+    return first.?.eql(second.?);
 }
 
 pub const PoseCacheEntry = struct {
@@ -86,6 +102,9 @@ pub const PoseCacheEntry = struct {
     /// The `AnimationLayers` the pose has, in the frame's arena (the cache
     /// is emptied every frame).
     layers: []const animation.layers.Playing = &.{},
+    /// The limbs the pose was bent by, in the world the frame draws (which
+    /// does not change while it draws), or null.
+    limbs: ?*const animation.limb_ik.Solve = null,
     /// The slot's byte offset in the shared joint buffer.
     offset: u32,
 };
@@ -110,7 +129,7 @@ pub const MorphBuffer = struct {
 /// when there is nothing to animate: the skin has no joints, or more than
 /// `constants.MAX_JOINTS_PER_DRAW`, which draws unskinned at its rest pose
 /// and is warned about once per model and skin (`warnOverJointCap`).
-/// **Cached for the frame** by model, skin, recipe and layers: a second
+/// **Cached for the frame** by model, skin, recipe, layers and limbs: a second
 /// primitive of the same skin, or another entity in the same state, gets
 /// the same slot and nothing is evaluated or uploaded twice.
 pub fn skinnedJointOffset(
@@ -130,11 +149,11 @@ pub fn skinnedJointOffset(
         return null;
     }
 
-    const key = PoseCacheKey{ .model = @intFromPtr(&asset.model), .skin = skin_index, .layers = layersDigest(plan.layers), .recipe = plan.base, .ik = IkKey.of(ik) };
+    const key = PoseCacheKey{ .model = @intFromPtr(&asset.model), .skin = skin_index, .layers = layersDigest(plan.layers), .recipe = plan.base, .ik = IkKey.of(ik), .limbs = limbsKey(plan.limbs) };
     const digest = key.digest();
     if (self.pose_cache.get(digest)) |entry| {
         // A digest collision with another state is not a hit: evaluate.
-        if (entry.key.eql(&key) and std.mem.eql(u8, std.mem.sliceAsBytes(entry.layers), std.mem.sliceAsBytes(plan.layers))) return entry.offset;
+        if (entry.key.eql(&key) and std.mem.eql(u8, std.mem.sliceAsBytes(entry.layers), std.mem.sliceAsBytes(plan.layers)) and sameLimbs(entry.limbs, plan.limbs)) return entry.offset;
     }
 
     // Loop/clamp against the clip's duration happened when the recipe
@@ -154,7 +173,7 @@ pub fn skinnedJointOffset(
         return null;
     };
     self.joint_draw_count += 1;
-    self.pose_cache.put(self.allocator, digest, .{ .key = key, .layers = plan.layers, .offset = offset }) catch {};
+    self.pose_cache.put(self.allocator, digest, .{ .key = key, .layers = plan.layers, .limbs = plan.limbs, .offset = offset }) catch {};
     return offset;
 }
 

@@ -250,6 +250,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .crowd => return game_commands.runCrowd(init, invocation, out),
         .cloth => return game_commands.runCloth(init, invocation, out),
         .animation => return animation_commands.runAnimation(init, invocation, out),
+        .limbs => return game_commands.runLimbs(init, invocation, out),
         .progress => return game_commands.runProgress(init, invocation, out),
         .signing => return settings_commands.runSigning(init, invocation, out),
         .trust => return runTrust(init, invocation, out),

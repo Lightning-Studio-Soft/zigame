@@ -481,6 +481,14 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "fire", luaAnimationFire);
     setFn(lua, "param", luaAnimationParam);
     setFn(lua, "state", luaAnimationState);
+    // Limb IK: reach, find, plant, release, look (docs/RENDERING.md → "Limb IK").
+    setFn(lua, "reach", luaAnimationReach);
+    setFn(lua, "find", luaAnimationFind);
+    setFn(lua, "plant", luaAnimationPlant);
+    setFn(lua, "release", luaAnimationRelease);
+    setFn(lua, "set_limb", luaAnimationSetLimb);
+    setFn(lua, "look_at", luaAnimationLookAt);
+    setFn(lua, "limb", luaAnimationLimb);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "animation");
 
@@ -1232,6 +1240,9 @@ fn applyComponentTable(lua: *Lua, meta: *const ComponentMeta, ptr: [*]u8, table_
             if (meta.rowTable(key) != null) {
                 if (std.mem.eql(u8, meta.name, "AnimationLayers")) {
                     raise(lua, "{s}.{s} is a row table: change a layer with zigame.animation.set_layer(entity, layer, fields)", .{ meta.name, key });
+                }
+                if (std.mem.eql(u8, meta.name, "LimbIk")) {
+                    raise(lua, "{s}.{s} is a row table: change a limb with zigame.animation.set_limb(entity, limb, fields)", .{ meta.name, key });
                 }
                 raise(lua, "{s}.{s} is a row table: edit it in the scene file or the drawer, not from a script", .{ meta.name, key });
             }
@@ -5986,6 +5997,243 @@ fn luaAnimationBoneTransform(lua: *Lua) i32 {
         lua.setIndexRaw(-2, @intCast(lane + 1));
     }
     lua.setField(-2, "rotation");
+    return 1;
+}
+
+// ─── zigame.animation limbs (docs/RENDERING.md → "Limb IK") ───────────────
+
+/// Which limb of `ik` an argument means: its name, its end bone's name, or its
+/// number counted from 1.
+fn limbIndex(lua: *Lua, index: i32, ik: *const core.components.LimbIk) ?usize {
+    if (lua.typeOf(index) == .number) {
+        const number = lua.checkInteger(index);
+        return if (number >= 1 and number <= ik.list().len) @intCast(number - 1) else null;
+    }
+    const name = lua.checkString(index);
+    for (ik.list(), 0..) |*limb, row| {
+        if (std.mem.eql(u8, limb.getName(), name)) return row;
+    }
+    for (ik.list(), 0..) |*limb, row| {
+        if (std.mem.eql(u8, limb.getBone(), name)) return row;
+    }
+    return null;
+}
+
+/// No such limb: say which there are.
+fn raiseLimbs(lua: *Lua, entity: Entity, ik: *const core.components.LimbIk) noreturn {
+    var buffer: [200]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(&buffer);
+    for (ik.list(), 1..) |*limb, number| {
+        if (number > 1) writer.writeAll(", ") catch {};
+        if (limb.name_len > 0) writer.writeAll(limb.getName()) catch {} else writer.print("{d}", .{number}) catch {};
+    }
+    raise(lua, "entity {d} has no such limb (it has: {s})", .{ entity, writer.buffered() });
+}
+
+/// A copy of the entity's `LimbIk` in `staging`, to change and commit.
+fn stagedLimbIk(self: *ScriptRuntime, lua: *Lua, entity: Entity, staging: *Staging) *core.components.LimbIk {
+    const stored = self.world.getComponent(entity, core.components.LimbIk) orelse
+        raise(lua, "entity {d} has no LimbIk", .{entity});
+    _ = staging.take(lua, &core.components.limb_ik_meta, @ptrCast(stored));
+    return @ptrCast(@alignCast(&staging.bytes));
+}
+
+/// A `{x, y, z}` table at `index`, or zero when it is absent.
+fn optionalVec3(lua: *Lua, index: i32) core.math.Vec {
+    if (lua.isNoneOrNil(index)) return .{ 0, 0, 0, 0 };
+    if (lua.typeOf(index) != .table) raise(lua, "expected a vector table like {{x = 0, y = 1, z = 0}}", .{});
+    return vec3Arg(lua, index);
+}
+
+/// The limb a call names, in `staging`'s copy.
+fn stagedLimb(self: *ScriptRuntime, lua: *Lua, what: []const u8, staging: *Staging) struct { Entity, *core.components.LimbIkLimb } {
+    refuseReadOnly(lua, what);
+    const entity = entityArg(lua, 1);
+    const ik = stagedLimbIk(self, lua, entity, staging);
+    const index = limbIndex(lua, 2, ik) orelse raiseLimbs(lua, entity, ik);
+    return .{ entity, &ik.limbs[index] };
+}
+
+/// `zigame.animation.reach(entity, limb, point [, normal])`: the limb goes to `point` in the
+/// world, its palm or sole turned to `normal` when one is given; it plants where it arrives.
+fn luaAnimationReach(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    var staging: Staging = .{};
+    const entity, const limb = stagedLimb(self, lua, "zigame.animation.reach", &staging);
+    if (lua.typeOf(3) != .table) raise(lua, "zigame.animation.reach: expected a point like {{x = 0, y = 1, z = 0}}", .{});
+    limb.reachFor(vec3Arg(lua, 3), optionalVec3(lua, 4));
+    commitComponent(self, lua, entity, &core.components.limb_ik_meta, &staging.bytes);
+    return 0;
+}
+
+/// `zigame.animation.find(entity, limb, point [, direction])`: the limb finds the surface near
+/// `point` (a ray along `direction` through it, or from the limb's first joint through it) and
+/// goes there, turned to the surface, whatever its angle.
+fn luaAnimationFind(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    var staging: Staging = .{};
+    const entity, const limb = stagedLimb(self, lua, "zigame.animation.find", &staging);
+    if (lua.typeOf(3) != .table) raise(lua, "zigame.animation.find: expected a point like {{x = 0, y = 1, z = 0}}", .{});
+    limb.findNear(vec3Arg(lua, 3), optionalVec3(lua, 4));
+    commitComponent(self, lua, entity, &core.components.limb_ik_meta, &staging.bytes);
+    return 0;
+}
+
+/// `zigame.animation.plant(entity, limb [, point, normal])`: hold `point` (or where the limb
+/// touches now) in the world, whatever the body does, until it steps or is released.
+fn luaAnimationPlant(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    var staging: Staging = .{};
+    const entity, const limb = stagedLimb(self, lua, "zigame.animation.plant", &staging);
+    var point = limb.contact;
+    var normal = limb.goal_normal;
+    if (lua.isNoneOrNil(3)) {
+        if (!limb.has_contact) raise(lua, "zigame.animation.plant: limb \"{s}\" touches nothing yet; give a point", .{limb.getName()});
+    } else {
+        if (lua.typeOf(3) != .table) raise(lua, "zigame.animation.plant: expected a point like {{x = 0, y = 1, z = 0}}", .{});
+        point = vec3Arg(lua, 3);
+        normal = optionalVec3(lua, 4);
+    }
+    // Held where it was put: the limb wants that point, so it does not step off it.
+    limb.reachFor(point, normal);
+    limb.plantAt(point, normal);
+    commitComponent(self, lua, entity, &core.components.limb_ik_meta, &staging.bytes);
+    return 0;
+}
+
+/// `zigame.animation.release(entity, limb)`: let go; the clip takes the limb back over its fade.
+fn luaAnimationRelease(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    var staging: Staging = .{};
+    const entity, const limb = stagedLimb(self, lua, "zigame.animation.release", &staging);
+    limb.release();
+    commitComponent(self, lua, entity, &core.components.limb_ik_meta, &staging.bytes);
+    return 0;
+}
+
+/// `zigame.animation.set_limb(entity, limb, fields)`: change some fields of one limb, by the
+/// component's own names (`weight`, `fade`, `fingers`, `pole`, …). A limb, field or bone that is
+/// not there is an error naming it.
+fn luaAnimationSetLimb(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    var staging: Staging = .{};
+    const entity, const limb = stagedLimb(self, lua, "zigame.animation.set_limb", &staging);
+    lua.checkType(3, .table);
+    const meta = &core.components.limb_ik_meta;
+    const table = &meta.rows[0];
+    lua.pushNil();
+    while (lua.next(3)) {
+        if (lua.typeOf(-2) != .string) raise(lua, "set_limb: field names must be strings", .{});
+        const key = lua.toString(-2) catch unreachable;
+        const descriptor = for (table.fields) |*candidate| {
+            if (std.mem.eql(u8, candidate.name, key)) break candidate;
+        } else raise(lua, "a limb has no field \"{s}\"", .{key});
+        applyField(lua, meta, descriptor, @ptrCast(limb), lua.getTop());
+        lua.pop(1);
+    }
+    if (animationModelOf(self, entity)) |entry| {
+        const names = core.animation.layer_names;
+        var bones = core.components.limb_ik_mod.FingerNames.init(limb.getFingers());
+        while (bones.next()) |bone| {
+            if (core.animation.limb_ik.nodeNamed(&entry.model, bone) != null) continue;
+            const near = names.nearestBone(&entry.model, bone) orelse raise(lua, "no bone called \"{s}\"", .{bone});
+            raise(lua, "no bone called \"{s}\" (did you mean \"{s}\"?)", .{ bone, near });
+        }
+        if (core.animation.limb_ik.nodeNamed(&entry.model, limb.getBone()) == null) {
+            const near = names.nearestBone(&entry.model, limb.getBone()) orelse raise(lua, "no bone called \"{s}\"", .{limb.getBone()});
+            raise(lua, "no bone called \"{s}\" (did you mean \"{s}\"?)", .{ limb.getBone(), near });
+        }
+    }
+    commitComponent(self, lua, entity, meta, &staging.bytes);
+    return 0;
+}
+
+/// `zigame.animation.look_at(entity, target [, weight])`: the `LimbIk`'s look bones turn toward
+/// `target`, an entity or a `{x, y, z}` point, by `weight` (1 when absent); nil stops looking.
+fn luaAnimationLookAt(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    refuseReadOnly(lua, "zigame.animation.look_at");
+    const entity = entityArg(lua, 1);
+    var staging: Staging = .{};
+    const ik = stagedLimbIk(self, lua, entity, &staging);
+    const weight: f32 = if (lua.isNoneOrNil(3)) 1 else std.math.clamp(@as(f32, @floatCast(lua.checkNumber(3))), 0, 1);
+    if (lua.isNoneOrNil(2)) {
+        ik.look_weight = 0;
+        ik.look_entity = null_entity;
+    } else if (lua.typeOf(2) == .number or isEntityHandle(lua, 2)) {
+        const looked = entityArg(lua, 2);
+        if (!self.world.isAlive(looked)) raise(lua, "zigame.animation.look_at: entity {d} is not alive", .{looked});
+        ik.look_entity = looked;
+        ik.look_weight = weight;
+    } else {
+        if (lua.typeOf(2) != .table) raise(lua, "zigame.animation.look_at: expected an entity or a point like {{x = 0, y = 1, z = 0}}", .{});
+        ik.lookAt(vec3Arg(lua, 2), weight);
+    }
+    if (ik.look_bones_len == 0) raise(lua, "zigame.animation.look_at: entity {d}'s LimbIk has no look_bones (\"Neck 30, Head 50\")", .{entity});
+    commitComponent(self, lua, entity, &core.components.limb_ik_meta, &staging.bytes);
+    return 0;
+}
+
+/// Whether the table at `index` is an entity handle (has an `id`).
+fn isEntityHandle(lua: *Lua, index: i32) bool {
+    const absolute = lua.absIndex(index);
+    if (lua.typeOf(absolute) != .table) return false;
+    _ = lua.pushString("id");
+    const kind = lua.getTableRaw(absolute);
+    lua.pop(1);
+    return kind == .number;
+}
+
+/// `zigame.animation.limb(entity, limb)` -> a table of the limb's fields (`mode`, `target`,
+/// `planted`, `goal`, …) and what the last tick measured: `reach` (the goal's distance over the
+/// chain's length; over 1 is out of reach), `gap` (metres from the goal), `drift` (metres the
+/// planted contact slid that tick), `palm` (degrees between the palm or sole and the surface, or
+/// nil), `surface` (metres from the contact to the surface under it, or nil), `touching` (fingers
+/// that touch), `contact`, `found`, `missing`, `stepping`; nil when there is no such limb.
+fn luaAnimationLimb(lua: *Lua) i32 {
+    const self = ScriptRuntime.fromState(lua);
+    const entity = resolveEntityArg(lua, 1) orelse {
+        lua.pushNil();
+        return 1;
+    };
+    const ik = self.world.getComponent(entity, core.components.LimbIk) orelse {
+        lua.pushNil();
+        return 1;
+    };
+    const index = limbIndex(lua, 2, ik) orelse {
+        lua.pushNil();
+        return 1;
+    };
+    const meta = &core.components.limb_ik_meta;
+    const table = &meta.rows[0];
+    const row = field_access.rowPtr(@ptrCast(ik), table, index);
+    lua.createTable(0, @intCast(table.fields.len + 10));
+    for (table.fields) |*descriptor| {
+        _ = lua.pushString(descriptor.name);
+        pushFieldValue(self, lua, descriptor, row);
+        lua.setTable(-3);
+    }
+    const limb = &ik.limbs[index];
+    lua.pushNumber(limb.reach_ratio);
+    lua.setField(-2, "reach");
+    lua.pushNumber(limb.gap);
+    lua.setField(-2, "gap");
+    lua.pushNumber(limb.drift);
+    lua.setField(-2, "drift");
+    if (limb.palm >= 0) lua.pushNumber(limb.palm) else lua.pushNil();
+    lua.setField(-2, "palm");
+    if (std.math.isNan(limb.surface)) lua.pushNil() else lua.pushNumber(limb.surface);
+    lua.setField(-2, "surface");
+    lua.pushInteger(limb.touching);
+    lua.setField(-2, "touching");
+    if (limb.has_contact) pushVec3(lua, limb.contact) else lua.pushNil();
+    lua.setField(-2, "contact");
+    lua.pushBoolean(limb.found);
+    lua.setField(-2, "found");
+    lua.pushBoolean(limb.missing);
+    lua.setField(-2, "missing");
+    lua.pushBoolean(limb.stepping());
+    lua.setField(-2, "stepping");
     return 1;
 }
 

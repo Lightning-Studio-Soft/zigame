@@ -117,6 +117,7 @@ const cloth_mod = @import("../cloth/cloth.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const animation_states_ops = @import("animation_states_ops.zig");
 const animation_graph_ops = @import("animation_graph_ops.zig");
+const limb_ik_ops = @import("limb_ik_ops.zig");
 const schema_mod = @import("../schema/schema.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const footprint = @import("../scene/footprint.zig");
@@ -1596,6 +1597,9 @@ pub const Session = struct {
     pub const freeAnimationStates = animation_states_ops.freeAnimationStates;
     pub const freeAnimationGraph = animation_graph_ops.freeAnimationGraph;
 
+    // Limb IK: `limb_ik_ops.zig`.
+    pub const freeLimbStats = limb_ik_ops.freeLimbStats;
+
     // Procedural worlds (docs/PROCGEN.md): `procgen_ops.zig`.
     pub const freePlanetStats = procgen_ops.freePlanetStats;
     pub const setProcgenFocus = procgen_ops.setProcgenFocus;
@@ -1797,6 +1801,7 @@ pub const Session = struct {
         .clothStats = cloth_ops.opClothStats,
         .animationStates = animation_states_ops.opAnimationStates,
         .animationGraph = animation_graph_ops.opAnimationGraph,
+        .limbStats = limb_ik_ops.opLimbStats,
         .getProgress = gameflow_ops.opGetProgress,
         .resetProgress = gameflow_ops.opResetProgress,
         .startLevel = gameflow_ops.opStartLevel,
@@ -2356,6 +2361,10 @@ test {
     // against Jolt, root motion, foot IK (docs/RENDERING.md, Phase 17).
     _ = @import("anim_particle_ops_tests.zig");
     _ = @import("animation_layers_ops_tests.zig");
+    // Limb IK: reach, find, plant, look, through Jolt and Lua.
+    _ = @import("limb_ik_ops_tests.zig");
+    // The limb IK gate through a Session: the climb against Jolt's mesh collider.
+    _ = @import("climb_gate_tests.zig");
     // The Phase 10 gate as a scenario test.
     // Core tier: every step of it is data, ops and Lua.
     _ = @import("gate10_tests.zig");

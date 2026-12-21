@@ -211,6 +211,50 @@ pub fn runCloth(init: std.process.Init, invocation: Invocation, out: *Writer) !u
     return exit_ok;
 }
 
+/// `zigame limbs <dir> [--seconds N] [--json]` — every `LimbIk` limb with what
+/// the last tick measured: reach, gap, contact drift and palm angle
+/// (`limb_stats`). With --seconds the start scene plays that long headless
+/// first; without, the limbs are listed as the scene has them.
+pub fn runLimbs(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    const session = (try openScene(init, invocation.dir.?, out)) orelse return exit_failure;
+    defer session.deinit();
+    const arena = init.arena.allocator();
+    if (invocation.seconds) |seconds| {
+        try session.ops().setPlayState(.playing);
+        _ = try standalone.runSession(session, .{
+            .allocator = init.gpa,
+            .io = init.io,
+            .project_dir = session.project.root,
+            .headless = true,
+            .seconds = seconds,
+        });
+    }
+    const result = session.ops().limbStats(arena) catch |err| return describeOpsError(err, out);
+    if (invocation.json) {
+        var document: std.Io.Writer.Allocating = .init(arena);
+        var json: std.json.Stringify = .{ .writer = &document.writer };
+        try mcp_tools.writeLimbStats(&json, result, .{ .detail = true });
+        try out.print("{s}\n", .{document.written()});
+        return exit_ok;
+    }
+    if (result.limbs.len == 0) {
+        try out.writeAll("no LimbIk limb in the scene\n");
+        return exit_ok;
+    }
+    try out.print("{d} limb(s){s}\n", .{ result.limbs.len, if (result.playing) "" else " as the scene has them (--seconds N plays first and measures)" });
+    for (result.limbs) |stat| {
+        try out.print("  {d} \"{s}\" {s} on {s}: {s}{s}, reach {d:.2}, gap {d:.1} mm, drift {d:.2} mm/frame", .{
+            stat.entity,                           stat.name,  stat.limb,       stat.bone,     stat.mode,
+            if (stat.planted) ", planted" else "", stat.reach, stat.gap * 1000, stat.drift_mm,
+        });
+        if (stat.palm) |degrees| try out.print(", palm {d:.1} deg", .{degrees});
+        if (stat.surface) |metres| try out.print(", {d:.1} mm off the surface", .{metres * 1000});
+        if (stat.missing) try out.writeAll(", MISSING BONE (zigame check names it)");
+        try out.writeAll("\n");
+    }
+    return exit_ok;
+}
+
 /// `zigame progress <dir> ls [--json] | reset` — the game's levels with what
 /// the player earned in each, and their options (the `get_progress` and
 /// `reset_progress` ops, docs/PROJECT_FORMAT.md -> "Levels and progression").

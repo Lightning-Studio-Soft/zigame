@@ -23,6 +23,7 @@ const motion = @import("motion.zig");
 const blend = @import("blend.zig");
 const layers_mod = @import("layers.zig");
 const states_mod = @import("states.zig");
+const limb_ik_tick = @import("limb_ik_tick.zig");
 const gltf = @import("../assets/gltf.zig");
 
 pub const World = world_mod.World;
@@ -112,6 +113,17 @@ pub fn tickWith(world: *World, hooks: Hooks, dt: f32) void {
     }
     if (layered != null and dt != 0) {
         for (world.entitiesWith(components.AnimationLayers)) |entity| tickLayered(world, entity, hooks, dt);
+    }
+    // Limbs after every clock, layer and foot (docs/RENDERING.md → "Limb IK"),
+    // and before what hangs on a bone reads the pose.
+    if (hooks.library) |lib| {
+        if (dt != 0) {
+            for (world.entitiesWith(components.LimbIk)) |entity| {
+                const mesh = animatedMesh(world, entity) orelse continue;
+                const entry = lib.get(mesh) orelse continue;
+                limb_ik_tick.update(world, entity, entry, hooks, dt);
+            }
+        }
     }
     if (hooks.library) |lib| updateBoneAttachments(world, lib);
 }

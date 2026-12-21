@@ -699,3 +699,36 @@ test "upgrade_report answers the worst differences of a long report within the c
         try expectEqual(80, rows(all, "fixed").len);
     }
 }
+
+test "limb_stats answers 40 climbers' 160 limbs as a page and a count, and every row through a filter or detail" {
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    for (0..40) |index| {
+        const name = try std.fmt.allocPrint(fixture.arena(), "Climber {d}", .{index + 1});
+        _ = try fixture.session.ops().spawn(.{
+            .name = name,
+            .components_json =
+            \\{"Transform":{},"LimbIk":{"limbs":[{"name":"LeftHand","bone":"LeftHand"},{"name":"RightHand","bone":"RightHand"},
+            \\ {"name":"LeftFoot","bone":"LeftFoot"},{"name":"RightFoot","bone":"RightFoot"}]}}
+            ,
+        });
+    }
+    const lean = try fixture.call("limb_stats", "{}");
+    try holdsBudget("limb_stats", lean.text, answer_budget.ceiling);
+    const page = try fixture.json(lean.text);
+    try expectEqual(@as(i64, 160), integer(page, "total"));
+    const shown = rows(page, "limbs");
+    try expect(shown.len >= 8 and shown.len < 160);
+    try expect(contains(lean.text, "\"next\""));
+    try expect(contains(lean.text, "\"limb\":\"LeftHand\""));
+
+    const everything = try fixture.json((try fixture.call("limb_stats", "{\"detail\":true}")).text);
+    try expectEqual(@as(usize, 160), rows(everything, "limbs").len);
+    try expect(rows(everything, "limbs")[0].object.get("goal") != null);
+
+    // A filter narrows by the entity's name or the limb's.
+    const one = try fixture.json((try fixture.call("limb_stats", "{\"filter\":\"climber 17\"}")).text);
+    try expectEqual(@as(i64, 4), integer(one, "matched"));
+    const feet = try fixture.json((try fixture.call("limb_stats", "{\"filter\":\"foot\"}")).text);
+    try expectEqual(@as(i64, 80), integer(feet, "matched"));
+}

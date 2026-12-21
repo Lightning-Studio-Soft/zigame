@@ -1892,6 +1892,68 @@ left foot puts its target at 0.25, and a ray from inside a character's capsule f
 floor where a plain ray finds the capsule; on a device, the boot is drawn 0.35 m up and
 gone from the floor.
 
+**Limb IK** (`LimbIk`, `animation/limb_ik.zig`, `limb_ik_tick.zig`, `look_at.zig`). Up
+to eight limbs, each a row: an end bone (a hand, a foot, the head) and the `bends` bones
+above it (2 for an arm or a leg). A limb is `free` (the clip's), `reach` (a point in the
+world, with the surface's normal when one is given) or `find` (a ray along `cast` through
+`target`, or from the limb's first joint through it, against the physics world but never
+a character: the surface it hits, whatever its angle). Each tick while playing, after
+the layers and before the skin is drawn: the clip's pose with its layers is evaluated;
+each limb's chain bends toward its goal — two bends exactly (the law of cosines in the
+clip's own bend plane, swivelled toward `pole` when one is given), any other count by
+cyclic coordinate descent within `bend` of the clip — and a goal out of reach leaves the
+chain straight toward it: **no bone is ever stretched**. The end bone turns, by at most
+`turn` (180°: always flat, unless set lower), so the way its palm or sole faced at rest
+(`sole`) faces into the surface, and the contact point (`pad`, from the end bone) is
+what lands on the goal. **Fingers** (`fingers`, up to five roots) close joint by joint,
+each by at most `curl` degrees: a ray along each bone, a finger's thickness past its end,
+and a search over seven halvings for the angle where it touches; with nothing to touch
+each joint closes by `grip` degrees. **Planted** (`plant`, on by default): a limb that
+arrives within a centimetre holds that world point whatever the body does, until the
+point it wants is `step` away or out of reach; then it **steps** there over `step_time`,
+lifted `step_height` off the surface in an arc, and plants again; a free limb farther
+than 2 cm from its next point steps there too rather than jump. **The body follows** what
+the limbs cannot reach: `body` (the hips when empty) moves toward the average of how far
+each goal lies past its chain's length, within `body_reach`, at `body_speed`. **Look-at**
+(`look_bones`, `Neck 30, Head 50, LeftEye 25, RightEye 25`): each bone, from the top down,
+turns its face (the model's front carried through its turn since rest) toward `look_target`
+or `look_entity` by its share of what is left — its limit over the largest chain of
+limits from it down — never past its limit, so a glance is mostly eyes and a large turn
+mostly neck; `look_weight` fades it. **State is data**: the plant, the step, the goal,
+the body's offset and the fade are fields of `LimbIk` (written only when not at their
+default), so saves, rollback, replays and the network agree and the same input gives the
+same digest; this frame's goals, in the model's space, are a hidden side table beside
+the entity (`limb_ik.Solve`, never serialised, dropped on Stop) that every reader of the
+pose applies after the layers — the drawn skin, `BoneAttachment`, `boneWorldTransform`,
+cloth — so a sword in a hand on a hold is where the hand is, and the solve is part of
+the pose cache's key. What the tick measured stays on each limb for the doors: `reach`
+(the goal's distance over the chain's length), `gap`, `drift` (how far a planted contact
+slid that tick), `palm` (degrees between the palm or sole and the surface), `surface` (the
+contact's distance from the surface under it), `touching` (fingers that touch). **Doors**:
+Lua `zigame.animation.reach`, `find`, `plant`, `release`, `set_limb`, `look_at` and `limb`
+(docs/SCRIPTING.md); `zigame check` names a limb's missing bone, finger or look bone,
+with the nearest name (`project/limb_check.zig`); the `limb_stats` tool and `zigame limbs
+<dir> [--seconds N]` report each limb's target, reach, drift and palm angle. **The gate**
+(`animation/climb_tests.zig` against the cliff's own triangles, `ops/climb_gate_tests.zig`
+through a Session and a Jolt mesh collider, `gpu/climb_render_tests.zig` on a device): a
+climber of our own (49 joints, five fingers a hand) climbs a mesh cliff of nine uneven holds,
+each pitched and rolled its own way, under a 12 cm overhang, gets its hands onto the ledge,
+its feet after them, and stands on top: 33 moves in 842 frames (14 s), each limb planted
+within the 2 s the route gives it. Over 2,372 planted samples none had no surface under
+it, the farthest contact was 0.13 mm off its surface, the largest drift 0.145 mm a frame,
+the palms within 0.02° of holds pitched and rolled up to 30°, the soles within 0.02°,
+and all five fingers of a hand touched; the body moved at most 6 cm to follow. Through Jolt
+the numbers are the same, and a second run gives the same solve and the same state digest;
+on a device, each planted hand, seen from its own side, is drawn on its hold or the ledge
+at five moments of the climb. Measured too (`limb_ik_tests.zig`, `look_at_tests.zig`,
+`limb_ik_tick_tests.zig`, `ops/limb_ik_ops_tests.zig`): an arm puts its palm's centre on
+a wall point to a millimetre, flat to within half a degree, both bones their length to
+0.1 mm; a three-bone spine brings the head to a point; a point behind turns the head 45°
+and no more, and neck, head and eyes share a glance with the eyes ending on it; a planted hand
+holds its point to 0.1 mm while the body slides a centimetre a tick, and steps once pulled
+30 cm; a hand finds a 40° overhang and lies flat on it; through a Session, a script's
+hand lies on a Jolt box within 2 mm and holds while the body drops 5 mm a tick.
+
 **Morph targets** (`Morph`, `animation/morph.zig`). The weights a morphed primitive wears
 this frame (`morph.weightsFor`) start from the file's `mesh.weights`; each layer of the
 entity's recipe with a `weights` channel for the primitive's node replaces them with its
@@ -1945,7 +2007,9 @@ animator test fixtures. `Fox.glb`: model © 2014 PixelMannen (CC0); rigging and 
 downloaded binary carries them, and THIRD_PARTY_NOTICES.md credits them; under 200 KB combined.
 
 **Left:** a state machine's blend-tree axes from its parameters (a state plays a tree as its `BlendTree` sets it), sub-machines and a transition that waits for a fade to end; a pelvis offset for foot IK (a foot climbs a step but reaches below the entity's
-floor only as far as the leg's slack) and IK for hands or look-at; root motion's rotation (a
+floor only as far as the leg's slack); for limb IK, a climbing controller (which hold
+next: the route is a script's), a limb that keeps clear of the rock between holds, a smooth
+motion presentation of the planted contacts, and the climb on voxel rock (`TerrainVolume`); root motion's rotation (a
 turning clip's yaw stays in the pose — only horizontal travel moves the entity) and a root
 bone other than the skin's topmost joint; GPU morphing (the CPU writes a morphed copy per
 entity each frame: fine for faces and props, a ceiling for a crowd of morphing characters)

@@ -470,6 +470,11 @@ const StubOps = struct {
         _ = request;
         return error.NotSupported;
     }
+
+    fn limbStats(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error!api.LimbStats {
+        _ = from(ctx);
+        return .{ .playing = false, .limbs = try allocator.alloc(api.LimbStat, 0) };
+    }
     fn crowdSpawn(ctx: *anyopaque, request: api.CrowdSpawnRequest) api.Error!api.CrowdSpawnResult {
         const self = from(ctx);
         if (request.count == 0) return error.InvalidField;
@@ -895,6 +900,7 @@ const StubOps = struct {
         .clothStats = clothStats,
         .animationStates = animationStates,
         .animationGraph = animationGraph,
+        .limbStats = limbStats,
         .crowdSpawn = crowdSpawn,
         .crowdDamage = crowdDamage,
         .crowdQuery = crowdQuery,

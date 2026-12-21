@@ -517,9 +517,9 @@ pub const all = [_]Recipe{
     },
     .{
         .key = "animation",
-        .title = "Animation: clips, trees, layers and state machines",
-        .when = "before a clip, a blend of gaits, arms that act while the legs walk, or idle-walk-run-jump",
-        .budget = 7 * 1024,
+        .title = "Animation: clips, trees, layers, state machines and limbs",
+        .when = "before a clip, a blend of gaits, arms that act while the legs walk, idle-walk-run-jump, or a hand that grabs",
+        .budget = 7 * 1024 + 512,
         .intro =
         \\`Animator` plays one clip of the model, or a `BlendTree` by its `name` (idle, walk and run
         \\by speed). What plays OVER it is `AnimationLayers` on the same entity, up to 8 rows, the
@@ -548,9 +548,18 @@ pub const all = [_]Recipe{
         \\`animation.bones(Hero)`. `check` names an unknown clip, bone, state, parameter or layer
         \\with the nearest real one. A script without a machine plays a layer itself:
         \\`zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })`.
+        \\
+        \\`LimbIk` bends limbs AFTER the clips and layers, up to 8 rows: an end `bone` (a hand, a
+        \\foot; the head with `bends` 3) reaches a `target` (`mode` reach) or `find`s the surface by
+        \\a ray, palm or sole turned to it (`pad`: where the palm is), `fingers` closing until they
+        \\touch. It plants where it arrives and holds the point while the body moves, then steps;
+        \\what no limb reaches moves the hips (`body_reach`). `look_bones` ("Neck 30, Head 50")
+        \\turn to `look_target` or `look_entity`. From a script: `zigame.animation.reach(self,
+        \\"Hand", {x = 0.5, y = 1.5, z = 0.6}, {x = 0, y = 0, z = -1})`, `find`, `plant`,
+        \\`release`, `look_at`; `limb_stats` measures each limb.
         ,
         .category = "Animation",
-        .tools = &.{ "set_component", "eval", "animation_states", "animation_graph", "check" },
+        .tools = &.{ "set_component", "eval", "animation_states", "animation_graph", "check", "limb_stats" },
         .commands = &.{"zigame animation . states 2 --frames 120"},
         .files = &.{
             .{
@@ -613,9 +622,10 @@ pub const all = [_]Recipe{
             .{ .tool = "eval", .args = "{\"expression\":\"animation.clips(Hero)\"}", .note = "the names a state's clip takes" },
             .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"AnimationLayers\",\"fields\":{\"layers\":[{\"name\":\"Arms\",\"clip\":\"\",\"bones\":\"Spine, -Head\",\"loop\":false},{\"name\":\"Breath\",\"clip\":\"Breathe\",\"mode\":\"additive\",\"weight\":0.5}]}}", .note = "the machine plays Arms; Breath plays over both" },
             .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"AnimationStates\",\"fields\":{\"machine\":\"assets/animations/hero.states.json\"}}" },
+            .{ .tool = "set_component", .args = "{\"entity\":2,\"component\":\"LimbIk\",\"fields\":{\"limbs\":[{\"name\":\"Hand\",\"bone\":\"Hand\"}],\"look_bones\":\"Head 50\",\"look_target\":[0,1.6,3],\"look_weight\":1}}", .note = "a hand a script reaches with; the head looks ahead" },
         },
         .verify = &.{
-            .{ .tool = "check", .note = "every clip, bone, state, parameter and layer named" },
+            .{ .tool = "check", .note = "every clip, bone, state, parameter, layer and limb named" },
             .{ .tool = "play" },
             .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"up\",\"phase\":\"hold\"}" },
             .{ .tool = "step", .args = "{\"frames\":90}" },
@@ -626,6 +636,7 @@ pub const all = [_]Recipe{
             .{ .tool = "animation_states", .args = "{\"entity\":2}", .note = "Jump and Arms Attack now; Idle > Walk > Run > Jump taken" },
             .{ .tool = "animation_graph", .args = "{\"entity\":2}", .note = "the machine as boxes and arrows, Jump and Attack lit: look at it", .runs = false },
             .{ .tool = "events", .args = "{\"kind\":\"script_event\"}", .note = "\"hit\", a quarter second into the swing" },
+            .{ .tool = "limb_stats", .note = "Hand: free (no script reached yet), nothing missing" },
             .{ .tool = "stop" },
             .{ .tool = "checkpoint", .args = "{\"summary\":\"The hero walks, runs, jumps and swings\"}" },
         },
