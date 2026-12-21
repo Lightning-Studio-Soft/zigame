@@ -243,6 +243,13 @@ test "the landscape recipe, run as printed over a map of ours: check is clean, t
     const recipe = recipes.find("landscape") orelse return error.RecipeMissing;
     try runRecipe(&fresh, recipe, &last);
     try expect(std.mem.indexOf(u8, try lastReply(&last, "check"), "height map") == null);
+    try expect(std.mem.indexOf(u8, try lastReply(&last, "check"), "Terrain") == null);
+    // The ground wears its two materials and grows its trees, as printed.
+    const world = &fresh.session.world;
+    const lands = world.entitiesWith(components.TerrainScatter);
+    try expect(lands.len == 1);
+    try expect(world.getComponent(lands[0], components.TerrainMaterials).?.rows().len == 2);
+    try expect(world.getComponent(lands[0], components.TerrainScatter).?.used()[0].on_material == 0);
     const over = try std.fmt.parseFloat(f64, try lastReply(&last, "eval"));
     // Half its radius at the least; it may still be on its way down a slope.
     errdefer std.debug.print("the ball is {d} m over the ground\n", .{over});

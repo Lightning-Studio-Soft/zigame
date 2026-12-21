@@ -17,6 +17,10 @@ const procgen_terrain = @import("../procgen/terrain.zig");
 const culling = @import("culling.zig");
 const height_terrain = @import("height_terrain.zig");
 const height_map = @import("../terrain/height_map.zig");
+const height_ground = @import("height_ground.zig");
+const height_scatter = @import("height_scatter.zig");
+const ground_rules = @import("../terrain/ground_rules.zig");
+const world_materials = @import("world_materials.zig");
 const Vec = math.Vec;
 const Mat = math.Mat;
 const InstanceData = gpu_types.InstanceData;
@@ -99,6 +103,8 @@ pub const WaterMesh = struct {
 pub fn collectTerrains(self: *WorldRenderer, world: *const World, camera_pos: Vec) !void {
     self.height_terrains.begin();
     defer self.height_terrains.finish(self.allocator, self.device, self.queue);
+    self.height_scatter.begin(self.allocator);
+    defer pruneGrounds(self);
     for (world.entitiesWith(components.Terrain)) |entity| {
         const terrain = world.getComponent(entity, components.Terrain) orelse continue;
         if (terrain.getHeightmap().len > 0) {
@@ -169,7 +175,14 @@ fn collectHeightTerrain(self: *WorldRenderer, world: *const World, entity: Entit
     });
     const choice = self.materialChoice(terrain.getMaterial());
     const overrides = world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(terrain.getMaterial());
-    const material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+    var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+    if (world.getComponent(entity, components.TerrainMaterials)) |set| if (set.material_count > 0) {
+        // Its own material and every row read in the ground's metres, the
+        // map's UVs as they are.
+        material.ground = try groundOf(self, world, entity, terrain, set, model, material);
+        material.params.uv_scale = .{ 1, 1 };
+        material.params.uv_offset = .{ 0, 0 };
+    };
     const flags = InstanceData.Flags{ .receive_shadows = terrain.receive_shadows };
     const previous = self.previousWorld(entity, model);
     self.draw_scene_group = self.probeGroupFor(model);
@@ -182,6 +195,96 @@ fn collectHeightTerrain(self: *WorldRenderer, world: *const World, entity: Entit
         if (visibility == .drawn) triangles += meshTriangles(mesh);
     }
     self.noteHeaviest(entity, triangles);
+    try height_scatter.collect(self, world, entity, terrain, model, camera_pos);
+}
+
+/// The ground materials of a terrain with `TerrainMaterials` (docs/RENDERING.md
+/// → "Ground materials"): its own material in slot 0 and each row after it,
+/// their pictures copied into the ground's arrays when they change and their
+/// numbers written when only those do.
+fn groundOf(self: *WorldRenderer, world: *const World, entity: Entity, terrain: *const components.Terrain, set: *const components.TerrainMaterials, model: Mat, own: world_materials.ResolvedMaterial) !*const height_ground.Ground {
+    const masks = world.getComponent(entity, ground_rules.Masks);
+    const scale = height_map.Scale.of(terrain.size, terrain.height);
+    const inverse = zm.inverse(model);
+    var params = height_ground.Params{
+        .local_y = .{ inverse[0][1], inverse[1][1], inverse[2][1], inverse[3][1] },
+        .shape = .{ scale.size, @floatFromInt(set.rows().len), 0, 0 },
+    };
+    var pictures: [height_ground.slots]height_ground.Pictures = @splat(.{});
+    var sources: [ground_rules.max_materials]height_ground.MaskSource = @splat(.none);
+    // Its own material repeats as its UV scale says across the whole map.
+    fillLayer(&params.layers[0], &pictures[0], own, finite(own.params.uv_scale[0], 1) / scale.size, 0, 90, 0, components.terrain_materials_mod.lowest, components.terrain_materials_mod.highest, 0);
+    for (set.rows(), 0..) |*row, index| {
+        const name = if (row.getMaterial().len > 0) row.getMaterial() else "white";
+        const choice = self.materialChoice(name);
+        const material = self.resolveMaterial(choice.material, choice.texture, self.materialFileFor(name), choice.filter);
+        const tile = if (row.tile > 0.01 and std.math.isFinite(row.tile)) row.tile else 4;
+        fillLayer(&params.layers[1 + index], &pictures[1 + index], material, 1 / tile, row.slope_min, row.slope_max, row.slope_blend, row.height_min, row.height_max, row.height_blend);
+        if (row.mask_len > 0) sources[index] = if (masks) |held| (if (held.materials[index]) |mask| .{ .there = .{ .mask = mask, .channel = row.mask_channel } } else .missing) else .missing;
+    }
+
+    // What the arrays are made of, and the numbers alone.
+    var hasher = std.hash.Wyhash.init(0x6A0D);
+    hasher.update(std.mem.asBytes(&self.assets.generation));
+    for (pictures) |slot| hasher.update(std.mem.asBytes(&[2]usize{ if (slot.color) |texture| @intFromPtr(texture) else 0, if (slot.normal) |texture| @intFromPtr(texture) else 0 }));
+    for (sources) |source| switch (source) {
+        .none => hasher.update("n"),
+        .missing => hasher.update("m"),
+        .there => |there| hasher.update(std.mem.asBytes(&[2]usize{ @intFromPtr(there.mask), @backingInt(there.channel) })),
+    };
+    if (masks) |held| hasher.update(std.mem.asBytes(&held.id));
+    const key = hasher.final() | 1;
+    const numbers = std.hash.Wyhash.hash(0x6A0E, std.mem.asBytes(&params));
+
+    const slot = try self.grounds.getOrPut(self.allocator, entity);
+    if (!slot.found_existing) {
+        slot.value_ptr.* = self.allocator.create(height_ground.Ground) catch |err| {
+            _ = self.grounds.remove(entity);
+            return err;
+        };
+        slot.value_ptr.*.* = .{};
+    }
+    const ground = slot.value_ptr.*;
+    if (ground.key != key) {
+        ground.key = key;
+        ground.numbers = numbers;
+        self.pipeline.ground.build(self.allocator, self.device, self.queue, ground, params, &pictures, &sources);
+    } else if (ground.numbers != numbers) {
+        ground.numbers = numbers;
+        height_ground.GroundPipelines.rewrite(self.queue, ground, params);
+    }
+    ground.seen = self.frame_index;
+    return ground;
+}
+
+/// One slot of the ground's numbers, and the pictures it reads, from a
+/// resolved material.
+fn fillLayer(layer: *height_ground.Layer, pictures: *height_ground.Pictures, material: world_materials.ResolvedMaterial, repeats: f32, slope_min: f32, slope_max: f32, slope_blend: f32, height_min: f32, height_max: f32, height_blend: f32) void {
+    const albedo = material.params.albedo;
+    const normal_strength = if (material.maps.normal != null) material.params.normal_scale else 0;
+    layer.* = .{
+        .color = .{ finite(albedo[0], 1), finite(albedo[1], 1), finite(albedo[2], 1), 0 },
+        .surface = .{ finite(material.params.roughness, 0.5), finite(material.params.metallic, 0), finite(repeats, 0.25), 0 },
+        .slope = .{ finite(slope_min, 0), finite(slope_max, 90), @max(finite(slope_blend, 0), 0), 0 },
+        .height = .{ finite(height_min, components.terrain_materials_mod.lowest), finite(height_max, components.terrain_materials_mod.highest), @max(finite(height_blend, 0), 0), finite(normal_strength, 1) },
+    };
+    pictures.* = .{ .color = material.maps.base_color, .normal = if (normal_strength != 0) material.maps.normal else null };
+}
+
+/// Let go of the grounds of terrains no longer drawn with materials.
+fn pruneGrounds(self: *WorldRenderer) void {
+    while (true) {
+        var stale: ?Entity = null;
+        var entries = self.grounds.iterator();
+        while (entries.next()) |entry| if (entry.value_ptr.*.seen != self.frame_index) {
+            stale = entry.key_ptr.*;
+            break;
+        };
+        const entity = stale orelse return;
+        const removed = self.grounds.fetchRemove(entity).?;
+        removed.value.deinit();
+        self.allocator.destroy(removed.value);
+    }
 }
 
 /// Every visible chunk of every `Planet` / `TerrainVolume` in
@@ -436,6 +539,13 @@ pub fn dropTerrainAndWater(self: *WorldRenderer) void {
     while (terrains.next()) |mesh| mesh.buffer.deinit();
     self.terrain_meshes.clearRetainingCapacity();
     self.height_terrains.deinit(self.allocator);
+    var grounds = self.grounds.valueIterator();
+    while (grounds.next()) |ground| {
+        ground.*.deinit();
+        self.allocator.destroy(ground.*);
+    }
+    self.grounds.clearAndFree(self.allocator);
+    self.height_scatter.deinit(self.allocator);
     var waters = self.water_meshes.valueIterator();
     while (waters.next()) |mesh| self.dropWater(mesh);
     self.water_meshes.clearRetainingCapacity();

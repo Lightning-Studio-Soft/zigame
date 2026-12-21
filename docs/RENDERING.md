@@ -1054,20 +1054,32 @@ at most 600,000 triangles, copying at most 5 tiles a frame.
 
 A terrain's scale may stretch it; a negative one (a mirror) is not supported on a height map.
 
-A crest or a cliff one sample wide stands in teeth, near and far, as on any grid of heights: give
-it three samples or more, or build the cliff from meshes. Far off, a quad of a coarser level spans
+**A cliff close up.** The ground is shaded by the normals at its samples, blended across each
+quad. Where it turns from flat to steep within one sample, at the foot or the crest of a cliff, the
+line where the sun leaves the wall falls inside one quad, and the quads along the cliff draw it as a
+sawtooth one quad tall. Width by height is not the measure: the cliff of the landscape the tests make
+(`terrain/landscape.zig`) was at least three samples from foot to top on the largest map, but it
+rose 54 m and turned by up to 83° from one sample to the next, and from 120 m its close picture
+stood in teeth about 5 px tall at 720p. It now rises over 32 samples by a smootherstep and turns
+30° at most (`landscape_tests.zig`), and the teeth are gone. A straight edge at a slant still
+zig-zags a little whatever its width, about half a pixel from a hundred metres
+(`gpu/height_cliff_tests.zig`: 0.76 px one sample wide, 0.51 px three wide), and heights that change
+from one sample to the next double that (1.08 px), so the landscape keeps only the octaves four
+samples or more across (`octavesFor`). A map of your own: round the foot and the crest of a cliff
+over three samples or more, or build the cliff from meshes. Far off, a quad of a coarser level spans
 2, 4 or more samples and reads the map at its corners alone, so a crest narrower than that shows
 teeth at that distance.
 
-**Where the next things go.** One material covers the map: a blend by mask and slope belongs in the
-material `collectHeightTerrain` resolves, with the map's 0…1 UVs to read a mask by. Grass and trees
-by rule ask `HeightMap.heightAt` and `normalAt`, as a crowd does. Caves are a `TerrainVolume`'s.
+**Ground and growth.** Up to eight materials by slope, height and mask are a `TerrainMaterials`
+beside the terrain ("Ground materials"), and grass, rocks and trees by rule a `TerrainScatter`
+("What grows on the ground"). Caves are a `TerrainVolume`'s.
 
-**Left:** no texture splatting by slope or height (one material per terrain); the noise stays
-one mesh of at most 256²; water has no refraction, depth fade or foam, and
-floats nothing by itself (`Buoyancy`, a box of water beside it, does: docs/PHYSICS.md). It
-mirrors the sky or a probe, and what is on screen where the camera asks for it
-("Screen-space reflections").
+**Left:** the noise terrain wears one material (ground materials are a height map's) and stays one
+mesh of at most 256²; growth is primitives, not models, and nothing grown is solid; a ground
+material's maps other than its colour and its normal map are not read; water has no refraction,
+depth fade or foam, and floats nothing by itself (`Buoyancy`, a box of water beside it, does:
+docs/PHYSICS.md). It mirrors the sky or a probe, and what is on screen where the camera asks for
+it ("Screen-space reflections").
 
 A ground that streams, has caves, collides and can be dug is the `Planet` / `TerrainVolume`
 pair (docs/PROCGEN.md): the same renderer draws their chunks through `collectChunks`, one draw
@@ -1076,6 +1088,74 @@ host sets (null draws none, so a host that never heard of planets renders as bef
 headless renderer also sets `chunk_stream_on_render`, so a screenshot builds every chunk its
 camera wants before drawing, while the editor streams per frame. The parked tree's GPU compute
 backends (`procgen/gpu/`) stay unwired — generation is on the CPU.
+
+### Ground materials
+
+`TerrainMaterials` beside a height-mapped `Terrain` paints up to eight materials over it. Each row
+lies where its slope (degrees from flat), its height (metres over black) and its mask say, and
+covers the rows before it, and the terrain's own `material` under them all, by that much.
+
+| field | what it does |
+| --- | --- |
+| `material` | a colour, a preset or a picture under `assets/`; its colour, roughness, metal and normal map are read, its other maps are not |
+| `tile` | metres one repeat of its pictures covers (4) |
+| `slope_min`, `slope_max`, `slope_blend` | where it lies by slope, faded across `slope_blend` degrees centred on each end; from 0 or to 90 is no limit |
+| `height_min`, `height_max`, `height_blend` | where it lies by height, faded the same way; ±10000 is no limit. The edge wavers by up to half the blend over 16 m, so a snow line is no contour line |
+| `mask`, `mask_channel` | a picture under `assets/` laid over the whole map, its left edge at −X and its top row at −Z; the row lies as much as the channel (red by default) says |
+
+**Still one draw a tile.** Every pixel weighs the rows itself (`shaders/height_ground.wgsl`, after
+`pbr.wgsl`, lit by the same `shade_maps` as any surface: shadows, fog and the sky as before) and
+reads a row's pictures only where its share is 0.4 % or more. The pictures are copied once into
+two arrays, the colours and the normal maps, at most 1024 a side with every level, and the masks
+into a third (`gpu/height_ground.zig`); again when a picture or a mask changes. A changed number
+(a slope, a colour) is written over and nothing is copied.
+
+**No repeat across kilometres.** A picture is read twice, each read turned and shifted by a variant
+that wanders slowly over the ground (a value noise two and a half repeats across), and the two are
+blended as it runs from one variant to the next. A second, larger scale only moves the repeat
+further out; a turn per grid cell needs four reads to hide the cells' edges. In
+`height_ground_tests.zig` a picture repeated every 4 m is 0.99 alike to itself one to three repeats
+along when a terrain wears it plainly, and 0.04 as a ground material.
+
+**Masks** are read by the Session when a row first names one (`ops/terrain_ground_ops.zig`),
+whole, at most 8192 a side, and again when the file changes. A row whose mask is not there lies
+nowhere. The Session hands them to the renderer and to growth through the hidden
+`ground_rules.Masks` on the entity; `terrain/ground_rules.zig` says on the CPU what the shader says
+on the GPU, for growth that keeps to one material. A terrain without the component, or with no
+rows, draws as before, byte for byte.
+
+`zigame check` names a mask or a row's picture that is not there, either component on an entity
+with no `Terrain` or on a terrain with no height map, growth kept to a material slot the terrain
+has not, and a `mesh` that is no primitive (`project/render_check.zig`).
+
+### What grows on the ground
+
+`TerrainScatter` grows things on a height-mapped `Terrain` by rule, up to eight rules:
+
+| field | what it does |
+| --- | --- |
+| `mesh`, `material` | a primitive (cube, sphere, plane, cylinder, cone or torus) and what it wears |
+| `density`, `spacing` | things a square metre where every rule allows, and metres always kept between two of one rule |
+| `slope_*`, `height_*`, `mask`, `mask_channel` | where it may grow, as a ground material's (hard edges: the density fades) |
+| `on_material` | only where that material lies: 0 the terrain's own, 1 the first row; −1 anywhere |
+| `scale`, `scale_jitter`, `sink`, `tilt` | its size, how much that varies, how far into the ground it stands, and how far it leans with the ground (0 upright, 1 square to it) |
+| `seed` | another seed, other places |
+| `draw_distance`, `cast_shadows` | metres from the eye it is drawn to, and its shadow |
+
+**The same places on every machine.** A rule's candidates are a grid over the whole map at its
+pitch (one over the root of the density, or the spacing if wider), each moved within its square so
+two are always `spacing` apart and kept by chance as the density, slope, height, mask and material
+allow. Each draws its numbers from SplitMix64 keyed by the seed, the rule and its place on the grid,
+and stands at `HeightMap.heightAt`, leaning by `normalAt` (`terrain/scatter.zig`): a 32 m cell grown
+alone gives the same places as the whole map, and `scatter_tests.zig` pins their digest.
+
+**Drawn near, thinned far.** The renderer grows the cells within a rule's `draw_distance` of the
+eye and keeps them, at most 2,097,152 places (109 MB) in 65,536 cells, letting go first of the cells
+seen longest ago, and of any not seen for 600 frames (`gpu/height_scatter.zig`). Each rule is one
+instanced draw: whole out to two thirds of its distance, then fewer and fewer by a rank each place
+drew, none past it, so the edge of the growth is a thinning and never a line. A frame draws at most
+1,048,576 things and grows at most 48 cells while the eye moves; a still picture grows all it sees.
+Nothing grown is simulated or solid: a tree a body must stop at is an entity of its own.
 
 ## The winding contract
 

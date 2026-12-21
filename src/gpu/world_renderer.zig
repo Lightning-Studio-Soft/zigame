@@ -134,6 +134,8 @@ const world_visibility = @import("world_visibility.zig");
 const world_lighting = @import("world_lighting.zig");
 const world_terrain = @import("world_terrain.zig");
 const height_terrain = @import("height_terrain.zig");
+const height_ground = @import("height_ground.zig");
+const height_scatter = @import("height_scatter.zig");
 const world_cloth = @import("world_cloth.zig");
 const world_instances = @import("world_instances.zig");
 const world_particles = @import("world_particles.zig");
@@ -586,6 +588,12 @@ pub const WorldRenderer = struct {
     /// The tiles of every `Terrain` on a height map (docs/RENDERING.md →
     /// "Height maps").
     height_terrains: height_terrain.Field = .{},
+    /// The ground materials of every height-mapped `Terrain` with
+    /// `TerrainMaterials`, by entity (docs/RENDERING.md → "Ground materials"),
+    /// each where its draws can point at it; pruned when not drawn.
+    grounds: std.AutoHashMapUnmanaged(Entity, *height_ground.Ground) = .empty,
+    /// What grows on them (docs/RENDERING.md → "What grows on the ground").
+    height_scatter: height_scatter.Cache = .{},
     /// **The procedural worlds' chunks** (docs/PROCGEN.md → "Drawing"): the
     /// Session's registry, set by the host; null draws none, so a host that
     /// never heard of planets renders exactly as before.
@@ -1650,6 +1658,9 @@ test {
     _ = @import("terrain_water_render_tests.zig");
     _ = @import("height_terrain_tests.zig");
     _ = @import("height_terrain_flight_tests.zig");
+    _ = @import("height_cliff_tests.zig");
+    _ = @import("height_ground_tests.zig");
+    _ = @import("height_scatter_tests.zig");
     // A planet's streamed chunks (docs/PROCGEN.md).
     _ = @import("planet_render_tests.zig");
     // The atmosphere sky, and a planet's scatter and ruins (Phase 27 part 2).
