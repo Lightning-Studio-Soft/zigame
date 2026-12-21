@@ -1054,8 +1054,19 @@ at most 600,000 triangles, copying at most 5 tiles a frame.
 
 A terrain's scale may stretch it; a negative one (a mirror) is not supported on a height map.
 
-A crest or a cliff one sample wide stands in teeth, near and far, as on any grid of heights: give
-it three samples or more, or build the cliff from meshes. Far off, a quad of a coarser level spans
+**A cliff close up.** The ground is shaded by the normals at its samples, blended across each
+quad. Where it turns from flat to steep within one sample, at the foot or the crest of a cliff, the
+line where the sun leaves the wall falls inside one quad, and the quads along the cliff draw it as a
+sawtooth one quad tall. Width by height is not the measure: the cliff of the landscape the tests make
+(`terrain/landscape.zig`) was at least three samples from foot to top on the largest map, but it
+rose 54 m and turned by up to 83° from one sample to the next, and from 120 m its close picture
+stood in teeth about 5 px tall at 720p. It now rises over 32 samples by a smootherstep and turns
+30° at most (`landscape_tests.zig`), and the teeth are gone. A straight edge at a slant still
+zig-zags a little whatever its width, about half a pixel from a hundred metres
+(`gpu/height_cliff_tests.zig`: 0.76 px one sample wide, 0.51 px three wide), and heights that change
+from one sample to the next double that (1.08 px), so the landscape keeps only the octaves four
+samples or more across (`octavesFor`). A map of your own: round the foot and the crest of a cliff
+over three samples or more, or build the cliff from meshes. Far off, a quad of a coarser level spans
 2, 4 or more samples and reads the map at its corners alone, so a crest narrower than that shows
 teeth at that distance.
 

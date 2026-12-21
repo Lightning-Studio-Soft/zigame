@@ -576,6 +576,7 @@ test {
     _ = @import("terrain/height_map.zig");
     _ = @import("terrain/height_files.zig");
     _ = @import("terrain/height_tiles.zig");
+    _ = @import("terrain/landscape.zig");
     _ = nav;
     _ = cloth;
 }
