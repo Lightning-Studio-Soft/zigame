@@ -23,6 +23,10 @@ name: release
 # The release also carries LICENSE and THIRD_PARTY_NOTICES.md, the licences of
 # everything a runtime is built from.
 #
+# A pre-release tag (`v1.1.0-rc.1`) makes a GitHub pre-release that is never the
+# latest (tools/ci/release_flags.sh), so releases/latest keeps naming the newest
+# full release, and it has no MSI.
+#
 # The build recipe is ci.yml's -- the pinned Zig from .zigversion, the package
 # cache, the FreeType mirror seed, the retry loop, windows-gnu on Windows -- plus
 # -Doptimize=fast. Keep the two in step.
@@ -85,8 +89,12 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null | grep -qx zigame-macos-aarch64.dmg; then
             echo "::error::$TAG already has its signed Mac download: this release is finished"; exit 1
           fi
+          # A pre-release tag (v1.1.0-rc.1) makes a pre-release that is never the latest, so
+          # every releases/latest/download/<asset> link keeps naming the newest full release.
+          FLAGS_LINE="$(tools/ci/release_flags.sh "$TAG")"
+          read -ra FLAGS <<< "$FLAGS_LINE"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "zigame $TAG" \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "zigame $TAG" "${FLAGS[@]}" \
                  --notes "zigame $TAG, and its runtimes for packaging a game to every platform (docs/PACKAGING.md)."
 
       # The licences go beside the runtimes (docs/PACKAGING.md -> "Licences and

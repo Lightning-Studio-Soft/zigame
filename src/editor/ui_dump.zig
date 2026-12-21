@@ -927,15 +927,20 @@ pub const WelcomeScene = struct {
     /// A recent-list file that does not exist, so the list is empty and the
     /// "Recent projects" card shows its own empty state.
     pub const no_recent_file = "\x00none";
+    /// The version the header names in a dump: a literal, not this build's, so
+    /// a release's version bump never moves a fixture.
+    pub const fixed_version = "1.0.0";
 
     pub fn init(allocator: std.mem.Allocator) WelcomeScene {
+        var sheet = welcome_mod.Welcome.init(allocator, blocking_io.io(), .{
+            .create = .{ .git = false },
+            .recent_file = no_recent_file,
+            .location = fixed_location,
+            .home = fixed_home,
+        });
+        sheet.shown_version = fixed_version;
         return .{
-            .sheet = welcome_mod.Welcome.init(allocator, blocking_io.io(), .{
-                .create = .{ .git = false },
-                .recent_file = no_recent_file,
-                .location = fixed_location,
-                .home = fixed_home,
-            }),
+            .sheet = sheet,
             .ctx = .{
                 // Never dereferenced: `drawSheet` is passed `false` for the
                 // title bar, and the only other use is the folder picker, which

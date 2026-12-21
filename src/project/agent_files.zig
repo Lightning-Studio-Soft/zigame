@@ -450,7 +450,7 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
     try writer.print(
         \\# {s} — a zigame project
         \\
-        \\This folder is a **zigame** project: a game described by plain files that the zigame
+        \\This folder is a **zigame** project: a game made of plain files that the zigame
         \\engine renders and runs. The engine is reachable as the MCP server **`zigame`**, which
         \\the editor connects your CLI to (its address is in `.mcp.json`, never in this guide).
         \\Everything you can do through

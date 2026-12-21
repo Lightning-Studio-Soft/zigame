@@ -1075,6 +1075,19 @@ surface, per platform").
 releases packages other platforms with the runtimes of the last release of its version —
 older than itself. This machine's own platform always ships the running build.
 
+### The engine's release
+
+`.github/workflows/release.yml` runs on a `v*` tag of this repository. It refuses a tag that
+is not `v` plus `src/version.zig`'s version, makes the GitHub Release, builds and smoke-tests a
+runtime for each platform, and attaches the runtimes, the editor's downloads (below) and
+`runtimes.json`, which `zigame runtimes pin <tag>` turns into `src/package/runtimes/<engine>.json`.
+
+A **pre-release** tag (`v1.1.0-rc.1`, a SemVer pre-release after the `-`) makes a GitHub
+pre-release that is never the latest (`tools/ci/release_flags.sh`, tested by `bash
+tools/ci/release_flags_test.sh`), and it has no MSI. `releases/latest` and every
+`releases/latest/download/<asset>` link (the install links, the updater, the version check)
+keep naming the newest full release.
+
 ### The editor's downloads
 
 What a person installs is zigame itself, wrapped for its platform by `zigame runtimes bundle

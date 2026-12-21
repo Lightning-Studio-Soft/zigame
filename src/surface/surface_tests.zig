@@ -66,11 +66,21 @@ test "surface: this engine has everything each release of its major version had"
 }
 
 test "surface: the version this engine says it is has its surface frozen" {
+    // A pre-release freezes nothing: the release it leads to does.
+    if (!releases.freezes(version.semantic)) return error.SkipZigTest;
     for (releases.all) |release| {
         if (std.mem.eql(u8, release.version, version.engine)) return testing.expect(release.surface.len != 0);
     }
     std.debug.print("src/surface/{s}.txt is missing: `tools/zig build surface -- release`\n", .{version.engine});
     return error.ReleaseSurfaceMissing;
+}
+
+test "surface: a pre-release freezes no surface and makes no museum game; the release it leads to does" {
+    try testing.expect(!releases.freezes(try std.SemanticVersion.parse("1.1.0-rc.1")));
+    try testing.expect(!releases.freezes(try std.SemanticVersion.parse("2.0.0-beta")));
+    try testing.expect(releases.freezes(try std.SemanticVersion.parse("1.1.0")));
+    // Nothing frozen here is one: its file would hold the release after it to names it may still drop.
+    for (releases.all) |release| try testing.expect(releases.freezes(try std.SemanticVersion.parse(release.version)));
 }
 
 /// What `compare` says breaks from `old` to `new`, one `name what` a line.

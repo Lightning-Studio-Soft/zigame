@@ -1437,7 +1437,8 @@ glass".
 **The welcome sheet is a pane too** (`--pane welcome`, 2026-09-06): the window before any
 project is open, drawn on its own rather than as a subtree of the two-pane frame
 (`ui_dump.WelcomeScene`). ⚠ It is **sandboxed** — pointed at a recent-project file that
-cannot exist, given a fixed `~/zigame` Location and a fixed home `~` stands for
+cannot exist, given a fixed `~/zigame` Location, a fixed version (`WelcomeScene.fixed_version`,
+so a release's bump never moves a picture) and a fixed home `~` stands for
 (`WelcomeScene.fixed_home`, longer than any line the sheet has room for) — because the real
 sheet reads this user's recent list and this machine's home directory, and a fixture of that
 is a picture of one developer's desktop, or of a test runner's own long home. `tests/ui/welcome@1.00.png` and `welcome@1.75.png` are its
@@ -2222,10 +2223,10 @@ surface is kept without such a game, or a game that lost a field, fails.
 what an old project can contain. A field added to an existing component is the usual cause:
 mark it `.since` ("The state digest").
 
-**A release adds its own games**: make them with that release's download, not with a build of the
-tree, let it replay a list of inputs with `--digest`, put every 30th digest in the recording as a
-`{"frame":N,"digest":"…"}` row, then add the folder and list it in `museum.zig`. The test prints the
-hash to write there. Its `every_component` is built through that release's own commands (`scene
+**A release adds its own games** (a pre-release adds none, as it freezes no surface): make them
+with that release's download, not with a build of the tree, let it replay a list of inputs with
+`--digest`, put every 30th digest in the recording as a `{"frame":N,"digest":"…"}` row, then add
+the folder and list it in `museum.zig`. The test prints the hash to write there. Its `every_component` is built through that release's own commands (`scene
 place` with a row per component, `scene set` for the entity references, `prefab make`, `scene
 ragdoll`, `asset add`), so every file is as that release writes it; `check` must pass on it.
 

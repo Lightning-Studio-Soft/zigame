@@ -5,6 +5,7 @@
 //!   check     what changed since each release this one owes its surface to
 //!             (the default); exit 1 when something an old project uses broke
 //!   release   write `src/surface/<version>.txt`, once, in the release's commit
+//!             (a pre-release freezes nothing: the release it leads to does)
 const std = @import("std");
 const compare = @import("surface/compare.zig");
 const releases = @import("surface/releases.zig");
@@ -45,6 +46,10 @@ pub fn main(init: std.process.Init) !u8 {
             if (broken != 0) return 1;
         },
         .release => {
+            if (!releases.freezes(version.semantic)) {
+                try out.print("surface: {s} is a pre-release, which freezes nothing; the release it leads to writes its file\n", .{version.engine});
+                return 1;
+            }
             const path = try std.fmt.allocPrint(arena, "src/surface/{s}.txt", .{version.engine});
             const file = std.Io.Dir.cwd().createFile(io, path, .{ .exclusive = true }) catch |err| {
                 try out.print("surface: {s} not written ({s}); a release's file is written once\n", .{ path, @errorName(err) });
