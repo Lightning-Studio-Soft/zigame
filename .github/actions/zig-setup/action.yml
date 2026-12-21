@@ -39,6 +39,11 @@ runs:
         if [ "$RUNNER_OS" = Windows ]; then
           echo "flags=-Dtarget=x86_64-windows-gnu" >> "$GITHUB_OUTPUT"
           echo "PKG_CONFIG=zigame-no-pkg-config" >> "$GITHUB_ENV"
+        elif [ "$RUNNER_OS" = macOS ]; then
+          # The runner's own target: SDL's build takes any other one, a CPU named included, for a
+          # cross build and then wants the macOS SDK's paths ("'-Dsystem_include_path', ... are
+          # required when building SDL for non-native macOS targets").
+          echo "flags=" >> "$GITHUB_OUTPUT"
         else
           # Built for any x86-64 CPU, not this runner's: runners differ in CPU, and a build for one
           # CPU is a cache miss on another (Jolt and translate-c rebuilt in every job, about 100 s).
