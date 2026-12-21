@@ -34,6 +34,7 @@ const scene_guard = @import("scene_guard.zig");
 const publish_ops = @import("publish_ops.zig");
 const native_ops = @import("native_ops.zig");
 const procgen_ops = @import("procgen_ops.zig");
+const height_terrain_ops = @import("height_terrain_ops.zig");
 const environment_atmosphere = @import("../environment/atmosphere.zig");
 const capture_ops = @import("capture_ops.zig");
 const fighting_ops = @import("fighting_ops.zig");
@@ -1087,6 +1088,8 @@ pub const Session = struct {
                 .biome = procgen_ops.scriptBiome,
                 .normal = procgen_ops.scriptNormal,
             };
+            // …and `zigame.terrain.*` the height map a terrain stands on.
+            scripts.height_map_hook = .{ .ctx = self, .map = height_terrain_ops.scriptMap };
             scripts.break_now_hook = .{ .ctx = self, .call = script_ops.scriptBreakNow };
             scripts.fight_library = &self.fight_library;
             scripts.animation_library = &self.animation_library;
@@ -2325,6 +2328,7 @@ test {
     _ = @import("debug_draw_ops_tests.zig");
     // The procedural worlds (docs/PROCGEN.md).
     _ = @import("procgen_ops.zig");
+    _ = @import("height_terrain_ops.zig");
     // Animation and particles through a real session: particle collision
     // against Jolt, root motion, foot IK (docs/RENDERING.md, Phase 17).
     _ = @import("anim_particle_ops_tests.zig");

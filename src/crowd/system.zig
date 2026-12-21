@@ -430,6 +430,8 @@ pub const Crowds = struct {
         for (world.entitiesWith(components.Terrain)) |entity| {
             const terrain = world.getComponent(entity, components.Terrain) orelse continue;
             const transform = world_matrices.transformOf(world, entity);
+            // A height map is the host's to answer for (`ground_hook`).
+            if (terrain.getHeightmap().len > 0) continue;
             hasher.update(std.mem.asBytes(&entity));
             hashFloat(&hasher, terrain.size);
             hashFloat(&hasher, terrain.height);
@@ -457,6 +459,7 @@ pub const Crowds = struct {
         if (self.ground_hook) |hook| try self.sampleGround(hook, field, origin[1]);
         for (world.entitiesWith(components.Terrain)) |entity| {
             const terrain = world.getComponent(entity, components.Terrain) orelse continue;
+            if (terrain.getHeightmap().len > 0) continue;
             const transform = world_matrices.transformOf(world, entity);
             const scale_x = if (@abs(transform.scale[0]) > 1e-6) transform.scale[0] else 1;
             const scale_z = if (@abs(transform.scale[2]) > 1e-6) transform.scale[2] else 1;

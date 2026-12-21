@@ -616,3 +616,10 @@ test "fuzz: engine_list, coverage-guided" {
 }
 
 // generated-targets-end
+
+test "fuzz: height_map, corpus mode" {
+    try corpusMode("height_map");
+}
+test "fuzz: height_map, coverage-guided" {
+    try coverageGuided("height_map");
+}

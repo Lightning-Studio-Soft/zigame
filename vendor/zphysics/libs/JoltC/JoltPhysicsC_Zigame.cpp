@@ -41,6 +41,7 @@
 #include <Jolt/Physics/Collision/CollisionCollectorImpl.h>
 #include <Jolt/Physics/Collision/Shape/SphereShape.h>
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
+#include <Jolt/Physics/Collision/Shape/HeightFieldShape.h>
 #include <Jolt/Physics/Constraints/FixedConstraint.h>
 #include <Jolt/Physics/Constraints/PointConstraint.h>
 #include <Jolt/Physics/Constraints/HingeConstraint.h>
@@ -1378,6 +1379,51 @@ JPC_API uint32_t JPC_ZG_Query_OverlapBox(
     system->GetNarrowPhaseQueryNoLock().CollideShape(
         box, JPH::Vec3::sReplicate(1.0f), JPH::RMat44::sRotationTranslation(rot, center), settings, center, collector, {}, {}, body_filter);
     return zgCollectUniqueBodies(collector, out_body_ids, in_max_bodies);
+}
+
+/// A height field from 16-bit samples (zigame's `physics/jolt_height_field.zig`):
+/// Jolt's settings are filled from them here, so the largest map is never held
+/// as floats twice. `in_side` samples a side, row after row from -Z, each from
+/// -X; `in_square` (a power of two of `in_block_size` blocks) is the square Jolt
+/// is given, with no ground past the map. A sample's place is `in_offset` plus
+/// its column and row times `in_scale`, its height the sample times `in_scale[1]`.
+/// Null when Jolt refuses it. The caller owns the one reference.
+JPC_API JPC_Shape *JPC_ZG_HeightField_Create(
+    const uint16_t *in_samples,
+    uint32_t in_side,
+    uint32_t in_square,
+    uint32_t in_block_size,
+    uint32_t in_bits_per_sample,
+    const float in_offset[3],
+    const float in_scale[3])
+{
+    if (in_samples == nullptr || in_side < 2 || in_square < in_side) return nullptr;
+    JPH::Ref<JPH::HeightFieldShapeSettings> settings = new JPH::HeightFieldShapeSettings();
+    settings->mOffset = JPH::Vec3(in_offset[0], in_offset[1], in_offset[2]);
+    settings->mScale = JPH::Vec3(in_scale[0], in_scale[1], in_scale[2]);
+    settings->mSampleCount = in_square;
+    settings->mBlockSize = in_block_size;
+    settings->mBitsPerSample = in_bits_per_sample;
+    settings->mHeightSamples.resize(size_t(in_square) * in_square, JPH::HeightFieldShapeConstants::cNoCollisionValue);
+    for (uint32_t row = 0; row < in_side; ++row)
+    {
+        const uint16_t *from = in_samples + size_t(row) * in_side;
+        float *to = settings->mHeightSamples.data() + size_t(row) * in_square;
+        for (uint32_t column = 0; column < in_side; ++column)
+            to[column] = float(from[column]);
+    }
+    JPH::ShapeSettings::ShapeResult result = settings->Create();
+    if (result.HasError()) return nullptr;
+    JPH::Shape *shape = const_cast<JPH::Shape *>(result.Get().GetPtr());
+    shape->AddRef();
+    return reinterpret_cast<JPC_Shape *>(shape);
+}
+
+/// The bytes a shape holds, by Jolt's own count (`Shape::GetStats`).
+JPC_API uint64_t JPC_ZG_Shape_SizeBytes(const JPC_Shape *in_shape)
+{
+    if (in_shape == nullptr) return 0;
+    return uint64_t(reinterpret_cast<const JPH::Shape *>(in_shape)->GetStats().mSizeBytes);
 }
 
 } // extern "C"

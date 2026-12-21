@@ -90,7 +90,9 @@ pub fn encodeRgbaOptions(allocator: std.mem.Allocator, width: u32, height: u32, 
     return out.toOwnedSlice();
 }
 
-fn writeChunk(writer: *std.Io.Writer, kind: *const [4]u8, data: []const u8) error{WriteFailed}!void {
+/// One chunk with its length and CRC, for a writer of another kind of PNG
+/// (`png_gray.zig`).
+pub fn writeChunk(writer: *std.Io.Writer, kind: *const [4]u8, data: []const u8) error{WriteFailed}!void {
     try writer.writeInt(u32, @intCast(data.len), .big);
     try writer.writeAll(kind);
     try writer.writeAll(data);
@@ -329,7 +331,7 @@ pub fn decode(allocator: std.mem.Allocator, bytes: []const u8) DecodeError!Image
 /// A pixel at a time, or a block for `up`: each pixel needs its left
 /// neighbour's result. A test build runs unoptimized, where a call per byte
 /// made this 0.3 s of every 2450x1505 reference picture a test compared with.
-fn unfilterRow(filter: Filter, bpp: usize, line: []u8, above: ?[]const u8) void {
+pub fn unfilterRow(filter: Filter, bpp: usize, line: []u8, above: ?[]const u8) void {
     switch (filter) {
         .none => {},
         .up => if (above) |prev| {

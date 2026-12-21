@@ -40,6 +40,7 @@ const haptics = @import("../runtime/haptics.zig");
 const action_map = @import("../runtime/action_map.zig");
 const procgen_edits = @import("../procgen/edits.zig");
 const terrain_gen = @import("../procgen/terrain.zig");
+const height_map = @import("../terrain/height_map.zig");
 const log = @import("../util/log.zig").scoped(.script);
 const limits = @import("limits.zig");
 
@@ -3661,12 +3662,21 @@ fn sampleTerrainWorld(self: *ScriptRuntime, entity: Entity, world_x: f32, world_
     const local_rot = zm.rotate(inv_rot, rel);
     const local_x = local_rot[0] / scale_x;
     const local_z = local_rot[2] / scale_z;
-    const size = @max(terrain.size, 0.1);
-    const freq = @max(terrain.frequency, 0.0001);
-    const octaves = std.math.clamp(terrain.octaves, 1, 12);
-    const res = std.math.clamp(terrain.resolution, 2, 256);
-    const local_h = terrain_gen.sampleLocalHeight(size, terrain.height, freq, octaves, terrain.seed, local_x, local_z) orelse return null;
-    const local_n = terrain_gen.sampleLocalNormal(size, res, terrain.height, freq, octaves, terrain.seed, local_x, local_z) orelse return null;
+    const local_h, const local_n = if (terrain.getHeightmap().len > 0) mapped: {
+        const hook = self.height_map_hook orelse return null;
+        const map = hook.map(hook.ctx, entity) orelse return null;
+        const scale = height_map.Scale.of(terrain.size, terrain.height);
+        break :mapped .{ map.heightAt(scale, local_x, local_z) orelse return null, map.normalAt(scale, local_x, local_z) orelse return null };
+    } else noise: {
+        const size = @max(terrain.size, 0.1);
+        const freq = @max(terrain.frequency, 0.0001);
+        const octaves = std.math.clamp(terrain.octaves, 1, 12);
+        const res = std.math.clamp(terrain.resolution, 2, 256);
+        break :noise .{
+            terrain_gen.sampleLocalHeight(size, terrain.height, freq, octaves, terrain.seed, local_x, local_z) orelse return null,
+            terrain_gen.sampleLocalNormal(size, res, terrain.height, freq, octaves, terrain.seed, local_x, local_z) orelse return null,
+        };
+    };
     const scaled_pos = zm.f32x4(local_x * scale_x, local_h * scale_y, local_z * scale_z, 0);
     const world_pos = transform.position + zm.rotate(transform.rotation, scaled_pos);
     const scaled_n = zm.f32x4(local_n[0] / scale_x, local_n[1] / scale_y, local_n[2] / scale_z, 0);

@@ -10,6 +10,12 @@
 //! drawn like a mesh: its `material` is any name `MeshRenderer.material`
 //! takes, and a `Material` component beside it (`uv_scale` to tile a texture
 //! across it) applies as it does to a mesh.
+//!
+//! **Or the heights of a file**: `heightmap` names a 16-bit grey PNG, a raw
+//! `.r16` or a set of tiles under `assets/` (`terrain/height_files.zig`), up to
+//! 8193 x 8193 samples. `size` and `height` then say how large it stands, black
+//! at the entity's own height and white `height` metres over it, and the
+//! noise's fields are not read (docs/RENDERING.md → "Height maps").
 const component_meta = @import("../ecs/component_meta.zig");
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
@@ -36,6 +42,10 @@ pub const Terrain = struct {
     cast_shadows: bool = true,
     /// Other objects' shadows fall on it.
     receive_shadows: bool = true,
+    /// A height map under `assets/` the ground is shaped by instead of the
+    /// noise: `land.png`, `land.r16`, or tiles `land/tile_{x}_{y}.r16`.
+    heightmap: [128]u8 = component_meta.fixedString(128, ""),
+    heightmap_len: u8 = 0,
 
     /// Set the material name (truncated at 127 bytes).
     pub fn setMaterial(self: *Terrain, name: []const u8) void {
@@ -49,6 +59,19 @@ pub const Terrain = struct {
     pub fn getMaterial(self: *const Terrain) []const u8 {
         return self.material[0..self.material_len];
     }
+
+    /// Set the height map's path (truncated at 127 bytes); "" is the noise.
+    pub fn setHeightmap(self: *Terrain, path: []const u8) void {
+        const copy_len = @min(path.len, self.heightmap.len - 1);
+        @memcpy(self.heightmap[0..copy_len], path[0..copy_len]);
+        self.heightmap[copy_len] = 0;
+        self.heightmap_len = @intCast(copy_len);
+    }
+
+    /// The height map's path, "" for the noise.
+    pub fn getHeightmap(self: *const Terrain) []const u8 {
+        return self.heightmap[0..self.heightmap_len];
+    }
 };
 
 pub const fields = [_]FieldDescriptor{
@@ -61,10 +84,11 @@ pub const fields = [_]FieldDescriptor{
     .{ .name = "material", .display_name = "Material", .field_type = .string, .len_field = "material_len", .tooltip = "A preset, #rrggbb, a PNG or JPEG under assets/ or a material file, as for a MeshRenderer." },
     .{ .name = "cast_shadows", .display_name = "Cast Shadows", .field_type = .bool, .tooltip = "Whether the hills cast shadows." },
     .{ .name = "receive_shadows", .display_name = "Receive Shadows", .field_type = .bool, .tooltip = "Whether other objects' shadows fall on it." },
+    .{ .name = "heightmap", .display_name = "Height Map", .field_type = .string, .len_field = "heightmap_len", .omit_default = true, .since = "1.1.0", .tooltip = "Heights from a file instead of the noise: a 16-bit grey PNG, a raw .r16, or tiles as land/tile_{x}_{y}.r16, up to 8193 x 8193. Black stands at the entity, white Height metres over it; Size is the side in metres." },
 };
 
 pub const meta = component_meta.describe(Terrain, .{
     .name = "Terrain",
     .category = "Rendering",
-    .description = "Rolling ground generated from fractal noise over a square, drawn with any material.",
+    .description = "Ground over a square, from fractal noise or from a 16-bit height map up to 8 x 8 km, drawn with any material.",
 }, &fields);

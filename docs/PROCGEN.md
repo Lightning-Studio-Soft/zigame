@@ -256,7 +256,8 @@ world (`PhysicsWorld.setStaticMesh`, a Jolt `MeshShape` at the entity's world po
 rotation), keyed by entity and chunk and replaced when the chunk is rebuilt; a raycast hit on
 one names the planet's entity, so `zigame.physics.raycast` answers "the ground" the way it
 does for a `Collider`. Standard `Terrain` heightfields are likewise mirrored into the 3D physics
-world as static mesh colliders (rebuilt whenever noise parameters or transforms change), and
+world as static mesh colliders (rebuilt whenever noise parameters or transforms change; one with a
+`heightmap` as height fields, docs/PHYSICS.md → "Height maps"), and
 scripts can query them via `zigame.terrain.height(x, z [, entity])` and `zigame.terrain.normal(x, z [, entity])`.
 Scripts can also carve/fill axis-aligned boxes (`zigame.planet.dig_box` / `fill_box`), query biome
 indices (`zigame.planet.biome`), and query density-gradient normals (`zigame.planet.normal`); live

@@ -12,7 +12,21 @@ test "Terrain defaults: 64 m of ground at 64 vertices a side, 8 m tall, the grou
     try std.testing.expectEqualStrings("ground", terrain.getMaterial());
     terrain.setMaterial("#336633");
     try std.testing.expectEqualStrings("#336633", terrain.getMaterial());
-    try std.testing.expectEqual(@as(usize, 9), terrain_mod.fields.len);
+    try std.testing.expectEqual(@as(usize, 10), terrain_mod.fields.len);
+}
+
+test "a Terrain's height map is empty by default, left out of a file then, and kept whole up to 127 bytes" {
+    var terrain = terrain_mod.Terrain{};
+    try std.testing.expectEqualStrings("", terrain.getHeightmap());
+    const field = terrain_mod.fields[terrain_mod.fields.len - 1];
+    try std.testing.expectEqualStrings("heightmap", field.name);
+    try std.testing.expect(field.omit_default);
+    // It is ground a body stands on, never only a look.
+    try std.testing.expect(!field.presentation);
+    terrain.setHeightmap("land/tile_{x}_{y}.r16");
+    try std.testing.expectEqualStrings("land/tile_{x}_{y}.r16", terrain.getHeightmap());
+    terrain.setHeightmap(&@as([200]u8, @splat('p')));
+    try std.testing.expectEqual(@as(usize, 127), terrain.getHeightmap().len);
 }
 
 test "ReflectionProbe defaults: a 10 m box, full strength, 128-pixel faces, captured on change" {

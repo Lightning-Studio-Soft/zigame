@@ -2316,6 +2316,7 @@ One file per reader under `src/fuzz/targets/`, each parsing the way the engine p
 | target | reads | then checks |
 | --- | --- | --- |
 | `png` | `image/png.zig` — textures, sprite sheets, icons, screenshots | the sprite-grid detector runs; a small image re-encodes to the same pixels |
+| `height_map` | `image/png_gray.zig` and a raw file's size — a `Terrain`'s height map, at the 8193 a side it may have | every sample is read back; the map, its tiles' lowest and highest, heights and normals anywhere on it are finite |
 | `jpeg` | `image/jpeg.zig` — textures from a camera or an asset site, and the ones inside a glTF; the frame, tables and scans are edited as well as the bits | the picture is the size its header says; the EXIF orientation is read from any bytes |
 | `hdr` | `image/hdr.zig` — an `Environment`'s HDRI sky | decoded whole and at the importer's 64-texel width |
 | `gltf` | `assets/gltf.zig` — `.gltf` and `.glb`, external buffers and images through an in-memory resolver | every index a consumer walks is inside its array (`checkModel`); every clip animates; the model merges; the resolver is never handed, and no dependency is, a path outside the model's folder (docs/ASSETS.md → "External files") |

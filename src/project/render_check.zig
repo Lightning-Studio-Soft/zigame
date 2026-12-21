@@ -14,6 +14,8 @@ const project_mod = @import("project.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const picture = @import("../image/picture.zig");
 const shader_check = @import("shader_check.zig");
+const height_files = @import("../terrain/height_files.zig");
+const blocking_io = @import("../util/blocking_io.zig");
 const cube_lut = @import("../assets/cube_lut.zig");
 
 const World = world_mod.World;
@@ -51,6 +53,7 @@ pub fn check(
         const label = labelOf(world, entity, &label_buffer);
         // A material naming a file reads exactly as a MeshRenderer's does.
         if (asset_path.isAssetRef(terrain.getMaterial())) try checkers.texture(allocator, collector, project, rel, label, terrain.getMaterial());
+        if (terrain.getHeightmap().len > 0) try checkHeightmap(allocator, collector, project, rel, label, terrain.getHeightmap());
     }
     for (world.entitiesWith(components.Occluder)) |entity| {
         const label = labelOf(world, entity, &label_buffer);
@@ -192,6 +195,17 @@ fn checkLut(
         },
     };
     lut.deinit();
+}
+
+/// A `Terrain`'s height map: every file of it is there, is grey and is of one
+/// size the engine takes, and 8-bit heights are said to stand in steps.
+fn checkHeightmap(allocator: std.mem.Allocator, collector: anytype, project: *const project_mod.Project, rel: []const u8, label: []const u8, path: []const u8) error{OutOfMemory}!void {
+    var report: height_files.Report = .{};
+    _ = height_files.inspect(allocator, .{ .io = blocking_io.io(), .root = project.root }, path, &report) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Refused => return collector.add(.err, rel, null, "{s}: {s}", .{ label, report.problem() }),
+    };
+    if (report.warning().len > 0) try collector.add(.warn, rel, null, "{s}: {s}", .{ label, report.warning() });
 }
 
 /// A picture a component names: empty is fine (the component says what that

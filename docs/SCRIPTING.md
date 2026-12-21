@@ -880,8 +880,8 @@ from a script — a shovel, an explosion, a builder:
 | `zigame.planet.up(x, y, z)` | the world's up at the point: away from a planet's centre, a volume's +Y |
 | `zigame.planet.structures()` | every ruin the worlds placed by rule (docs/PROCGEN.md → "Structures by rule"): `{x, y, z, pieces}` each, in world space, in placement order |
 | `zigame.planet.nearest_structure(x, y, z)` | the structure nearest the point: `{x, y, z, pieces, index, distance}`, or `nil` |
-| `zigame.terrain.height(x, z [, entity])` | world Y height of a standard `Terrain` heightfield at `(x, z)`, or `nil` |
-| `zigame.terrain.normal(x, z [, entity])` | world-space unit surface normal `{x, y, z}` of a standard `Terrain` heightfield, or `nil` |
+| `zigame.terrain.height(x, z [, entity])` | world Y height of a `Terrain` at `(x, z)`, from its noise or its height map, or `nil` off it |
+| `zigame.terrain.normal(x, z [, entity])` | world-space unit surface normal `{x, y, z}` of a `Terrain` there, or `nil` |
 
 A script's edit is the running game's, like every change a script makes: nothing is written
 and Stop forgets it. The person's and the agent's edits while stopped go through the

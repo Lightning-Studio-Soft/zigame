@@ -209,6 +209,8 @@ pub const net = @import("net/net.zig");
 /// Dependency-free image codecs (PNG and JPEG textures, PNG screenshots, Radiance HDR skies).
 pub const image = struct {
     pub const png = @import("image/png.zig");
+    /// Grey at its own depth: a `Terrain`'s 16-bit height map.
+    pub const png_gray = @import("image/png_gray.zig");
     pub const jpeg = @import("image/jpeg.zig");
     /// Either of the two, by its bytes: what every texture goes through.
     pub const picture = @import("image/picture.zig");
@@ -569,6 +571,9 @@ test {
     _ = @import("procgen/terrain.zig");
     _ = @import("project/procgen_check.zig");
     _ = @import("scene/mesh/mesh.zig");
+    _ = @import("terrain/height_map.zig");
+    _ = @import("terrain/height_files.zig");
+    _ = @import("terrain/height_tiles.zig");
     _ = nav;
     _ = cloth;
 }

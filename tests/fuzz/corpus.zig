@@ -294,6 +294,14 @@ pub const folders = [_]Folder{
         seed("engine_list", "two-releases.json"),
         seed("engine_list", "wrong-entries.json"),
     } },
+    .{ .target = "height_map", .seeds = &.{
+        seed("height_map", "gray16-3x3.png"),
+        seed("height_map", "gray16-70x70-split-idat.png"),
+        seed("height_map", "gray16-alpha-2x2.png"),
+        seed("height_map", "gray8-2x2.png"),
+        seed("height_map", "raw-3x3.r16"),
+        seed("height_map", "refused-colour-1x1.png"),
+    } },
 };
 
 /// The seeds of `target`, or an empty list.

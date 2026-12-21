@@ -13,6 +13,7 @@ const std = @import("std");
 const tools = @import("tools.zig");
 const ops_mod = @import("../ops/ops.zig");
 const recipes = @import("../project/agent_recipes.zig");
+const landscape = @import("../terrain/landscape.zig");
 const agent_files = @import("../project/agent_files.zig");
 const fixture = @import("../ops/gate14/fixture.zig");
 const fixtures = @import("../assets/fixtures.zig");
@@ -212,6 +213,25 @@ test "the animation recipe, run as printed: the hero's arms swing over its walk 
     _ = try reply(fresh.context(), "step", "{\"frames\":12}");
     const swinging = try reply(fresh.context(), "eval", "{\"expression\":\"animation.layer(Hero, 'Arms').clip\"}");
     try expect(std.mem.indexOf(u8, swinging.text, "Slash") != null);
+}
+
+test "the landscape recipe, run as printed over a map of ours: check is clean, the height is the file's, and the ball stands on it" {
+    var fresh = try Fresh.init("Landscape");
+    defer fresh.deinit();
+    const side: u32 = 1025;
+    const samples = try landscape.samples(allocator, side, .{ .octaves = 4 });
+    defer allocator.free(samples);
+    if (@import("builtin").cpu.arch.endian() != .little) return error.SkipZigTest;
+    try fresh.session.project.writeFile("assets/land.r16", std.mem.sliceAsBytes(samples));
+    var last = std.StringHashMap([]const u8).init(allocator);
+    defer last.deinit();
+    const recipe = recipes.find("landscape") orelse return error.RecipeMissing;
+    try runRecipe(&fresh, recipe, &last);
+    try expect(std.mem.indexOf(u8, try lastReply(&last, "check"), "height map") == null);
+    const over = try std.fmt.parseFloat(f64, try lastReply(&last, "eval"));
+    // Half its radius at the least; it may still be on its way down a slope.
+    errdefer std.debug.print("the ball is {d} m over the ground\n", .{over});
+    try expect(over > 0.3 and over < 10);
 }
 
 test "the crowds recipe, run as printed: 500 units walk a second toward the base, the gate sends its wave, an explosion kills some, and the trace says who died" {

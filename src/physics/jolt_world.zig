@@ -23,6 +23,7 @@ const layers = @import("layers.zig");
 const mesh_shapes = @import("mesh_shapes.zig");
 const tile_colliders = @import("tile_colliders.zig");
 const jolt_glue = @import("jolt_glue.zig");
+const jolt_height_field = @import("jolt_height_field.zig");
 const jolt_joints = @import("jolt_joints.zig");
 const jolt_ragdolls = @import("jolt_ragdolls.zig");
 const water_mod = @import("water.zig");
@@ -846,6 +847,10 @@ pub const JoltWorld = struct {
     /// a chunk key), outside the entity map — `sync` never touches them, and
     /// a raycast hit on one names the entity it was given.
     static_meshes: std.AutoHashMapUnmanaged(u64, StaticMeshRecord) = .empty,
+    /// The entities whose height map is ground, one of those bodies each
+    /// (`setHeightField`). While there is one, every body that moves by itself
+    /// is swept through its step (`createBody`).
+    height_fields: std.AutoHashMapUnmanaged(Entity, void) = .empty,
     /// Every `ActiveRagdoll` by its root, and every `Grab` by its hand
     /// (`jolt_ragdolls.zig`, docs/PHYSICS.md -> "Active ragdolls").
     ragdolls: std.AutoHashMapUnmanaged(Entity, jolt_ragdolls.Record) = .empty,
@@ -969,6 +974,7 @@ pub const JoltWorld = struct {
         self.collisions.deinit(allocator);
         self.touching.deinit(allocator);
         self.static_meshes.deinit(allocator);
+        self.height_fields.deinit(allocator);
         self.bodies.deinit(allocator);
         self.characters.deinit(allocator);
         self.step_order.deinit(allocator);
@@ -1024,6 +1030,7 @@ pub const JoltWorld = struct {
         const allocator = self.allocator;
         self.bodies.clearAndFree(allocator);
         self.static_meshes.clearAndFree(allocator);
+        self.height_fields.clearAndFree(allocator);
         self.characters.clearAndFree(allocator);
         self.body_to_entity.clearAndFree(allocator);
         self.joints.clearAndFree(allocator);
@@ -1069,6 +1076,7 @@ pub const JoltWorld = struct {
         var static_meshes = self.static_meshes.valueIterator();
         while (static_meshes.next()) |record| self.destroyStaticMesh(record);
         self.static_meshes.clearRetainingCapacity();
+        self.height_fields.clearRetainingCapacity();
         self.body_to_entity.clearRetainingCapacity();
         self.collisions.clearRetainingCapacity();
         self.touching.clear();
@@ -1126,6 +1134,68 @@ pub const JoltWorld = struct {
         self.destroyStaticMesh(record);
         _ = self.static_meshes.remove(key);
         self.broad_phase_ready = false;
+    }
+
+    /// Make (or replace) the ground of `entity`: one static body of its height
+    /// map's shape, placed at `position` with `rotation` (docs/PHYSICS.md →
+    /// "Height maps"). Takes a reference to the shape, so `field` may go first.
+    pub fn setHeightField(self: *JoltWorld, entity: Entity, field: *const jolt_height_field.HeightField, position: [3]f32, rotation: [4]f32) !void {
+        self.removeHeightField(entity);
+        if (self.bodies.count() + self.static_meshes.count() + 1 > max_bodies) return error.TooManyBodies;
+        try self.height_fields.ensureUnusedCapacity(self.allocator, 1);
+        try self.static_meshes.ensureUnusedCapacity(self.allocator, 1);
+        try self.body_to_entity.ensureUnusedCapacity(self.allocator, 1);
+
+        const body_interface = self.system.getBodyInterfaceMut();
+        const body = try body_interface.createBody(.{
+            .position = .{ position[0], position[1], position[2], 1 },
+            .rotation = rotation,
+            .shape = field.shape,
+            .motion_type = .static,
+            .object_layer = ObjectLayer.pack(ObjectLayer.non_moving, 0),
+            .user_data = entity,
+            // For every body that touches it: a contact just past a
+            // triangle's edge takes the triangle's own normal, so a rolling
+            // ball does not hop there.
+            .enhanced_internal_edge_removal = true,
+        });
+        const body_id = body.getId();
+        body_interface.addBody(body_id, .dont_activate);
+        field.shape.addRef();
+        self.height_fields.putAssumeCapacity(entity, {});
+        self.static_meshes.putAssumeCapacity(heightBodyKey(entity), .{ .id = body_id, .body = body, .shape = field.shape });
+        self.body_to_entity.putAssumeCapacity(@backingInt(body_id), .{ .entity = entity, .body = body });
+        self.broad_phase_ready = false;
+        // The bodies that were here first.
+        self.sweepBodies(true);
+    }
+
+    /// Drop the ground of `entity`, if it has any.
+    pub fn removeHeightField(self: *JoltWorld, entity: Entity) void {
+        if (!self.height_fields.remove(entity)) return;
+        self.removeStaticMesh(heightBodyKey(entity));
+        if (self.height_fields.count() == 0) self.sweepBodies(false);
+    }
+
+    /// Every dynamic body swept along its step, or only those that ask for it:
+    /// the ground of a height map has no thickness for one to be found inside.
+    fn sweepBodies(self: *JoltWorld, every: bool) void {
+        var records = self.bodies.valueIterator();
+        while (records.next()) |record| {
+            if (record.body.getMotionType() != .dynamic) continue;
+            jolt_glue.JPC_ZG_Body_SetMotionQuality(@ptrCast(self.system), @backingInt(record.id), every or record.tuning.ccd);
+        }
+    }
+
+    /// How many height maps are ground in this world.
+    pub fn heightFieldCount(self: *const JoltWorld) usize {
+        return self.height_fields.count();
+    }
+
+    fn heightBodyKey(entity: Entity) u64 {
+        var hasher: std.hash.Wyhash = .init(0x7E22_A200);
+        hasher.update(std.mem.asBytes(&entity));
+        return hasher.final();
     }
 
     /// How many static mesh bodies stand in the world.
@@ -1427,7 +1497,9 @@ pub const JoltWorld = struct {
             settings.override_mass_properties = .calc_inertia;
             settings.mass_properties_override = .{ .mass = @max(rigid.mass, 0.001) };
             if (rigid.lock_rotation) settings.allowed_DOFs = translation_only;
-            if (rigid.ccd) settings.motion_quality = .linear_cast;
+            // Ground of one triangle's thickness: a small body that fell far
+            // would be over it one step and under it the next.
+            if (rigid.ccd or self.height_fields.count() > 0) settings.motion_quality = .linear_cast;
         } else if (rigid.motion == .kinematic and collider.shape == .mesh) {
             // Nothing pushes a kinematic body, so its mass means nothing, but
             // Jolt insists on one and a triangle soup has none to work out.
@@ -1490,7 +1562,7 @@ pub const JoltWorld = struct {
             jolt_glue.JPC_ZG_Body_SetMass(@ptrCast(self.system), @backingInt(record.id), rigid.mass);
         }
         if (previous.ccd != rigid.ccd) {
-            jolt_glue.JPC_ZG_Body_SetMotionQuality(@ptrCast(self.system), @backingInt(record.id), rigid.ccd);
+            jolt_glue.JPC_ZG_Body_SetMotionQuality(@ptrCast(self.system), @backingInt(record.id), rigid.ccd or self.height_fields.count() > 0);
         }
         self.system.getBodyInterfaceMut().activate(record.id);
     }
