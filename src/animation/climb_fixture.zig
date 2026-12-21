@@ -157,8 +157,16 @@ pub const right_fingers = "RightIndex1, RightMiddle1, RightRing1, RightPinky1, R
 pub const left_palm = [3]f32{ 0.045, -0.015, 0 };
 /// The right palm's.
 pub const right_palm = [3]f32{ -0.045, -0.015, 0 };
+/// Under the left hand's knuckles, from its wrist: what a climber grips
+/// with, the palm behind it and the fingers over the hold.
+pub const left_knuckles = [3]f32{ 0.085, -0.015, 0 };
+/// The right hand's.
+pub const right_knuckles = [3]f32{ -0.085, -0.015, 0 };
 /// A sole's, from its ankle.
 pub const sole = [3]f32{ 0, -0.08, 0.05 };
+/// Under the toes' end, from its ankle: what a climber stands on, and the
+/// foot's tip (limb IK keeps a limb clear up to its pad).
+pub const toes = [3]f32{ 0, -0.08, 0.16 };
 
 const Axis = enum { x, y, z };
 const Turn = struct { node: []const u8, axis: Axis, degrees: f32 };
@@ -421,12 +429,21 @@ pub fn holdCentre(hold: Hold) [3]f32 {
     return .{ hold.x, hold.y, faceZ(hold.x, hold.y) - 0.005 };
 }
 
+/// A point on a hold's top, and the top's normal.
+pub const HoldPoint = struct { point: [3]f32, normal: [3]f32 };
+
 /// The middle of a hold's top, the face a hand or a foot finds (and its normal).
-pub fn holdTop(hold: Hold) struct { point: [3]f32, normal: [3]f32 } {
+pub fn holdTop(hold: Hold) HoldPoint {
+    // The outer half of the top face: what sticks out of the rock.
+    return holdTopAt(hold, 0.45);
+}
+
+/// A point of a hold's top `out` of the way from its middle to its front
+/// edge (the climber's side), and its normal.
+pub fn holdTopAt(hold: Hold, out: f32) HoldPoint {
     const turn = holdTurn(hold);
     const centre = holdCentre(hold);
-    // The outer half of the top face: what sticks out of the rock.
-    const local = rotated(.{ 0, hold_half[1], -hold_half[2] * 0.45 }, turn);
+    const local = rotated(.{ 0, hold_half[1], -hold_half[2] * out }, turn);
     return .{ .point = .{ centre[0] + local[0], centre[1] + local[1], centre[2] + local[2] }, .normal = rotated(.{ 0, 1, 0 }, turn) };
 }
 
@@ -491,6 +508,58 @@ pub fn cliffGlb(allocator: Allocator) ![]u8 {
         \\"scenes":[{{"nodes":[0]}}],"scene":0}}
     , .{ bin.len, builder.views.items, builder.accessors.items, rock_positions, rock_normals, holds_at, holds_normals });
     return gltf.encodeGlb(allocator, json, bin);
+}
+
+/// Where the face's triangles are at height `y` and across `x`: `faceZ` at
+/// the grid's corners, flat across each triangle, as `cliffGlb` draws and a
+/// mesh collider sees it. Null beyond the face's sides or above its top.
+pub fn meshFaceZ(x: f32, y: f32) ?f32 {
+    if (!(x >= -half_width and x <= half_width and y >= 0 and y <= height)) return null;
+    const column_width = 2 * half_width / columns;
+    const row_height = height / rows;
+    const column: f32 = @min(@floor((x + half_width) / column_width), columns - 1);
+    const row: f32 = @min(@floor(y / row_height), rows - 1);
+    const x0 = -half_width + column_width * column;
+    const x1 = -half_width + column_width * (column + 1);
+    const y0 = row_height * row;
+    const y1 = row_height * (row + 1);
+    const across = (x - x0) / column_width;
+    const up = (y - y0) / row_height;
+    // A quad's corners 0 (x0, y0), 1 (x0, y1), 2 (x1, y1), 3 (x1, y0); its
+    // triangles (0, 1, 2) above the diagonal and (0, 2, 3) below it.
+    const z0 = faceZ(x0, y0);
+    const z2 = faceZ(x1, y1);
+    if (up >= across) {
+        const z1 = faceZ(x0, y1);
+        return z0 + (z2 - z1) * across + (z1 - z0) * up;
+    }
+    const z3 = faceZ(x1, y0);
+    return z0 + (z3 - z0) * across + (z2 - z3) * up;
+}
+
+/// How deep a point (world, the cliff where `cliffGlb` puts it) is in the
+/// rock, metres: behind the face and under the ledge's top, under the floor,
+/// or inside a hold; the shortest way out. 0 outside.
+pub fn depthInRock(point: [3]f32) f32 {
+    var deepest: f32 = 0;
+    if (meshFaceZ(point[0], point[1])) |face| {
+        if (point[2] > face and point[2] < top_back) {
+            deepest = @max(deepest, @min(@min(height - point[1], point[2] - face), @min(top_back - point[2], half_width - @abs(point[0]))));
+        }
+    }
+    if (point[1] < 0 and @abs(point[0]) < 2 and point[2] > -1.5 and point[2] < 0.55) deepest = @max(deepest, -point[1]);
+    for (holds) |hold| {
+        const centre = holdCentre(hold);
+        const offset = [3]f32{ point[0] - centre[0], point[1] - centre[1], point[2] - centre[2] };
+        if (offset[0] * offset[0] + offset[1] * offset[1] + offset[2] * offset[2] > 0.1 * 0.1) continue;
+        // Into the hold's own frame: turned back by its rotation.
+        const turn = holdTurn(hold);
+        const local = rotated(offset, .{ -turn[0], -turn[1], -turn[2], turn[3] });
+        var inside: f32 = std.math.inf(f32);
+        for (0..3) |lane| inside = @min(inside, hold_half[lane] - @abs(local[lane]));
+        deepest = @max(deepest, inside);
+    }
+    return deepest;
 }
 
 /// A quad as two triangles, wound so `(b - a) × (c - a)` is its normal.

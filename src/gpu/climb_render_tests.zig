@@ -4,14 +4,18 @@
 //! hand, seen from its own side, is drawn green at the contact limb IK
 //! planted it on. The strip marks every planted contact with a magenta dot;
 //! `ZIGAME_CLIMB_PNG_DIR=<folder>` writes it there as `climb_strip.png` (and
-//! `climb_strip_plain.png` without the dots) to look at. Needs a GPU (a
-//! headless adapter).
+//! `climb_strip_plain.png` without the dots) to look at, and
+//! `climb_ledge_side.png`: the moments at the ledge seen along the wall,
+//! square to it and without perspective, against the rock's outline (no arm
+//! or leg crosses it). Needs a GPU (a headless adapter).
 const std = @import("std");
 const headless = @import("headless.zig");
 const world_renderer = @import("world_renderer.zig");
 const components = @import("../components/mod.zig");
 const math = @import("../math/vec.zig");
 const route = @import("../animation/climb_route.zig");
+const climb = @import("../animation/climb_fixture.zig");
+const Entity = @import("../ecs/world.zig").Entity;
 const png = @import("../image/png.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 
@@ -22,6 +26,51 @@ const frame_height: u32 = 400;
 /// settled: the first holds, two steps up, the overhang, the hands on the
 /// ledge, the feet over it, and standing on top.
 const moments = [_]usize{ 7, 11, 15, 19, 25, route.route.len };
+
+/// The route's moves before which a side view is drawn, once the limbs have
+/// settled: a hand onto the lip, both, the body rising past the edge, over
+/// it, and the feet onto the top.
+const side_moments = [_]usize{ 18, 19, 20, 21, 23, 24, 25, 26 };
+
+/// Looking along the wall (from the climber's left, square to it) at the
+/// ledge, without perspective: the face's line, the lip and the limbs at it
+/// at their true distances.
+fn sideCamera() world_renderer.EntityCamera {
+    var view = world_renderer.EntityCamera.lookingAt(math.vec3(4, side_centre[0], side_centre[1]), math.vec3(0, side_centre[0], side_centre[1]));
+    view.mode = .orthographic;
+    view.ortho_size = 0.6;
+    return view;
+}
+
+/// Height and depth the side view centres on: the lip.
+const side_centre = [2]f32{ climb.height, 0.35 };
+
+/// The rock as seen along the wall behind the climber: a slice every
+/// centimetre of height from the lowest the side view shows to the top,
+/// from the face's nearest point across the climber's width back to the
+/// ledge's back, drawn far behind everything (the mesh's face is edge-on).
+fn addProfile(run: *route.Climb, slices: *std.ArrayList(@import("../ecs/world.zig").Entity)) !void {
+    const lowest = side_centre[0] - 0.6;
+    var height = lowest;
+    while (height < climb.height) : (height += 0.01) {
+        var nearest: f32 = climb.top_back;
+        var across: f32 = -0.4;
+        while (across <= 0.4) : (across += 0.02) {
+            if (climb.meshFaceZ(across, @min(height + 0.005, climb.height))) |face| nearest = @min(nearest, face);
+        }
+        const slice = try run.world.createEntity();
+        const depth = climb.top_back - nearest;
+        try run.world.setComponent(slice, components.Transform, .{
+            .position = math.vec3(-3, height + 0.005, nearest + depth / 2),
+            .scale = math.vec3(0.02, 0.0101, depth),
+        });
+        var renderer = components.MeshRenderer{ .cast_shadows = false };
+        renderer.setMesh("cube");
+        renderer.setMaterial("#8a8580");
+        try run.world.setComponent(slice, components.MeshRenderer, renderer);
+        try slices.append(allocator, slice);
+    }
+}
 
 fn cameraFor(at: math.Vec) world_renderer.EntityCamera {
     const target = at + math.vec3(0, 1.0, 0.3);
@@ -99,9 +148,29 @@ test "limb IK gate, drawn: six moments of the climb, each planted hand drawn on 
     @memset(hands_strip, 0);
     var hands_checked: usize = 0;
     var hands_missed: usize = 0;
-    for (moments, 0..) |moment, index| {
-        while (run.driver.move < moment and run.frames < 60 * 60) run.step();
-        run.settle();
+    const side_width = frame_width * side_moments.len;
+    const side_strip = try allocator.alloc(u8, side_width * frame_height * 4);
+    defer allocator.free(side_strip);
+    var index: usize = 0;
+    var side_index: usize = 0;
+    while (index < moments.len or side_index < side_moments.len) {
+        const moment = @min(if (index < moments.len) moments[index] else route.route.len + 1, if (side_index < side_moments.len) side_moments[side_index] else route.route.len + 1);
+        while (run.driver.move < moment and run.frames < 60 * 60) try run.step();
+        try run.settle();
+        if (side_index < side_moments.len and side_moments[side_index] == moment) {
+            var slices: std.ArrayList(Entity) = .empty;
+            defer slices.deinit(allocator);
+            try addProfile(&run, &slices);
+            const seen = try headless.renderToPixels(allocator, &renderer, device.instance, &run.world, sideCamera().camera(), frame_width, frame_height, 0, null);
+            defer allocator.free(seen);
+            for (slices.items) |slice| run.world.destroyEntity(slice);
+            for (0..frame_height) |row| {
+                @memcpy(side_strip[(row * side_width + side_index * frame_width) * 4 ..][0 .. frame_width * 4], seen[row * frame_width * 4 ..][0 .. frame_width * 4]);
+            }
+            side_index += 1;
+        }
+        if (index >= moments.len or moments[index] != moment) continue;
+        defer index += 1;
         const at = run.world.getComponent(run.climber, components.Transform).?.position;
         const view = cameraFor(at);
         const plain = try headless.renderToPixels(allocator, &renderer, device.instance, &run.world, view.camera(), frame_width, frame_height, 0, null);
@@ -142,6 +211,7 @@ test "limb IK gate, drawn: six moments of the climb, each planted hand drawn on 
     keep("climb_strip", strip, strip_width, frame_height);
     keep("climb_strip_plain", plain_strip, strip_width, frame_height);
     keep("climb_hands", hands_strip, frame_width * hand_slots, frame_height);
+    keep("climb_ledge_side", side_strip, side_width, frame_height);
     // Every planted hand drawn on its hold, in most of the moments.
     try std.testing.expectEqual(@as(usize, 0), hands_missed);
     try std.testing.expect(hands_checked >= 6);

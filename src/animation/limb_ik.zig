@@ -80,6 +80,13 @@ pub const Limb = extern struct {
     /// The most each joint of a chain longer than two turns from the clip's,
     /// radians.
     bend: f32 = std.math.pi / 4.0,
+    /// How far the end bone turns about the surface's normal once it faces
+    /// the surface, radians (`awayTwist`): 0 keeps the clip's.
+    twist: f32 = 0,
+    /// How much of its turn to the surface the end bone takes, 0 to 1: 1 flat
+    /// to it, less leaves it perched nearer the clip's turn (toes on a hold
+    /// that slopes into the wall).
+    flat: f32 = 1,
     /// The first joint of each finger, `no_node` when none.
     fingers: [max_fingers]u32 = @splat(no_node),
     /// How far each joint of each finger closes, radians.
@@ -133,7 +140,7 @@ pub const Solve = extern struct {
 };
 
 comptime {
-    std.debug.assert(@sizeOf(Limb) == 4 * 2 + 16 * 5 + 4 * 3 + 4 * max_fingers * 2);
+    std.debug.assert(@sizeOf(Limb) == 4 * 2 + 16 * 5 + 4 * 5 + 4 * max_fingers * 2);
     std.debug.assert(@sizeOf(Solve) == @sizeOf(Limb) * max_limbs + 8 + 16 + @sizeOf(look_at.Look));
 }
 
@@ -356,10 +363,34 @@ pub fn endTarget(world: []const Mat, rest: []const Mat, limb: *const Limb) EndTa
     var turn = end_now;
     if (limb.turnsToSurface()) {
         const sole_now = math.rotate(zm.qmul(conjugate(end_rest), end_now), vec(limb.sole));
-        turn = zm.normalize4(zm.qmul(end_now, arc(sole_now, -vec(limb.normal), limb.turn)));
+        const most = if (limb.flat < 1) @min(limb.turn, angleBetween(sole_now, -vec(limb.normal)) * @max(limb.flat, 0)) else limb.turn;
+        turn = zm.normalize4(zm.qmul(end_now, arc(sole_now, -vec(limb.normal), most)));
+        if (limb.twist != 0) turn = zm.normalize4(zm.qmul(turn, math.quatFromNormAxisAngle(normalized(vec(limb.normal)), limb.twist)));
     }
     const pad = math.rotate(zm.qmul(conjugate(end_rest), turn), vec(limb.pad));
     return .{ .turn = turn, .origin = vec(limb.goal) - pad };
+}
+
+/// How far along the surface the goal must lie from the chain's first joint
+/// for `awayTwist` to find a way, metres of the model.
+pub const away_least: f32 = 0.05;
+
+/// The `twist` that points `limb`'s end bone away from `root` (its chain's
+/// first joint, model space) along the surface, its contact beyond its joint:
+/// fingers over a ledge's lip from below it, toes onto a hold. 0 when the
+/// surface has no such way (`root` about straight above or below the goal)
+/// or the end bone turns to no surface. `world` is the clip's pose.
+pub fn awayTwist(world: []const Mat, rest: []const Mat, limb: *const Limb, root: Vec) f32 {
+    if (!limb.turnsToSurface()) return 0;
+    var untwisted = limb.*;
+    untwisted.twist = 0;
+    const target = endTarget(world, rest, &untwisted);
+    const normal = normalized(vec(limb.normal));
+    const along = normalized(reject(vec(limb.goal) - target.origin, normal));
+    const away = reject(vec(limb.goal) - root, normal);
+    if (math.length3(along)[0] < 0.5 or !(math.length3(away)[0] > away_least)) return 0;
+    const wanted = normalized(away);
+    return std.math.atan2(math.dot3(math.cross3(along, wanted), normal)[0], math.dot3(along, wanted)[0]);
 }
 
 /// An arm or a leg: the analytic solve, then the swivel toward `pole`.
@@ -498,6 +529,37 @@ pub fn contactOf(model: *const gltf.Model, world: []const Mat, rest: []const Mat
         .root = positionOf(world[joints[0]]),
         .length = length,
     };
+}
+
+/// How many points `chainPoints` gives at most.
+pub const chain_points = max_bends + 3;
+
+/// Where `limb`'s chain would be with `pose` (the clip's, with its layers)
+/// bent toward `limb` alone by `weight` (1: all the way), after the body bone `body` moved
+/// by `offset`: its joints, root first, then its contact point, then the end
+/// bone's top over its contact (the contact moved against the sole as far as
+/// the pad lies below the end joint at rest: a foot's instep over its toes),
+/// in the model's space, in `out`. Null when the chain is not in the model.
+/// What `limb_ik_clear.zig` casts along.
+pub fn chainPoints(allocator: Allocator, model: *const gltf.Model, pose: *const Pose, rest: []const Mat, body: u32, offset: Vec, limb: *const Limb, weight: f32, out: *[chain_points]Vec) !?[]const Vec {
+    var buffer: [max_bends + 1]u32 = undefined;
+    const joints = chainOf(model, limb.end, limb.bends, &buffer) orelse return null;
+    var bent = try pose.clone(allocator);
+    defer bent.deinit(allocator);
+    var solve = Solve{ .count = 1, .body = body, .offset = lanesOf(offset) };
+    solve.limbs[0] = limb.*;
+    solve.limbs[0].weight = weight;
+    solve.limbs[0].fingers = @splat(no_node);
+    try moveBody(allocator, model, &bent, &solve);
+    try reach(allocator, model, &bent, rest, &solve.limbs[0]);
+    const world = try worldOf(allocator, model, &bent);
+    defer allocator.free(world);
+    for (joints, 0..) |joint, index| out[index] = positionOf(world[joint]);
+    const contact = contactOf(model, world, rest, &solve.limbs[0]) orelse return null;
+    out[joints.len] = contact.point;
+    const below = @max(0, math.dot3(vec(limb.pad), normalized(vec(limb.sole)))[0]);
+    out[joints.len + 1] = contact.point - contact.sole * math.splat3(below);
+    return out[0 .. joints.len + 2];
 }
 
 test {

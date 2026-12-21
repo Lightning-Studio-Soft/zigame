@@ -1914,7 +1914,28 @@ point it wants is `step` away or out of reach; then it **steps** there over `ste
 lifted `step_height` off the surface in an arc, and plants again; a free limb farther
 than 2 cm from its next point steps there too rather than jump. **The body follows** what
 the limbs cannot reach: `body` (the hips when empty) moves toward the average of how far
-each goal lies past its chain's length, within `body_reach`, at `body_speed`. **Look-at**
+each goal lies past its chain's length, within `body_reach`, at `body_speed`. **Clearance**
+(`animation/limb_ik_clear.zig`, whenever the hooks give a ray): a limb never passes through
+what it reaches. Before a limb takes a point, its chain is bent there (the limb alone, the
+body where it is) and each bone is cast against the world, joint to joint: its centre line
+and, with a `radius` (the limb's thickness, 0 by default), eight lines that far around it,
+each reached from the centre first. The end bone runs from its joint to its contact and to
+its top over the contact (a foot's instep), as wide as `radius`, and rests on its contact's
+surface; the bones above it rest on nothing (a forearm lying on the ledge its hand holds is
+in it). A line that ends no more than 5 mm past a surface only touches it. When a bone is in
+the way the limb turns its middle joint about the line from its first joint to its contact,
+the least that clears (an elbow up beside a wall); turns its end bone about the surface's
+normal to point away from its first joint (`twist`: fingers over a lip, toes onto a hold);
+perches it, less than flat to the surface, as little as clears (`perch`: a foot up on its
+toes on a hold under the wall); and when nothing clears at the point it wants, takes its
+**stand-in** (`stand_in`): the nearest point of the same surface toward its first joint
+where its bones clear (the lip of a ledge whose top it cannot reach without its forearm
+through the edge), stepping onto the point it wants once that clears by a centimetre more.
+Where nothing clears at all, it takes the twist and perch that go least deep. A step's
+point is pushed out of what its bones would pass through on the way; a first reach whose
+fade from the clip's pose would sweep through the rock steps there from 90% of the way
+instead. A planted contact never slides for any of it: a limb whose held point no longer
+clears steps to its stand-in. **Look-at**
 (`look_bones`, `Neck 30, Head 50, LeftEye 25, RightEye 25`): each bone, from the top down,
 turns its face (the model's front carried through its turn since rest) toward `look_target`
 or `look_entity` by its share of what is left — its limit over the largest chain of
@@ -1937,21 +1958,31 @@ with the nearest name (`project/limb_check.zig`); the `limb_stats` tool and `zig
 (`animation/climb_tests.zig` against the cliff's own triangles, `ops/climb_gate_tests.zig`
 through a Session and a Jolt mesh collider, `gpu/climb_render_tests.zig` on a device): a
 climber of our own (49 joints, five fingers a hand) climbs a mesh cliff of nine uneven holds,
-each pitched and rolled its own way, under a 12 cm overhang, gets its hands onto the ledge,
-its feet after them, and stands on top: 33 moves in 842 frames (14 s), each limb planted
-within the 2 s the route gives it. Over 2,372 planted samples none had no surface under
-it, the farthest contact was 0.13 mm off its surface, the largest drift 0.145 mm a frame,
-the palms within 0.02° of holds pitched and rolled up to 30°, the soles within 0.02°,
-and all five fingers of a hand touched; the body moved at most 6 cm to follow. Through Jolt
-the numbers are the same, and a second run gives the same solve and the same state digest;
-on a device, each planted hand, seen from its own side, is drawn on its hold or the ledge
-at five moments of the climb. Measured too (`limb_ik_tests.zig`, `look_at_tests.zig`,
-`limb_ik_tick_tests.zig`, `ops/limb_ik_ops_tests.zig`): an arm puts its palm's centre on
+each pitched and rolled its own way, under a 12 cm overhang, gets its hands onto the ledge's
+lip, over its top once its shoulders are over the edge, its feet after them, and stands on
+top: 33 moves in 847 frames (14 s), each limb planted within the 2 s the route gives it. Over
+2,334 planted samples none had no surface under it, the farthest contact was 0.14 mm off its
+surface, the largest drift 0.145 mm a frame, the palms and soles that lie flat within 0.02°
+of holds pitched and rolled up to 30° (350 samples perched, up to 28° off flat), and all five
+fingers of a hand touched; the body moved at most 6 cm to follow. No arm or leg goes through
+the rock (`climb_route.Clearance`): each bone's box, as the skin draws it, is sampled every
+centimetre against the cliff's triangles and holds every frame, and the deepest went 16 mm in
+(the limit is 17.5 mm, a quarter of the forearm's 7 cm: the skin's slack); a hand held the
+ledge's top with its shoulder below the edge for 93 frames, never more than 8.1 cm from the
+lip, and went farther onto it only with its shoulder 47 cm or more over the edge. Through
+Jolt the numbers are the same, and a second run gives the same solve and the same state
+digest; on a device, each planted hand, seen from its own side, is drawn on its hold or the
+ledge at five moments of the climb, and the mantle from the side, along the wall, at eight.
+Measured too (`limb_ik_tests.zig`, `look_at_tests.zig`, `limb_ik_tick_tests.zig`,
+`limb_ik_clear_tests.zig`, `ops/limb_ik_ops_tests.zig`): an arm puts its palm's centre on
 a wall point to a millimetre, flat to within half a degree, both bones their length to
 0.1 mm; a three-bone spine brings the head to a point; a point behind turns the head 45°
 and no more, and neck, head and eyes share a glance with the eyes ending on it; a planted hand
 holds its point to 0.1 mm while the body slides a centimetre a tick, and steps once pulled
-30 cm; a hand finds a 40° overhang and lies flat on it; through a Session, a script's
+30 cm; a hand finds a 40° overhang and lies flat on it; a hand told onto a ledge's top from
+below holds its lip, its arm in front of the wall, and steps onto the top once the body is
+over the edge, and back to the lip when the body drops again, never sliding; a step from the
+wall onto the top is pushed out of the rock on its way; through a Session, a script's
 hand lies on a Jolt box within 2 mm and holds while the body drops 5 mm a tick.
 
 **Morph targets** (`Morph`, `animation/morph.zig`). The weights a morphed primitive wears

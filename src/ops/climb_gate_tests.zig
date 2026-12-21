@@ -3,7 +3,8 @@
 //! cliff a static Jolt mesh collider of its own `.glb`, every ray limb IK
 //! casts Jolt's (`PhysicsWorld.raycastWorld`), every tick `Session.tick`.
 //! Every planted contact within a centimetre of its surface, every tick;
-//! drift and palm angle held; the same bytes twice (docs/RENDERING.md →
+//! drift and palm angle held; no arm or leg bone in the rock, and the mantle
+//! over the ledge's lip (`route.Clearance`); the same bytes twice (docs/RENDERING.md →
 //! "Limb IK"). The core run of the same route is
 //! `animation/climb_tests.zig`.
 const std = @import("std");
@@ -28,6 +29,7 @@ const Run = struct {
     climber: api.Entity,
     driver: route.Driver = .{},
     tally: route.Tally = .{},
+    clearance: route.Clearance = .{},
     frames: u32 = 0,
 
     fn init() !Run {
@@ -73,14 +75,16 @@ const Run = struct {
 
     fn play(self: *Run) !void {
         try self.session.ops().setPlayState(.playing);
-        while (!self.driver.done() and self.frames < 60 * 60) self.step();
-        for (0..60) |_| self.step();
+        while (!self.driver.done() and self.frames < 60 * 60) try self.step();
+        for (0..60) |_| try self.step();
     }
 
-    fn step(self: *Run) void {
+    fn step(self: *Run) !void {
         self.driver.drive(&self.session.world, self.climber, dt);
         self.session.tick(dt);
         self.tally.add(&self.session.world, self.climber, self.driver.move);
+        const entry = self.session.animation_library.get("assets/climber.glb") orelse return error.NoClimber;
+        try self.clearance.add(allocator, &self.session.world, self.climber, entry, self.driver.move);
         self.frames += 1;
     }
 
@@ -94,11 +98,13 @@ test "limb IK gate, through Jolt: the climber climbs the mesh collider's holds a
     defer first.deinit();
     try first.play();
 
-    var line: [1600]u8 = undefined;
+    var line: [4000]u8 = undefined;
     var writer: std.Io.Writer = .fixed(&line);
     try first.tally.print(&writer);
     try writer.writeAll("\n");
     try first.tally.printWorst(&writer);
+    try first.clearance.print(&writer);
+    try first.clearance.mantle.print(&writer);
     std.debug.print("climb (Session, Jolt, {d} frames, {d} late): {s}\n", .{ first.frames, first.driver.late, writer.buffered() });
 
     try expect(first.driver.done());
@@ -111,6 +117,10 @@ test "limb IK gate, through Jolt: the climber climbs the mesh collider's holds a
     try expect(first.tally.hand_palm_max < 5);
     try expect(first.tally.foot_sole_max < 5);
     try expect(first.tally.fingers_touching_max >= 3);
+    try expect(first.clearance.worst() < route.Clearance.limit);
+    try expect(first.clearance.mantle.below > 0);
+    try expect(first.clearance.mantle.below_most < route.Mantle.lip_reach);
+    try expect(first.clearance.mantle.onto > 0);
     for (first.ik().list()[2..4]) |*foot| {
         try expect(foot.planted);
         try std.testing.expectApproxEqAbs(climb.height, foot.goal[1], 0.01);

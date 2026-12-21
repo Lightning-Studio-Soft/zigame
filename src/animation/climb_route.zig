@@ -18,6 +18,9 @@ const gltf = @import("../assets/gltf.zig");
 const system = @import("system.zig");
 const climb = @import("climb_fixture.zig");
 const library_mod = @import("library.zig");
+const layers_mod = @import("layers.zig");
+const limb_ik = @import("limb_ik.zig");
+const world_matrices = @import("../scene/world_matrices.zig");
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -95,18 +98,22 @@ pub fn limbIk() LimbIk {
     var ik = LimbIk{ .body_reach = 0.3, .body_speed = 1.5 };
     ik.setBody("Hips");
     ik.setLookBones("Neck 30, Head 50, LeftEye 25, RightEye 25");
-    const hands = [_]struct { name: []const u8, palm: [3]f32, pole: [3]f32, fingers: []const u8 }{
-        .{ .name = "LeftHand", .palm = climb.left_palm, .pole = .{ 0.5, -1, -0.4 }, .fingers = climb.left_fingers },
-        .{ .name = "RightHand", .palm = climb.right_palm, .pole = .{ -0.5, -1, -0.4 }, .fingers = climb.right_fingers },
+    const hands = [_]struct { name: []const u8, pad: [3]f32, pole: [3]f32, fingers: []const u8 }{
+        .{ .name = "LeftHand", .pad = climb.left_knuckles, .pole = .{ 0.5, -1, -0.4 }, .fingers = climb.left_fingers },
+        .{ .name = "RightHand", .pad = climb.right_knuckles, .pole = .{ -0.5, -1, -0.4 }, .fingers = climb.right_fingers },
     };
     for (hands) |hand| {
         const limb = ik.add(hand.name, hand.name).?;
-        limb.pad = vec(hand.palm);
+        // Gripping with the knuckles: the palm lies behind the hold, not
+        // past it into the rock.
+        limb.pad = vec(hand.pad);
         limb.pole = vec(hand.pole);
         limb.setFingers(hand.fingers);
         limb.fade = 0.25;
         limb.step_time = 0.35;
         limb.step_height = 0.08;
+        // The widest bone of the arm: the hand, 9 cm across.
+        limb.radius = 0.045;
     }
     // The knees point out and up: out to the sides on the face (a knee
     // pointed at the rock goes through it), up toward the chest when a
@@ -117,11 +124,14 @@ pub fn limbIk() LimbIk {
     };
     for (feet) |foot| {
         const limb = ik.add(foot.name, foot.name).?;
-        limb.pad = vec(climb.sole);
+        // On its toes, as a climber stands on a hold.
+        limb.pad = vec(climb.toes);
         limb.pole = vec(foot.pole);
         limb.fade = 0.25;
         limb.step_time = 0.35;
         limb.step_height = 0.08;
+        // The widest bone of the leg: the thigh, 12 cm across.
+        limb.radius = 0.06;
     }
     return ik;
 }
@@ -134,9 +144,14 @@ fn vec(lanes: [3]f32) Vec {
 fn aim(move: Move) ?struct { limb: Which, point: Vec, cast: Vec } {
     switch (move) {
         .hold => |hold| {
-            const there = climb.holdTop(climb.holds[hold.hold]);
-            const normal = vec(there.normal);
-            return .{ .limb = hold.limb, .point = vec(there.point), .cast = normal * math.splat3(-0.2) };
+            // A foot stands on the front of a hold, so its toes stay off the
+            // face behind it.
+            const foot = hold.limb == .left_foot or hold.limb == .right_foot;
+            const there = climb.holdTopAt(climb.holds[hold.hold], if (foot) 0.75 else 0.45);
+            // Down onto the top and in toward the face, from in front of the
+            // rock: a hold whose top tilts into the face would put a ray cast
+            // along its normal behind the face.
+            return .{ .limb = hold.limb, .point = vec(there.point), .cast = math.vec3(0, -0.14, 0.14) };
         },
         .top => |flat| return .{ .limb = flat.limb, .point = vec(flat.at), .cast = math.vec3(0, -0.3, 0) },
         else => return null,
@@ -234,8 +249,14 @@ pub const Tally = struct {
     no_surface: u32 = 0,
     surface_max: f32 = 0,
     drift_max: f32 = 0,
+    /// The largest palm and sole angles of contacts that lie flat (not
+    /// perched: `perch` 0), degrees.
     hand_palm_max: f32 = 0,
     foot_sole_max: f32 = 0,
+    /// Samples of a perched contact (its end bone turned less than flat,
+    /// where flat would pass it through the rock), and their largest angle.
+    perched: u32 = 0,
+    perched_angle_max: f32 = 0,
     /// The most fingers of one hand that touched, and its ticks.
     fingers_touching_max: u8 = 0,
     reach_max: f32 = 0,
@@ -296,7 +317,10 @@ pub const Tally = struct {
             if (limb.drift >= 0.001) self.drift_moves |= bit;
             self.reach_max = @max(self.reach_max, limb.reach_ratio);
             const hand = index < 2;
-            if (limb.palm >= 0) {
+            if (limb.palm >= 0 and limb.perch > 0) {
+                self.perched += 1;
+                self.perched_angle_max = @max(self.perched_angle_max, limb.palm);
+            } else if (limb.palm >= 0) {
                 if (hand) {
                     self.hand_palm_max = @max(self.hand_palm_max, limb.palm);
                     self.worst_palm.note(limb.palm, at);
@@ -312,10 +336,11 @@ pub const Tally = struct {
 
     /// One line of it, for a test's log and the report.
     pub fn print(self: *const Tally, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-        try writer.print("{d} planted samples ({d} with no surface): surface max {d:.2} mm, drift max {d:.3} mm/frame, palm max {d:.2} deg, sole max {d:.2} deg, fingers touching max {d}, reach max {d:.3}, body offset max {d:.3} m", .{
-            self.samples,              self.no_surface,    self.surface_max * 1000,
-            self.drift_max * 1000,     self.hand_palm_max, self.foot_sole_max,
-            self.fingers_touching_max, self.reach_max,     self.body_offset_max,
+        try writer.print("{d} planted samples ({d} with no surface): surface max {d:.2} mm, drift max {d:.3} mm/frame, palm max {d:.2} deg, sole max {d:.2} deg, perched {d} (up to {d:.1} deg), fingers touching max {d}, reach max {d:.3}, body offset max {d:.3} m", .{
+            self.samples,          self.no_surface,        self.surface_max * 1000,
+            self.drift_max * 1000, self.hand_palm_max,     self.foot_sole_max,
+            self.perched,          self.perched_angle_max, self.fingers_touching_max,
+            self.reach_max,        self.body_offset_max,
         });
     }
 
@@ -342,6 +367,164 @@ pub const Tally = struct {
             }
             try writer.writeAll("\n");
         }
+    }
+};
+
+/// The arm and leg bones whose boxes `Clearance` measures against the rock.
+pub const segments = [_][]const u8{
+    "LeftUpperArm", "LeftForearm", "LeftHand", "RightUpperArm", "RightForearm", "RightHand",
+    "LeftThigh",    "LeftShin",    "LeftFoot", "RightThigh",    "RightShin",    "RightFoot",
+};
+
+/// How far apart `Clearance` samples a box, metres.
+pub const clearance_spacing: f32 = 0.01;
+
+/// How deep each arm and leg of the climber went into the rock: every bone of
+/// `segments` as the skin draws it (its box, on its joint as the solved pose
+/// has it), sampled through its volume every `clearance_spacing`, each sample's
+/// depth in the rock as the cliff's triangles and holds bound it
+/// (`climb.depthInRock`). Read every tick, limbs planted or not.
+pub const Clearance = struct {
+    /// The deepest sample of each bone, and when.
+    deepest: [segments.len]Deep = @splat(.{}),
+    /// The moves (a bit each) in which a bone went deeper than `limit`.
+    moves: u64 = 0,
+    /// Frames measured.
+    frames: u32 = 0,
+    /// The hands on the ledge's top against their shoulders.
+    mantle: Mantle = .{},
+    /// How deep a point lies in the rock (0 outside it), metres.
+    depth_of: *const fn ([3]f32) f32 = climb.depthInRock,
+
+    /// How deep a bone may go: a quarter of the thinnest arm or leg box (the
+    /// forearm's 7 cm), the skin's slack, not a limb through rock.
+    pub const limit: f32 = 0.0175;
+
+    /// One bone's deepest sample.
+    pub const Deep = struct {
+        depth: f32 = 0,
+        frame: u32 = 0,
+        move: u32 = 0,
+        /// Where (world).
+        at: [3]f32 = .{ 0, 0, 0 },
+    };
+
+    /// Read the climber's pose after a tick of route move `move`: its plan
+    /// with the limbs the tick solved, evaluated in `allocator`.
+    pub fn add(self: *Clearance, allocator: std.mem.Allocator, world: *const World, entity: Entity, entry: *const library_mod.Entry, move: usize) !void {
+        defer self.frames += 1;
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        defer arena.deinit();
+        const scratch = arena.allocator();
+        const model = &entry.model;
+        const plan = layers_mod.planOf(scratch, world, entity, model) orelse return;
+        var pose = try layers_mod.evaluate(scratch, model, &plan);
+        const bones = try limb_ik.worldOf(scratch, model, &pose);
+        const to_world = math.mul(entry.import_root, world_matrices.worldOf(world, entity));
+        for (segments, 0..) |name, index| {
+            const node = limb_ik.nodeNamed(model, name) orelse continue;
+            const spec = climb.nodes[node];
+            const found = deepestOf(spec.box_centre, spec.box_half, math.mul(bones[node], to_world), self.depth_of);
+            if (found.depth >= limit) self.moves |= @as(u64, 1) << @intCast(@min(move, 63));
+            if (!(found.depth > self.deepest[index].depth)) continue;
+            self.deepest[index] = .{ .depth = found.depth, .frame = self.frames, .move = @intCast(move), .at = found.at };
+        }
+        const ik = world.getComponent(entity, LimbIk) orelse return;
+        const shoulders = [_][]const u8{ "LeftUpperArm", "RightUpperArm" };
+        const limbs = ik.list();
+        for (limbs[0..@min(shoulders.len, limbs.len)], 0..) |*hand, index| {
+            const shoulder = limb_ik.nodeNamed(model, shoulders[index]) orelse continue;
+            const placed = math.mul(math.vec4(0, 0, 0, 1), math.mul(bones[shoulder], to_world));
+            self.mantle.add(hand, placed[1]);
+        }
+    }
+
+    /// The deepest of all bones.
+    pub fn worst(self: *const Clearance) f32 {
+        var most: f32 = 0;
+        for (self.deepest) |deep| most = @max(most, deep.depth);
+        return most;
+    }
+
+    /// Each bone's deepest, in millimetres, and the moves past `limit`.
+    pub fn print(self: *const Clearance, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        try writer.writeAll("deepest in the rock (mm):");
+        for (segments, self.deepest) |name, deep| {
+            if (deep.depth > 0) {
+                try writer.print(" {s} {d:.1} (move {d});", .{ name, deep.depth * 1000, deep.move });
+            } else try writer.print(" {s} 0.0;", .{name});
+        }
+        try writer.writeAll("\nmoves past the clearance limit:");
+        for (0..64) |move| {
+            if (self.moves & (@as(u64, 1) << @intCast(move)) != 0) try writer.print(" {d}", .{move});
+        }
+        try writer.writeAll("\n");
+    }
+
+    /// The deepest sample of a box (`centre` and `half` from its joint at
+    /// rest) placed by its joint's world matrix `matrix`.
+    fn deepestOf(centre: [3]f32, half: [3]f32, matrix: math.Mat, depth_of: *const fn ([3]f32) f32) struct { depth: f32, at: [3]f32 } {
+        var counts: [3]u32 = undefined;
+        for (0..3) |lane| counts[lane] = @max(1, @as(u32, @intFromFloat(@ceil(2 * half[lane] / clearance_spacing))));
+        var best: f32 = 0;
+        var best_at: [3]f32 = .{ 0, 0, 0 };
+        for (0..counts[0] + 1) |across| {
+            for (0..counts[1] + 1) |up| {
+                for (0..counts[2] + 1) |deep| {
+                    const steps = [3]f32{ @floatFromInt(across), @floatFromInt(up), @floatFromInt(deep) };
+                    var local: [3]f32 = undefined;
+                    for (0..3) |lane| local[lane] = centre[lane] - half[lane] + 2 * half[lane] * steps[lane] / @as(f32, @floatFromInt(counts[lane]));
+                    const placed = math.mul(math.vec4(local[0], local[1], local[2], 1), matrix);
+                    const point = [3]f32{ placed[0], placed[1], placed[2] };
+                    const depth = depth_of(point);
+                    if (depth > best) {
+                        best = depth;
+                        best_at = point;
+                    }
+                }
+            }
+        }
+        return .{ .depth = best, .at = best_at };
+    }
+};
+
+/// The mantle: a hand on the ledge's top holds its lip while its shoulder is
+/// below the edge (its forearm could only reach farther through the rock),
+/// and goes onto the top only once the shoulder is over it.
+pub const Mantle = struct {
+    /// How far onto the top a hand may hold while its shoulder is below the
+    /// edge, metres from the lip: its knuckles, a hand's length (8.5 cm) and
+    /// a centimetre past the wrist over the edge.
+    pub const lip_reach: f32 = 0.095;
+
+    /// Frames a hand held the top with its shoulder below the edge.
+    below: u32 = 0,
+    /// The farthest onto the top such a hand held, metres from the lip.
+    below_most: f32 = 0,
+    /// Frames a hand held the top past `lip_reach`, its shoulder over the
+    /// edge.
+    onto: u32 = 0,
+    /// The lowest a shoulder was over the edge on such a frame, metres.
+    onto_lowest: f32 = std.math.inf(f32),
+
+    /// One frame of `hand`, whose shoulder is `shoulder_y` high (world).
+    fn add(self: *Mantle, hand: *const components.LimbIkLimb, shoulder_y: f32) void {
+        if (!hand.planted or hand.stepping()) return;
+        if (hand.goal_normal[1] < 0.95 or @abs(hand.goal[1] - climb.height) > 0.01) return;
+        const lip = climb.meshFaceZ(hand.goal[0], climb.height) orelse return;
+        const onto = hand.goal[2] - lip;
+        if (shoulder_y < climb.height) {
+            self.below += 1;
+            self.below_most = @max(self.below_most, onto);
+        } else if (onto > lip_reach) {
+            self.onto += 1;
+            self.onto_lowest = @min(self.onto_lowest, shoulder_y - climb.height);
+        }
+    }
+
+    /// What it measured, on one line.
+    pub fn print(self: *const Mantle, writer: *std.Io.Writer) std.Io.Writer.Error!void {
+        try writer.print("mantle: {d} hand frames on the top with the shoulder below the edge, at most {d:.1} cm from the lip; {d} onto the top past {d:.1} cm with the shoulder over it (at least {d:.1} cm over)\n", .{ self.below, self.below_most * 100, self.onto, lip_reach * 100, if (self.onto > 0) self.onto_lowest * 100 else 0 });
     }
 };
 
@@ -421,6 +604,7 @@ pub const Climb = struct {
     rock: MeshRock,
     driver: Driver = .{},
     tally: Tally = .{},
+    clearance: Clearance = .{},
     frames: u32 = 0,
 
     /// The tick, seconds.
@@ -462,22 +646,25 @@ pub const Climb = struct {
         self.project.deinit();
     }
 
-    /// One tick of the route: the driver's writes, the animation tick, the tally.
-    pub fn step(self: *Climb) void {
+    /// One tick of the route: the driver's writes, the animation tick, the
+    /// tally and the clearance.
+    pub fn step(self: *Climb) !void {
         self.driver.drive(&self.world, self.climber, dt);
         const hooks = system.Hooks{ .library = &self.library, .raycast = .{ .ctx = &self.rock, .cast = MeshRock.cast } };
         system.tickWith(&self.world, hooks, dt);
         self.tally.add(&self.world, self.climber, self.driver.move);
+        try self.measureClearance();
         self.frames += 1;
     }
 
     /// Ticks with nothing new from the route (the body stays, no limb is sent
     /// anywhere) until every limb that has somewhere to be is planted there,
     /// or a second has passed: a moment to look at.
-    pub fn settle(self: *Climb) void {
+    pub fn settle(self: *Climb) !void {
         const hooks = system.Hooks{ .library = &self.library, .raycast = .{ .ctx = &self.rock, .cast = MeshRock.cast } };
         for (0..60) |_| {
             system.tickWith(&self.world, hooks, dt);
+            try self.measureClearance();
             self.frames += 1;
             const settled = for (self.ik().list()) |*limb| {
                 if (limb.mode != .free and (!limb.planted or limb.stepping() or limb.shown < 1)) break false;
@@ -486,10 +673,15 @@ pub const Climb = struct {
         }
     }
 
+    fn measureClearance(self: *Climb) !void {
+        const entry = self.library.get("assets/climber.glb") orelse return error.NoClimber;
+        try self.clearance.add(self.world.allocator, &self.world, self.climber, entry, self.driver.move);
+    }
+
     /// The whole route (at most a minute of it), and a second on top.
-    pub fn play(self: *Climb) void {
-        while (!self.driver.done() and self.frames < 60 * 60) self.step();
-        for (0..60) |_| self.step();
+    pub fn play(self: *Climb) !void {
+        while (!self.driver.done() and self.frames < 60 * 60) try self.step();
+        for (0..60) |_| try self.step();
     }
 
     /// The climber's `LimbIk` now.

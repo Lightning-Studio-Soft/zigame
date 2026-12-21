@@ -99,6 +99,11 @@ pub const Limb = struct {
     step_time: f32 = 0.3,
     /// How far a step lifts off the surface, metres.
     step_height: f32 = 0.06,
+    /// How thick the limb's bones are, metres: on the way to its point they
+    /// keep this far from anything they pass (0: their centre lines do). The
+    /// end bone is kept clear from its joint to its `pad` and to its top over
+    /// it: a tip that may touch (toes, fingertips) is where the pad goes.
+    radius: f32 = 0,
 
     /// **State.** Whether it is planted; where it is held, or going (world);
     /// the surface's normal there.
@@ -111,6 +116,20 @@ pub const Limb = struct {
     step_from_normal: Vec = .{ 0, 0, 0, 0 },
     /// How much of the IK shows now, fading toward `weight`.
     shown: f32 = 0,
+    /// Held, or going, short of the point it wants: at the nearest point of
+    /// the same surface where its bones clear what lies between (a ledge's
+    /// lip), until the point it wants clears; then it steps there.
+    stand_in: bool = false,
+    /// How far its end bone is turned about the surface's normal from the
+    /// clip's, degrees: chosen where it arrives (pointing away from its
+    /// chain's first joint when the clip's way would pass a bone through
+    /// something), held while it is planted, eased over a step.
+    twist: f32 = 0,
+    /// How much of its turn to the surface the end bone leaves out, 0 to 1:
+    /// 0 flat to it; more where flat would pass it through something (toes
+    /// perched on a hold that slopes into the wall). Chosen, held and eased
+    /// as `twist` is.
+    perch: f32 = 0,
 
     /// **Runtime only** (never saved): what the last tick measured.
     /// The goal's distance from the chain's first joint over its length.
@@ -138,6 +157,12 @@ pub const Limb = struct {
     found: bool = false,
     /// The model has no such bone, or it has too few above it.
     missing: bool = false,
+    /// The point it wants would put one of its bones through something (it
+    /// holds or goes to its stand-in instead).
+    blocked: bool = false,
+    /// How far this tick's goal was moved out of what a step would pass
+    /// through, metres.
+    pushed: f32 = 0,
 
     /// The limb's name.
     pub fn getName(self: *const Limb) []const u8 {
@@ -195,12 +220,18 @@ pub const Limb = struct {
     fn letGo(self: *Limb) void {
         self.planted = false;
         self.contact_held = false;
+        self.stand_in = false;
+        self.twist = 0;
+        self.perch = 0;
     }
 
     /// Plant at `point` (the surface facing `normal`) now.
     pub fn plantAt(self: *Limb, point: Vec, normal: Vec) void {
         self.planted = true;
         self.contact_held = false;
+        self.stand_in = false;
+        self.twist = 0;
+        self.perch = 0;
         self.step_left = 0;
         self.goal = point;
         self.goal_normal = normal;
@@ -211,6 +242,9 @@ pub const Limb = struct {
         self.mode = .free;
         self.planted = false;
         self.contact_held = false;
+        self.stand_in = false;
+        self.twist = 0;
+        self.perch = 0;
         self.step_left = 0;
     }
 
@@ -249,6 +283,7 @@ const limb_fields = [_]FieldDescriptor{
     .{ .name = "step", .display_name = "Step", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.01, .tooltip = "Pulled this far from where it wants to be, in metres, a planted limb steps there." },
     .{ .name = "step_time", .display_name = "Step Time", .field_type = .float, .min = 0.0, .max = 10.0, .speed = 0.01, .tooltip = "Seconds a step takes." },
     .{ .name = "step_height", .display_name = "Step Height", .field_type = .float, .min = 0.0, .max = 2.0, .speed = 0.01, .tooltip = "How far a step lifts off the surface, in metres." },
+    .{ .name = "radius", .display_name = "Radius", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.005, .omit_default = true, .tooltip = "How thick the limb's bones are, in metres: on the way to its point they keep this far from anything they pass (0: their centre lines do)." },
     .{ .name = "planted", .display_name = "Planted", .field_type = .bool, .omit_default = true, .tooltip = "Holding its goal in the world. Kept by the engine; zigame.animation.plant plants it too." },
     .{ .name = "goal", .display_name = "Goal", .field_type = .vec3, .speed = 0.01, .omit_default = true, .tooltip = "Where it is held, or going, in the world. Kept by the engine." },
     .{ .name = "goal_normal", .display_name = "Goal Normal", .field_type = .vec3, .speed = 0.01, .omit_default = true, .tooltip = "The surface's normal at its goal. Kept by the engine." },
@@ -256,6 +291,9 @@ const limb_fields = [_]FieldDescriptor{
     .{ .name = "step_from", .display_name = "Step From", .field_type = .vec3, .speed = 0.01, .omit_default = true, .tooltip = "Where the running step left from. Kept by the engine." },
     .{ .name = "step_from_normal", .display_name = "Step From Normal", .field_type = .vec3, .speed = 0.01, .omit_default = true, .tooltip = "The surface's normal it stepped from. Kept by the engine." },
     .{ .name = "shown", .display_name = "Shown", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .omit_default = true, .tooltip = "How much of the IK shows now, fading toward Weight. Kept by the engine." },
+    .{ .name = "stand_in", .display_name = "Stand In", .field_type = .bool, .omit_default = true, .tooltip = "Held short of the point it wants, where its bones clear what lies between (a ledge's lip), until that point clears. Kept by the engine." },
+    .{ .name = "twist", .display_name = "Twist", .field_type = .float, .min = -180.0, .max = 180.0, .speed = 1, .omit_default = true, .tooltip = "How far its end bone is turned about the surface's normal from the clip's, in degrees: away from its first joint where the clip's way is blocked. Kept by the engine." },
+    .{ .name = "perch", .display_name = "Perch", .field_type = .float, .min = 0.0, .max = 1.0, .speed = 0.01, .omit_default = true, .tooltip = "How much of its turn to the surface the end bone leaves out (0: flat to it), where flat would pass it through something. Kept by the engine." },
 };
 
 /// The component: up to 8 limbs, the body that follows them, and the bones

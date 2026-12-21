@@ -39,6 +39,7 @@ const look_at = @import("look_at.zig");
 const root_motion = @import("root_motion.zig");
 const system = @import("system.zig");
 const limb_component = @import("../components/limb_ik.zig");
+const clear_mod = @import("limb_ik_clear.zig");
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -59,9 +60,12 @@ pub const find_beyond: f32 = 0.25;
 /// A free limb whose point is farther than this from where it is steps there
 /// (an arc over `step_time`) rather than jump; closer, it follows, metres.
 pub const step_beyond: f32 = 0.02;
+/// How far along its chain a limb's first step starts from where the clip
+/// holds its contact (`approachClear`).
+pub const approach_from: f32 = 0.9;
 
 /// A point on a surface (world).
-const Surface = struct { point: Vec, normal: Vec };
+const Surface = clear_mod.Surface;
 
 fn pointThrough(matrix: Mat, point: Vec) Vec {
     const moved = math.mul(math.vec4(point[0], point[1], point[2], 1), matrix);
@@ -106,8 +110,25 @@ pub fn update(world: *World, entity: Entity, entry: *const library_mod.Entry, ho
 
     var lengths: [limb_ik.max_limbs]f32 = @splat(0);
     var desired: [limb_ik.max_limbs]?Surface = @splat(null);
+    // Where each limb's contact goes this tick, for the turn of its middle
+    // joint once the body has moved.
+    var fitted: [limb_ik.max_limbs]?Surface = @splat(null);
     const rows = ik.listMut();
     solve.count = @intCast(rows.len);
+    // Clearance (`limb_ik_clear.zig`): against the world's surfaces, the body
+    // where the last tick left it.
+    const check: ?clear_mod.Check = if (hooks.raycast) |ray| .{
+        .allocator = scratch,
+        .model = model,
+        .pose = &pose,
+        .world = clip_world,
+        .rest = rest,
+        .body = bodyBone(ik, model) orelse limb_ik.no_node,
+        .offset = math.vec3(ik.offset[0], ik.offset[1], ik.offset[2]),
+        .to_world = to_world,
+        .to_model = to_model,
+        .ray = ray,
+    } else null;
     for (rows, 0..) |*limb, index| {
         const end = limb_ik.nodeNamed(model, limb.getBone()) orelse {
             limb.missing = true;
@@ -123,24 +144,50 @@ pub fn update(world: *World, entity: Entity, entry: *const library_mod.Entry, ho
         lengths[index] = length;
         const root = pointThrough(to_world, limb_ik.positionOf(clip_world[joints[0]]));
         const reach_world = (length + ik.body_reach / scale) * scale;
-        desired[index] = desiredOf(limb, root, hooks.raycast);
-        limb.found = limb.mode == .find and desired[index] != null;
-        advanceContact(limb, desired[index], root, reach_world, dt);
-
-        const holds = limb.planted or limb.stepping() or desired[index] != null;
-        limb.shown = approach(limb.shown, if (holds) std.math.clamp(limb.weight, 0, 1) else 0, dt, limb.fade);
         var goal = limb_ik.Limb{
             .end = end,
             .bends = limb.bends,
-            .goal = limb_ik.lanesOf(pointThrough(to_model, limb.goal)),
-            .normal = limb_ik.lanesOf(directionThrough(to_model, limb.goal_normal)),
             .sole = limb_ik.lanesOf(limb_ik.normalized(limb.sole)),
             .pad = limb_ik.lanesOf(limb.pad),
             .pole = limb_ik.lanesOf(limb.pole),
-            .weight = limb.shown,
             .turn = std.math.degreesToRadians(limb.turn),
             .bend = std.math.degreesToRadians(limb.bend),
+            .twist = std.math.degreesToRadians(limb.twist),
+            .flat = 1 - limb.perch,
         };
+        const wanted = desiredOf(limb, root, hooks.raycast);
+        limb.found = limb.mode == .find and wanted != null;
+        // Where it can go without a bone through something, and whether where
+        // it holds still clears (`limb_ik_clear.zig`).
+        var clearing: Clearing = .{ .cleared = if (wanted) |there| .{ .surface = there } else null };
+        if (check) |*clearance| {
+            const body_root = pointThrough(to_world, limb_ik.positionOf(clip_world[joints[0]]) + clearance.offset);
+            clearing = clearingOf(clearance, limb, &goal, wanted, body_root) catch clearing;
+        }
+        if (clearing.cleared) |cleared| limb.blocked = cleared.blocked;
+        desired[index] = if (clearing.cleared) |cleared| cleared.surface else null;
+        if (check) |*clearance| {
+            if (clearing.cleared) |cleared| approachClear(clearance, limb, &goal, cleared.surface, model, clip_world, rest, to_world);
+        }
+        const turn = advanceContact(limb, clearing.cleared, clearing.held_blocked, root, reach_world, dt);
+        goal.twist = turn.twist;
+        goal.flat = turn.flat;
+
+        const holds = limb.planted or limb.stepping() or desired[index] != null;
+        limb.shown = approach(limb.shown, if (holds) std.math.clamp(limb.weight, 0, 1) else 0, dt, limb.fade);
+        var point = limb.goal;
+        if (check) |*clearance| {
+            // A limb on its way (a step) keeps its bones out of what lies
+            // between: this tick's point is pushed out of it.
+            if (limb.stepping()) {
+                point = clearance.push(&goal, .{ .point = limb.goal, .normal = limb.goal_normal }, limb.radius) catch limb.goal;
+                limb.pushed = math.length3(point - limb.goal)[0];
+            }
+        }
+        fitted[index] = if (holds) .{ .point = point, .normal = limb.goal_normal } else null;
+        goal.goal = limb_ik.lanesOf(pointThrough(to_model, point));
+        goal.normal = limb_ik.lanesOf(directionThrough(to_model, limb.goal_normal));
+        goal.weight = limb.shown;
         var names = limb_component.FingerNames.init(limb.getFingers());
         var finger: usize = 0;
         while (names.next()) |name| {
@@ -152,6 +199,16 @@ pub fn update(world: *World, entity: Entity, entry: *const library_mod.Entry, ho
     }
 
     moveBody(ik, &solve, model, clip_world, rest, &lengths, scale, dt);
+    // The elbows and knees turned clear of what they would meet, the body
+    // where it is now.
+    if (check) |clearance| {
+        var moved = clearance;
+        moved.offset = limb_ik.vec(solve.offset);
+        for (rows, 0..) |*limb, index| {
+            const there = fitted[index] orelse continue;
+            if (moved.fitTurning(&solve.limbs[index], there, limb.radius)) |fit| solve.limbs[index].pole = fit.pole else |_| {}
+        }
+    }
     lookOf(world, ik, &solve, model, to_model);
 
     // Measure the solve, and close the fingers on what they find.
@@ -183,6 +240,8 @@ fn clearMeasures(limb: *Limb) void {
     limb.touching = 0;
     limb.found = false;
     limb.missing = false;
+    limb.blocked = false;
+    limb.pushed = 0;
 }
 
 /// Where `limb` wants to be this tick, or null.
@@ -215,54 +274,126 @@ fn desiredOf(limb: *const Limb, root: Vec, raycast: ?system.Raycast) ?Surface {
     }
 }
 
-/// Planted, stepping or going: where the limb's goal is this tick.
-fn advanceContact(limb: *Limb, desired: ?Surface, root: Vec, reach: f32, dt: f32) void {
+/// A limb that starts to reach from the clip's pose (nothing of the IK shows
+/// yet), whose bones would pass through something as it fades in toward
+/// `there`: it steps there from just inside where the clip holds its contact
+/// (`approach_from`), so its way is a step's, pushed clear.
+fn approachClear(check: *const clear_mod.Check, limb: *Limb, template: *const limb_ik.Limb, there: Surface, model: *const gltf.Model, clip_world: []const Mat, rest: []const Mat, to_world: Mat) void {
+    if (limb.planted or limb.stepping() or limb.shown > 0) return;
+    if (!(check.fadeBlocked(template, there, limb.radius) catch false)) return;
+    const held = limb_ik.contactOf(model, clip_world, rest, template) orelse return;
+    // A little inside the clip's reach, its arm or leg not quite straight:
+    // a step from full stretch would pull the body after it.
+    const from = held.root + (held.point - held.root) * math.splat3(approach_from);
+    limb.goal = pointThrough(to_world, from + check.offset);
+    limb.goal_normal = there.normal;
+    startStep(limb);
+}
+
+/// What clearance says of one limb this tick: where it can go, and whether
+/// where it holds no longer clears.
+const Clearing = struct { cleared: ?clear_mod.Cleared = null, held_blocked: bool = false };
+
+/// The `Clearing` of `limb`, which wants `wanted` (world); `root` is its
+/// chain's first joint with the body moved. A planted limb checks only where
+/// it holds and where it wants to be; the search for a stand-in runs when
+/// one of those is blocked.
+fn clearingOf(check: *const clear_mod.Check, limb: *const Limb, template: *const limb_ik.Limb, wanted: ?Surface, root: Vec) !Clearing {
+    const want = wanted orelse return .{};
+    const held: Surface = .{ .point = limb.goal, .normal = limb.goal_normal };
+    const holding = limb.planted and !limb.stepping();
+    if (holding and limb.stand_in) {
+        // Held at a stand-in: back onto the wanted point once it clears by a
+        // margin; held while the stand-in clears.
+        if (try check.fitting(template, want, limb.radius + clear_mod.leave_margin)) |fitted| return .{ .cleared = .{ .surface = want, .twist = fitted.twist, .flat = fitted.flat } };
+        if ((try check.fitTurning(template, held, limb.radius)).hit == null) return .{ .cleared = .{ .surface = held, .stand_in = true, .blocked = true, .twist = template.twist, .flat = template.flat } };
+        return .{ .cleared = try check.clear(template, want, root, limb.radius), .held_blocked = true };
+    }
+    if (holding and math.length3(limb.goal - want.point)[0] < plant_gap) {
+        if ((try check.fitTurning(template, want, limb.radius)).hit == null) return .{ .cleared = .{ .surface = want, .twist = template.twist, .flat = template.flat } };
+        return .{ .cleared = try check.clear(template, want, root, limb.radius), .held_blocked = true };
+    }
+    const cleared = try check.clear(template, want, root, limb.radius);
+    const held_blocked = holding and (try check.fitTurning(template, held, limb.radius)).hit != null;
+    return .{ .cleared = cleared, .held_blocked = held_blocked };
+}
+
+/// The end bone's turn this tick beyond facing the surface: its twist about
+/// the normal (radians) and how flat it lies (`limb_ik.Limb.flat`).
+const EndTurn = clear_mod.EndTurn;
+
+/// Planted, stepping or going: where the limb's goal is this tick, and the
+/// end bone's turn this tick. `cleared` is where it can go (a `stand_in` when
+/// what it wants is blocked); `held_blocked`, that a bone would pass through
+/// something where it holds.
+fn advanceContact(limb: *Limb, cleared: ?clear_mod.Cleared, held_blocked: bool, root: Vec, reach: f32, dt: f32) EndTurn {
+    const held: EndTurn = .{ .twist = std.math.degreesToRadians(limb.twist), .flat = 1 - limb.perch };
     if (limb.planted) {
         const out_of_reach = math.length3(limb.goal - root)[0] > reach;
-        if (desired) |there| {
+        if (cleared) |there| {
             // Pulled `step` from where it wants to be, or out of reach with
             // somewhere else to be: a step. Out of reach of the very point it
-            // wants, it holds on as far as it reaches.
-            const pulled = math.length3(limb.goal - there.point)[0];
-            if (pulled > limb.step or (out_of_reach and pulled > plant_gap)) startStep(limb);
+            // wants, it holds on as far as it reaches. A bone through
+            // something where it holds, or a stand-in whose wanted point now
+            // clears: a step too, to where it can go.
+            const pulled = math.length3(limb.goal - there.surface.point)[0];
+            const unclear = held_blocked or (limb.stand_in and !there.stand_in);
+            if (pulled > limb.step or ((out_of_reach or unclear) and pulled > plant_gap)) startStep(limb);
         } else if (out_of_reach) {
             // Nowhere to step to: it lets go where it was.
             limb.planted = false;
         }
-        if (limb.planted) return;
+        if (limb.planted) return held;
     }
     if (limb.stepping()) {
-        const there = desired orelse {
+        const there = cleared orelse {
             // What it stepped toward is gone: it stops where it is.
             limb.step_left = 0;
-            return;
+            return held;
         };
         limb.step_left = @max(0, limb.step_left - dt);
         if (limb.step_left == 0 or !(limb.step_time > 0)) {
-            limb.goal = there.point;
-            limb.goal_normal = there.normal;
+            arrive(limb, there);
             limb.step_left = 0;
             if (limb.plant) limb.planted = true;
-            return;
+            return .{ .twist = there.twist, .flat = there.flat };
         }
         const progress = 1 - limb.step_left / limb.step_time;
         const eased = progress * progress * (3 - 2 * progress);
-        var normal = limb_ik.normalized(math.lerp(limb.step_from_normal, there.normal, eased));
+        var normal = limb_ik.normalized(math.lerp(limb.step_from_normal, there.surface.normal, eased));
         if (math.length3(normal)[0] < 0.5) normal = math.vec3(0, 1, 0);
         const lift = limb.step_height * @sin(std.math.pi * progress);
-        limb.goal = math.lerp(limb.step_from, there.point, eased) + normal * math.splat3(lift);
+        limb.goal = math.lerp(limb.step_from, there.surface.point, eased) + normal * math.splat3(lift);
         limb.goal_normal = normal;
-        return;
+        // The turn it left with until it lands: eased toward the new one.
+        return .{
+            .twist = held.twist + turnBetween(held.twist, there.twist) * eased,
+            .flat = held.flat + (there.flat - held.flat) * eased,
+        };
     }
-    const there = desired orelse return;
+    const there = cleared orelse return held;
     // Far from where it was reaching, with the IK showing: a step, not a jump.
-    if (limb.shown > 0 and math.length3(limb.goal - there.point)[0] > step_beyond) {
+    if (limb.shown > 0 and math.length3(limb.goal - there.surface.point)[0] > step_beyond) {
         startStep(limb);
-        advanceContact(limb, desired, root, reach, dt);
-        return;
+        return advanceContact(limb, cleared, held_blocked, root, reach, dt);
     }
-    limb.goal = there.point;
-    limb.goal_normal = there.normal;
+    arrive(limb, there);
+    return .{ .twist = there.twist, .flat = there.flat };
+}
+
+/// `limb` where `there` says: its goal, the surface's normal, whether a
+/// stand-in, the end bone's turn.
+fn arrive(limb: *Limb, there: clear_mod.Cleared) void {
+    limb.goal = there.surface.point;
+    limb.goal_normal = there.surface.normal;
+    limb.stand_in = there.stand_in;
+    limb.twist = std.math.radiansToDegrees(there.twist);
+    limb.perch = 1 - there.flat;
+}
+
+/// The shortest turn from angle `from` to angle `to`, radians.
+fn turnBetween(from: f32, to: f32) f32 {
+    return @mod(to - from + std.math.pi, 2 * std.math.pi) - std.math.pi;
 }
 
 fn startStep(limb: *Limb) void {
@@ -273,12 +404,16 @@ fn startStep(limb: *Limb) void {
     limb.step_left = @max(limb.step_time, 1e-6);
 }
 
+/// The bone the body moves by: `body`, or the skin's root joint.
+fn bodyBone(ik: *const LimbIk, model: *const gltf.Model) ?u32 {
+    return if (ik.body_len > 0) limb_ik.nodeNamed(model, ik.getBody()) else root_motion.rootJoint(model);
+}
+
 /// The body toward what the limbs cannot reach: from where the clip has it,
 /// the average of how far each limb is short, a few times over, within
 /// `body_reach`; the state `offset` moves there at `body_speed`.
 fn moveBody(ik: *LimbIk, solve: *limb_ik.Solve, model: *const gltf.Model, clip_world: []const Mat, rest: []const Mat, lengths: *const [limb_ik.max_limbs]f32, scale: f32, dt: f32) void {
-    const body = if (ik.body_len > 0) limb_ik.nodeNamed(model, ik.getBody()) else root_motion.rootJoint(model);
-    const bone = body orelse return;
+    const bone = bodyBone(ik, model) orelse return;
     solve.body = bone;
     const limit = ik.body_reach / scale;
     var wanted = math.vec3_zero;
@@ -351,7 +486,10 @@ fn measure(limb: *Limb, contact: limb_ik.Contact, to_world: Mat, raycast: ?syste
     if (math.length3(normal)[0] < 0.5) return;
     limb.palm = std.math.radiansToDegrees(limb_ik.angleBetween(sole, -normal));
     const ray = raycast orelse return;
-    const hit = ray.cast(ray.ctx, point + normal * math.splat3(0.1), -normal, 0.2) orelse return;
+    // From above the contact, but short of anything over it (a wall a hold
+    // tilts toward): a ray from inside the rock would find its far side.
+    const lift = clear_mod.room(ray, point, normal, 0.1);
+    const hit = ray.cast(ray.ctx, point + normal * math.splat3(lift), -normal, lift + 0.1) orelse return;
     limb.surface = math.dot3(point - hit.point, normal)[0];
 }
 
@@ -421,6 +559,7 @@ const Probe = struct {
 
 test {
     _ = @import("limb_ik_tick_tests.zig");
+    _ = @import("limb_ik_clear.zig");
     // The gate: the climb up the mesh cliff (docs/RENDERING.md → "Limb IK").
     _ = @import("climb_tests.zig");
 }
