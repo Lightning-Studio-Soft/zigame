@@ -18,7 +18,7 @@ cat > "$scratch/gh" << 'EOF'
 #!/usr/bin/env bash
 here="$(dirname "$0")"
 printf '%s\n' "$*" >> "$here/args"
-cat "$here/answer"
+case "$*" in */jobs\?*) cat "$here/jobs" ;; *) cat "$here/answer" ;; esac
 exit "$(cat "$here/code")"
 EOF
 chmod +x "$scratch/gh"
@@ -41,6 +41,11 @@ answer() {
     : > "$scratch/args"
 }
 green="$(run_json 50080619795 merge_group "$sha" completed '"success"')"
+# jobs <ubuntu's conclusion> <windows'> <macos'>: the jobs of a run, as the fake gh lists them.
+jobs() {
+    printf '{"jobs":[{"name":"ubuntu-latest","conclusion":%s},{"name":"windows-latest","conclusion":%s},{"name":"macos-latest","conclusion":%s}]}\n' "$1" "$2" "$3" > "$scratch/jobs"
+}
+jobs '"failure"' '"success"' '"success"'
 
 # run <event> [sha]: tested.sh's stdout in $out, its exit code in $code.
 run() {
@@ -70,7 +75,7 @@ asked_nothing() { [ ! -s "$scratch/args" ]; }
 answer 0 "$green"
 run push
 check "a push of a commit with a green merge-queue run only builds" "$(says true; echo $?)"
-check "it asks for this workflow's successful merge-queue runs of this commit" "$(grep -qxF "api repos/$repo/actions/workflows/ci.yml/runs?head_sha=$sha&event=merge_group&status=success&per_page=100" "$scratch/args"; echo $?)"
+check "it asks for this workflow's successful merge-queue runs of this commit" "$(grep -qxF "api repos/$repo/actions/workflows/ci.yml/runs?head_sha=$sha&event=merge_group&per_page=100" "$scratch/args"; echo $?)"
 check "it names the run that tested the commit" "$(grep -qF "https://github.com/$repo/actions/runs/50080619795" "$scratch/stderr"; echo $?)"
 
 answer 0 "$(run_json 1 merge_group "$sha" completed '"failure"'),$(run_json 2 push "$sha" completed '"success"'),$green"
@@ -83,7 +88,26 @@ check "a green merge-queue run of another commit runs everything" "$(says false;
 
 answer 0 "$(run_json 4 merge_group "$sha" completed '"failure"')"
 run push
-check "a failed merge-queue run runs everything" "$(says false; echo $?)"
+check "a merge-queue run whose required check failed runs everything" "$(says false; echo $?)"
+
+jobs '"success"' '"success"' '"failure"'
+run push
+check "a merge-queue run that only the optional Mac failed is tested" "$(says true; echo $?)"
+check "it asks for that run's jobs" "$(grep -qxF "api repos/$repo/actions/runs/4/jobs?per_page=100" "$scratch/args"; echo $?)"
+
+answer 0 "$(run_json 4 merge_group "$sha" in_progress null)"
+jobs '"success"' '"success"' null
+run push
+check "a merge-queue run whose Mac is still going when the queue merges is tested" "$(says true; echo $?)"
+
+jobs '"success"' null null
+run push
+check "a merge-queue run whose required check is still going runs everything" "$(says false; echo $?)"
+
+echo '<html>502</html>' > "$scratch/jobs"
+run push
+check "a list of jobs that is not JSON runs everything" "$(says false; echo $?)"
+jobs '"failure"' '"success"' '"success"'
 
 answer 0 "$(run_json 5 merge_group "$sha" completed '"cancelled"')"
 run push

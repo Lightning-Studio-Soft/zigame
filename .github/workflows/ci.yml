@@ -112,12 +112,20 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
         run: |
-          if [ "$EVENT" = pull_request ]; then
-            git diff --no-renames --name-only HEAD^1 HEAD > changed.txt
+          whole=true
+          case "$EVENT" in
+            pull_request | merge_group) git diff --no-renames --name-only HEAD^1 HEAD > changed.txt ;;
+            *) : > changed.txt ;;
+          esac
+          # A queued change that only the release's jobs or a reader of the root docs can see runs
+          # what a pull request of it runs.
+          if [ "$EVENT" = pull_request ] || [ "$(bash tools/ci/changes.sh --light < changed.txt)" = true ]; then
+            whole=false
           else
             echo "a $EVENT runs everything"
             : > changed.txt
           fi
+          echo "whole=$whole" >> "$GITHUB_OUTPUT"
           bash tools/ci/changes.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
 
       # all: every test file of the tier; changed: those that import a changed file under src/;
@@ -125,7 +133,7 @@ jobs:
       - name: What each runner runs
         id: modes
         env:
-          EVENT: ${{ github.event_name }}
+          WHOLE: ${{ steps.pick.outputs.whole }}
           FULL: ${{ steps.pick.outputs.full }}
           CORE: ${{ steps.pick.outputs.core }}
           SRC: ${{ steps.pick.outputs.src }}
@@ -139,10 +147,10 @@ jobs:
           if [ "$FULL" = true ]; then linux=all windows=all macos=all
           elif [ "$SRC" = true ]; then linux=changed windows=changed macos=changed; fi
           [ "$CORE" = true ] && linux=all
-          [ "$EVENT" != pull_request ] && extras=true
+          [ "$WHOLE" = true ] && extras=true
           case "$FULL$SRC$DOCS$TOOLS$WEB" in *true*) checks=true ;; esac
           # The GPU tier saves no cache, so a push the merge queue already tested skips it.
-          [ "$EVENT" != pull_request ] && [ "$TESTED" != true ] && gpu=true
+          [ "$WHOLE" = true ] && [ "$TESTED" != true ] && gpu=true
           if [ "$GPU_ONLY" = true ]; then linux=none windows=none macos=none extras=false checks=false gpu=true; fi
           printf '%s\n' "linux=$linux" "windows=$windows" "macos=$macos" "extras=$extras" "checks=$checks" "gpu=$gpu" | tee -a "$GITHUB_OUTPUT"
 
@@ -321,8 +329,8 @@ jobs:
   # The GPU tier, `zig build test:all`, on a software GPU: Mesa's lavapipe here, WARP on Windows.
   # ZIGAME_ADAPTER=software takes that adapter even beside a real one, and fails every GPU test
   # when there is none instead of skipping them; SDL's offscreen video gives the HUD and the
-  # editor's panes the window they draw through. Three jobs split the binary's 12 shards, four
-  # processes each (`-Dtest-part`); the first compiles the browser game too, so the three are
+  # editor's panes the window they draw through. Six jobs split the binary's 24 shards, four
+  # processes each (`-Dtest-part`); the first compiles the browser game too, so the six are
   # all of `test:all`. `-j4` runs a job's four shards at once: unasked, zig build runs one step
   # fewer than the cores, and a four-core runner ran its fourth shard after the other three.
   # They restore the checks job's build cache (Jolt, SDL, Lua) and save none.
@@ -336,9 +344,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { part: 1/3, step: "test:all" }
-          - { part: 2/3, step: "test:engine" }
-          - { part: 3/3, step: "test:engine" }
+          - { part: 1/6, step: "test:all" }
+          - { part: 2/6, step: "test:engine" }
+          - { part: 3/6, step: "test:engine" }
+          - { part: 4/6, step: "test:engine" }
+          - { part: 5/6, step: "test:engine" }
+          - { part: 6/6, step: "test:engine" }
     env:
       ZIGAME_ADAPTER: software
       ZIGAME_BACKEND: vulkan
@@ -367,7 +378,7 @@ jobs:
         env:
           STEP: ${{ matrix.step }}
           PART: ${{ matrix.part }}
-        run: bash tools/ci/retry.sh --hang-after 3000 zig build "$STEP" --summary new -j4 -Dtest-jobs=12 -Dtest-part="$PART" -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+        run: bash tools/ci/retry.sh --hang-after 3000 zig build "$STEP" --summary new -j4 -Dtest-jobs=24 -Dtest-part="$PART" -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
 
       # Every test's time, and the test a shard was in if it was stopped (tools/ci/test_times.sh).
       - name: Test times
