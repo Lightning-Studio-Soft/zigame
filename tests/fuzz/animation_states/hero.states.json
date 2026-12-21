@@ -1,0 +1,27 @@
+{
+  "parameters": [
+    { "name": "speed" },
+    { "name": "grounded", "kind": "bool", "value": 1 },
+    { "name": "jump", "kind": "trigger" },
+    { "name": "attack", "kind": "trigger" }
+  ],
+  "states": [
+    { "name": "Idle", "clip": "Idle" },
+    { "name": "Walk", "clip": "Walk" },
+    { "name": "Run", "clip": "Walk", "speed": 2 },
+    { "name": "Jump", "clip": "Jump", "loop": false },
+    { "name": "Rest", "layer": "Arms", "clip": "" },
+    { "name": "Attack", "layer": "Arms", "clip": "Slash", "loop": false }
+  ],
+  "transitions": [
+    { "from": "Idle", "to": "Walk", "when": "speed > 0.1", "fade": 0.2 },
+    { "from": "Walk", "to": "Idle", "when": "speed <= 0.1", "fade": 0.2 },
+    { "from": "Walk", "to": "Run", "when": "speed > 3" },
+    { "from": "Run", "to": "Walk", "when": "speed <= 3" },
+    { "from": "*", "to": "Jump", "when": "jump, grounded", "fade": 0.1 },
+    { "from": "Jump", "to": "Idle", "when": "finished" },
+    { "from": "Rest", "to": "Attack", "when": "attack", "fade": 0.05 },
+    { "from": "Attack", "to": "Rest", "when": "finished" }
+  ],
+  "events": [{ "state": "Attack", "time": 0.25, "name": "hit" }]
+}

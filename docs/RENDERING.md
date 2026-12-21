@@ -1654,8 +1654,89 @@ and mode) is plain bytes and part of the pose cache's key: a crowd whose layers 
 pose. An entity with no `AnimationLayers` builds the recipe it always did and pays one failed
 component lookup.
 
-*A state machine on top* needs nothing from the layers: it runs before `animation.tickWith`,
-writes a row's `clip`, `fade` and `weight`, and reads `finished` and `fadeWeight()`.
+**State machines** (`AnimationStates`, `animation/states.zig`). Which clip follows which, and on
+what: idle to walk when the speed passes 0.1, any state to a jump on a trigger, a one-shot back
+to rest when it ends. The machine is a file, `assets/animations/<name>.states.json`, that every
+character of the kind names in `AnimationStates.machine`; the character keeps only its
+parameters and where each layer is. A file rather than a component for the same reason a
+material is one: a crowd of one hundred shares one copy, and the definition (up to 32 states and
+64 transitions) is kept out of every character's snapshot and digest. `animation.Library` reads
+it on first use and reads it again when it changes on disk (`states_file.zig`).
+
+```json
+{
+  "parameters": [
+    { "name": "speed" },
+    { "name": "grounded", "kind": "bool", "value": 1 },
+    { "name": "jump", "kind": "trigger" },
+    { "name": "attack", "kind": "trigger" }
+  ],
+  "states": [
+    { "name": "Idle", "clip": "Idle" },
+    { "name": "Walk", "clip": "Walk" },
+    { "name": "Run", "clip": "Walk", "speed": 2 },
+    { "name": "Jump", "clip": "Jump", "loop": false },
+    { "name": "Rest", "layer": "Arms", "clip": "" },
+    { "name": "Attack", "layer": "Arms", "clip": "Slash", "loop": false }
+  ],
+  "transitions": [
+    { "from": "Idle", "to": "Walk", "when": "speed > 0.1", "fade": 0.2 },
+    { "from": "Walk", "to": "Idle", "when": "speed <= 0.1", "fade": 0.2 },
+    { "from": "Walk", "to": "Run", "when": "speed > 3" },
+    { "from": "Run", "to": "Walk", "when": "speed <= 3" },
+    { "from": "*", "to": "Jump", "when": "jump, grounded", "fade": 0.1 },
+    { "from": "Jump", "to": "Idle", "when": "finished" },
+    { "from": "Rest", "to": "Attack", "when": "attack", "fade": 0.05 },
+    { "from": "Attack", "to": "Rest", "when": "finished" }
+  ],
+  "events": [{ "state": "Attack", "time": 0.25, "name": "hit" }]
+}
+```
+
+| key | |
+| --- | --- |
+| `parameters` | `name`, `kind` (`float`, the default, `int`, `bool`, `trigger`) and a default `value` |
+| `states` | `name`; `layer` ("" is the `Animator`, else an `AnimationLayers` row's `name`); `clip`, a clip or a `BlendTree`'s name, empty plays nothing; `speed` (1); `loop` (true) |
+| `transitions` | `from` a state of the layer, or `*` for any of them; `to`; `when`; `fade` in seconds (0.15) |
+| `events` | `name`, told at `time` seconds into `state`, every time round for a state that loops |
+
+A layer's machine is the states that name it, and it starts in the first of them. *`when`* is
+conditions joined by `,` or `&&` (at most 8), and a transition is taken when all of them hold:
+a parameter alone (`grounded`, a trigger that was fired), `!grounded` or `not grounded`, or a
+parameter compared with a number, `true` or `false` (`<`, `<=`, `>`, `>=`, `==`, `!=`). Three
+names are the state's own and no parameter may take them: `time` (seconds in the state),
+`progress` (how much of its clip has played, 1 once through; a one-shot stops at 1) and
+`finished` (a one-shot's clip has played to its end). An empty `when` always holds.
+
+*A step*, once a tick, first thing in `animation.tickWith` (so the clip it chooses plays from
+that tick): for each layer, the transitions from `*` are tried first, then the current state's,
+each in the file's order, and the first that holds is taken (one a step; `*` never re-enters
+the state it is in). Taking one writes the state's `clip`, `speed`, `loop` and the transition's
+`fade` to the `Animator` or the layer, whose own cross-fade does the blending; a state whose
+clip is the one already playing keeps the clip's clock. The machine never writes a layer's
+`weight`. A trigger stays set until a transition reads it, then it is spent; a state's events
+whose time falls in the step reach scripts as `animation_event` (`ev.entity`, `ev.name`,
+`ev.state`, `ev.layer` for a layer's) and the event bus by that name (a `script_event` row of
+the trace). A transition taken during a fade fades from the state it was
+entering.
+
+*State.* Each layer's row (`layer`, `state`, `time`, and a running transition's `from`,
+`from_time`, `fade`, `fade_time`) and the parameters are fields, left out of a scene file at
+their defaults, so a save, a rollback, a replay and a network snapshot resume in the middle of a
+transition; the `Animator`'s own fade, which 1.0.0's format keeps out of a file, is given back
+from the row on the first step after a load. Two characters with the same parameters have the
+same digest. The last 8 transitions and the step count are runtime state, for the report.
+
+*Doors.* A script sets and reads it: `zigame.animation.set_param(self, "speed", 2)`, `fire(self,
+"jump")`, `param(self, "grounded")`, `state(self [, "Arms"])` (the state and seconds in it); a
+name the machine does not have is an error that names the nearest one. `zigame check` names an
+unknown clip, state, parameter or layer, a transition across layers, a `when` that does not
+read, and a machine file that is missing or broken (`project/states_check.zig`). The
+`animation_states` tool, `zigame animation <dir> states <entity> [--frames N]` and
+`/animation_states` report a character's machine: each layer's state, clip, time and fade, the
+parameters and the transitions of the last frames with the `when` that took each. The
+inspector's AnimationStates card shows the same in one read-only line, "Walk 1.2 s · Arms:
+Attack → Rest 40%".
 
 **The simulation's models** (`animation/library.zig`). A blend tree's cycle (and root
 motion's travel, below) needs a clip's numbers during the TICK, and the renderer's
@@ -1781,7 +1862,7 @@ animator test fixtures. `Fox.glb`: model © 2014 PixelMannen (CC0); rigging and 
 `RiggedSimple.glb`: © 2017 Cesium (CC BY 4.0). Both are in the source only, no package or
 downloaded binary carries them, and THIRD_PARTY_NOTICES.md credits them; under 200 KB combined.
 
-**Left:** a state machine over the layers (which clip follows which, on what); a pelvis offset for foot IK (a foot climbs a step but reaches below the entity's
+**Left:** a state machine's blend-tree axes from its parameters (a state plays a tree as its `BlendTree` sets it), sub-machines and a transition that waits for a fade to end; a pelvis offset for foot IK (a foot climbs a step but reaches below the entity's
 floor only as far as the leg's slack) and IK for hands or look-at; root motion's rotation (a
 turning clip's yaw stays in the pose — only horizontal travel moves the entity) and a root
 bone other than the skin's topmost joint; GPU morphing (the CPU writes a morphed copy per

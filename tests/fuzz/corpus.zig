@@ -302,6 +302,11 @@ pub const folders = [_]Folder{
         seed("height_map", "raw-3x3.r16"),
         seed("height_map", "refused-colour-1x1.png"),
     } },
+    .{ .target = "animation_states", .seeds = &.{
+        seed("animation_states", "hero.states.json"),
+        seed("animation_states", "refused-state-for-states.states.json"),
+        seed("animation_states", "wrong-names.states.json"),
+    } },
 };
 
 /// The seeds of `target`, or an empty list.

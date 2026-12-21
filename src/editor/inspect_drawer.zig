@@ -1454,7 +1454,7 @@ const trimmed = drawer_widgets.trimmed;
 /// files its parts live in. A ui-dump widget or a lint finding is the drawer's
 /// when its `src_file` names one of them (`isOwnSource`), which is how the
 /// drawer's tests ask "is this mine?".
-pub const source_files = [_][]const u8{ "inspect_drawer.zig", "drawer_picking.zig", "drawer_fields.zig", "drawer_multi.zig", "drawer_rules.zig", "drawer_sections.zig", "drawer_layout.zig", "drawer_tree.zig", "drawer_panel.zig", "drawer_import.zig", "drawer_reactions.zig", "drawer_variations.zig", "drawer_field_rows.zig", "drawer_widgets.zig" };
+pub const source_files = [_][]const u8{ "inspect_drawer.zig", "drawer_picking.zig", "drawer_fields.zig", "drawer_multi.zig", "drawer_rules.zig", "drawer_sections.zig", "drawer_layout.zig", "drawer_tree.zig", "drawer_panel.zig", "drawer_import.zig", "drawer_reactions.zig", "drawer_variations.zig", "drawer_field_rows.zig", "drawer_widgets.zig", "drawer_states.zig" };
 
 /// Whether a ui-dump `src_file` (a base name, or a path) is one of the
 /// drawer's own files (`source_files`).
@@ -1470,6 +1470,8 @@ test {
     _ = @import("inspect_drawer_tests.zig");
     // The Environment card's preset row, clicked in a real frame (and linted).
     _ = @import("environment_card.zig");
+    // The AnimationStates card's read-only State line.
+    _ = @import("drawer_states.zig");
     // The tree's right-click menu is an EVENT-ROUTE test: it needs a real dvui
     // frame (`pane_test_harness`), so it lives in its own file and is named
     // here, or it never runs.

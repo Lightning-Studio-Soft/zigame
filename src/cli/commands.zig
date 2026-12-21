@@ -48,6 +48,7 @@ const trust_scan = @import("../project/trust.zig");
 const command_session = @import("command_session.zig");
 const settings_commands = @import("settings_commands.zig");
 const game_commands = @import("game_commands.zig");
+const animation_commands = @import("animation_commands.zig");
 const play_commands = @import("play_commands.zig");
 const launched_game = @import("launched_game.zig");
 const build_commands = @import("build_commands.zig");
@@ -247,6 +248,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .network => return settings_commands.runNetworkSettings(init, invocation, out),
         .crowd => return game_commands.runCrowd(init, invocation, out),
         .cloth => return game_commands.runCloth(init, invocation, out),
+        .animation => return animation_commands.runAnimation(init, invocation, out),
         .progress => return game_commands.runProgress(init, invocation, out),
         .signing => return settings_commands.runSigning(init, invocation, out),
         .trust => return runTrust(init, invocation, out),

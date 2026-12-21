@@ -10,6 +10,7 @@
 # gets slower; tools/ci/fuzz_test.sh fails while a target has no line.
 
 # the quickest to run
+animation_states 5000
 cube_lut 5000
 draco 5000
 gltf 5000

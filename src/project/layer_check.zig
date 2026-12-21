@@ -111,13 +111,14 @@ const Hint = struct {
     }
 };
 
-/// The model of the last path asked for.
-const Loaded = struct {
+/// The model of the last path asked for (the state machines' check reads
+/// models through it too).
+pub const Loaded = struct {
     path_buffer: [asset_path.max_path_len]u8 = undefined,
     path_length: usize = 0,
     model: ?gltf.Model = null,
 
-    fn get(self: *Loaded, allocator: Allocator, project: *const project_mod.Project, path: []const u8) error{OutOfMemory}!?*const gltf.Model {
+    pub fn get(self: *Loaded, allocator: Allocator, project: *const project_mod.Project, path: []const u8) error{OutOfMemory}!?*const gltf.Model {
         if (path.len > self.path_buffer.len) return null;
         if (!std.mem.eql(u8, self.path_buffer[0..self.path_length], path)) {
             self.deinit();
@@ -141,7 +142,7 @@ const Loaded = struct {
         };
     }
 
-    fn deinit(self: *Loaded) void {
+    pub fn deinit(self: *Loaded) void {
         if (self.model) |*model| model.deinit();
         self.model = null;
         self.path_length = 0;

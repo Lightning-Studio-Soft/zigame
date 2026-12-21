@@ -195,7 +195,7 @@ test "the prefabs recipe, run as printed: two crates from one prefab, one gold b
     try expect(fresh.session.project.exists("prefabs/crate.json"));
 }
 
-test "the animation recipe, run as printed: the hero's arms swing over its walk and come back, and check is clean" {
+test "the animation recipe, run as printed: the machine walks, runs, jumps and swings the arms, and check is clean" {
     var fresh = try Fresh.init("Animation");
     defer fresh.deinit();
     const glb = try puppet.puppetGlb(allocator);
@@ -204,15 +204,30 @@ test "the animation recipe, run as printed: the hero's arms swing over its walk 
     var last = std.StringHashMap([]const u8).init(allocator);
     defer last.deinit();
     try runRecipe(&fresh, recipes.find("animation") orelse return error.RecipeMissing, &last);
-    try expect(std.mem.indexOf(u8, try lastReply(&last, "check"), "layer") == null);
-    // The swing came to its end: the script emptied the layer again.
-    try expect(std.mem.indexOf(u8, try lastReply(&last, "eval"), "Slash") == null);
-    // It did swing: half way through, the hand is off the walk's.
-    try fresh.session.ops().setPlayState(.playing);
-    _ = try reply(fresh.context(), "inject_input", "{\"kind\":\"action\",\"name\":\"fire\"}");
-    _ = try reply(fresh.context(), "step", "{\"frames\":12}");
-    const swinging = try reply(fresh.context(), "eval", "{\"expression\":\"animation.layer(Hero, 'Arms').clip\"}");
-    try expect(std.mem.indexOf(u8, swinging.text, "Slash") != null);
+    const checked = try lastReply(&last, "check");
+    for ([_][]const u8{ "layer", "state", "parameter", "clip" }) |word| {
+        if (std.mem.indexOf(u8, checked, word) != null) {
+            std.debug.print("the animation recipe's check: {s}\n", .{checked});
+            return error.CheckNotClean;
+        }
+    }
+    // Held up, the hero walked, then ran; jump and fire took it into the
+    // jump with the arms swinging over it.
+    const report = try lastReply(&last, "animation_states");
+    for ([_][]const u8{
+        "\"layer\":\"\",\"state\":\"Jump\"",
+        "\"layer\":\"Arms\",\"state\":\"Attack\"",
+        "\"from\":\"Idle\",\"to\":\"Walk\"",
+        "\"from\":\"Walk\",\"to\":\"Run\"",
+        "\"from\":\"Run\",\"to\":\"Jump\"",
+    }) |needle| {
+        if (std.mem.indexOf(u8, report, needle) == null) {
+            std.debug.print("animation_states has no {s}: {s}\n", .{ needle, report });
+            return error.MachineNotWhereTheRecipeSays;
+        }
+    }
+    // The swing's event reached the trace.
+    try expect(std.mem.indexOf(u8, try lastReply(&last, "events"), "hit") != null);
 }
 
 test "the landscape recipe, run as printed over a map of ours: check is clean, the height is the file's, and the ball stands on it" {

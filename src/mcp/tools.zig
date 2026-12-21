@@ -620,6 +620,7 @@ const ToolName = enum {
     crowd_damage,
     crowd_query,
     cloth_stats,
+    animation_states,
     instantiate,
     apply_prefab,
     revert_overrides,
@@ -1082,6 +1083,7 @@ fn callTool(
         .crowd_damage => try system_tools.crowdDamage(ctx, args, out),
         .crowd_query => try system_tools.crowdQuery(ctx, args, out),
         .cloth_stats => try system_tools.clothStats(ctx, out),
+        .animation_states => try system_tools.animationStates(ctx, args, out),
         .apply_prefab => try scene_tools.applyPrefab(ctx, args, out),
         .revert_overrides => try scene_tools.revertOverrides(ctx, args, out),
         .transform => try scene_tools.transform(ctx, args, out),
@@ -1295,6 +1297,7 @@ pub const writeEventArray = playtest_tools.writeEventArray;
 pub const writeRunLuaJson = playtest_tools.writeRunLuaJson;
 pub const writeCrowdStats = system_tools.writeCrowdStats;
 pub const writeClothStats = system_tools.writeClothStats;
+pub const writeAnimationStates = system_tools.writeAnimationStates;
 pub const describePackageError = package_tools.describePackageError;
 pub const writePackageListJson = package_tools.writePackageListJson;
 pub const writeProjectToolsJson = package_tools.writeProjectToolsJson;

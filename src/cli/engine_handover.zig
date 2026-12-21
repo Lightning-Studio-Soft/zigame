@@ -70,6 +70,7 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .rumble,
         .fighter,
         .vat,
+        .animation,
         .sfx,
         .music,
         .texture,

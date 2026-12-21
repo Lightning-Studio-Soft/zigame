@@ -25,6 +25,7 @@ const context_mod = @import("context.zig");
 const reactions_editor = @import("reactions_editor.zig");
 const drawer_variations = @import("drawer_variations.zig");
 const environment_card = @import("environment_card.zig");
+const drawer_states = @import("drawer_states.zig");
 const Context = context_mod.Context;
 const World = world_mod.World;
 const Entity = api.Entity;
@@ -753,6 +754,8 @@ pub fn drawComponent(self: *InspectDrawer, session: *Session, entity: Entity, me
             self.drawField(session, entity, meta, descriptor, ptr, key, column);
         }
     }
+    // Where an animation state machine is: one read-only line, one entity's.
+    if (self.edit_set.len <= 1) drawer_states.drawMachineState(session, entity, meta, index, column);
     // A script's OWN fields and a reactions table belong to one entity:
     // two scripts declare different fields, and a row table is that
     // entity's list, not a value the set can share. Both are edited one

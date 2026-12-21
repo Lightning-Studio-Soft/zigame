@@ -115,6 +115,7 @@ pub const bone_attachment_mod = @import("bone_attachment.zig");
 pub const cloth_mod = @import("cloth.zig");
 pub const cloth_collider_mod = @import("cloth_collider.zig");
 pub const animation_layers_mod = @import("animation_layers.zig");
+pub const animation_states_mod = @import("animation_states.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -297,6 +298,11 @@ pub const ClothColliderKind = cloth_collider_mod.Kind;
 pub const AnimationLayers = animation_layers_mod.AnimationLayers;
 pub const AnimationLayer = animation_layers_mod.Layer;
 pub const AnimationLayerMode = animation_layers_mod.LayerMode;
+/// A character's animation state machine: where each of its layers is, and its parameters.
+pub const AnimationStates = animation_states_mod.AnimationStates;
+pub const AnimationLayerState = animation_states_mod.LayerState;
+pub const AnimationStatesParameter = animation_states_mod.Parameter;
+pub const AnimationStatesTaken = animation_states_mod.Taken;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -409,6 +415,7 @@ pub const bone_attachment_meta = bone_attachment_mod.meta;
 pub const cloth_meta = cloth_mod.meta;
 pub const cloth_collider_meta = cloth_collider_mod.meta;
 pub const animation_layers_meta = animation_layers_mod.meta;
+pub const animation_states_meta = animation_states_mod.meta;
 
 /// Every built-in meta, in registration (and scene file) order.
 pub const builtin_metas = [_]ComponentMeta{
@@ -507,6 +514,7 @@ pub const builtin_metas = [_]ComponentMeta{
     cloth_meta,
     cloth_collider_meta,
     animation_layers_meta,
+    animation_states_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -604,4 +612,5 @@ test {
     _ = @import("cloth.zig");
     _ = @import("cloth_collider.zig");
     _ = @import("animation_layers.zig");
+    _ = @import("animation_states.zig");
 }

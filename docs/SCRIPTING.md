@@ -248,6 +248,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `FootIk` | `left_foot`, `right_foot` (joint names), `ray_up`, `ray_down` (metres), `weight` (0..1), `enabled` (bool) — plants a skinned character's feet on the ground under them, docs/RENDERING.md → "Animation" → "Foot IK" |
 | `BlendTree` | `name` (string: what `Animator.clip` plays it by, `"Blend"`), `mode` (`"one_d"`/`"two_d"`), `x`, `y` (the parameters), `sync` (bool), `phase` (0..1) + a `motions` table (`clip`, `x`, `y`, `speed`) — blends clips by a speed or a stick, docs/RENDERING.md → "Animation" → "Blend trees" |
 | `AnimationLayers` | a `layers` table of up to 8 (`name`, `clip` (a clip or a tree's name), `weight` (0..1), `bones` (`"Spine, -Head"`), `mode` (`"override"`/`"additive"`), `reference`, `speed`, `loop`, `fade`, `playing`, `time`, `root_motion`) — clips over the `Animator`'s; change one with `zigame.animation.set_layer`, docs/RENDERING.md → "Animation" → "Layers" |
+| `AnimationStates` | `machine` (a `.states.json` under `assets/`) + a `parameters` table (`name`, `value`) and a `layers` table (`layer`, `state`, `time`, a running transition's `from`, `from_time`, `fade`, `fade_time`) the engine writes — the character's half of a state machine; set a parameter with `zigame.animation.set_param`, docs/RENDERING.md → "Animation" → "State machines" |
 | `ParticleEmitter` | `rate`, `burst` (int), `lifetime`, `lifetime_jitter`, `speed`, `speed_jitter`, `direction` (vec3), `spread_deg`, `gravity` (vec3), `drag`, `size_start`, `size_end`, `color_start`/`color_end` (colors), `shape` (`"point"`/`"sphere"`/`"box"`), `shape_size` (vec3), `local_space`, `looping`, `playing` (bools), `max_particles` (int), `blend` (`"alpha"`/`"additive"`), `texture` (string), `seed` (int), `rotation_deg`, `rotation_jitter_deg`, `spin_deg`, `spin_jitter_deg`, `sub_emitter` (entity), `sub_emit_on` (`"death"`/`"collision"`), `sub_emit_count` (int), `collision` (`"none"`/`"ground"`/`"physics"`), `ground_height`, `bounce`, `friction`, `die_on_collision` (bool), `render` (`"billboard"`/`"mesh"`/`"ribbon"`/`"trail"`), `mesh` (string), `spin_axis` (vec3), `trail_seconds`, `simulation` (`"cpu"`/`"gpu"`) — a particle fountain/burst, docs/RENDERING.md → "Particles" |
 | `Sprite` | `texture` (string), `size`/`pivot` (vec2), `color`, `flip_x`/`flip_y` (bools), `frame` (int), `frames` (vec2), `layer` (int), `billboard` (bool), `filter` (`"linear"`/`"nearest"`) — a flat textured quad, docs/RENDERING.md → "Sprites and tilemaps" |
 | `Tilemap` | `tileset` (string), `tile_size` (vec2), `columns`/`width`/`height` (int), `cell_size` (vec2), `layer` (int), `map` (string), `filter` (`"linear"`/`"nearest"`) — a grid of tiles cut from one sheet, docs/RENDERING.md → "Sprites and tilemaps" |
@@ -320,6 +321,26 @@ function on_update(self, dt)
   if zigame.input.pressed("fire") then
     zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })
   end
+end
+```
+
+A character with `AnimationStates` has its clips chosen by a state machine file instead
+(docs/RENDERING.md → "Animation" → "State machines"), and its script only tells it what is
+going on: parameters it set and triggers it fired. Events the file puts at a time in a state
+arrive as `animation_event`:
+
+```lua
+function on_start(self)
+  zigame.on("animation_event", function(ev)
+    if ev.entity.id == self.id and ev.name == "hit" then zigame.log("hit!") end
+  end)
+end
+
+function on_update(self, dt)
+  zigame.animation.set_param(self, "speed", self.state.speed)
+  zigame.animation.set_param(self, "grounded", self.state.grounded)
+  if zigame.input.pressed("jump") then zigame.animation.fire(self, "jump") end
+  local state, seconds = zigame.animation.state(self) -- "Run", 1.25
 end
 ```
 
@@ -1278,6 +1299,10 @@ docs/RENDERING.md); these ask about it:
 | `zigame.animation.is_finished(entity [, layer])` | whether a clip that does not loop reached its end, the `Animator`'s or a layer's (the `animation_finished` event says it once: `{entity, clip}`, and `layer`, its name, for a layer's) |
 | `zigame.animation.set_layer(entity, layer, fields)` | change some fields of one `AnimationLayers` layer, named by its `name` or its number from 1: `{ clip = "Slash", weight = 1 }`. A wrong layer, field, clip or bone is an error that names the nearest real one |
 | `zigame.animation.layer(entity, layer)` | that layer's fields as they stand (`weight`, `clip`, `time`, `fade_left`…), or `nil` |
+| `zigame.animation.set_param(entity, name, value)` | set a parameter of the entity's `AnimationStates` machine: a number, or `true`/`false` (an `int` rounds; a trigger is fired by `true`, dropped by `false`). A name the machine does not declare is an error that names the nearest one |
+| `zigame.animation.fire(entity, trigger)` | fire a trigger: it waits until a transition takes it, then is spent. A parameter that is no trigger is an error |
+| `zigame.animation.param(entity, name)` | the parameter's value on the entity, its own or the machine's default: a number, or a boolean for a `bool` or a trigger; `nil` without a machine |
+| `zigame.animation.state(entity [, layer])` | the state that layer's machine is in and the seconds in it (`"Walk", 1.25`), the `Animator`'s without a layer; `nil` before its first step. A layer the machine plays nothing on is an error that names the nearest. The `animation_event` event is `{entity, name, state}`, and `layer` for a layer's |
 | `zigame.animation.bone_transform(entity, bone)` | `{position, rotation}` of a named bone in the world, or `nil`; to fix a thing to a bone use `BoneAttachment` |
 
 ## Tilemaps

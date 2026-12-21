@@ -684,7 +684,7 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
                 var value_float: ?f64 = null;
                 if (slot.codec.blends() and slot.codec != .quaternion) {
                     var number = slotFloat(slot, record.values[index]);
-                    const is_variables = std.mem.eql(u8, slot.meta.name, "Variables");
+                    const is_variables = std.mem.eql(u8, slot.meta.name, "Variables") or isMachineParameter(slot);
                     const is_anim_time = isAnimationTime(slot);
                     if (options.toward) |toward| {
                         const other = slotFloat(slot, toward.values[index]);
@@ -710,13 +710,24 @@ pub fn apply(world: *World, layout: *const Layout, entity: Entity, record: *cons
     }
 }
 
-/// An `Animator`'s or an `AnimationLayers` row's clock: it only goes back when
-/// the clip starts again, and is never drawn half way between.
+/// An `Animator`'s or an `AnimationLayers` row's clock, or one of an
+/// `AnimationStates` row's: it only goes back when the clip (or the state)
+/// starts again, and is never drawn half way between.
 fn isAnimationTime(slot: Slot) bool {
     const name = (slot.descriptor orelse return false).name;
     if (std.mem.eql(u8, slot.meta.name, "Animator")) return std.mem.eql(u8, name, "time");
+    if (std.mem.eql(u8, slot.meta.name, "AnimationStates")) {
+        return std.mem.eql(u8, name, "time") or std.mem.eql(u8, name, "from_time") or std.mem.eql(u8, name, "fade_time");
+    }
     if (!std.mem.eql(u8, slot.meta.name, "AnimationLayers")) return false;
     return std.mem.eql(u8, name, "time") or std.mem.eql(u8, name, "from_time");
+}
+
+/// An animation state machine's parameter: a bool or a trigger is 0 or 1
+/// and a transition reads it, so it steps like a game counter.
+fn isMachineParameter(slot: Slot) bool {
+    const name = (slot.descriptor orelse return false).name;
+    return std.mem.eql(u8, slot.meta.name, "AnimationStates") and std.mem.eql(u8, name, "value");
 }
 
 fn writeSlot(slot: Slot, bytes: [*]u8, record: *const Record, index: usize, text_index: usize, blended: ?f64, options: ApplyOptions) field_access.Error!void {

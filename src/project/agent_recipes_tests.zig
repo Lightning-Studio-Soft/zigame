@@ -20,6 +20,7 @@ const harness_events = @import("../harness/events.zig");
 const action_map = @import("../runtime/action_map.zig");
 const publish_settings = @import("publish_settings.zig");
 const moves_format = @import("../fighting/moves_format.zig");
+const states_machine = @import("../animation/states_machine.zig");
 const frame_data = @import("../fighting/frame_data.zig");
 const import_settings = @import("../assets/import_settings.zig");
 const agent_api = @import("../agent/api.zig");
@@ -208,7 +209,7 @@ test "every example's arguments are what its tool takes, and every component in 
     try expect(checked >= 20);
 }
 
-test "every file an example writes loads as what its path says: a scene through the registry, a fighter through its parser" {
+test "every file an example writes loads as what its path says: a scene through the registry, a fighter or a state machine through its parser" {
     var registry = ComponentRegistry.init(allocator);
     defer registry.deinit();
     try components.registerBuiltins(&registry);
@@ -227,6 +228,17 @@ test "every file an example writes loads as what its path says: a scene through 
                     std.debug.print("recipe {s}: {s}: {s}: {s}\n", .{ recipe.key, file.path, problem.pathText(), problem.messageText() });
                     return err;
                 };
+                files += 1;
+                continue;
+            }
+            if (std.mem.endsWith(u8, file.path, ".states.json")) {
+                var machine: states_machine.Machine = .{};
+                var diag: states_machine.Diag = .{};
+                states_machine.parse(allocator, file.text, &machine, &diag) catch |err| {
+                    std.debug.print("recipe {s}: {s} does not load: {s}\n", .{ recipe.key, file.path, diag.message() });
+                    return err;
+                };
+                try expect(machine.stateList().len > 0);
                 files += 1;
                 continue;
             }

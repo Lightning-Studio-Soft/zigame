@@ -498,6 +498,7 @@ pub const StubOps = struct {
         .ragdollPose = ragdollPoseFn,
         .crowdStats = crowdStatsFn,
         .clothStats = clothStatsFn,
+        .animationStates = animationStatesFn,
         .crowdSpawn = crowdSpawnFn,
         .crowdDamage = crowdDamageFn,
         .crowdQuery = crowdQueryFn,
@@ -1077,6 +1078,16 @@ pub const StubOps = struct {
         defer self.mutex.unlock(self.io);
         self.note("info", "cloth_stats: the stub simulates no cloth", .{}) catch {};
         return .{ .cloths = try allocator.alloc(api.ClothStat, 0) };
+    }
+
+    /// `animation_states`: the stub plays no animation, so no entity has a machine.
+    fn animationStatesFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.AnimationStatesRequest) api.Error!api.AnimationStatesReport {
+        _ = allocator;
+        const self = fromCtx(ctx);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.note("error", "animation_states: the stub has no AnimationStates on {d}", .{request.entity}) catch {};
+        return error.InvalidComponent;
     }
 
     /// `crowd_spawn`, `crowd_damage`, `crowd_query`: no crowd to reach.

@@ -1,0 +1,14 @@
+{
+  "parameters": [{ "name": "speed" }, { "name": "jump", "kind": "trigger" }],
+  "states": [
+    { "name": "Idle", "clip": "Idle" },
+    { "name": "Walk", "clip": "Walk", "speed": 1.5 },
+    { "name": "Rest", "layer": "Arms", "clip": "" }
+  ],
+  "transitions": [
+    { "from": "Idel", "to": "Walk", "when": "sped > 0.1 && !jump, time >= 0.5" },
+    { "from": "*", "to": "Rest", "when": "progress >= 1,, finished" },
+    { "from": "Walk", "to": "Nowhere", "when": "jump == maybe", "fade": 0.3 }
+  ],
+  "events": [{ "state": "Wlak", "time": 0.25, "name": "step" }]
+}

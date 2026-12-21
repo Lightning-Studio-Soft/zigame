@@ -159,7 +159,25 @@ pub fn animationHooks(self: *Session) animation.Hooks {
         // Foot IK casts at the ground, never at a character.
         .raycast = if (self.physics != null) .{ .ctx = self, .cast = animationRaycast } else null,
         .on_finished = .{ .ctx = self, .call = noteAnimationFinished },
+        .on_event = .{ .ctx = self, .call = noteAnimationEvent },
     };
+}
+
+/// An animation state machine's event (docs/RENDERING.md → "Animation" →
+/// "State machines"): a reaction row hears it by its own name, a script's
+/// `animation_event` listener with the state and the layer.
+fn noteAnimationEvent(ctx: *anyopaque, entity: Entity, name: []const u8, state: []const u8, layer: ?[]const u8) void {
+    const self = from(ctx);
+    var ev = components.event_bus.Event{
+        .kind = .custom,
+        .source = entity,
+        .from_script = true, // Rich `{ entity, name, state, layer }` payload goes directly to Lua below.
+    };
+    ev.setName(name);
+    // The animation tick runs after this frame's behaviour drain: an event
+    // queued for THIS frame would be swept by the next `beginFrame` unheard.
+    self.bus.emitNextFrame(ev);
+    if (self.scripts) |scripts| scripts.queueAnimationEvent(entity, name, state, layer);
 }
 
 fn noteAnimationFinished(ctx: *anyopaque, entity: Entity, clip: []const u8, layer: ?[]const u8) void {
