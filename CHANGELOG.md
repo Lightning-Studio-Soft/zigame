@@ -17,9 +17,19 @@ no digit in its first seven characters needs more of them).
 The repository starts at 1.0.0, one commit tagged `v1.0.0`, so the 1.0.0 section names no
 commits; the next release lists the commits since that tag.
 
-<!-- changelog: skip d4ccf6c -->
+<!-- changelog: skip d4ccf6c 619b8b1 -->
 
 ## [Unreleased]
+
+## [1.1.0-rc.2] - 2026-12-21
+
+The same as 1.1.0-rc.1, plus a way to follow the betas and release candidates.
+
+### Added
+
+#### Versions and updates
+
+- **Update channel:** Settings → "Offer betas and release candidates" (or `zigame update channel pre-release`, `set_update_channel` for the agent) offers each beta and release candidate as an update; off, zigame only offers full releases, as before. <!-- 9652779 -->
 
 ## [1.1.0-rc.1] - 2026-12-21
 
@@ -243,6 +253,7 @@ by area.
 
 - **For work on the engine itself:** this changelog kept from the commit history (`zig build changelog`), a docs site with a link checker (`zig build docs-site`), the version written in one place, a per-machine performance gate, and the editor's layout measured as numbers (`zigame ui dump`, `zigame ui lint`).
 
-[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.1...HEAD
+[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.2...HEAD
+[1.1.0-rc.2]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.1...v1.1.0-rc.2
 [1.1.0-rc.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.1.0-rc.1
 [1.0.0]: https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.0.0

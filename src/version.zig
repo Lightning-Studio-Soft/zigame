@@ -29,7 +29,7 @@ const std = @import("std");
 /// The engine version, `MAJOR.MINOR.PATCH` with an optional pre-release
 /// (`0.2.0-rc.1`), and never build metadata (`+…`): it names a pin file and a
 /// git tag, so it must be a plain file-name-safe string.
-pub const engine = "1.1.0-rc.1";
+pub const engine = "1.1.0-rc.2";
 
 /// `engine`, parsed. A string that is not a semantic version is a compile
 /// error here, before any reader sees it.
