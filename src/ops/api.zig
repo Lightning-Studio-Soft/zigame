@@ -37,6 +37,7 @@ const api_asset_render = @import("api/asset_render.zig");
 const api_authoring = @import("api/authoring.zig");
 const api_entity_batch = @import("api/entity_batch.zig");
 const api_spawners = @import("api/spawners.zig");
+const api_upgrade = @import("api/upgrade.zig");
 const tool_table = @import("api/tool_table.zig");
 
 pub const Entity = @import("../ecs/sparse_set.zig").Entity;
@@ -366,6 +367,9 @@ pub const ArtCheckRequest = api_blender.ArtCheckRequest;
 pub const ArtCheckResult = api_blender.ArtCheckResult;
 
 // api/publish.zig
+// api/upgrade.zig
+pub const UpgradeAction = api_upgrade.UpgradeAction;
+pub const UpgradeRequest = api_upgrade.UpgradeRequest;
 pub const PublishWorkflowRequest = api_publish.PublishWorkflowRequest;
 pub const PublishWorkflowResult = api_publish.PublishWorkflowResult;
 pub const PublishBump = api_publish.PublishBump;
@@ -1035,6 +1039,9 @@ pub const Ops = struct {
         /// Copy the version the project names into the project, as JSON
         /// (caller frees). Fetches nothing.
         keepEngine: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error![]u8,
+        /// Try an upgrade on a copy, or report, take or leave it, as JSON
+        /// (caller frees).
+        upgradeProject: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: UpgradeRequest) Error![]u8,
         // ─── Scene tree ──────────────────────────────────────────────────
         reparent: *const fn (ctx: *anyopaque, request: ReparentRequest) Error!void,
         /// Copy each entity with its subtree; returns the new roots (caller frees).
@@ -1827,6 +1834,12 @@ pub const Ops = struct {
     /// Caller frees.
     pub fn keepEngine(self: Ops, allocator: std.mem.Allocator) Error![]u8 {
         return self.vtable.keepEngine(self.ctx, allocator);
+    }
+    /// **An upgrade, tried on a copy before it is taken** (docs/PACKAGING.md →
+    /// "Upgrading a project"): start one, play it again, report it, take it as
+    /// one checkpoint or leave it. Caller frees.
+    pub fn upgradeProject(self: Ops, allocator: std.mem.Allocator, request: UpgradeRequest) Error![]u8 {
+        return self.vtable.upgradeProject(self.ctx, allocator, request);
     }
     /// Move an entity under another (or to the root), optionally keeping its
     /// world transform.

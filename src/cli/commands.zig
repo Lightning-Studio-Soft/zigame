@@ -53,6 +53,7 @@ const play_commands = @import("play_commands.zig");
 const launched_game = @import("launched_game.zig");
 const build_commands = @import("build_commands.zig");
 const engine_commands = @import("engine_commands.zig");
+const upgrade_commands = @import("upgrade_commands.zig");
 const engine_handover = @import("engine_handover.zig");
 const engine_card = @import("../editor/engine_card.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
@@ -270,6 +271,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .update => return runUpdate(init, invocation, out),
         .runtimes => return build_commands.runRuntimes(init, invocation, out),
         .engine => return engine_commands.run(init, invocation, out),
+        .upgrade => return upgrade_commands.run(init, invocation, out),
         .publish_workflow => return build_commands.runPublishWorkflow(init, invocation, out),
         .agent_files => return runAgentFiles(init, invocation, out),
         .agent_model => return runAgentModel(init, invocation, out),

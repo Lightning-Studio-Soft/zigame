@@ -58,6 +58,7 @@ const theme_sheet_mod = @import("theme_sheet.zig");
 const style_sheet_mod = @import("style_sheet.zig");
 const sound_sheet_mod = @import("sound_sheet.zig");
 const screens_sheet_mod = @import("screens_sheet.zig");
+const upgrade_card_mod = @import("upgrade_card.zig");
 const scenes_sheet_mod = @import("scenes_sheet.zig");
 const publish_sheet_mod = @import("publish_sheet.zig");
 const lane_views_mod = @import("lane_views.zig");
@@ -894,6 +895,8 @@ pub const PreviewPane = struct {
     sound_sheet: sound_sheet_mod.SoundSheet = .{},
     /// **The `/publish` sheet**: build a release, upload it to itch.io.
     publish_sheet: publish_sheet_mod.PublishSheet = .{},
+    /// **The `/upgrade` card**: the project's upgrade, tried on a copy first.
+    upgrade_card: upgrade_card_mod.UpgradeCard = .{},
     /// The drop pill and outline are showing a `/prefabs` row dragged over the
     /// picture (not a file from the desktop), so this pane clears them when
     /// the drag ends.
@@ -1004,6 +1007,7 @@ pub const PreviewPane = struct {
         self.assets.deinit();
         self.input.deinit();
         self.publish_sheet.deinit();
+        self.upgrade_card.deinit();
         self.settings_sheet.deinit(self.allocator);
         // The swatches' PNG bytes, kept for the pane's life (dvui keys its
         // texture cache on their pointer).
@@ -1473,6 +1477,16 @@ pub const PreviewPane = struct {
             defer fade.end();
             self.drawPublishSheet(fade.lift(area), scene);
         }
+        if (motion.present("upgrade", self.upgrade_card.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            // Taking it is its own checkpoint, and reloads what it changed.
+            switch (self.upgrade_card.draw(self.scene.session, scene, sheetRect(fade.lift(area), 560, 600))) {
+                .none => {},
+                .close => self.upgrade_card.open = false,
+                .taken => self.still_revision +%= 1,
+            }
+        }
         // The drop pill last of the panels: it is the answer to a gesture
         // in progress and must not be under anything.
         self.drawDropPill(free.bounds, scene);
@@ -1919,6 +1933,7 @@ pub const PreviewPane = struct {
     pub const openScreens = preview_sheets.openScreens;
     pub const openScenes = preview_sheets.openScenes;
     pub const openPublish = preview_sheets.openPublish;
+    pub const openUpgrade = preview_sheets.openUpgrade;
     const drawPublishSheet = preview_sheets.drawPublishSheet;
     const drawScenesSheet = preview_sheets.drawScenesSheet;
     const noteSceneTarget = preview_sheets.noteSceneTarget;

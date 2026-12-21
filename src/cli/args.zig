@@ -171,6 +171,10 @@ pub const Command = enum {
     /// project runs on the one it names (docs/PACKAGING.md → "Engines kept
     /// side by side").
     engine,
+    /// `zigame upgrade <dir> [again|report|take|leave] [--to <version>] [--try]`:
+    /// an upgrade tried on a copy, compared, then taken as one checkpoint
+    /// (docs/PACKAGING.md → "Upgrading a project").
+    upgrade,
     /// `zigame publish-workflow <dir> [--targets a,b] [--force]` — "Publish
     /// from GitHub": the `write_publish_workflow` op (docs/PACKAGING.md).
     publish_workflow,
@@ -347,6 +351,8 @@ pub const TrustAction = enum { ls, add, rm };
 pub const UpdateAction = enum { check, apply, rollback, @"finish-msi", @"new-key", sign };
 /// `zigame engine <action>`: the versions known and kept, or download one.
 pub const EngineAction = enum { ls, fetch, keep };
+/// `zigame upgrade <dir> <action>`: the try's next step (`api.UpgradeAction`).
+pub const UpgradeAction = api.UpgradeAction;
 /// Turbo mode's files: the policies, one policy's rules, the run logs, a new
 /// policy copied from safe (`turbo`).
 pub const TurboAction = enum { ls, check, log, new };
@@ -453,6 +459,10 @@ pub const Invocation = struct {
     update_action: ?UpdateAction = null,
     /// `zigame engine <action>`.
     engine_action: ?EngineAction = null,
+    /// `zigame upgrade <dir> <action>`; `start` when none is named.
+    upgrade_action: ?UpgradeAction = null,
+    /// `upgrade --try`: compare, and stop before taking it.
+    try_only: bool = false,
     /// `zigame turbo <action>`.
     turbo_action: ?TurboAction = null,
     /// `zigame lanes <dir> <action>`.
@@ -540,7 +550,8 @@ pub const Invocation = struct {
     file: ?[]const u8 = null,
     /// `blender render --views front,three_quarter,turntable`.
     views: ?[]const u8 = null,
-    /// `blender export --to assets/….glb`.
+    /// `blender export --to assets/….glb`; `upgrade --to <version>`, the
+    /// version to upgrade to (this zigame's when none is named).
     to: ?[]const u8 = null,
     /// `blender render|export|check --object <name>`.
     object: ?[]const u8 = null,
@@ -982,6 +993,7 @@ pub const ParseError = error{
     UnknownTrustAction,
     UnknownUpdateAction,
     UnknownEngineAction,
+    UnknownUpgradeAction,
     UnknownTurboAction,
     UnknownLanesAction,
     UnknownVarsAction,
@@ -1241,6 +1253,10 @@ pub fn parseWords(args: []const []const u8) ParseError!Invocation {
         }
         if (std.mem.eql(u8, arg, "--plan")) {
             invocation.merge_plan = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--try")) {
+            invocation.try_only = true;
             continue;
         }
         if (std.mem.startsWith(u8, arg, "--")) {
@@ -1887,6 +1903,14 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .fetch, .keep => .{ .min = 1, .max = 1 },
             });
             if (action != .fetch and found.len == 3) invocation.dir = found[2];
+        },
+        // `zigame upgrade <dir> [action]`: start when no action is named.
+        .upgrade => {
+            if (found.len < 2) return error.MissingArgument;
+            if (found.len > 3) return error.TooManyArguments;
+            invocation.dir = found[1];
+            invocation.upgrade_action = if (found.len == 3) std.meta.stringToEnum(UpgradeAction, found[2]) orelse return error.UnknownUpgradeAction else .start;
+            invocation.rest_start = found.len;
         },
         .lanes => {
             if (found.len < 2) return error.MissingArgument;
@@ -2595,6 +2619,8 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame engine [ls [dir]] [--refresh] [--json]", .tool = "list_engines", .text = "The zigame versions kept side by side, so a project runs on the one its project.json names (docs/PACKAGING.md -> \"Engines kept side by side\"): the ones released, which are on this machine and what the others weigh; with a project, the version it runs on and a newer fix for it when one is known (offered, never taken by itself). Asks nobody; --refresh first reads the list of releases signed by zigame's release key, which is how a fix made after this zigame is learned of." },
     .{ .syntax = "zigame engine fetch <version>", .tool = "fetch_engine", .text = "Download that zigame version from its release and keep it beside the others (about 50 MB on macOS and Windows, 220 MB on Linux). Its size and SHA-256 must be what this zigame, or the signed list of releases, says; it is checked again before every start. A damaged one is replaced; nothing else is ever deleted. Exit 1 when nothing was kept." },
     .{ .syntax = "zigame engine keep <dir>", .tool = "keep_engine", .text = "Copy the version a project runs on into the project, in .zigame/engine/, so it opens with no cache and no network. Says the bytes it takes: the engine's whole size. It is in no checkpoint and no packaged game, and it is checked before every start like any other. Downloads nothing: exit 1 when the version is not on this computer (zigame engine fetch first)." },
+    .{ .syntax = "zigame upgrade <dir> [--to <version>] [--try] [--json]", .tool = "upgrade_project", .text = "Try an upgrade before it is taken (docs/PACKAGING.md -> \"Upgrading a project\"): copy the project outside it, play the copy on the project's own engine (pictures of each scene, each screen's layout, the play tests, the replays, a short bench), bring its files forward one version at a time, play it on this zigame (or --to <version>), and print every difference, the worst first. Then take it: the copy's changes become one checkpoint, `upgrade: <old> -> <new>`, and `zigame undo` brings back the files and the old engine. --try stops before taking it. A project's engine that is not on this computer is not fetched: the report is one-sided and says how to get it." },
+    .{ .syntax = "zigame upgrade <dir> again|report|take|leave [--json]", .tool = "upgrade_project", .text = "The try's next step: again plays the copy once more after a fix made in it (the report names the copy's folder), report prints what it found, take writes it into the project as one checkpoint (refused when a file it changes was changed in the project since), leave deletes the copy." },
     .{ .syntax = "zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]", .text = "\"Publish from GitHub\": write .github/workflows/zigame-publish.yml into the project and make it one edit: checkpoint. On every v* tag pushed to GitHub it builds the game on each platform's own runner with that platform's tools (Windows: single-file exe + Inno Setup installer; Linux: tarball + AppImage; macOS: .app + .dmg) from the zigame runtime this engine pins, checked by sha256, and attaches them to the tag's release. Only pinned platforms get a job; --targets picks some. A workflow zigame did not write is kept unless --force. --sign signs the Windows builds with signtool and a .pfx from the repository secrets ZIGAME_SIGN_PFX (base64) and ZIGAME_SIGN_PASSWORD, and the macOS .app with codesign + notarytool from ZIGAME_MAC_P12, ZIGAME_MAC_P12_PASSWORD, ZIGAME_NOTARY_APPLE_ID, ZIGAME_NOTARY_TEAM_ID and ZIGAME_NOTARY_PASSWORD, which you set with `gh secret set <NAME>` (docs/PACKAGING.md -> \"Signing on GitHub\"). The MCP tool is write_publish_workflow (it never forces)." },
     .{ .syntax = "zigame update-check <dir>", .text = "Dev: run one update check against the zigame-launch.json in <dir> (a `zigame build` bundle) and print what it decided, staging a newer verified build under .update/ but never swapping it in — that only happens on the game's own next start." },
     .{ .syntax = "zigame update check [--json]", .text = "Is a newer zigame out? Asks GitHub once, now, for the latest release's runtimes.json (nothing else is sent; nothing installs) and prints this version, the newest and its release page; --json prints the check_engine_update answer. What it read is kept in the editor's own editor.json, so the editor's line shows a newer one when its daily check is on (docs/EDITOR.md -> \"A newer zigame\"). Exit 1 when GitHub could not be reached or its answer could not be read." },
@@ -2704,6 +2730,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownDocsWhat => "docs takes one subject: components (`zigame docs components`)",
         error.UnknownTrustAction => "trust action must be ls, add <dir> or rm <dir> (`zigame trust add ./cloned-game`)",
         error.UnknownUpdateAction => "update takes check, apply, rollback, new-key or sign (`zigame update check`: is a newer zigame out?)",
+        error.UnknownUpgradeAction => "upgrade takes again, report, take or leave after the folder (`zigame upgrade . --try`, then `zigame upgrade . take`)",
         error.UnknownEngineAction => "engine takes ls [dir], fetch <version> or keep <dir> (`zigame engine fetch 1.0.0`)",
         error.UnknownTurboAction => "turbo action must be ls, check <policy>, log [run-id] or new <policy> (`zigame turbo check night`)",
         error.UnknownLanesAction => "lanes action must be ls, new [name], stop <name>, rm <name>, merge <name> or keep (`zigame lanes . new sky --label \"a red sky\"`)",
@@ -2723,6 +2750,7 @@ test {
     // `zigame add`, `packages` and `tool`: core tier, like the parser.
     _ = @import("package_commands.zig");
     _ = @import("engine_commands.zig");
+    _ = @import("upgrade_commands.zig");
     _ = @import("engine_handover.zig");
     // The console a double-clicked zigame lets go of: decided from the parse.
     _ = @import("console_release.zig");

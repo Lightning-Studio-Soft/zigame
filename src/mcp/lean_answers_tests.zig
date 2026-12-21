@@ -636,3 +636,58 @@ test "adversarial: history with many commits stays within answer_budget.ceiling 
     const text = content[content.len - 1].object.get("text").?.string;
     try holdsBudget("history", text, answer_budget.ceiling);
 }
+
+test "upgrade_report answers the worst differences of a long report within the ceiling, and every one with detail" {
+    const upgrade_ops = @import("../ops/upgrade_ops.zig");
+    const upgrade = @import("../project/upgrade.zig");
+    var fixture = try Fixture.init("empty");
+    defer fixture.deinit();
+    const scratch = fixture.arena();
+    fixture.session.upgrade_host.folder = try fixture.outside("upgrades");
+    const folder = upgrade_ops.tryFolder(fixture.session, scratch).?;
+    try std.Io.Dir.cwd().createDirPath(std.testing.io, folder);
+
+    // A test whose failure says a great deal, then 80 scenes that look
+    // different, each with its two pictures, and a step that changed them all.
+    var said: std.ArrayList(u8) = .empty;
+    for (0..40) |_| try said.appendSlice(scratch, "the player stays on the ground ");
+    var differences: std.ArrayList(upgrade.Difference) = .empty;
+    try differences.append(scratch, .{ .severity = .broken, .kind = .@"test", .name = "jumps", .what = said.items });
+    var changed: std.ArrayList(upgrade.Change) = .empty;
+    for (0..80) |index| {
+        const scene = try std.fmt.allocPrint(scratch, "scenes/level_{d:0>2}.json", .{index});
+        const picture = try std.fmt.allocPrint(scratch, "{d:0>3}.png", .{index});
+        try differences.append(scratch, .{
+            .severity = .looks,
+            .kind = .picture,
+            .name = scene,
+            .what = "3.1% of the pixels differ, by 41 at most",
+            .old_path = try std.fs.path.join(scratch, &.{ folder, "old", picture }),
+            .new_path = try std.fs.path.join(scratch, &.{ folder, "new", picture }),
+        });
+        try changed.append(scratch, .{ .path = scene, .how = .modified });
+    }
+    const steps = [_]upgrade.Step{.{ .from = "1.0.0", .to = "1.2.0", .changed = changed.items }};
+    const state: upgrade_ops.State = .{ .project = fixture.root, .from = "1.0.0", .to = "1.2.0", .steps = &steps };
+    const report: upgrade.Report = .{ .from = "1.0.0", .to = "1.2.0", .differences = differences.items, .steps = &steps, .fixed = changed.items };
+    for ([_]struct { []const u8, []const u8 }{
+        .{ upgrade_ops.state_file, try std.json.Stringify.valueAlloc(scratch, state, .{}) },
+        .{ upgrade_ops.report_file, try std.json.Stringify.valueAlloc(scratch, report, .{}) },
+    }) |file| {
+        const path = try std.fs.path.join(scratch, &.{ folder, file[0] });
+        try std.Io.Dir.cwd().writeFile(std.testing.io, .{ .sub_path = path, .data = file[1] });
+    }
+
+    const lean = try fixture.call("upgrade_report", "{}");
+    try holdsBudget("upgrade_report", lean.text, answer_budget.ceiling);
+    const answer = try fixture.json(lean.text);
+    try expectEqual(81, integer(answer, "differences"));
+    // The worst comes first, and the answer says how to read the rest.
+    try expect(contains(lean.text, "\"name\": \"jumps\""));
+    try expect(contains(lean.text, "detail: true"));
+
+    const whole = try fixture.json((try fixture.call("upgrade_report", "{\"detail\":true}")).text);
+    const all = whole.get("report").?.object;
+    try expectEqual(81, rows(all, "differences").len);
+    try expectEqual(80, rows(all, "fixed").len);
+}

@@ -396,6 +396,9 @@ test {
     // render_asset's pictures (docs/ASSETS.md -> "The engine's own views"): the views on a
     // real device, named here for the same reason as the gate above.
     _ = @import("ops/asset_render_gpu_tests.zig");
+    // An upgrade's comparison on one real picture (docs/PACKAGING.md ->
+    // "Upgrading a project"), named here for the same reason.
+    _ = @import("ops/upgrade_ops_render_tests.zig");
     // The crowd's draw path (Phase 25, docs/SCALE.md): rows to pixels on a
     // real device, so it is named here rather than from `crowd/crowd.zig`.
     _ = @import("crowd/render_tests.zig");

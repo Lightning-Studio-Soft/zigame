@@ -747,6 +747,9 @@ const StubOps = struct {
     fn keepEngine(_: *anyopaque, _: std.mem.Allocator) api.Error![]u8 {
         return error.NotSupported;
     }
+    fn upgradeProject(_: *anyopaque, _: std.mem.Allocator, _: api.UpgradeRequest) api.Error![]u8 {
+        return error.NotSupported;
+    }
 
     const vtable = api.Ops.VTable{
         .capture = capture,
@@ -756,6 +759,7 @@ const StubOps = struct {
         .listEngines = listEngines,
         .fetchEngine = fetchEngine,
         .keepEngine = keepEngine,
+        .upgradeProject = upgradeProject,
         .listEntities = listEntities,
         .getEntity = getEntity,
         .spawn = spawn,

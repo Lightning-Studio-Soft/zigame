@@ -795,6 +795,34 @@ pub const all = [_]Recipe{
         ,
     },
     .{
+        .key = "upgrade",
+        .title = "Upgrade: a newer zigame, tried on a copy",
+        .when = "before moving to a newer zigame",
+        .intro =
+        \\`upgrade_project` tries the project on this zigame on a copy (it asks the person). The
+        \\project's own engine and this one each play the copy: a picture of each scene, each
+        \\screen's layout, the play tests, the replays, a short bench. `upgrade_report` lists every
+        \\difference, the worst first, and `copy`, the folder of the copy. Nothing in the project
+        \\changes until `take`, ONE `upgrade: <old> → <new>` checkpoint that Undo reverts. An old
+        \\engine not on this computer is not fetched: the report is one-sided and says how to get it.
+        ,
+        .tools = &.{ "upgrade_project", "upgrade_report" },
+        .commands = &.{ "zigame upgrade . --try", "zigame upgrade . report --json", "zigame upgrade . again", "zigame upgrade . take" },
+        .example = &.{
+            .{ .tool = "upgrade_project", .note = "asks the person; copies the project, plays it on both engines", .runs = false },
+            .{ .tool = "upgrade_report", .note = "how far it is; then the differences, the worst first" },
+            .{ .tool = "upgrade_project", .args = "{\"action\":\"again\"}", .note = "after a fix written in `copy`, never in the project", .runs = false },
+        },
+        .verify = &.{
+            .{ .tool = "upgrade_report", .args = "{\"detail\":true}", .note = "every difference: broken and diverged come first" },
+        },
+        .outro =
+        \\Fix what the report names in the copy, then `again`: only the new side plays again.
+        \\Say the differences back to the person and let them choose: `take` (refused when a file
+        \\it writes was changed in the project since), or `leave`, which deletes the copy.
+        ,
+    },
+    .{
         .key = "art",
         .title = "Art: a hero and props made in Blender, to a bar",
         .when = "before a model made in Blender (the Look and Dress passes)",

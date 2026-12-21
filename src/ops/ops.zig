@@ -57,6 +57,7 @@ const asset_ops = @import("asset_ops.zig");
 const tripo_ops = @import("tripo_ops.zig");
 const engine_update_ops = @import("engine_update_ops.zig");
 const engine_versions_ops = @import("engine_versions_ops.zig");
+const upgrade_ops = @import("upgrade_ops.zig");
 /// Lanes: copies of the project and their workers.
 pub const lane_ops = @import("lane_ops.zig");
 pub const merge_lane_ops = @import("merge_lane_ops.zig");
@@ -457,6 +458,9 @@ pub const Session = struct {
     /// **The zigame versions side by side** (`engine_versions_ops.Host`):
     /// where they are kept and the download under way, if any.
     engine_versions_host: engine_versions_ops.Host = .{},
+    /// **An upgrade tried on a copy** (`upgrade_ops.Host`): where the copies
+    /// are kept, how each side plays, and the try under way, if any.
+    upgrade_host: upgrade_ops.Host = .{},
     /// **Lanes** (`lane_ops.Host`): who runs their workers (the editor
     /// and `zigame mcp` hand one in; null runs none) and the clock.
     lanes: lane_ops.Host = .{},
@@ -1216,6 +1220,8 @@ pub const Session = struct {
         self.art_exporter.deinit();
         // An engine still downloading is stopped; nothing half written stays.
         self.engine_versions_host.deinit();
+        // A try still playing is stopped at its next command; its copy stays.
+        self.upgrade_host.deinit();
         // A Tripo job being sent is waited for, so the task Tripo created is
         // recorded in its job.json (its credits are held).
         self.tripo_jobs.deinit(self);
@@ -1768,6 +1774,7 @@ pub const Session = struct {
         .listEngines = engine_versions_ops.opListEngines,
         .fetchEngine = engine_versions_ops.opFetchEngine,
         .keepEngine = engine_versions_ops.opKeepEngine,
+        .upgradeProject = upgrade_ops.opUpgradeProject,
         .reparent = entity_ops.opReparent,
         .duplicate = entity_ops.opDuplicate,
         .listPrefabs = prefab_ops.opListPrefabs,
@@ -2291,6 +2298,7 @@ test {
     // The editor's version check, the agent's door to it.
     _ = @import("engine_update_ops.zig");
     _ = @import("engine_versions_ops.zig");
+    _ = @import("upgrade_ops.zig");
     _ = @import("sound_design_ops.zig");
     // The authoring doors run 6 lacked: each file names its tests.
     _ = @import("aim_ops.zig");

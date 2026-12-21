@@ -62,6 +62,7 @@ pub fn closeSheets(self: *PreviewPane) void {
     self.prefabs_sheet.open = false;
     self.sound_sheet.open = false;
     if (self.publish_sheet.open) self.publish_sheet.close();
+    self.upgrade_card.open = false;
     self.show_snapshots = false;
     self.merge_sheet.close();
 }
@@ -75,7 +76,8 @@ pub fn sheetOpen(self: *const PreviewPane) bool {
     return self.show_shortcuts or self.show_snapshots or self.assets.open or self.input.open or
         self.settings_sheet.open or self.theme_sheet.open or self.style_sheet.open or
         self.camera_sheet.open or self.prefabs_sheet.open or self.sound_sheet.open or
-        self.screens_sheet.open or self.scenes_sheet.open or self.publish_sheet.open;
+        self.screens_sheet.open or self.scenes_sheet.open or self.publish_sheet.open or
+        self.upgrade_card.open;
 }
 
 /// **Open the `/input` sheet** — the chat's `/input` command and the F1
@@ -240,6 +242,14 @@ pub fn makePrefabFromSelection(self: *PreviewPane) void {
     self.recordDirectEdit(caption);
     self.prefabs_sheet.setProblem("");
     self.prefabs_sheet.refresh(session, self.allocator);
+}
+
+/// **Open the `/upgrade` card**: the project's upgrade to this zigame, tried
+/// on a copy first (docs/PACKAGING.md → "Upgrading a project").
+pub fn openUpgrade(self: *PreviewPane) void {
+    self.closeSheets();
+    self.upgrade_card.show(self.scene.session);
+    self.still_revision +%= 1;
 }
 
 pub fn openScreens(self: *PreviewPane) void {

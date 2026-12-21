@@ -299,6 +299,7 @@ pub const Shell = struct {
             .screens => preview.openScreens(),
             .scenes => preview.openScenes(),
             .publish => preview.openPublish(),
+            .upgrade => preview.openUpgrade(),
             .camera => preview.openCamera(),
             .prefabs => preview.openPrefabs(),
             .sounds => preview.openSounds(),

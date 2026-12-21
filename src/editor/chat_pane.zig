@@ -337,7 +337,7 @@ pub const AssetsRequest = struct {
 /// pane. `/assets` has carried its own request since Phase 9; `/input` and
 /// `/settings` are the same handoff, one field wider.
 pub const SheetRequest = struct {
-    which: enum { input, settings, permissions, theme, style, screens, camera, prefabs, scenes, publish, sounds },
+    which: enum { input, settings, permissions, theme, style, screens, camera, prefabs, scenes, publish, sounds, upgrade },
     filter: [48]u8 = @splat(0),
     filter_len: usize = 0,
 

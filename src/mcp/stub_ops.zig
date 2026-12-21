@@ -488,6 +488,7 @@ pub const StubOps = struct {
         .listEngines = listEnginesFn,
         .fetchEngine = fetchEngineFn,
         .keepEngine = keepEngineFn,
+        .upgradeProject = upgradeProjectFn,
         .reparent = reparentFn,
         .duplicate = duplicateFn,
         .listPrefabs = listPrefabsFn,
@@ -903,6 +904,12 @@ pub const StubOps = struct {
     fn listEnginesFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error![]u8 {
         _ = ctx;
         _ = allocator;
+        return error.NotSupported;
+    }
+    fn upgradeProjectFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.UpgradeRequest) api.Error![]u8 {
+        _ = ctx;
+        _ = allocator;
+        _ = request;
         return error.NotSupported;
     }
     fn keepEngineFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error![]u8 {

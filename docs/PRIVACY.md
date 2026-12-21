@@ -126,6 +126,7 @@ asks again), and until you trust it:
 | Project tools | not listed and not callable on any door; `tools/*.lua` is not even read |
 | Multiplayer | the game's `host_game` / `join_game` rows and `zigame.net.host` / `join` are refused with a line in the log, and in the agent's run nobody is asked (`net_ops.gameNetwork`); the person's own `zigame net host` / `join` still work |
 | Assets & external tools | `import_assets` refuses symlinks along a source path (`project.linkOnTheWay`); `tripo_*` ops refuse untrusted projects |
+| Upgrade | `zigame upgrade`, `/upgrade` and `upgrade_project` refuse to try it: a try plays the project, its own code included, on two engines (`ops/upgrade_ops.zig`) |
 | The title bar | "Agent: … · untrusted" |
 
 **Where the answer is kept.** Outside every project — a cloned project cannot mark itself

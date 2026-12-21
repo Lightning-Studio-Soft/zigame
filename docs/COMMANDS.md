@@ -541,7 +541,7 @@ zig-out/bin/zigame run <dir> [--headless] [--seconds N] [--record out.replay] [-
 ## History
 
 ```bash
-zig-out/bin/zigame undo <dir>                  # git revert of the last `agent:`/`edit:` checkpoint + scene reload
+zig-out/bin/zigame undo <dir>                  # git revert of the last `agent:`/`edit:`/`merge:`/`upgrade:` checkpoint + scene reload
 zig-out/bin/zigame redo <dir>                  # revert that revert: put back what undo took away (Ctrl+Y)
 zig-out/bin/zigame history [dir] [--limit N] [--json]                                    # the checkpoint list (docs/HISTORY.md)
 zig-out/bin/zigame trail <dir> [--since N] [--json]                                       # what the person changed in this copy, the agent's `edit_trail` (docs/HISTORY.md → "The edit trail")
@@ -591,6 +591,18 @@ zig-out/bin/zigame engine fetch <version>      # download that version from its 
                                                # others; exit 1 when nothing was kept. The agent's fetch_engine asks you every time
 zig-out/bin/zigame engine keep <dir>           # copy the version the project runs on into its .zigame/engine/, so it opens with no
                                                # network; says the bytes it takes; in no checkpoint and no packaged game; downloads nothing
+zig-out/bin/zigame upgrade <dir> [--to <version>] [--try] [--json]
+                                               # try the project on this zigame (or --to) on a copy first: the project's own engine
+                                               # and this one each play the copy (scene pictures, screen layouts, play tests,
+                                               # replays, a short bench); the copy's files are brought forward a version at a time;
+                                               # every difference is printed, the worst first; then it is taken as ONE checkpoint,
+                                               # `upgrade: <old> → <new>`, that `zigame undo` reverts. --try stops before taking it.
+                                               # An old engine not on this computer is not fetched: the report is one-sided
+                                               # (docs/PACKAGING.md -> "Upgrading a project"). The agent's upgrade_project asks you
+zig-out/bin/zigame upgrade <dir> again|report|take|leave [--json]
+                                               # the try's next step: again plays the copy again after a fix made in it, report
+                                               # prints what it found, take writes it into the project (refused while the game plays
+                                               # or when a file it changes was changed in the project since), leave deletes the copy
 zig-out/bin/zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]
                                                # "Publish from GitHub" (the write_publish_workflow op/tool): writes
                                                # .github/workflows/zigame-publish.yml — on every v* tag, one job per PINNED

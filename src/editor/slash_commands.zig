@@ -781,6 +781,10 @@ pub const builtin_doors = [_]struct { tool: []const u8, command: []const u8 }{
     // The sheet IS publish's confirmation: version, changelog, targets, then
     // the person's click.
     .{ .tool = "publish", .command = "publish" },
+    // The card is the try's every step: start, how far, the report, take,
+    // play again and leave, each a click.
+    .{ .tool = "upgrade_project", .command = "upgrade" },
+    .{ .tool = "upgrade_report", .command = "upgrade" },
     // A person-only op (`api.forbidden_tool_names`), long since a built-in.
     .{ .tool = "undo", .command = "undo" },
 };

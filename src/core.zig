@@ -530,6 +530,8 @@ test {
     _ = @import("editor/trusted_projects.zig");
     // What the person always allows, per user and project (docs/PRIVACY.md -> "What you always allow").
     _ = @import("project/permissions.zig");
+    // An upgrade tried on a copy: the comparison, the chain, the files.
+    _ = @import("project/upgrade.zig");
     _ = @import("knowhow/knowhow.zig");
     _ = @import("ops/how_to_ops.zig");
     _ = @import("ops/permission_ops.zig");
