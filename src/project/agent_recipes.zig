@@ -549,14 +549,12 @@ pub const all = [_]Recipe{
         \\with the nearest real one. A script without a machine plays a layer itself:
         \\`zigame.animation.set_layer(self, "Arms", { clip = "Slash", time = 0 })`.
         \\
-        \\`LimbIk` bends limbs AFTER the clips and layers, up to 8 rows: an end `bone` (a hand, a
-        \\foot; the head with `bends` 3) reaches a `target` (`mode` reach) or `find`s the surface by
-        \\a ray, palm or sole turned to it (`pad`: where the palm is), `fingers` closing until they
-        \\touch. It plants where it arrives and holds the point while the body moves, then steps;
+        \\`LimbIk` bends up to 8 limbs AFTER the clips and layers: an end `bone` (a hand, a foot)
+        \\reaches a `target` (`mode` reach) or `find`s a surface by ray, palm or sole to it (`pad`),
+        \\`fingers` closing on it. It plants, holds while the body moves, then steps;
         \\what no limb reaches moves the hips (`body_reach`). `look_bones` ("Neck 30, Head 50")
-        \\turn to `look_target` or `look_entity`. From a script: `zigame.animation.reach(self,
-        \\"Hand", {x = 0.5, y = 1.5, z = 0.6}, {x = 0, y = 0, z = -1})`, `find`, `plant`,
-        \\`release`, `look_at`; `limb_stats` measures each limb.
+        \\turn to `look_target`. From a script: `zigame.animation.reach(self, "Hand", {x = 0.5,
+        \\y = 1.5, z = 0.6})`, `find`, `plant`, `release`, `look_at`; `limb_stats` measures each limb.
         ,
         .category = "Animation",
         .tools = &.{ "set_component", "eval", "animation_states", "animation_graph", "check", "limb_stats" },
@@ -636,7 +634,7 @@ pub const all = [_]Recipe{
             .{ .tool = "animation_states", .args = "{\"entity\":2}", .note = "Jump and Arms Attack now; Idle > Walk > Run > Jump taken" },
             .{ .tool = "animation_graph", .args = "{\"entity\":2}", .note = "the machine as boxes and arrows, Jump and Attack lit: look at it", .runs = false },
             .{ .tool = "events", .args = "{\"kind\":\"script_event\"}", .note = "\"hit\", a quarter second into the swing" },
-            .{ .tool = "limb_stats", .note = "Hand: free (no script reached yet), nothing missing" },
+            .{ .tool = "limb_stats", .note = "Hand: free (nothing reached yet)" },
             .{ .tool = "stop" },
             .{ .tool = "checkpoint", .args = "{\"summary\":\"The hero walks, runs, jumps and swings\"}" },
         },
