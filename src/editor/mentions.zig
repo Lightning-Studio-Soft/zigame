@@ -266,6 +266,7 @@ pub const commands = [_]Command{
     .{ .name = "camera", .usage = "/camera", .help = "Saved camera views (" ++ mod_name ++ "+1..9): go to, rename, save over, delete." },
     .{ .name = "prefabs", .usage = "/prefabs", .help = "Every prefab and where it is used; drag one onto the picture, or make one from the selection." },
     .{ .name = "sounds", .usage = "/sounds", .help = "The sound designer: a preset or a mood, sliders, Play to hear it, Save to keep it." },
+    .{ .name = "graph", .usage = "/graph", .help = "The selected character's animation state machine as boxes and arrows, lit as it plays." },
     .{ .name = "theme", .usage = "/theme [clean|pixel|rounded]", .help = "Restyle game screens; with a preset, apply it at once." },
     .{ .name = "style", .usage = "/style [name]", .help = "The art styles as swatches to pick by eye; with a name, dress the game in it at once." },
     .{ .name = "screens", .usage = "/screens", .help = "Open a menu or HUD for editing, or return to the game scene." },
@@ -342,6 +343,9 @@ pub const ParsedCommand = union(enum) {
     prefabs,
     /// Open the `/sounds` sheet: the sound designer (docs/AUDIO.md).
     sounds,
+    /// Open the state graph sheet on the selected character's machine
+    /// (docs/EDITOR.md → "The state graph").
+    graph,
     theme,
     /// Open the `/style` sheet: every art style as a rendered swatch.
     style,
@@ -405,6 +409,7 @@ pub fn parseCommand(text: []const u8) ?ParsedCommand {
     if (std.mem.eql(u8, head, "camera")) return .camera;
     if (std.mem.eql(u8, head, "prefabs")) return .prefabs;
     if (std.mem.eql(u8, head, "sounds")) return .sounds;
+    if (std.mem.eql(u8, head, "graph")) return .graph;
     // `/theme` alone is the sheet; `/theme pixel` is the `set_theme` door.
     if (std.mem.eql(u8, head, "theme")) return if (tail.len == 0) .theme else .{ .unknown = head };
     // `/style` alone is the swatch sheet; `/style toon` is the `set_art_style` door.

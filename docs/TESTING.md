@@ -1363,7 +1363,7 @@ The rule for anyone working on editor UI: **dump and lint before and after, and 
 only for the things a number cannot show** (colour, glow, a font's weight).
 
 ```bash
-zigame ui dump <project> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--format tree|json]
+zigame ui dump <project> [--pane shell|chat|preview|drawer|welcome|tour|views|graph] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--format tree|json]
 zigame ui lint <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--state …] [--live] [--baseline <file>] [--json]
 zigame ui shots <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--out dir]  # a PNG per pane
 ```
@@ -1460,6 +1460,17 @@ The behaviour is `editor/lane_views_tests.zig` (filter `lane_views:`, which also
 grid's numbers and the worker's control lines): pretend workers writing known frames, a
 frame's age at read under two frames at 30 fps, the keys, each view's own camera, the `⋯`
 menu, Start again, and Play opening the picked copy through a fake launcher.
+
+**And the state graph sheet** (`--pane graph`): the shell with the sheet open on a machine
+made by hand (`state_graph_demo.zig`: eight states on the Animator and an `Arms` layer,
+caught 40 % of the way from Idle to Walk with an attack on the arms), so its boxes
+(`state-graph.node.<n>`), pills (`state-graph.label.<n>`) and band are measured with no
+project, model or play behind them. The dump is the sheet's own subtree
+(`state_graph_sheet.zig`); `graph@1.00` and `graph@1.75` are in the ratchet and have
+fixtures. The layout itself is `editor/state_graph_layout_tests.zig` (filter `state_graph:`,
+which also runs the live highlight under `Session.advance`, the inspector's button and the
+PNG door): no box, pill or arrow crosses another over 3,000 random machines, adding a state
+leaves every other in its column, and every arrow leaves and enters a box's side.
 
 In the editor, `/ui-dump` in the chat writes `.zigame/ui/frame-<n>.tree` and `.json` for
 the live window **at the real display scale** — the one thing a headless dump cannot

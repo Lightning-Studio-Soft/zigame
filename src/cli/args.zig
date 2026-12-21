@@ -119,7 +119,9 @@ pub const Command = enum {
     cloth,
     /// `zigame animation <dir> states <entity> [--frames N] [--json]` — where a
     /// character's animation state machine is, after N frames of play
-    /// (`animation_states` op, docs/RENDERING.md -> "State machines").
+    /// (`animation_states` op, docs/RENDERING.md -> "State machines"), and
+    /// `zigame animation <dir> graph <entity|file> [--out g.png] [--frames N]` —
+    /// the machine drawn to a PNG (`animation_graph` op).
     animation,
     /// `zigame progress <dir> ls [--json] | reset` — the game's levels with
     /// what the player earned in each and the options they chose
@@ -298,7 +300,7 @@ pub const UiAction = enum { dump, lint, shots };
 /// — the parser is core-tier and may not import the editor, so the runner maps
 /// one onto the other and a test in `editor/ui_dump_tests.zig` (which can see
 /// both) asserts the two lists stay identical.
-pub const UiPane = enum { shell, chat, preview, drawer, welcome, tour, views };
+pub const UiPane = enum { shell, chat, preview, drawer, welcome, tour, views, graph };
 
 /// `zigame vars <dir> <action>`. `set` writes a value, `add` adds to a number;
 /// both save the scene, like every other CLI edit.
@@ -336,7 +338,7 @@ pub const CrowdAction = enum { stats };
 /// `zigame cloth <dir> <action>`: cloth simulation diagnostics.
 pub const ClothAction = enum { stats };
 /// `zigame animation <dir> <action>`: a character's animation state machine.
-pub const AnimationAction = enum { states };
+pub const AnimationAction = enum { states, graph };
 /// `zigame progress <dir> <action>`: read the player's progress, or forget it.
 pub const ProgressAction = enum { ls, reset };
 /// Read, patch or test this machine's signing setup (`signing`).
@@ -849,7 +851,7 @@ pub const Invocation = struct {
 
     // ─── The UI dump and lint (docs/TESTING.md) ──────────────────────────
 
-    /// `ui --pane shell|chat|preview|drawer|welcome|tour|views`: which subtree to measure. Null
+    /// `ui --pane shell|chat|preview|drawer|welcome|tour|views|graph`: which subtree to measure. Null
     /// means "not said": `dump` and `lint` then take the whole shell, and
     /// `shots` writes every pane.
     pane: ?UiPane = null,
@@ -2518,6 +2520,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame crowd <dir> stats [--json]", .tool = "crowd_stats" },
     .{ .syntax = "zigame cloth <dir> stats [--json]", .tool = "cloth_stats" },
     .{ .syntax = "zigame animation <dir> states <entity> [--frames N] [--json]", .tool = "animation_states" },
+    .{ .syntax = "zigame animation <dir> graph <entity|file> [--out g.png] [--frames N] [--scale S] [--json]", .tool = "animation_graph" },
     .{ .syntax = "zigame progress <dir> ls [--json]", .tool = "get_progress" },
     .{ .syntax = "zigame progress <dir> reset", .tool = "reset_progress" },
     .{ .syntax = "zigame scene <dir> reparent <id> <parent|none> [--index N] [--local]", .tool = "reparent" },
@@ -2563,7 +2566,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame version [dir] save <name> [--at <id>] | list | delete <name> [--json]", .text = "Name a checkpoint so it can be found again (an annotated git tag v/<slug>), list the names, or remove one. Deleting a version never touches the checkpoint. Bare `zigame version` prints the engine version instead." },
     .{ .syntax = "zigame fork [dir] new <name> [--from <id>] | list | switch <name> (--delete|--keep-aside) (--save-first|--discard) | main <name> | compare <a> <b> [--json]", .text = "Try something on a branch. `new` creates fork/<slug> without switching to it; `list` shows every fork with how far ahead of and behind the main line it is; `switch` checks one out (same required flags as rollback, same plan); `main` promotes the fork you are on to the main line and keeps the old one as a fork; `compare` diffs two revisions by file and, for scenes, by entity and component field." },
     .{ .syntax = "zigame aside [dir] list | restore <id> [--json]", .text = "The sets of files a rollback or a switch kept aside under .zigame/aside/ instead of deleting, and putting one back (which commits it and removes the set)." },
-    .{ .syntax = "zigame ui dump <dir> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--format tree|json]", .text = "Draw one frame of the editor headless over <dir> and print every widget: its source file and line, its border and content rects in logical pixels (and physical ones at scale > 1), what it asked for, its gravity, expand and flags. The layout tool: cheaper than a screenshot and it carries the line to fix (docs/TESTING.md). --state hover parks the pointer over the preview first, which is the only way its overlay toolbar is drawn at all. --ui-scale is the person's interface size on top of the display (the same physical window, so a smaller logical one) and --theme the editor's palette (docs/EDITOR.md -> Accessibility)." },
+    .{ .syntax = "zigame ui dump <dir> [--pane shell|chat|preview|drawer|welcome|tour|views|graph] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--format tree|json]", .text = "Draw one frame of the editor headless over <dir> and print every widget: its source file and line, its border and content rects in logical pixels (and physical ones at scale > 1), what it asked for, its gravity, expand and flags. The layout tool: cheaper than a screenshot and it carries the line to fix (docs/TESTING.md). --state hover parks the pointer over the preview first, which is the only way its overlay toolbar is drawn at all. --ui-scale is the person's interface size on top of the display (the same physical window, so a smaller logical one) and --theme the editor's palette (docs/EDITOR.md -> Accessibility)." },
     .{ .syntax = "zigame ui lint <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--baseline <file>] [--json]", .text = "The same frame, run through the layout rules: a lone child off the centre of its button, text that does not fit, a value column that does not line up, a label off its row's centre line, a hit target under 24 px, a sibling gap off the 4 px grid, a child outside its parent, siblings overlapping, and edges off the physical pixel at fractional scales. One line per finding, then a count per rule; exit 1 when anything is found. --baseline names a lint-baseline.json whose findings are somebody else's to fix: they are listed apart and do not fail the run, and with no --pane or --scale every pane is measured at every scale, and at the interface sizes the ratchet measures (1.0 x 1.5, 1.75 x 1.25)." },
     .{ .syntax = "zigame ui shots <dir> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--out <dir>]", .text = "Render each pane headless to .zigame/ui/<pane>@<scale>.png (or into --out), to look at. --live draws the game's picture in the preview, as the running editor does, instead of \"preparing preview…\": for a screenshot of anything over it. zigame's own recorded pictures are written by its tests (ZIGAME_UI_FIXTURES=write)." },
     .{ .syntax = "zigame vars <dir> ls [--json]", .tool = "get_variables" },
@@ -2722,7 +2725,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownNetAction => "net action must be simulate, host, join or serve (`zigame net simulate . --peers 2 --model rollback --latency 150`)",
         error.UnknownCrowdAction => "crowd action must be stats (`zigame crowd . stats`)",
         error.UnknownClothAction => "cloth action must be stats (`zigame cloth . stats`)",
-        error.UnknownAnimationAction => "animation action must be states (`zigame animation . states 3`)",
+        error.UnknownAnimationAction => "animation action must be states or graph (`zigame animation . states 3`, `zigame animation . graph 3`)",
         error.UnknownProgressAction => "progress action must be ls or reset (`zigame progress . ls`)",
         error.UnknownStringsAction => "strings action must be ls, set or rm (`zigame strings . set play Play`)",
         error.UnknownFighterAction => "fighter action must be frames (`zigame fighter . frames assets/fighters/rei.moves.json`)",

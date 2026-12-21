@@ -384,7 +384,7 @@ zig-out/bin/zigame music <dir> [mood] [--key Am] [--tempo N] [--bars N] [--intro
 ## Screens, input and the project's settings
 
 ```bash
-zig-out/bin/zigame ui dump|lint|shots <dir> [--pane shell|chat|preview|drawer|welcome|tour|views] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--baseline <file>] [--format tree|json]
+zig-out/bin/zigame ui dump|lint|shots <dir> [--pane shell|chat|preview|drawer|welcome|tour|views|graph] [--scale 1|1.75|2] [--ui-scale 0.8-2] [--theme standard|high-contrast] [--state rest|hover] [--live] [--baseline <file>] [--format tree|json]
                                                # the EDITOR's own layout, measured headless: every widget with its
                                                # source line and rects, the ten layout rules over it, or a PNG per
                                                # pane. Working on editor UI? dump and lint BEFORE and AFTER, not
@@ -478,6 +478,12 @@ zig-out/bin/zigame animation <dir> states <entity> [--frames N] [--json]
                                                # transitions taken with the `when` that took each. The scene opens stopped, so --frames N
                                                # plays it N frames first (from a snapshot) — the animation_states op / `/animation_states`
                                                # (docs/RENDERING.md -> "State machines")
+zig-out/bin/zigame animation <dir> graph <entity|file> [--out g.png] [--frames N] [--scale S] [--json]
+                                               # the machine drawn as the editor's state graph, to a PNG: a box per state, an arrow per
+                                               # transition with its `when`, Any-state arrows apart; a character (a number) as it is after
+                                               # --frames N of play, lit, with its parameters and last events; a file as it starts. Prints the
+                                               # path (default .zigame/graphs/<name>.png), size, counts, overlaps (0: nothing crosses) and
+                                               # where each layer is — the animation_graph op / `/animation_graph` (docs/EDITOR.md -> "The state graph")
 zig-out/bin/zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--json]
                                                # N sessions of the project in THIS process through a simulated network (one seed: the same run
                                                # everywhere), random inputs per player, in lockstep or rollback: in sync, or the first desync

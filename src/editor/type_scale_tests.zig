@@ -208,7 +208,7 @@ const ProjectDir = struct {
 
 /// The sheets drawn over the picture, each opened the way its `/` command
 /// opens it, plus the two the tool bar opens and the chat's history sheet.
-const Sheet = enum { settings, input, assets, theme, camera, prefabs, sounds, sounds_music, screens, scenes, publish, upgrade, style, shortcuts, snapshots, history };
+const Sheet = enum { settings, input, assets, theme, camera, prefabs, sounds, graph, sounds_music, screens, scenes, publish, upgrade, style, shortcuts, snapshots, history };
 
 fn openSheet(run: *ui_dump.Run, sheet: Sheet) void {
     const preview = &run.scene.preview;
@@ -220,6 +220,8 @@ fn openSheet(run: *ui_dump.Run, sheet: Sheet) void {
         .camera => preview.openCamera(),
         .prefabs => preview.openPrefabs(),
         .sounds => preview.openSounds(),
+        // Out of memory leaves it shut, and this row measures the bare shell again.
+        .graph => run.openGraphDemo() catch {},
         .sounds_music => {
             preview.openSounds();
             preview.sound_sheet.mode = .music;
@@ -244,6 +246,7 @@ fn closeSheets(run: *ui_dump.Run) void {
     preview.camera_sheet.open = false;
     preview.prefabs_sheet.open = false;
     preview.sound_sheet.open = false;
+    preview.state_graph_sheet.open = false;
     preview.screens_sheet.open = false;
     preview.scenes_sheet.open = false;
     preview.publish_sheet.open = false;

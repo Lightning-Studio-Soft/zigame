@@ -127,7 +127,29 @@ adds a row that changes nothing yet (the template's own scale); then name its fi
 A character with `AnimationStates` has a **State** line on its card in the drawer, under the machine's file:
 where each layer's machine is, such as *Walk 1.2 s · Arms: Attack → Rest 40%* (a transition from Attack to
 Rest, 40% of the way). It changes as the game plays and cannot be edited; stopped, it says where each layer
-will start. `/animation_states <entity>` gives the whole of it in the chat ([state machines](RENDERING.md)).
+will start. Its words start where the file's do: beside the label when the file's path fits there, on a line
+of their own under **State** when it does not. `/animation_states <entity>` gives the whole of it in the chat
+([state machines](RENDERING.md)).
+
+### The state graph
+
+**Graph** on the State line, or `/graph` in the chat for the selected character, opens the machine as a
+sheet over the picture. Each state is a box with its name and its clip (×2 for a speed, *once* for a clip
+that does not loop); the dot and arrow at the left of a lane mark where it starts. Each transition is an
+arrow with its `when` written short on a pill: `speed > 0.1`, `jump, grounded`, `!crouch`, *always*. A
+transition from `"*"` comes from the dashed **Any state** box, on a dashed arrow. Each animation layer is a
+lane of its own.
+
+While the game plays, the state each layer is in is ringed in the accent, with its seconds in it; a
+cross-fade is drawn as progress along its arrow, and the state being left keeps a fading ring. Under the
+graph are the parameters as the character has them (a grey value is still the machine's default) and the
+last events the machine told, newest first. Stop puts it back to where each layer starts.
+
+The layout is worked out from the file and does not move while the game plays: states go left to right in
+the order the machine reaches them, and a pill sits on its arrow, clear of every box. Esc closes the sheet.
+
+The same picture is a PNG for the agent: the `animation_graph` tool, or
+`zigame animation <dir> graph <entity|file> [--out g.png] [--frames N]` ([commands](COMMANDS.md)).
 
 ## Play and test
 
@@ -248,6 +270,7 @@ report is one-sided. What a try compares, and when taking it is refused: docs/PA
 | --- | --- |
 | `/assets`, `/prefabs`, `/scenes` | what is in the project |
 | `/style`, `/sounds` | the art style, the sound designer |
+| `/graph` | the selected character's animation state machine, lit as it plays |
 | `/input` | the game's actions and keys, and whether a key arrived |
 | `/publish` | build, sign and upload |
 | `/upgrade` | try the project on this zigame on a copy, then take it or leave it |

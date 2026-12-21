@@ -178,6 +178,9 @@ fn noteAnimationEvent(ctx: *anyopaque, entity: Entity, name: []const u8, state: 
     // queued for THIS frame would be swept by the next `beginFrame` unheard.
     self.bus.emitNextFrame(ev);
     if (self.scripts) |scripts| scripts.queueAnimationEvent(entity, name, state, layer);
+    // The state graph lists the last few (docs/EDITOR.md → "The state graph").
+    const steps = if (self.world.getComponent(entity, components.AnimationStates)) |states| states.steps else 0;
+    self.animation_events.note(entity, self.runs, steps, name, state, layer orelse "");
 }
 
 fn noteAnimationFinished(ctx: *anyopaque, entity: Entity, clip: []const u8, layer: ?[]const u8) void {

@@ -464,6 +464,12 @@ const StubOps = struct {
         _ = allocator;
         return .{ .entity = request.entity };
     }
+    fn animationGraph(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.AnimationGraphRequest) api.Error!api.AnimationGraphResult {
+        _ = from(ctx);
+        _ = allocator;
+        _ = request;
+        return error.NotSupported;
+    }
     fn crowdSpawn(ctx: *anyopaque, request: api.CrowdSpawnRequest) api.Error!api.CrowdSpawnResult {
         const self = from(ctx);
         if (request.count == 0) return error.InvalidField;
@@ -888,6 +894,7 @@ const StubOps = struct {
         .crowdStats = crowdStats,
         .clothStats = clothStats,
         .animationStates = animationStates,
+        .animationGraph = animationGraph,
         .crowdSpawn = crowdSpawn,
         .crowdDamage = crowdDamage,
         .crowdQuery = crowdQuery,

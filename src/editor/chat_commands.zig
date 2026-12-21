@@ -194,6 +194,10 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
             self.sheet_request = .{ .which = .sounds };
             break :blk "Sound designer: pick a preset or a mood, Play to hear it, Save to keep it in assets/.";
         },
+        .graph => blk: {
+            self.sheet_request = .{ .which = .graph };
+            break :blk "State graph: the selected character's machine. Press Play to watch it light up.";
+        },
         .screens => blk: {
             self.sheet_request = .{ .which = .screens };
             break :blk "Choose a screen to edit. Changes are saved when switching files.";

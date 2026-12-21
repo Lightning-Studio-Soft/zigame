@@ -61,6 +61,7 @@ pub fn closeSheets(self: *PreviewPane) void {
     self.camera_sheet.renaming = null;
     self.prefabs_sheet.open = false;
     self.sound_sheet.open = false;
+    self.state_graph_sheet.open = false;
     if (self.publish_sheet.open) self.publish_sheet.close();
     self.upgrade_card.open = false;
     self.show_snapshots = false;
@@ -75,7 +76,7 @@ pub const scrim_tag = "sheet-scrim";
 pub fn sheetOpen(self: *const PreviewPane) bool {
     return self.show_shortcuts or self.show_snapshots or self.assets.open or self.input.open or
         self.settings_sheet.open or self.theme_sheet.open or self.style_sheet.open or
-        self.camera_sheet.open or self.prefabs_sheet.open or self.sound_sheet.open or
+        self.camera_sheet.open or self.prefabs_sheet.open or self.sound_sheet.open or self.state_graph_sheet.open or
         self.screens_sheet.open or self.scenes_sheet.open or self.publish_sheet.open or
         self.upgrade_card.open;
 }
@@ -137,6 +138,15 @@ pub fn openPrefabs(self: *PreviewPane) void {
 pub fn openSounds(self: *PreviewPane) void {
     self.closeSheets();
     self.sound_sheet.show();
+    self.still_revision +%= 1;
+}
+
+/// **Open the state graph sheet** (`/graph`, the inspector's **Graph** button
+/// on an `AnimationStates` row): `entity`'s machine, or the selection's
+/// (docs/EDITOR.md → "The state graph").
+pub fn openStateGraph(self: *PreviewPane, entity: ?@import("../ops/api.zig").Entity) void {
+    self.closeSheets();
+    self.state_graph_sheet.show(entity);
     self.still_revision +%= 1;
 }
 

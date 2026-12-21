@@ -22,13 +22,13 @@ const expectEqualStrings = std.testing.expectEqualStrings;
 
 /// The empty template with the puppet and the hero machine, and one `Hero`
 /// that runs it with an `Arms` layer and the script under test.
-const Fixture = struct {
+pub const Fixture = struct {
     tmp: std.testing.TmpDir,
     root: []u8,
     session: *Session,
     hero: api.Entity,
 
-    fn init(script: []const u8) !Fixture {
+    pub fn init(script: []const u8) !Fixture {
         var tmp = std.testing.tmpDir(.{});
         errdefer tmp.cleanup();
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -61,13 +61,13 @@ const Fixture = struct {
         return .{ .tmp = tmp, .root = root, .session = session, .hero = hero };
     }
 
-    fn deinit(self: *Fixture) void {
+    pub fn deinit(self: *Fixture) void {
         self.session.deinit();
         allocator.free(self.root);
         self.tmp.cleanup();
     }
 
-    fn ticks(self: *Fixture, count: usize) void {
+    pub fn ticks(self: *Fixture, count: usize) void {
         for (0..count) |_| self.session.tick(1.0 / 60.0);
     }
 
@@ -77,7 +77,7 @@ const Fixture = struct {
     }
 };
 
-const walk_then_attack =
+pub const walk_then_attack =
     \\local heard = {}
     \\local frames = 0
     \\function on_start(self)

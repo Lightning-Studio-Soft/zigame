@@ -116,6 +116,7 @@ const crowd_ops = @import("crowd_ops.zig");
 const cloth_mod = @import("../cloth/cloth.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const animation_states_ops = @import("animation_states_ops.zig");
+const animation_graph_ops = @import("animation_graph_ops.zig");
 const schema_mod = @import("../schema/schema.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const footprint = @import("../scene/footprint.zig");
@@ -335,6 +336,14 @@ pub const Session = struct {
     /// goes with it.
     runs: u32 = 0,
     renderer: ?Renderer = null,
+    /// **The animation state graph's painter** (docs/EDITOR.md → "The state
+    /// graph"): draws a machine's graph for the `animation_graph` op. The
+    /// editor and `zigame animation graph` install one over a GPU; none
+    /// answers `NotSupported`.
+    graph_painter: ?animation_graph_ops.Painter = null,
+    /// The last events animation state machines told, for the graph: runtime
+    /// state, never the world's, a save's or a digest's.
+    animation_events: animation_graph_ops.EventLog = .{},
     /// Project-relative path of the scene the world came from (the default
     /// `saveScene` target for the CLI), or null before any load.
     scene_path: ?[]u8 = null,
@@ -1585,6 +1594,7 @@ pub const Session = struct {
     pub const freeClothStats = cloth_ops.freeClothStats;
     // Animation state machines: `animation_states_ops.zig`.
     pub const freeAnimationStates = animation_states_ops.freeAnimationStates;
+    pub const freeAnimationGraph = animation_graph_ops.freeAnimationGraph;
 
     // Procedural worlds (docs/PROCGEN.md): `procgen_ops.zig`.
     pub const freePlanetStats = procgen_ops.freePlanetStats;
@@ -1786,6 +1796,7 @@ pub const Session = struct {
         .crowdStats = crowd_ops.opCrowdStats,
         .clothStats = cloth_ops.opClothStats,
         .animationStates = animation_states_ops.opAnimationStates,
+        .animationGraph = animation_graph_ops.opAnimationGraph,
         .getProgress = gameflow_ops.opGetProgress,
         .resetProgress = gameflow_ops.opResetProgress,
         .startLevel = gameflow_ops.opStartLevel,
@@ -2431,6 +2442,7 @@ test {
     _ = @import("stream5_upgrades_tests.zig");
     _ = @import("cloth_ops_tests.zig");
     _ = @import("animation_states_ops_tests.zig");
+    _ = @import("animation_graph_ops.zig");
     // Lanes: the ops over the copies, on a stand-in
     // worker host.
     _ = @import("lane_ops_tests.zig");

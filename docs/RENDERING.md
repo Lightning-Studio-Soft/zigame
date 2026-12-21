@@ -1816,7 +1816,9 @@ read, and a machine file that is missing or broken (`project/states_check.zig`).
 `/animation_states` report a character's machine: each layer's state, clip, time and fade, the
 parameters and the transitions of the last frames with the `when` that took each. The
 inspector's AnimationStates card shows the same in one read-only line, "Walk 1.2 s · Arms:
-Attack → Rest 40%".
+Attack → Rest 40%", and its **Graph** button (or `/graph`) draws the machine as boxes and
+arrows, lit as it plays ([the state graph](EDITOR.md#the-state-graph)). The `animation_graph`
+tool and `zigame animation <dir> graph <entity|file>` render that picture to a PNG.
 
 **The simulation's models** (`animation/library.zig`). A blend tree's cycle (and root
 motion's travel, below) needs a clip's numbers during the TICK, and the renderer's

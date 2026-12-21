@@ -754,8 +754,9 @@ pub fn drawComponent(self: *InspectDrawer, session: *Session, entity: Entity, me
             self.drawField(session, entity, meta, descriptor, ptr, key, column);
         }
     }
-    // Where an animation state machine is: one read-only line, one entity's.
-    if (self.edit_set.len <= 1) drawer_states.drawMachineState(session, entity, meta, index, column);
+    // Where an animation state machine is: one read-only line, one entity's;
+    // its Graph button asks the preview for the state graph sheet.
+    if (self.edit_set.len <= 1 and drawer_states.drawMachineState(session, entity, meta, index, column, self.rowWidth())) self.graph_request = entity;
     // A script's OWN fields and a reactions table belong to one entity:
     // two scripts declare different fields, and a row table is that
     // entity's list, not a value the set can share. Both are edited one

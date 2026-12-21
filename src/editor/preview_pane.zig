@@ -57,6 +57,7 @@ const settings_sheet_mod = @import("settings_sheet.zig");
 const theme_sheet_mod = @import("theme_sheet.zig");
 const style_sheet_mod = @import("style_sheet.zig");
 const sound_sheet_mod = @import("sound_sheet.zig");
+const state_graph_sheet_mod = @import("state_graph_sheet.zig");
 const screens_sheet_mod = @import("screens_sheet.zig");
 const upgrade_card_mod = @import("upgrade_card.zig");
 const scenes_sheet_mod = @import("scenes_sheet.zig");
@@ -893,6 +894,8 @@ pub const PreviewPane = struct {
     prefabs_sheet: prefabs_sheet_mod.PrefabsSheet = .{},
     /// `/sounds`: the sound designer over `make_sound` / `make_music`.
     sound_sheet: sound_sheet_mod.SoundSheet = .{},
+    /// `/graph`: a character's animation state machine, lit as it plays.
+    state_graph_sheet: state_graph_sheet_mod.StateGraphSheet = .{},
     /// **The `/publish` sheet**: build a release, upload it to itch.io.
     publish_sheet: publish_sheet_mod.PublishSheet = .{},
     /// **The `/upgrade` card**: the project's upgrade, tried on a copy first.
@@ -1013,6 +1016,7 @@ pub const PreviewPane = struct {
         // texture cache on their pointer).
         self.style_sheet.deinit(self.allocator);
         self.merge_sheet.deinit();
+        self.state_graph_sheet.deinit(self.allocator);
         if (self.lane_views) |views| views.destroy(self.renderer);
         self.lane_views = null;
         if (self.lane_launcher) |launcher| launcher.destroy();
@@ -1133,6 +1137,9 @@ pub const PreviewPane = struct {
             // entity to be framed; the camera is the preview's, so the request
             // is drained here and answered by the same path `F` uses.
             if (self.drawer.takeFocusRequest()) |entity| self.frameEntity(entity);
+            // The State line's Graph button asks for the state graph; the
+            // sheet is the preview's, so that request is drained here too.
+            if (self.drawer.takeGraphRequest()) |entity| self.openStateGraph(entity);
             // Where the add palette drops what it spawns: the point the editor
             // camera is looking at, so a new cube lands in view instead of at
             // the origin behind the reader.
@@ -1456,6 +1463,14 @@ pub const PreviewPane = struct {
             switch (self.sound_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(fade.lift(area), 560, 640))) {
                 .none => {},
                 .close => self.sound_sheet.open = false,
+            }
+        }
+        if (motion.present("state-graph", self.state_graph_sheet.open, .sheet)) |p| {
+            const fade = ds.appear(p);
+            defer fade.end();
+            switch (self.state_graph_sheet.draw(self.scene.session, self.allocator, scene, sheetRect(fade.lift(area), state_graph_sheet_mod.wanted_width, state_graph_sheet_mod.wanted_height))) {
+                .none => {},
+                .close => self.state_graph_sheet.open = false,
             }
         }
         if (motion.present("screens", self.screens_sheet.open, .sheet)) |p| {
@@ -1925,6 +1940,7 @@ pub const PreviewPane = struct {
     pub const openCamera = preview_sheets.openCamera;
     pub const openPrefabs = preview_sheets.openPrefabs;
     pub const openSounds = preview_sheets.openSounds;
+    pub const openStateGraph = preview_sheets.openStateGraph;
     const drawPrefabsSheet = preview_sheets.drawPrefabsSheet;
     pub const prefabSubject = preview_sheets.prefabSubject;
     pub const showPrefabDrag = preview_sheets.showPrefabDrag;
@@ -2417,6 +2433,8 @@ test {
     // lazily).
     _ = @import("drawer_corners_tests.zig");
     _ = @import("lane_views.zig");
+    // The state graph sheet, its layout and its doors.
+    _ = @import("state_graph_sheet.zig");
     _ = @import("merge_sheet.zig");
     _ = screen_edit;
     _ = @import("screen_editor_tests.zig");

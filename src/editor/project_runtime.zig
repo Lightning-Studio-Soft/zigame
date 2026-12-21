@@ -266,6 +266,8 @@ pub const ProjectRuntime = struct {
         // Screenshots render with the preview's renderer on the live device;
         // the pointer is into `runtime.shell`, so it is taken after the move.
         session.setRenderer(runtime.shell.preview.scene.sessionRenderer());
+        // `animation_graph` draws the state graph sheet's own picture.
+        @import("state_graph_png.zig").install(session);
         // The editor's controllers answer the game's rumble and the agent's
         // `rumble` tool (docs/PROJECT_FORMAT.md -> "Rumble").
         session.setHaptics(sdl_keys.hapticsDevice());
