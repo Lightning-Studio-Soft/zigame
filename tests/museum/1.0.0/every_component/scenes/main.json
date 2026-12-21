@@ -1,0 +1,4219 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    {
+      "id": 0,
+      "name": "Camera",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 2.6, 6.5],
+          "rotation": [-0.15643448, 0, 0, 0.98768836],
+          "scale": [1, 1, 1]
+        },
+        "Camera": {
+          "mode": "perspective",
+          "fov": 50,
+          "ortho_size": 10,
+          "near": 0.1,
+          "far": 1000,
+          "priority": 0,
+          "active": true
+        },
+        "FollowCamera": {
+          "target": 7,
+          "preset": "third_person",
+          "offset": [0, 3, 7],
+          "damping": 6,
+          "dead_zone": 0,
+          "look_ahead": 0,
+          "use_bounds": false,
+          "bounds_min": [-100, -100, -100],
+          "bounds_max": [100, 100, 100],
+          "enabled": true,
+          "fade_occluders": true,
+          "fade_radius": 0.75,
+          "fade_near": 1,
+          "fade_opacity": 0.25,
+          "pull_in": true,
+          "pull_in_radius": 0.3
+        }
+      }
+    },
+    {
+      "id": 1,
+      "name": "Sun",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 10, 0],
+          "rotation": [-0.38268343, 0, 0, 0.9238795],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "directional",
+          "color": [1, 0.96, 0.9, 1],
+          "intensity": 2,
+          "range": 10,
+          "inner_cone": 30,
+          "outer_cone": 45,
+          "cast_shadows": true,
+          "shadow_cascades": 1,
+          "shadow_distance": 40,
+          "cascade_blend": 0.1,
+          "shadow_softness": 0
+        }
+      }
+    },
+    {
+      "id": 2,
+      "name": "Crate Template",
+      "parent": null,
+      "prefab": {
+        "source": "prefabs/crate.json",
+        "ids": {"1": 3}
+      },
+      "components": {
+        "Transform": {
+          "position": [-6, 1, 10]
+        }
+      }
+    },
+    {
+      "id": 4,
+      "name": "Crate Copy",
+      "parent": null,
+      "prefab": {
+        "source": "prefabs/crate.json",
+        "ids": {"1": 5}
+      },
+      "components": {
+        "Transform": {
+          "position": [-7, 2, 11]
+        }
+      }
+    },
+    {
+      "id": 6,
+      "name": "Ground",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Tag": {
+          "value": "ground"
+        },
+        "Terrain": {
+          "size": 48,
+          "resolution": 32,
+          "height": 2,
+          "frequency": 0.04,
+          "octaves": 3,
+          "seed": 5,
+          "material": "#6a994e",
+          "cast_shadows": false,
+          "receive_shadows": false
+        }
+      }
+    },
+    {
+      "id": 7,
+      "name": "Walker",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 4, 4],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#e0a458",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "player"
+        },
+        "AudioListener": {
+          "active": true,
+          "master_volume": 1
+        },
+        "CharacterBody": {
+          "radius": 0.4,
+          "height": 1.8,
+          "max_slope_deg": 45,
+          "step_height": 0.3,
+          "gravity_scale": 1,
+          "mass": 70,
+          "lock_2d": false,
+          "collide_characters": true,
+          "layer": ""
+        },
+        "Health": {
+          "max": 80,
+          "current": 40,
+          "invulnerable": 1,
+          "destroy_on_death": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        },
+        "Respawn": {
+          "delay": 2,
+          "reset_health": false,
+          "point": [0, 4, 4],
+          "has_point": true,
+          "lives": 3,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        },
+        "PlayerController": {
+          "preset": "platformer",
+          "speed": 6,
+          "acceleration": 40,
+          "air_control": 0.6,
+          "jump_height": 1.4,
+          "coyote_time": 0.12,
+          "jump_buffer": 0.12,
+          "variable_jump": true,
+          "jump_cut": 0.4,
+          "rotate_to_move": false,
+          "turn_speed": 720,
+          "look_sensitivity": 180,
+          "pitch_min": -80,
+          "pitch_max": 80,
+          "enabled": true,
+          "horizontal_action": "Horizontal",
+          "vertical_action": "Vertical",
+          "jump_action": "jump",
+          "look_x_action": "LookX",
+          "look_y_action": "LookY",
+          "reactions": []
+        },
+        "Persist": {
+          "key": "walker",
+          "active": false
+        }
+      }
+    },
+    {
+      "id": 8,
+      "name": "Cat CharacterBody",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [3, 4, 6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#b56576",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "npc"
+        },
+        "CharacterBody": {
+          "radius": 0.3,
+          "height": 1.6,
+          "max_slope_deg": 40,
+          "step_height": 0.25,
+          "gravity_scale": 1.5,
+          "mass": 60,
+          "lock_2d": true,
+          "collide_characters": false,
+          "layer": "props",
+          "crouch_height": 0.9,
+          "crouch": true
+        },
+        "PlayerController": {
+          "preset": "top_down",
+          "speed": 9,
+          "acceleration": 60,
+          "air_control": 0.9,
+          "jump_height": 2.1,
+          "coyote_time": 0.18,
+          "jump_buffer": 0.18,
+          "variable_jump": false,
+          "jump_cut": 0.6,
+          "rotate_to_move": true,
+          "turn_speed": 1080,
+          "look_sensitivity": 270,
+          "pitch_min": -60,
+          "pitch_max": 60,
+          "enabled": false,
+          "horizontal_action": "MoveX",
+          "vertical_action": "MoveY",
+          "jump_action": "leap",
+          "look_x_action": "TurnX",
+          "look_y_action": "TurnY",
+          "crouch_action": "duck",
+          "crouch_speed": 4.5,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        },
+        "PlayerSlot": {
+          "slot": 2
+        }
+      }
+    },
+    {
+      "id": 9,
+      "name": "Crate 1",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-3, 3, -2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#c9b784",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "crate"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.2,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "ImpactSound": {
+          "material": "wood",
+          "clip": "assets/sounds/blip.wav",
+          "threshold": 0.75,
+          "max_impulse": 30,
+          "volume": 1.5,
+          "pitch_low": 1.275,
+          "pitch_high": 1.725,
+          "cooldown": 0.225,
+          "bus": "ui",
+          "pairs": [
+            {
+              "other": "stone",
+              "clip": "assets/sounds/blip.wav",
+              "volume": 0.8,
+              "pitch": 1.2
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 10,
+      "name": "Crate 2",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2.7, 4.2, -1.8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#c9b784",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "crate"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.2,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 11,
+      "name": "Crate 3",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2.4, 5.4, -1.6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#c9b784",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "crate"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.2,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 12,
+      "name": "Crate 4",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2.1, 6.6, -1.4],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#c9b784",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "crate"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.2,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.4, 0.4, 0.4],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 13,
+      "name": "Cat RigidBody",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [6, 3, -4],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#5e548e",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "prop"
+        },
+        "RigidBody": {
+          "motion": "kinematic",
+          "mass": 2,
+          "restitution": 0.6,
+          "friction": 0.7,
+          "linear_damping": 0.075,
+          "angular_damping": 0.075,
+          "gravity_scale": 1.5,
+          "lock_rotation": true,
+          "is_trigger": true,
+          "ccd": true
+        },
+        "Collider": {
+          "shape": "sphere",
+          "size": [0.4, 0.6, 0.4],
+          "radius": 0.4,
+          "height": 1.5,
+          "offset": [0, 0.1, 0],
+          "mesh": "assets/models/two-nodes.gltf",
+          "layer": "props",
+          "enabled": false,
+          "scaled": true,
+          "one_way": true,
+          "one_way_normal": [0, 0, 1]
+        }
+      }
+    },
+    {
+      "id": 14,
+      "name": "Vase",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2.4, 0.6, -1.6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#e07a5f",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "prop"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.35, 0.35, 0.35],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Breakable": {
+          "pieces": "assets/models/two-nodes.gltf",
+          "threshold": 2,
+          "piece_mass": 0.5,
+          "despawn_after": 4,
+          "scatter": 0.25,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 15,
+      "name": "Joint Anchor",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [8, 5, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#444444",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "anchor"
+        },
+        "RigidBody": {
+          "motion": "static",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.2, 0.2, 0.2],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 16,
+      "name": "Pendulum",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [9.5, 5, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#f2cc8f",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "prop"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.25, 0.25, 0.25],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "point",
+          "target": 15,
+          "anchor": [0, 0, 0],
+          "axis": [0, 1, 0],
+          "limited": false,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 45,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 17,
+      "name": "Cat Joint",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [8, 3, 2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#81b29a",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "prop"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.25, 0.25, 0.25],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 15,
+          "anchor": [0.5, 1, 1.5],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": -30,
+          "limit_max": 30,
+          "cone_angle": 30,
+          "target_anchor": [0.5, 1, 1.5],
+          "min_distance": 0.5,
+          "max_distance": 2,
+          "spring_frequency": 2,
+          "spring_damping": 0.7,
+          "motor": "velocity",
+          "motor_target": 1,
+          "motor_max_force": 10,
+          "friction": 1,
+          "break_force": 1000,
+          "collide_connected": true,
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": 18,
+      "name": "Cat Rope",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [7, 6, -2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Tag": {
+          "value": "prop"
+        },
+        "Rope": {
+          "target": 15,
+          "anchor": [0.5, 1, 1.5],
+          "target_anchor": [0.5, 1, 1.5],
+          "length": 2,
+          "winch_speed": 2,
+          "segments": 4,
+          "radius": 0.05,
+          "mass": 0.5,
+          "stiffness": 1,
+          "material": "#553311",
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": 19,
+      "name": "Cat Vehicle",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-10, 3, 8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#3d405b",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "vehicle"
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1, 0.4, 2],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Vehicle": {
+          "wheel_radius": 0.6,
+          "wheel_width": 0.45,
+          "half_track": 1.35,
+          "front_axle": -1.95,
+          "rear_axle": 1.95,
+          "wheel_height": 0.25,
+          "suspension_min": 0.45,
+          "suspension_max": 0.75,
+          "suspension_frequency": 2.25,
+          "suspension_damping": 0.75,
+          "max_steer_deg": 45,
+          "engine_torque": 750,
+          "max_rpm": 9000,
+          "drive": "front",
+          "brake_torque": 2250,
+          "handbrake_torque": 6000,
+          "anti_roll": 1500,
+          "max_tilt_deg": 90,
+          "throttle": 0.5,
+          "steering": 0.25,
+          "brake": 0.25,
+          "handbrake": 0.5,
+          "throttle_action": "Gas",
+          "steer_action": "SteerX",
+          "brake_action": "brake",
+          "handbrake_action": "drift",
+          "wheel_front_left": 20,
+          "wheel_front_right": 21,
+          "wheel_rear_left": 22,
+          "wheel_rear_right": 23,
+          "enabled": false,
+          "layout": "motorcycle",
+          "max_lean_deg": 67.5,
+          "wheels": [
+            {
+              "position": [-0.9, -0.3, -1.3],
+              "radius": 0.35,
+              "steer": 1,
+              "driven": true,
+              "handbrake": true,
+              "entity": 20
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 20,
+      "name": "Wheel FL",
+      "parent": 19,
+      "components": {
+        "Transform": {
+          "position": [-0.9, -0.3, -1.3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#222222",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        }
+      }
+    },
+    {
+      "id": 21,
+      "name": "Wheel FR",
+      "parent": 19,
+      "components": {
+        "Transform": {
+          "position": [0.9, -0.3, -1.3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#222222",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        }
+      }
+    },
+    {
+      "id": 22,
+      "name": "Wheel RL",
+      "parent": 19,
+      "components": {
+        "Transform": {
+          "position": [-0.9, -0.3, 1.3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#222222",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        }
+      }
+    },
+    {
+      "id": 23,
+      "name": "Wheel RR",
+      "parent": 19,
+      "components": {
+        "Transform": {
+          "position": [0.9, -0.3, 1.3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#222222",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        }
+      }
+    },
+    {
+      "id": 24,
+      "name": "Cat Buoyancy",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [12, 0.5, -8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Buoyancy": {
+          "size": [4, 1, 4],
+          "offset": [0, 0.5, 0],
+          "buoyancy": 2.25,
+          "linear_drag": 0.75,
+          "angular_drag": 0.075,
+          "flow": [0.5, 0, 0],
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": 25,
+      "name": "Cat Water",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [12, 0.6, -8],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Water": {
+          "size": [8, 8],
+          "resolution": 16,
+          "color": [0.3, 0.55, 0.7, 0.55],
+          "wave_height": 0.3,
+          "wave_length": 4,
+          "wave_speed": 1.8,
+          "direction": 45,
+          "roughness": 0.12
+        }
+      }
+    },
+    {
+      "id": 26,
+      "name": "Platform",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-6, 2, -6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2, 0.2, 2]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#9a8c98",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "platform"
+        },
+        "RigidBody": {
+          "motion": "kinematic",
+          "mass": 1,
+          "restitution": 0.3,
+          "friction": 0.5,
+          "linear_damping": 0.05,
+          "angular_damping": 0.05,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [1, 0.1, 1],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Mover": {
+          "mode": "oscillate",
+          "enabled": true,
+          "speed": 2,
+          "wait": 0,
+          "loop": "loop",
+          "axis": [1, 0, 0],
+          "amplitude": 2,
+          "period": 3,
+          "degrees_per_second": 90,
+          "target": null,
+          "turn_speed": 180,
+          "points": [],
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 27,
+      "name": "Cat Mover",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-8, 2, -6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Mover": {
+          "mode": "oscillate",
+          "enabled": false,
+          "speed": 3,
+          "wait": 0.25,
+          "loop": "ping_pong",
+          "axis": [0.5, 2, 1.5],
+          "amplitude": 2,
+          "period": 3,
+          "degrees_per_second": 135,
+          "target": 7,
+          "turn_speed": 270,
+          "points": [
+            {
+              "position": [1, 0, 0]
+            }
+          ],
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 28,
+      "name": "Windmill",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [5, 2, 6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [2, 0.2, 0.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#f4f1de",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Spinner": {
+          "axis": [0, 1, 0],
+          "degrees_per_second": 120,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 29,
+      "name": "Cat Spinner",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [5, 3, 7],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Spinner": {
+          "axis": [1, 0, 0],
+          "degrees_per_second": 45,
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": 30,
+      "name": "Skinned Cat",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4, 1.5, 6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "assets/models/skinned-animated.gltf",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "actor"
+        },
+        "Animator": {
+          "clip": "Spin",
+          "speed": 0.5,
+          "playing": false,
+          "loop": false,
+          "time": 0.25,
+          "fade": 0.2,
+          "root_motion": true,
+          "step_fps": 12
+        },
+        "FootIk": {
+          "left_foot": "JointRoot",
+          "right_foot": "JointChild",
+          "ray_up": 0.75,
+          "ray_down": 0.75,
+          "weight": 0.5,
+          "enabled": false
+        },
+        "Morph": {
+          "weights": [0.1, 0.2, 0.3, 0.4],
+          "more_weights": [0.5, 0.6, 0.7, 0.8],
+          "replace": true,
+          "named": "smile"
+        }
+      }
+    },
+    {
+      "id": 31,
+      "name": "Skinned Dancer",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5.5, 1.5, 6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "assets/models/skinned-animated.gltf",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "actor"
+        },
+        "Animator": {
+          "clip": "Spin",
+          "speed": 1,
+          "playing": true,
+          "loop": true,
+          "time": 0,
+          "fade": 0,
+          "root_motion": false,
+          "step_fps": 0
+        }
+      }
+    },
+    {
+      "id": 32,
+      "name": "Skinned Blend",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-7, 1.5, 6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "assets/models/skinned-animated.gltf",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "actor"
+        },
+        "Animator": {
+          "clip": "SpinBlend",
+          "speed": 1,
+          "playing": true,
+          "loop": true,
+          "time": 0,
+          "fade": 0,
+          "root_motion": false,
+          "step_fps": 0
+        },
+        "BlendTree": {
+          "name": "SpinBlend",
+          "mode": "two_d",
+          "x": 0.5,
+          "y": 0.25,
+          "sync": false,
+          "phase": 0.1,
+          "motions": [
+            {
+              "clip": "Spin",
+              "x": 1,
+              "y": 1,
+              "speed": 1.5
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 33,
+      "name": "Cat BoneAttachment",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5.5, 2.5, 6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.2, 0.2, 0.2]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffd166",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "actor"
+        },
+        "BoneAttachment": {
+          "target": 31,
+          "bone": "JointChild",
+          "offset": [0, 0.2, 0],
+          "follow_rotation": false,
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": 34,
+      "name": "Cat Cloth",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-9, 3, 2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Cloth": {
+          "preset": "mesh",
+          "mesh": "assets/models/pinned-sheet.gltf",
+          "material": "#aa3355",
+          "skeleton": 30,
+          "body": 30,
+          "cols": 12,
+          "rows": 12,
+          "width": 1.5,
+          "height": 1.41,
+          "top_radius": 0.2475,
+          "bottom_radius": 0.078,
+          "density": 0.33,
+          "shrink": 0.9,
+          "thickness": 0.012,
+          "stretch_compliance": 0,
+          "shear_compliance": 0.0001,
+          "bend_compliance": 0.0009,
+          "damping": 1.275,
+          "friction": 0.675,
+          "substeps": 4,
+          "wind": [1, 0, 0],
+          "turbulence": 0.5,
+          "drag": 0.0375,
+          "pin_mode": "top_corners",
+          "max_tether": 1,
+          "self_collision": false,
+          "collide_world": false,
+          "layer": 1,
+          "double_sided": false,
+          "cast_shadows": false,
+          "receive_shadows": false,
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": 35,
+      "name": "Cape",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-9, 3.5, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Cloth": {
+          "preset": "sheet",
+          "mesh": "",
+          "material": "#e63946",
+          "skeleton": null,
+          "body": null,
+          "cols": 8,
+          "rows": 8,
+          "width": 1,
+          "height": 0.94,
+          "top_radius": 0.165,
+          "bottom_radius": 0.052,
+          "density": 0.22,
+          "shrink": 1,
+          "thickness": 0.008,
+          "stretch_compliance": 0.000005,
+          "shear_compliance": 0.00004,
+          "bend_compliance": 0.0006,
+          "damping": 0.85,
+          "friction": 0.45,
+          "substeps": 8,
+          "wind": [0, 0, 0],
+          "turbulence": 0,
+          "drag": 0.025,
+          "pin_mode": "top",
+          "max_tether": 0,
+          "self_collision": true,
+          "collide_world": true,
+          "layer": 0,
+          "double_sided": true,
+          "cast_shadows": true,
+          "receive_shadows": true,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 36,
+      "name": "Cat ClothCollider",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-9, 2, 2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "ClothCollider": {
+          "kind": "sphere",
+          "target": 30,
+          "bone": "JointRoot",
+          "offset_a": [0.5, 1, 1.5],
+          "offset_b": [0.5, 0.6, 1.5],
+          "radius_a": 0.135,
+          "radius_b": 0.09,
+          "size": [0.8, 1.3, 1.8],
+          "margin": 0.01,
+          "friction": 0.675,
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": 37,
+      "name": "Cat MeshRenderer",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [2, 1.5, -6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#3366cc",
+          "variant": "Beach",
+          "visible": false,
+          "cast_shadows": false,
+          "receive_shadows": false,
+          "detail_levels": false
+        }
+      }
+    },
+    {
+      "id": 38,
+      "name": "Cat Material",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [3.5, 1.5, -6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [0.75, 0.75, 0.75, 0.75],
+          "metallic": 0.25,
+          "roughness": 0.75,
+          "emissive": [0.25, 0.25, 0.25, 0.75],
+          "emissive_strength": 1.5,
+          "normal_scale": 1.5,
+          "occlusion_strength": 0.5,
+          "alpha": 0.75,
+          "alpha_mode": "cutout",
+          "alpha_cutoff": 0.75,
+          "uv_scale": [1.5, 2],
+          "uv_offset": [0.5, 1],
+          "double_sided": true,
+          "unlit": true,
+          "base_color_texture": "assets/textures/dot.png",
+          "metallic_roughness_texture": "assets/textures/dot.png",
+          "normal_texture": "assets/textures/dot.png",
+          "occlusion_texture": "assets/textures/dot.png",
+          "emissive_texture": "assets/textures/dot.png",
+          "model": "toon",
+          "toon_bands": 2,
+          "toon_thresholds": [0.25, 0.47, 0.63, 0.71],
+          "toon_softness": [0.29, 0.29, 0.29, 0.29],
+          "shadow_tint": [0.3, 0.25, 0.45, 0.75],
+          "rim_width": 0.25,
+          "rim_color": [0.75, 0.75, 0.75, 0.75],
+          "specular_size": 0.25,
+          "specular_sharpness": 0.4,
+          "ramp_texture": "assets/textures/dot.png",
+          "shader": "assets/shaders/tint.wgsl",
+          "keep_base": true,
+          "ior": 2.25,
+          "specular": 0.5,
+          "specular_color": [0.75, 0.75, 0.75, 0.75],
+          "clearcoat": 0.25,
+          "clearcoat_roughness": 0.25,
+          "sheen_color": [0.25, 0.25, 0.25, 0.75],
+          "sheen_roughness": 0.45,
+          "anisotropy": 0.25,
+          "anisotropy_rotation": 0.25,
+          "iridescence": 0.25,
+          "iridescence_ior": 1.95,
+          "iridescence_thickness": 600,
+          "transmission": 0.25,
+          "thickness": 0.25,
+          "attenuation_distance": 0.25,
+          "attenuation_color": [0.75, 0.75, 0.75, 0.75],
+          "diffuse_transmission": 0.25,
+          "diffuse_transmission_color": [0.75, 0.75, 0.75, 0.75]
+        }
+      }
+    },
+    {
+      "id": 39,
+      "name": "Toon Head",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [8, 1.5, -6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Material": {
+          "base_color": [1, 0.85, 0.75, 1],
+          "metallic": 0,
+          "roughness": 0.5,
+          "emissive": [0, 0, 0, 1],
+          "emissive_strength": 1,
+          "normal_scale": 1,
+          "alpha": 1,
+          "alpha_mode": "blend",
+          "alpha_cutoff": 0.5,
+          "uv_scale": [1, 1],
+          "uv_offset": [0, 0],
+          "double_sided": false,
+          "unlit": false,
+          "base_color_texture": "",
+          "metallic_roughness_texture": "",
+          "normal_texture": "",
+          "emissive_texture": "",
+          "model": "toon",
+          "toon_bands": 1,
+          "toon_thresholds": [0.5, 0.72, 0.88, 0.96],
+          "toon_softness": [0.04, 0.04, 0.04, 0.04],
+          "shadow_tint": [0.55, 0.5, 0.7, 1],
+          "rim_width": 0,
+          "rim_color": [1, 1, 1, 1],
+          "specular_size": 0,
+          "specular_sharpness": 0.8,
+          "ramp_texture": "",
+          "shader": "",
+          "keep_base": false
+        },
+        "FaceShading": {
+          "enabled": false,
+          "texture": "assets/textures/dot.png",
+          "head": 39,
+          "softness": 0.05
+        }
+      }
+    },
+    {
+      "id": 40,
+      "name": "Cat Lod",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [5, 1.5, -6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#7f5539",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Lod": {
+          "mesh1": "sphere",
+          "distance1": 10,
+          "mesh2": "cube",
+          "distance2": 30,
+          "cull_distance": 80
+        },
+        "Occluder": {
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": 41,
+      "name": "Cat Outline",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [6.5, 1.5, -6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#b08968",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Outline": {
+          "enabled": false,
+          "width": 3,
+          "color": [0.25, 0.25, 0.25, 0.75],
+          "vertex_alpha_width": true
+        },
+        "HitFlash": {
+          "color": [0.75, 0.75, 0.75, 0.75],
+          "strength": 0.5,
+          "decay": 3
+        }
+      }
+    },
+    {
+      "id": 42,
+      "name": "Cat Camera",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 6, 12],
+          "rotation": [-0.25881907, 0, 0, 0.96592593],
+          "scale": [1, 1, 1]
+        },
+        "Camera": {
+          "mode": "orthographic",
+          "fov": 70,
+          "ortho_size": 12,
+          "near": 0.2,
+          "far": 500,
+          "priority": 1,
+          "active": false
+        },
+        "AudioListener": {
+          "active": false,
+          "master_volume": 0.8
+        },
+        "PostProcess": {
+          "enabled": false,
+          "exposure": 0.25,
+          "tonemap": "reinhard",
+          "bloom": 0.25,
+          "bloom_threshold": 1.5,
+          "vignette": 0.25,
+          "saturation": 1.5,
+          "contrast": 1.5,
+          "color_tint": [0.75, 0.75, 0.75, 0.75],
+          "chromatic_aberration": 0.25,
+          "film_grain": 0.25,
+          "grain_seed": 0.25,
+          "fxaa": true,
+          "ssao": 0.25,
+          "ssao_radius": 0.75,
+          "ssr": 0.25,
+          "ssr_distance": 45,
+          "ssr_thickness": 0.375,
+          "ssr_max_roughness": 0.75,
+          "depth_of_field": 0.25,
+          "focus_distance": 15,
+          "focus_range": 4.5,
+          "motion_blur": 0.25,
+          "taa": true,
+          "edges": 0.25,
+          "edge_color": [0.25, 0.25, 0.25, 0.75],
+          "edge_thickness": 2.25,
+          "lut": "assets/warm.cube",
+          "lut_strength": 0.5,
+          "pixelate": 0.25,
+          "posterize": 0.25,
+          "dither": 0.25,
+          "halftone": 0.25,
+          "halftone_size": 9,
+          "painterly": 0.25,
+          "crt": 0.25,
+          "crt_curvature": 0.25,
+          "god_rays": 0.25,
+          "god_rays_density": 0.81,
+          "speed_lines": 0.25,
+          "impact_frames": 1,
+          "impact_style": "posterize"
+        },
+        "FollowCamera": {
+          "target": 7,
+          "preset": "top_down",
+          "offset": [0, 8, 6],
+          "damping": 9,
+          "dead_zone": 0.25,
+          "look_ahead": 0.25,
+          "use_bounds": true,
+          "bounds_min": [-99.5, -99, -98.5],
+          "bounds_max": [100.5, 101, 101.5],
+          "enabled": false,
+          "fade_occluders": false,
+          "fade_radius": 1.125,
+          "fade_near": 1.5,
+          "fade_opacity": 0.375,
+          "pull_in": false,
+          "pull_in_radius": 0.45
+        },
+        "FightCamera": {
+          "stage": 60,
+          "distance": 4.8,
+          "max_distance": 9.75,
+          "zoom": 0.9,
+          "height": 1.95,
+          "look_height": 1.5,
+          "follow": 18,
+          "shake": 0.009,
+          "cinematic": false,
+          "cinematic_offset": [1.6, 2.3, 3.1]
+        }
+      }
+    },
+    {
+      "id": 43,
+      "name": "Cat Light",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-3, 5, -3],
+          "rotation": [-0.7071068, 0, 0, 0.70710677],
+          "scale": [1, 1, 1]
+        },
+        "Light": {
+          "kind": "spot",
+          "color": [0.75, 0.75, 0.75, 0.75],
+          "intensity": 3,
+          "range": 15,
+          "inner_cone": 20,
+          "outer_cone": 35,
+          "cast_shadows": false,
+          "shadow_cascades": 2,
+          "shadow_distance": 30,
+          "cascade_blend": 0.15,
+          "shadow_softness": 0.25
+        }
+      }
+    },
+    {
+      "id": 44,
+      "name": "Cat Light2D",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 2, -9],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Light2D": {
+          "kind": "ambient",
+          "color": [0.75, 0.75, 0.75, 0.75],
+          "intensity": 1.5,
+          "radius": 6,
+          "falloff": 3,
+          "height": 2
+        }
+      }
+    },
+    {
+      "id": 45,
+      "name": "Cat Environment",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Environment": {
+          "sky": "atmosphere",
+          "sky_color": [0.55, 0.7, 0.45, 0.75],
+          "zenith_color": [0.31, 0.41, 0.7, 0.75],
+          "horizon_color": [0.57, 0.65, 0.27, 0.75],
+          "ground_color": [0.35, 0.34, 0.33, 0.75],
+          "hdri": "assets/skies/sky.hdr",
+          "hdri_rotation": 0.25,
+          "sky_intensity": 1.5,
+          "ambient_intensity": 1.5,
+          "reflection_intensity": 1.5,
+          "fog": "linear",
+          "fog_color": [0.57, 0.65, 0.27, 0.75],
+          "fog_start": 15,
+          "fog_end": 120,
+          "fog_density": 0.03,
+          "fog_height": 0.25,
+          "fog_height_falloff": 0.25,
+          "shadow_quality": "medium",
+          "time_of_day": 9,
+          "day_length": 360,
+          "sun_tilt": 30,
+          "sun_intensity": 30,
+          "atmosphere_height": 0.25,
+          "atmosphere_density": 1.5
+        }
+      }
+    },
+    {
+      "id": 46,
+      "name": "Cat Decal",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1, 0.5, 2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Decal": {
+          "texture": "assets/textures/dot.png",
+          "color": [0.75, 0.75, 0.75, 0.75],
+          "size": [2, 1, 2],
+          "blend": "multiply",
+          "normal_fade": 0.75,
+          "order": 1
+        }
+      }
+    },
+    {
+      "id": 47,
+      "name": "Cat ReflectionProbe",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 2, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "ReflectionProbe": {
+          "size": [6, 6, 6],
+          "intensity": 0.5,
+          "resolution": 64,
+          "realtime": true
+        }
+      }
+    },
+    {
+      "id": 48,
+      "name": "Cat Sprite",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2, 2, -9],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Sprite": {
+          "texture": "assets/textures/dot.png",
+          "size": [2, 2],
+          "pivot": [0.25, 0.25],
+          "color": [0.75, 0.75, 0.75, 0.75],
+          "flip_x": true,
+          "flip_y": true,
+          "frame": 1,
+          "frames": [2, 2],
+          "layer": 1,
+          "billboard": true,
+          "filter": "linear"
+        },
+        "SpriteAnimator": {
+          "state": "blink",
+          "playing": false,
+          "speed": 2,
+          "clips": [
+            {
+              "name": "blink",
+              "first": 1,
+              "count": 2,
+              "fps": 6,
+              "loop": false
+            }
+          ],
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        },
+        "SpriteLighting": {
+          "normal_map": "assets/textures/dot.png",
+          "normal_strength": 0.5,
+          "lit": false
+        }
+      }
+    },
+    {
+      "id": 49,
+      "name": "Flipbook",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4, 2, -9],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Sprite": {
+          "texture": "assets/textures/dot.png",
+          "size": [1, 1],
+          "pivot": [0.5, 0.5],
+          "color": [1, 1, 1, 1],
+          "flip_x": false,
+          "flip_y": false,
+          "frame": 0,
+          "frames": [2, 2],
+          "layer": 0,
+          "billboard": false,
+          "filter": "auto"
+        },
+        "SpriteAnimator": {
+          "state": "loop",
+          "playing": true,
+          "speed": 1,
+          "clips": [
+            {
+              "name": "loop",
+              "first": 0,
+              "count": 4,
+              "fps": 8,
+              "loop": true
+            }
+          ],
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 50,
+      "name": "Cat Tilemap",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [2, 2, -9],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Tilemap": {
+          "tileset": "assets/textures/dot.png",
+          "tile_size": [8, 8],
+          "columns": 2,
+          "width": 4,
+          "height": 2,
+          "cell_size": [0.5, 0.5],
+          "layer": 1,
+          "map": "assets/tiles.txt",
+          "filter": "linear",
+          "solid": "filled",
+          "solid_first": 1,
+          "solid_last": 2,
+          "solid_depth": 0.5,
+          "auto_tile": true,
+          "auto_base": 1,
+          "solid_layer": "tiles"
+        }
+      }
+    },
+    {
+      "id": 51,
+      "name": "Cat Planet",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-300, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Planet": {
+          "radius": 8,
+          "seed": 3,
+          "max_height": 2,
+          "graph": "assets/seedworld.gen.json",
+          "edits": "assets/planet.edits.json",
+          "resolution": 8,
+          "detail": 1,
+          "lod_distance": 2,
+          "material": "#887766",
+          "cast_shadows": false,
+          "receive_shadows": false,
+          "collision": false,
+          "structures": "assets/ruins.wfc.json"
+        }
+      }
+    },
+    {
+      "id": 52,
+      "name": "Cat TerrainVolume",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [300, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "TerrainVolume": {
+          "size": [16, 8, 16],
+          "seed": 4,
+          "max_height": 3,
+          "graph": "assets/seedworld.gen.json",
+          "edits": "assets/volume.edits.json",
+          "resolution": 8,
+          "detail": 1,
+          "lod_distance": 2,
+          "material": "#998877",
+          "cast_shadows": false,
+          "receive_shadows": false,
+          "collision": false,
+          "structures": "assets/ruins.wfc.json"
+        }
+      }
+    },
+    {
+      "id": 53,
+      "name": "Cat FloatingOrigin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "FloatingOrigin": {
+          "enabled": false,
+          "focus": 7,
+          "threshold": 2048,
+          "cell": 256,
+          "origin_x": 1,
+          "origin_y": -1,
+          "origin_z": 2,
+          "shifts": 3
+        }
+      }
+    },
+    {
+      "id": 54,
+      "name": "Fountain",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [3, 0.5, 3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "ParticleEmitter": {
+          "rate": 20,
+          "burst": 0,
+          "lifetime": 1.5,
+          "lifetime_jitter": 0,
+          "speed": 2,
+          "speed_jitter": 0.5,
+          "direction": [0, 1, 0],
+          "spread_deg": 15,
+          "gravity": [0, -9.81, 0],
+          "drag": 0,
+          "size_start": 0.15,
+          "size_end": 0,
+          "color_start": [1, 1, 1, 1],
+          "color_end": [1, 1, 1, 0],
+          "shape": "point",
+          "shape_size": [0.3, 0.3, 0.3],
+          "local_space": false,
+          "looping": true,
+          "playing": true,
+          "max_particles": 256,
+          "blend": "alpha",
+          "texture": "",
+          "seed": 3,
+          "rotation_deg": 0,
+          "rotation_jitter_deg": 0,
+          "spin_deg": 0,
+          "spin_jitter_deg": 0,
+          "sub_emitter": null,
+          "sub_emit_on": "death",
+          "sub_emit_count": 4,
+          "collision": "none",
+          "ground_height": 0,
+          "bounce": 0.4,
+          "friction": 0.1,
+          "die_on_collision": false,
+          "render": "billboard",
+          "mesh": "",
+          "spin_axis": [0, 0, 0],
+          "trail_seconds": 0.25,
+          "simulation": "cpu"
+        }
+      }
+    },
+    {
+      "id": 55,
+      "name": "Cat ParticleEmitter",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [4, 0.5, 3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "ParticleEmitter": {
+          "rate": 12,
+          "burst": 8,
+          "lifetime": 2.25,
+          "lifetime_jitter": 0.25,
+          "speed": 3,
+          "speed_jitter": 0.75,
+          "direction": [0.5, 2, 1.5],
+          "spread_deg": 22.5,
+          "gravity": [0.5, -8.81, 1.5],
+          "drag": 0.25,
+          "size_start": 0.225,
+          "size_end": 0.25,
+          "color_start": [0.75, 0.75, 0.75, 0.75],
+          "color_end": [0.75, 0.75, 0.75, 0.25],
+          "shape": "sphere",
+          "shape_size": [0.8, 1.3, 1.8],
+          "local_space": true,
+          "looping": false,
+          "playing": false,
+          "max_particles": 64,
+          "blend": "additive",
+          "texture": "assets/textures/dot.png",
+          "seed": 9,
+          "rotation_deg": 0.25,
+          "rotation_jitter_deg": 0.25,
+          "spin_deg": 0.25,
+          "spin_jitter_deg": 0.25,
+          "sub_emitter": 54,
+          "sub_emit_on": "collision",
+          "sub_emit_count": 5,
+          "collision": "ground",
+          "ground_height": 0.25,
+          "bounce": 0.6,
+          "friction": 0.15,
+          "die_on_collision": true,
+          "render": "mesh",
+          "mesh": "cube",
+          "spin_axis": [0.5, 1, 1.5],
+          "trail_seconds": 0.375,
+          "simulation": "gpu"
+        }
+      }
+    },
+    {
+      "id": 56,
+      "name": "Cat Crowd",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [14, 0, 10],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Crowd": {
+          "capacity": 64,
+          "spawn_at_start": 12,
+          "spawn_radius": 3,
+          "region_size": 32,
+          "cell_size": 2,
+          "tick_rate": 20,
+          "speed": 2,
+          "radius": 0.3,
+          "separation": 1.5,
+          "climb_density": 9,
+          "climb_height": 4.5,
+          "climb_speed": 2.25,
+          "max_slope": 1.5,
+          "health": 3,
+          "target_tag": "player",
+          "avoid_layers": "props",
+          "mesh": "sphere",
+          "material": "#cc6633",
+          "unit_height": 0.6,
+          "seed": 7,
+          "attack_damage": 1,
+          "attack_range": 0.8,
+          "attack_tags": "hero",
+          "followers": 2,
+          "impostor_distance": 40,
+          "model": "assets/models/skinned-animated.gltf",
+          "walk_clip": "Spin",
+          "idle_clip": "Spin",
+          "look": "model",
+          "lod_model": "assets/models/skinned-animated.gltf",
+          "lod_distance": 30,
+          "attack_clip": "Spin",
+          "climb_clip": "Spin"
+        }
+      }
+    },
+    {
+      "id": 57,
+      "name": "Cat CrowdWaves",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [14, 0, 12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "CrowdWaves": {
+          "crowd": 56,
+          "enabled": false,
+          "count": 10,
+          "growth": 2,
+          "interval": 5,
+          "next_in": 2,
+          "radius": 3,
+          "waves": 3,
+          "wave": 1
+        }
+      }
+    },
+    {
+      "id": 58,
+      "name": "Fighter A",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-12, 0.5, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#ef476f",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Fighter": {
+          "moveset": "assets/fighters/juniper.moves.json",
+          "player": 2,
+          "input_prefix": "p2_",
+          "turn_model": false,
+          "health": 500,
+          "meter": 50,
+          "combo": 2,
+          "action": "walk_forward"
+        }
+      }
+    },
+    {
+      "id": 59,
+      "name": "Fighter B",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-14, 0.5, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "#118ab2",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Fighter": {
+          "moveset": "assets/fighters/juniper.moves.json",
+          "player": 1,
+          "input_prefix": "",
+          "turn_model": true,
+          "health": 0,
+          "meter": 0,
+          "combo": 0,
+          "action": "idle"
+        }
+      }
+    },
+    {
+      "id": 60,
+      "name": "Cat FightStage",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-13, 0.5, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "FightStage": {
+          "fighter_a": 58,
+          "fighter_b": 59,
+          "half_width": 6.75,
+          "max_distance": 5.25,
+          "start_distance": 3.6,
+          "round_seconds": 60,
+          "rounds_to_win": 3,
+          "intro_frames": 61,
+          "outro_frames": 121,
+          "time_left": 50,
+          "round": 2,
+          "wins_a": 1,
+          "wins_b": 1,
+          "phase": "fight",
+          "training": true,
+          "dummy": "stand",
+          "advantage": 5
+        }
+      }
+    },
+    {
+      "id": 61,
+      "name": "Cat AudioSource",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-1, 1, 1],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "AudioSource": {
+          "clip": "assets/sounds/blip.wav",
+          "bus": "ui",
+          "load": "stream",
+          "volume": 0.5,
+          "pitch": 1.25,
+          "pan": 0.25,
+          "looping": true,
+          "play_on_start": false,
+          "spatial": true,
+          "attenuation": "none",
+          "min_distance": 1.5,
+          "max_distance": 150,
+          "rolloff": 1.5,
+          "doppler_factor": 0.25
+        },
+        "AudioOcclusion": {
+          "volume": 0.6,
+          "cutoff": 1800,
+          "smoothing": 0.15,
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": 62,
+      "name": "Cat Music",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 1, 1],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Music": {
+          "track": "assets/sounds/blip.wav",
+          "volume": 0.5,
+          "looping": false,
+          "fade_in": 1.5,
+          "fade_out": 1.5,
+          "playing": false,
+          "bus": "sfx"
+        }
+      }
+    },
+    {
+      "id": 63,
+      "name": "Cat ReverbZone",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1, 1, 1],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "ReverbZone": {
+          "size": [6, 4, 6],
+          "offset": [0.5, 1, 1.5],
+          "fade": 1.5,
+          "wet": 0.525,
+          "room_size": 0.9,
+          "damping": 0.75,
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": 64,
+      "name": "Ticker",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Timer": {
+          "duration": 0.5,
+          "mode": "repeat",
+          "running": true,
+          "reactions": [
+            {
+              "on": "timer",
+              "event": "",
+              "do": "add_to_variable",
+              "target": "ticks",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 65,
+      "name": "Cat Timer",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Timer": {
+          "duration": 0.5,
+          "mode": "repeat",
+          "running": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 66,
+      "name": "Cat Lifetime",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [2, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Lifetime": {
+          "seconds": 5,
+          "destroy_on_end": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 67,
+      "name": "Cat Trigger",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [3, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Trigger": {
+          "size": [1, 1, 1],
+          "offset": [0.5, 1, 1.5],
+          "filter_tag": "hero",
+          "enabled": false,
+          "once": true,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 68,
+      "name": "Coin",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [2, 1.2, 4],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.3, 0.3, 0.3]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ffd60a",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "coin"
+        },
+        "Collectible": {
+          "collector_tag": "player",
+          "radius": 1.2,
+          "variable": "coins",
+          "amount": 1,
+          "sound": "",
+          "destroy_on_collect": true,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 69,
+      "name": "Cat Collectible",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [4, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Collectible": {
+          "collector_tag": "hero",
+          "radius": 1.5,
+          "variable": "gems",
+          "amount": 2,
+          "sound": "assets/sounds/blip.wav",
+          "destroy_on_collect": false,
+          "enabled": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 70,
+      "name": "Cat Damage",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [5, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Damage": {
+          "amount": 15,
+          "cooldown": 0.75,
+          "tag_filter": "enemy",
+          "knockback": 0.25,
+          "destroy_on_hit": true
+        },
+        "Hitbox": {
+          "size": [1, 1, 1],
+          "offset": [0, 0.5, 0],
+          "from_collider": true,
+          "enabled": false
+        }
+      }
+    },
+    {
+      "id": 71,
+      "name": "Crate Spawner",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-3, 6, 2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Spawner": {
+          "prefab": null,
+          "prefab_path": "prefabs/crate.json",
+          "interval": 0.75,
+          "count": 0,
+          "max_alive": 6,
+          "lifetime": 0,
+          "area": [2, 0, 2],
+          "offset": [0, 0, 0],
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 72,
+      "name": "Cat Spawner",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-3, 7, 2],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Spawner": {
+          "prefab": 12,
+          "prefab_path": "prefabs/crate.json",
+          "interval": 1,
+          "count": 4,
+          "max_alive": 3,
+          "lifetime": 3,
+          "area": [2, 0, 2],
+          "offset": [0, 1, 0],
+          "enabled": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 73,
+      "name": "Cat Projectile",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [6, 1, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.2, 0.2, 0.2]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "#ff006e",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Projectile": {
+          "speed": 6,
+          "direction": [1, 0, 0],
+          "lifetime": 2,
+          "damage": 5,
+          "radius": 0.2,
+          "hit_tag": "enemy",
+          "gravity": true,
+          "destroy_on_hit": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 74,
+      "name": "Turret",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [7, 1, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Shooter": {
+          "projectile": 73,
+          "rate": 1,
+          "muzzle": [0, 0, -1],
+          "action": "fire",
+          "auto": true,
+          "enabled": true,
+          "reactions": []
+        }
+      }
+    },
+    {
+      "id": 75,
+      "name": "Cat Shooter",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [8, 1, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Shooter": {
+          "projectile": 73,
+          "rate": 2,
+          "muzzle": [0, 0, -0.5],
+          "action": "shoot",
+          "auto": true,
+          "enabled": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 76,
+      "name": "Cat Checkpoint",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [9, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Checkpoint": {
+          "size": [1, 2, 2],
+          "offset": [0.5, 1, 1.5],
+          "respawn_offset": [0.5, 1, 1.5],
+          "filter_tag": "hero",
+          "enabled": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 77,
+      "name": "Cat Door",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [10, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#6d597a",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Door": {
+          "link": "gate",
+          "open": true,
+          "move": [0, 2, 0],
+          "speed": 3,
+          "enabled": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 78,
+      "name": "Cat Switch",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [11, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Switch": {
+          "link": "gate",
+          "trigger": "interact",
+          "size": [1, 1.5, 2],
+          "offset": [0.5, 1, 1.5],
+          "filter_tag": "hero",
+          "action": "use",
+          "toggle": false,
+          "state": true,
+          "momentary": true,
+          "enabled": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 79,
+      "name": "Cat SceneLoader",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [12, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "SceneLoader": {
+          "scene": "scenes/level_two.json",
+          "fade": 1,
+          "fade_in": 1,
+          "fade_color": [0.25, 0.25, 0.25, 0.75],
+          "mode": "additive",
+          "on_enter": false,
+          "size": [1, 1.5, 2],
+          "offset": [0.5, 1, 1.5],
+          "filter_tag": "hero",
+          "load_now": true,
+          "enabled": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 80,
+      "name": "Cat SaveTrigger",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [13, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "SaveTrigger": {
+          "slot": "museum",
+          "mode": "load",
+          "size": [1, 2, 2],
+          "offset": [0.5, 1, 1.5],
+          "filter_tag": "hero",
+          "cooldown": 3,
+          "now": true,
+          "enabled": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 81,
+      "name": "Cat Replicated",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [14, 0, -12],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Replicated": {
+          "fields": "Transform.position",
+          "velocity": false,
+          "priority": 1.5,
+          "precision": 0.0015,
+          "relevance": 0.25
+        }
+      }
+    },
+    {
+      "id": 82,
+      "name": "Scripted",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 1, -3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#06d6a0",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "Tag": {
+          "value": "scripted"
+        },
+        "Script": {
+          "path": "scripts/changer.lua",
+          "enabled": true
+        },
+        "HitFlash": {
+          "color": [1, 1, 1, 1],
+          "strength": 0,
+          "decay": 6
+        }
+      }
+    },
+    {
+      "id": 83,
+      "name": "Cat Script",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1, 1, -3],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Script": {
+          "path": "scripts/changer.lua",
+          "enabled": false,
+          "runs_while_paused": true
+        }
+      }
+    },
+    {
+      "id": 84,
+      "name": "Cat Transform",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [1.5, 2.5, -3.5],
+          "rotation": [0.23171523, 0.31491596, 0.0062132487, 0.92037904],
+          "scale": [0.5, 0.75, 1.25]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "#ffffff",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        }
+      }
+    },
+    {
+      "id": 85,
+      "name": "Cat Variables",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Variables": {
+          "vars": [
+            {
+              "name": "museum",
+              "kind": "flag",
+              "number": 3,
+              "text": "hello",
+              "flag": true,
+              "description": "every field"
+            },
+            {
+              "name": "coins",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": ""
+            },
+            {
+              "name": "gems",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": ""
+            },
+            {
+              "name": "ticks",
+              "kind": "number",
+              "number": 0,
+              "text": "",
+              "flag": false,
+              "description": ""
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 86,
+      "name": "Cat Levels",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Levels": {
+          "unlock": "all",
+          "score_variable": "coins",
+          "menu_screen": "pause",
+          "hud_screen": "title",
+          "complete_screen": "game_over",
+          "finished_screen": "game_over",
+          "levels": [
+            {
+              "name": "One",
+              "scene": "scenes/level_one.json"
+            }
+          ],
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 87,
+      "name": "Cat SubScenes",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "SubScenes": {
+          "scenes": [
+            {
+              "path": "scenes/level_one.json"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 88,
+      "name": "Cat Screens",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [0, 0, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Screens": {
+          "pause_screen": "pause",
+          "pause_action": "pause",
+          "screens": [
+            {
+              "name": "hud",
+              "path": "ui/hud.json",
+              "show_on_start": true
+            },
+            {
+              "name": "title",
+              "path": "ui/title.json",
+              "show_on_start": false
+            },
+            {
+              "name": "pause",
+              "path": "ui/pause.json",
+              "show_on_start": false
+            },
+            {
+              "name": "game_over",
+              "path": "ui/game_over.json",
+              "show_on_start": false
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 89,
+      "name": "Cat Screen",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-12, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Screen": {
+          "name": "museum",
+          "pauses_world": false,
+          "captures_input": false,
+          "order": 2,
+          "dim": 0.3,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 90,
+      "name": "Cat Label",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-11, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Label": {
+          "text": "Ticks {ticks}",
+          "size": 24,
+          "color": [0.75, 0.75, 0.75, 0.75],
+          "anchor": "top",
+          "offset": [0.5, 1],
+          "visible": false,
+          "world": true,
+          "world_offset": [0, 2, 0],
+          "max_distance": 50,
+          "hide_offscreen": true,
+          "font": "mono",
+          "weight": "bold",
+          "outline": 2,
+          "outline_color": [0.25, 0.25, 0.25, 0.75],
+          "shadow": 2,
+          "shadow_color": [0.25, 0.25, 0.25, 0.35]
+        }
+      }
+    },
+    {
+      "id": 91,
+      "name": "Cat Panel",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-10, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Panel": {
+          "color": "#203040",
+          "border_color": "#405060",
+          "border": 2,
+          "radius": 6,
+          "padding": 8,
+          "layout": "column",
+          "gap": 12,
+          "style": "card",
+          "image": "assets/textures/dot.png",
+          "image_slice": 4,
+          "glow": 4,
+          "glow_color": "#80a0ff",
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [0.5, 1],
+          "size": [100.5, 101],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": false
+        }
+      }
+    },
+    {
+      "id": 92,
+      "name": "Cat Bar",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-9, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Bar": {
+          "source": "{coins}",
+          "min": 10,
+          "max": 50,
+          "fill_color": "#e04040",
+          "color": "#203040",
+          "direction": "right_to_left",
+          "radius": 4,
+          "anchor": "top",
+          "pivot": "top",
+          "offset": [24.5, 25],
+          "size": [320.5, 25],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": false,
+          "visible": false
+        }
+      }
+    },
+    {
+      "id": 93,
+      "name": "Cat Image",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-8, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Image": {
+          "texture": "assets/textures/dot.png",
+          "fit": "stretch",
+          "tint": "#ffcc00",
+          "radius": 4,
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [0.5, 1],
+          "size": [256.5, 257],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": true,
+          "visible": false
+        }
+      }
+    },
+    {
+      "id": 94,
+      "name": "Cat Button",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-7, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Button": {
+          "label": "Press",
+          "text_size": 20,
+          "text_color": "#ffffff",
+          "color": "#335577",
+          "radius": 6,
+          "enabled": false,
+          "focusable": false,
+          "style": "primary",
+          "glow": 4,
+          "glow_color": "#88aaff",
+          "glow_strength": 1,
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [0.5, 1],
+          "size": [260.5, 1],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": true,
+          "visible": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 95,
+      "name": "Cat Text",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-6, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Text": {
+          "text": "@museum",
+          "text_size": 18,
+          "color": "#ffffff",
+          "text_align": "left",
+          "wrap": false,
+          "weight": "bold",
+          "outline": 1,
+          "outline_color": "#000000",
+          "shadow": 1,
+          "font": "mono",
+          "style": "body",
+          "glow": 2,
+          "glow_color": "#88aaff",
+          "glow_strength": 1,
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [0.5, 1],
+          "size": [80.5, 21],
+          "width_mode": "pixels",
+          "height_mode": "pixels",
+          "safe_area": true,
+          "visible": false
+        }
+      }
+    },
+    {
+      "id": 96,
+      "name": "Cat SaveSlots",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-5, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "SaveSlots": {
+          "mode": "latest",
+          "row_text": "{slot}: {playtime}",
+          "empty_text": "Nothing saved",
+          "delete_text": "Remove",
+          "confirm_text": "Sure",
+          "prompt_text": "Remove {slot}?",
+          "max_rows": 5,
+          "row_height": 40,
+          "gap": 18,
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [0.5, 1],
+          "size": [720.5, 1],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": true,
+          "visible": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 97,
+      "name": "Cat LevelSelect",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-4, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "LevelSelect": {
+          "row_text": "{number} {name}",
+          "done_text": "{number} {name} done",
+          "locked_text": "{number} shut",
+          "max_rows": 9,
+          "row_height": 40,
+          "gap": 18,
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [0.5, 1],
+          "size": [720.5, 1],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": true,
+          "visible": false,
+          "reactions": [
+            {
+              "on": "exit",
+              "event": "museum",
+              "do": "emit_event",
+              "target": "Nobody",
+              "value": "1"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": 98,
+      "name": "Cat Setting",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-3, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Setting": {
+          "setting": "volume.music",
+          "label": "Music",
+          "step": 0.2,
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [0.5, 1],
+          "size": [720.5, 1],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": true,
+          "visible": false
+        }
+      }
+    },
+    {
+      "id": 99,
+      "name": "Cat Credits",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [-2, 0, 14],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "Credits": {
+          "row_text": "- {credit}",
+          "empty_text": "Nobody yet",
+          "max_rows": 13,
+          "row_height": 32,
+          "gap": 6,
+          "text_size": 36,
+          "anchor": "top_left",
+          "pivot": "top_left",
+          "offset": [0.5, 1],
+          "size": [1200.5, 1],
+          "width_mode": "percent",
+          "height_mode": "percent",
+          "safe_area": true,
+          "visible": false
+        }
+      }
+    },
+    {
+      "id": 101,
+      "name": "Ragdoll",
+      "parent": null,
+      "components": {
+        "Transform": {
+          "position": [10, 2, 6],
+          "rotation": [0, 0, 0, 1],
+          "scale": [1, 1, 1]
+        },
+        "ActiveRagdoll": {
+          "strength": 1.5,
+          "max_torque": 30,
+          "frequency": 6,
+          "balance": 1.5,
+          "limp": true
+        }
+      }
+    },
+    {
+      "id": 102,
+      "name": "Pelvis",
+      "parent": 101,
+      "components": {
+        "Transform": {
+          "position": [0, 1.02, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.3, 0.18, 0.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 10.85,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.15, 0.09, 0.1],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        }
+      }
+    },
+    {
+      "id": 103,
+      "name": "Chest",
+      "parent": 101,
+      "components": {
+        "Transform": {
+          "position": [0, 1.33, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.34, 0.4, 0.2]
+        },
+        "MeshRenderer": {
+          "mesh": "cube",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 18.55,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "box",
+          "size": [0.17, 0.2, 0.1],
+          "radius": 0.5,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 102,
+          "anchor": [0, -0.21, 0],
+          "axis": [0, 1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 25,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 104,
+      "name": "Head",
+      "parent": 101,
+      "components": {
+        "Transform": {
+          "position": [0, 1.67, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.22, 0.22, 0.22]
+        },
+        "MeshRenderer": {
+          "mesh": "sphere",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 6.3,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "sphere",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.11,
+          "height": 2,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 103,
+          "anchor": [0, -0.13, 0],
+          "axis": [0, 1, 0],
+          "limited": true,
+          "limit_min": -40,
+          "limit_max": 40,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 105,
+      "name": "UpperArmLeft",
+      "parent": 101,
+      "components": {
+        "Transform": {
+          "position": [-0.24, 1.36, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.1, 0.32, 0.1]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 2.31,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.05,
+          "height": 0.32,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 103,
+          "anchor": [0, 0.16, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 80,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 106,
+      "name": "UpperArmRight",
+      "parent": 101,
+      "components": {
+        "Transform": {
+          "position": [0.24, 1.36, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.1, 0.32, 0.1]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 2.31,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.05,
+          "height": 0.32,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 103,
+          "anchor": [0, 0.16, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -45,
+          "limit_max": 45,
+          "cone_angle": 80,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 107,
+      "name": "ForearmLeft",
+      "parent": 101,
+      "components": {
+        "Transform": {
+          "position": [-0.24, 1.03, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.09, 0.3, 0.09]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.54,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.045,
+          "height": 0.3,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 105,
+          "anchor": [0, 0.15, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": 0,
+          "limit_max": 140,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        },
+        "Grab": {
+          "grab": true,
+          "target": 9,
+          "reach": false,
+          "break_force": 600
+        }
+      }
+    },
+    {
+      "id": 108,
+      "name": "ForearmRight",
+      "parent": 101,
+      "components": {
+        "Transform": {
+          "position": [0.24, 1.03, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.09, 0.3, 0.09]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 1.54,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.045,
+          "height": 0.3,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 106,
+          "anchor": [0, 0.15, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": 0,
+          "limit_max": 140,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 109,
+      "name": "ThighLeft",
+      "parent": 101,
+      "components": {
+        "Transform": {
+          "position": [-0.09, 0.72, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.14, 0.46, 0.14]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 8.4,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.07,
+          "height": 0.46,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 102,
+          "anchor": [0, 0.23, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 60,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 110,
+      "name": "ThighRight",
+      "parent": 101,
+      "components": {
+        "Transform": {
+          "position": [0.09, 0.72, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.14, 0.46, 0.14]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 8.4,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.07,
+          "height": 0.46,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "cone",
+          "target": 102,
+          "anchor": [0, 0.23, 0],
+          "axis": [0, -1, 0],
+          "limited": true,
+          "limit_min": -20,
+          "limit_max": 20,
+          "cone_angle": 60,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 111,
+      "name": "ShinLeft",
+      "parent": 101,
+      "components": {
+        "Transform": {
+          "position": [-0.09, 0.26, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.11, 0.44, 0.11]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4.9,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.055,
+          "height": 0.44,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 109,
+          "anchor": [0, 0.22, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": -140,
+          "limit_max": 0,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        }
+      }
+    },
+    {
+      "id": 112,
+      "name": "ShinRight",
+      "parent": 101,
+      "components": {
+        "Transform": {
+          "position": [0.09, 0.26, 0],
+          "rotation": [0, 0, 0, 1],
+          "scale": [0.11, 0.44, 0.11]
+        },
+        "MeshRenderer": {
+          "mesh": "cylinder",
+          "material": "orange",
+          "visible": true,
+          "cast_shadows": true,
+          "receive_shadows": true
+        },
+        "RigidBody": {
+          "motion": "dynamic",
+          "mass": 4.9,
+          "restitution": 0.05,
+          "friction": 0.8,
+          "linear_damping": 0.05,
+          "angular_damping": 0.3,
+          "gravity_scale": 1,
+          "lock_rotation": false,
+          "is_trigger": false,
+          "ccd": false
+        },
+        "Collider": {
+          "shape": "capsule",
+          "size": [0.5, 0.5, 0.5],
+          "radius": 0.055,
+          "height": 0.44,
+          "offset": [0, 0, 0],
+          "mesh": "",
+          "layer": "",
+          "enabled": true,
+          "scaled": false,
+          "one_way": false,
+          "one_way_normal": [0, 1, 0]
+        },
+        "Joint": {
+          "kind": "hinge",
+          "target": 110,
+          "anchor": [0, 0.22, 0],
+          "axis": [1, 0, 0],
+          "limited": true,
+          "limit_min": -140,
+          "limit_max": 0,
+          "cone_angle": 30,
+          "target_anchor": [0, 0, 0],
+          "min_distance": 0,
+          "max_distance": 0,
+          "spring_frequency": 0,
+          "spring_damping": 0.5,
+          "motor": "off",
+          "motor_target": 0,
+          "motor_max_force": 0,
+          "friction": 0.5,
+          "break_force": 0,
+          "collide_connected": false,
+          "enabled": true
+        }
+      }
+    }
+  ]
+}

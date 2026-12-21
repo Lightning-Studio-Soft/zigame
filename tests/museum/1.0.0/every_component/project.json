@@ -1,0 +1,13 @@
+{
+  "name": "every_component",
+  "engine": "1.0.0",
+  "default_scene": "scenes/main.json",
+  "collision": {
+    "layers": [
+      "default",
+      "props",
+      "player",
+      "tiles"
+    ]
+  }
+}

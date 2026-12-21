@@ -16,6 +16,7 @@ pub const Game = struct {
 pub const games = [_]Game{
     .{ .version = "1.0.0", .name = "afterimage", .hash = 0xe74c280c583d81ed },
     .{ .version = "1.0.0", .name = "empty", .hash = 0xb63b18f692c91f53 },
+    .{ .version = "1.0.0", .name = "every_component", .hash = 0xfce41dab436dcaaa },
     .{ .version = "1.0.0", .name = "knockabout", .hash = 0xaddfd017dc96045b },
     .{ .version = "1.0.0", .name = "mushroom_forest", .hash = 0x0dbbc125732658fd },
     .{ .version = "1.0.0", .name = "platformer", .hash = 0x667cabbeb0950ee7 },
