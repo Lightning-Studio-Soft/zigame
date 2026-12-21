@@ -140,10 +140,11 @@ arrow with its `when` written short on a pill: `speed > 0.1`, `jump, grounded`, 
 transition from `"*"` comes from the dashed **Any state** box, on a dashed arrow. Each animation layer is a
 lane of its own.
 
-While the game plays, the state each layer is in is ringed in the accent, with its seconds in it; a
-cross-fade is drawn as progress along its arrow, and the state being left keeps a fading ring. Under the
-graph are the parameters as the character has them (a grey value is still the machine's default) and the
-last events the machine told, newest first. Stop puts it back to where each layer starts.
+While the game plays, the state each layer is in is ringed in the accent and lit like a selected row, with
+its seconds in it; a cross-fade is drawn as progress along its arrow, whose pill is lit too, and the state
+being left keeps a fading ring. Under the graph are the parameters as the character has them (a grey value
+is still the machine's default) and the last events the machine told, newest first. Stop puts it back to
+where each layer starts.
 
 The layout is worked out from the file and does not move while the game plays: states go left to right in
 the order the machine reaches them, and a pill sits on its arrow, clear of every box. Esc closes the sheet.

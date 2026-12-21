@@ -84,6 +84,9 @@ const Lit = struct {
     /// Per node: 1 for the state a layer is in, the fade's remaining share
     /// for one being left, 0 otherwise.
     glow: [max_nodes]f32 = @splat(0),
+    /// Per node: whether it is the state a layer is in (the one a cross-fade
+    /// goes to included): its box is lit, where the glow is only its ring's.
+    in: [max_nodes]bool = @splat(false),
     /// Per node: seconds in it, for the state a layer is in.
     time: [max_nodes]?f32 = @splat(null),
     /// Per edge: how far its cross-fade has come, while one runs.
@@ -97,6 +100,7 @@ const Lit = struct {
             const where = live_mod.whereOf(machine, live, lane.layer) orelse continue;
             if (graph.nodeOfState(where.state)) |node| {
                 lit.glow[node] = if (where.from != null) @max(0.35, where.fade) else 1;
+                lit.in[node] = true;
                 if (where.started) lit.time[node] = where.time;
             }
             if (where.from) |from| {
@@ -125,10 +129,11 @@ pub fn drawCanvas(picture: *const Picture, graph: *const Graph) void {
     const area = canvas.data().contentRectScale();
     const theme = ds.tokens.current;
 
-    // Lane tiles, under everything.
+    // Lane tiles, under everything: the page colour, as a card on a glass
+    // sheet is (and as the band's are).
     for (graph.lanes) |lane| {
         const tile = graph_layout.Rect{ .x = lane.area.x - 8, .y = lane.area.y - 8, .w = lane.area.w + 16, .h = lane.area.h + 16 };
-        physicalRect(area, tile).fill(dvui.CornerRect.Physical.round(theme.radius_lg * area.s), .{ .color = .{ .color = theme.surface_0.opacity(0.35) } });
+        physicalRect(area, tile).fill(dvui.CornerRect.Physical.round(theme.radius_lg * area.s), .{ .color = .{ .color = theme.surface_0 } });
     }
 
     // The arrows, then each cross-fade along its own.
@@ -138,7 +143,9 @@ pub fn drawCanvas(picture: *const Picture, graph: *const Graph) void {
         line.clearRetainingCapacity();
         graph_layout.flatten(arena, edge, &line) catch continue;
         const active = lit.fade[index] != null;
-        const colour = if (active) theme.accent.opacity(0.55) else edgeColour(edge);
+        // A running arrow is the accent, dimmed: the road still to go under
+        // the full-strength stretch the fade has come.
+        const colour = if (active) theme_dvui.strokeAccent(0.55) else edgeColour(edge);
         strokeLine(area, line.items, if (edge.any) .dashed else .solid, 1.5, colour);
         arrowHead(area, line.items, colour);
         if (lit.fade[index]) |fade| drawProgress(area, line.items, fade, theme.accent);
@@ -147,7 +154,7 @@ pub fn drawCanvas(picture: *const Picture, graph: *const Graph) void {
 
     // Boxes and pills.
     for (graph.lanes, 0..) |lane, index| laneTitle(lane, index);
-    for (graph.nodes, 0..) |node, index| drawNode(machine, node, index, lit.glow[index], lit.time[index]);
+    for (graph.nodes, 0..) |node, index| drawNode(machine, node, index, lit.in[index], lit.time[index]);
     for (graph.edges, 0..) |edge, index| drawPill(edge, index, lit.fade[index] != null);
     // "Any state" is no state of its own: a dashed outline.
     for (graph.nodes) |node| {
@@ -156,13 +163,14 @@ pub fn drawCanvas(picture: *const Picture, graph: *const Graph) void {
         roundedOutline(arena, node.rect, theme.radius_md, &line) catch continue;
         strokeLine(area, line.items, .dashed, 1.5, theme_dvui.onGlass(.muted));
     }
-    // The ring round each lit box, over its own edge.
+    // The ring round each lit box, over its own edge: full for the state a
+    // layer is in, fading in with a cross-fade and out on the state it leaves.
     for (graph.nodes, 0..) |node, index| {
         if (lit.glow[index] <= 0) continue;
         const ring = graph_layout.Rect{ .x = node.rect.x - 3, .y = node.rect.y - 3, .w = node.rect.w + 6, .h = node.rect.h + 6 };
         physicalRect(area, ring).stroke(dvui.CornerRect.Physical.round((theme.radius_md + 3) * area.s), .{
             .thickness = 2 * area.s,
-            .color = .{ .color = theme.accent.opacity(lit.glow[index]) },
+            .color = .{ .color = theme_dvui.strokeAccent(lit.glow[index]) },
         });
     }
 }
@@ -332,16 +340,19 @@ fn laneTitle(lane: graph_layout.Lane, index: usize) void {
 
 /// One box: its name and, while it is the state a layer is in, the seconds;
 /// its clip under it. "Any state" is a dashed outline.
-fn drawNode(machine: *const Machine, node: graph_layout.Node, index: usize, glow: f32, time: ?f32) void {
+///
+/// The state a layer is in (`lit`) is the design system's tonal accent
+/// surface, a selected row's, with its ink: the box is lit or not, and the
+/// ring round it carries a cross-fade's share.
+fn drawNode(machine: *const Machine, node: graph_layout.Node, index: usize, lit: bool, time: ?f32) void {
     const theme = ds.tokens.current;
     const any = node.kind == .any;
-    const fill = if (any) theme.surface_1.opacity(0.0) else if (glow > 0) ds.mix(theme.surface_2, theme.accent, 0.18 * glow) else theme.surface_2;
     var box = dvui.box(@src(), .{ .dir = .vertical }, .{
         .id_extra = index,
         .tag = node_tags[index],
         .rect = widgetRect(node.rect),
         .background = !any,
-        .color_fill = .{ .color = fill },
+        .color_fill = .{ .color = if (lit) theme.accentSoft() else theme.surface_2 },
         .color_border = .{ .color = if (node.entry) theme.border_strong else theme.border },
         .border = if (any) dvui.Rect.all(0) else dvui.Rect.all(layout.snap(theme.border_width)),
         .corners = dvui.CornerRect.round(theme.radius_md),
@@ -379,21 +390,24 @@ fn drawNode(machine: *const Machine, node: graph_layout.Node, index: usize, glow
                 .id_extra = index,
                 .font = fontOf(.detail),
                 .padding = dvui.Rect.all(0),
-                .color_text = .{ .color = theme.accent },
+                // Only the state a layer is in has seconds: on the lit box.
+                .color_text = .{ .color = theme.accentOnSoft() },
                 .gravity_y = 0.5,
             });
         }
     }
-    // The clip's name, which a narrow box may cut with "…".
+    // The clip's name, which a narrow box may cut with "…". On a lit box the
+    // accent's ink: `text_muted` there is under the body bar.
     theme_dvui.oneLine(@src(), detail, .{}, .{
         .id_extra = index,
         .font = fontOf(.detail),
         .padding = dvui.Rect.all(0),
-        .color_text = .{ .color = theme.text_muted },
+        .color_text = .{ .color = if (lit) theme.accentOnSoft() else theme.text_muted },
     });
 }
 
-/// One transition's `when` on its pill, over its arrow.
+/// One transition's `when` on its pill, over its arrow. A running one's pill
+/// is an accent badge: the tonal accent surface, its ink, an accent edge.
 fn drawPill(edge: graph_layout.Edge, index: usize, active: bool) void {
     const theme = ds.tokens.current;
     var pill = dvui.box(@src(), .{ .dir = .horizontal }, .{
@@ -401,7 +415,7 @@ fn drawPill(edge: graph_layout.Edge, index: usize, active: bool) void {
         .tag = label_tags[index],
         .rect = widgetRect(edge.label),
         .background = true,
-        .color_fill = .{ .color = if (active) ds.mix(theme.surface_1, theme.accent, 0.22) else theme.surface_1 },
+        .color_fill = .{ .color = if (active) theme.accentSoft() else theme.surface_1 },
         .color_border = .{ .color = if (active) theme.accent else theme.border },
         .border = dvui.Rect.all(layout.snap(theme.border_width)),
         .corners = dvui.CornerRect.round(edge.label.h / 2),
@@ -413,7 +427,7 @@ fn drawPill(edge: graph_layout.Edge, index: usize, active: bool) void {
         .id_extra = index,
         .font = fontOf(.label),
         .padding = dvui.Rect.all(0),
-        .color_text = .{ .color = if (active) theme.text_primary else theme.text_secondary },
+        .color_text = .{ .color = if (active) theme.accentOnSoft() else theme.text_secondary },
         .gravity_x = 0.5,
         .gravity_y = 0.5,
     });
@@ -491,12 +505,13 @@ const band_row_height: f32 = 24;
 fn section(src: std.builtin.SourceLocation, tag: []const u8, heading: []const u8) *dvui.BoxWidget {
     const theme = ds.tokens.current;
     // Both cards take the band's height, so the shorter one's centre is
-    // the row's (`ui_lint` row_centre) and the two read as one band.
+    // the row's (`ui_lint` row_centre) and the two read as one band. On the
+    // glass sheet a card is the page colour, as the history sheet's are.
     const card = dvui.box(src, .{ .dir = .vertical }, .{
         .tag = tag,
         .expand = .both,
         .background = true,
-        .color_fill = .{ .color = theme.surface_0.opacity(0.35) },
+        .color_fill = .{ .color = theme.surface_0 },
         .corners = dvui.CornerRect.round(theme.radius_lg),
         .padding = .{ .x = layout.snap(theme.space_md), .y = layout.snap(theme.space_sm), .w = layout.snap(theme.space_md), .h = layout.snap(theme.space_sm) },
     });
