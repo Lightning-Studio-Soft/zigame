@@ -261,6 +261,16 @@ test "height_terrain: a large landscape is flown across and walked across with n
     try savePicture(&renderer, device, session, "far.png", &far);
     var above = cameraAt(.{ 0, size * 0.95, size * 0.05 }, .{ 0, 0, 0 });
     try savePicture(&renderer, device, session, "above.png", &above);
+    // The same pictures again, the ground dressed (docs/RENDERING.md →
+    // "Ground materials", "What grows on the ground").
+    if (std.c.getenv("ZIGAME_TERRAIN_DRESS") != null) {
+        renderer.setAssetRoot(root);
+        try dress(&tmp, world, land, tall);
+        @import("../ops/procgen_ops.zig").sync(session);
+        try savePicture(&renderer, device, session, "near-dressed.png", &near);
+        try savePicture(&renderer, device, session, "far-dressed.png", &far);
+        try savePicture(&renderer, device, session, "above-dressed.png", &above);
+    }
 }
 
 /// The `index`th of 17 places across the map, a sixteenth of it apart: on a
@@ -289,4 +299,86 @@ fn makeLandscape(side: u32, options: landscape.Options) ![]u16 {
     }
     for (threads) |thread| thread.join();
     return samples;
+}
+
+/// A picture of soft blotches between two colours, `knots` across, the same
+/// every run; it tiles.
+fn blotchPng(side: u32, knots: u32, seed: u64, low: [3]f32, high: [3]f32) ![]u8 {
+    var random = std.Random.DefaultPrng.init(seed);
+    const values = try allocator.alloc(f32, knots * knots);
+    defer allocator.free(values);
+    for (values) |*value| value.* = random.random().float(f32);
+    const rgba = try allocator.alloc(u8, side * side * 4);
+    defer allocator.free(rgba);
+    const step = @as(f32, @floatFromInt(knots)) / @as(f32, @floatFromInt(side));
+    for (0..side) |row| for (0..side) |column| {
+        const u = @as(f32, @floatFromInt(column)) * step;
+        const v = @as(f32, @floatFromInt(row)) * step;
+        const x0: u32 = @intFromFloat(@floor(u));
+        const y0: u32 = @intFromFloat(@floor(v));
+        const fx = u - @floor(u);
+        const fy = v - @floor(v);
+        const sx = fx * fx * (3 - 2 * fx);
+        const sy = fy * fy * (3 - 2 * fy);
+        const a = values[y0 % knots * knots + x0 % knots];
+        const b = values[y0 % knots * knots + (x0 + 1) % knots];
+        const c = values[(y0 + 1) % knots * knots + x0 % knots];
+        const d = values[(y0 + 1) % knots * knots + (x0 + 1) % knots];
+        const share = (a + (b - a) * sx) * (1 - sy) + (c + (d - c) * sx) * sy;
+        const index = (row * side + column) * 4;
+        for (0..3) |lane| rgba[index + lane] = @intFromFloat(@round(std.math.clamp(low[lane] + (high[lane] - low[lane]) * share, 0, 255)));
+        rgba[index + 3] = 255;
+    };
+    return png.encodeRgba(allocator, side, side, rgba);
+}
+
+/// What the landscape wears for the pictures with `ZIGAME_TERRAIN_DRESS`
+/// (docs/RENDERING.md → "Ground materials", "What grows on the ground"): grass
+/// and rock pictures, a meadow by mask, snow up high, trees on the grass, rocks
+/// on the slopes and tufts near the eye.
+fn dress(tmp: *std.testing.TmpDir, world: *@import("../ecs/world.zig").World, land: @import("../ecs/sparse_set.zig").Entity, tall: f32) !void {
+    const pictures = [_]struct { path: []const u8, side: u32, knots: u32, seed: u64, low: [3]f32, high: [3]f32 }{
+        .{ .path = "proj/assets/grass.png", .side = 256, .knots = 16, .seed = 1, .low = .{ 52, 78, 30 }, .high = .{ 104, 132, 58 } },
+        .{ .path = "proj/assets/rock.png", .side = 256, .knots = 8, .seed = 2, .low = .{ 88, 84, 78 }, .high = .{ 150, 146, 140 } },
+        .{ .path = "proj/assets/meadow.png", .side = 512, .knots = 24, .seed = 3, .low = .{ 0, 0, 0 }, .high = .{ 255, 255, 255 } },
+    };
+    for (pictures) |picture| {
+        const bytes = try blotchPng(picture.side, picture.knots, picture.seed, picture.low, picture.high);
+        defer allocator.free(bytes);
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = picture.path, .data = bytes });
+    }
+    var terrain = world.getComponent(land, components.Terrain).?.*;
+    terrain.setMaterial("#7a6a50");
+    try world.setComponent(land, components.Terrain, terrain);
+
+    var ground = components.TerrainMaterials{};
+    var grass = components.GroundMaterial{ .tile = 6, .slope_max = 28, .slope_blend = 6, .height_max = tall * 0.55, .height_blend = 40 };
+    grass.setMaterial("assets/grass.png");
+    _ = ground.add(grass);
+    var meadow = components.GroundMaterial{ .slope_max = 18, .slope_blend = 4, .height_max = tall * 0.45, .height_blend = 30 };
+    meadow.setMaterial("#9a9a4a");
+    meadow.setMask("assets/meadow.png");
+    _ = ground.add(meadow);
+    var rock = components.GroundMaterial{ .tile = 10, .slope_min = 34, .slope_blend = 8 };
+    rock.setMaterial("assets/rock.png");
+    _ = ground.add(rock);
+    var snow = components.GroundMaterial{ .slope_max = 40, .slope_blend = 8, .height_min = tall * 0.68, .height_blend = 60 };
+    snow.setMaterial("#eef2f4");
+    _ = ground.add(snow);
+    try world.setComponent(land, components.TerrainMaterials, ground);
+
+    var growth = components.TerrainScatter{};
+    var trees = components.ScatterRule{ .density = 0.004, .spacing = 4, .slope_max = 25, .on_material = 1, .scale = .{ 2.5, 7, 2.5, 0 }, .scale_jitter = 0.3, .draw_distance = 450, .seed = 1 };
+    trees.setMesh("cone");
+    trees.setMaterial("#2e4a26");
+    _ = growth.add(trees);
+    var rocks = components.ScatterRule{ .density = 0.002, .slope_min = 20, .slope_max = 50, .scale = .{ 1.6, 1, 1.6, 0 }, .scale_jitter = 0.4, .sink = 0.3, .tilt = 0.8, .draw_distance = 300, .seed = 2 };
+    rocks.setMesh("sphere");
+    rocks.setMaterial("#6d6a66");
+    _ = growth.add(rocks);
+    var tufts = components.ScatterRule{ .density = 0.3, .slope_max = 25, .on_material = 1, .scale = .{ 0.15, 0.5, 0.15, 0 }, .draw_distance = 60, .cast_shadows = false, .seed = 3 };
+    tufts.setMesh("cone");
+    tufts.setMaterial("#5f7d34");
+    _ = growth.add(tufts);
+    try world.setComponent(land, components.TerrainScatter, growth);
 }

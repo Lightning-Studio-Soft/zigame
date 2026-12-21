@@ -184,3 +184,36 @@ test "a convex or mesh Collider with no file and no model its entity draws is na
     // The island's collider is its own model (physics takes the MeshRenderer's).
     try std.testing.expect(!mentions(diagnostics, .warn, "\"Island\" (id 3): Collider"));
 }
+
+test "a ground mask that is missing, growth on a material slot the terrain has not and a scatter mesh that is no primitive are named; good ones are not" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const root = try std.fs.path.join(allocator, &.{ sandbox.path(), "proj" });
+    defer allocator.free(root);
+    var project = try Project.createWithOptions(allocator, root, "empty", "Check", .{ .git = false });
+    defer project.deinit();
+    try project.writeFile("assets/land.r16", &@as([3 * 3 * 2]u8, @splat(0)));
+    const pixel = [4]u8{ 255, 255, 255, 255 };
+    const mask = try @import("../image/png.zig").encodeRgba(allocator, 1, 1, &pixel);
+    defer allocator.free(mask);
+    try project.writeFile("assets/good.png", mask);
+    try project.writeFile("scenes/main.json",
+        \\{"zigame_scene": 1, "entities": [{"id": 0, "name": "Camera", "components": {"Transform": {}, "Camera": {}}},
+        \\{"id": 1, "name": "Painted", "components": {"Transform": {}, "Terrain": {"heightmap": "land.r16"},
+        \\  "TerrainMaterials": {"materials": [{"material": "#2f8f2f", "mask": "assets/gone.png"}, {"material": "#888888", "mask": "assets/good.png"}]},
+        \\  "TerrainScatter": {"rules": [{"mesh": "cone", "on_material": 3}, {"mesh": "tree.glb"}, {"mesh": "sphere", "on_material": 2, "mask": "assets/good.png"}]}}},
+        \\{"id": 2, "name": "Alone", "components": {"Transform": {}, "TerrainScatter": {"rules": [{"mesh": "cone"}]}}}]}
+    );
+    var registry = try builtinRegistry();
+    defer registry.deinit();
+    const diagnostics = try validate.validateProject(allocator, &project, &registry);
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .err, "\"Painted\" (id 1): TerrainMaterials row 0's mask \"assets/gone.png\" does not exist"));
+    try std.testing.expect(mentions(diagnostics, .err, "\"Painted\" (id 1): TerrainScatter rule 0 grows on material 3, but the terrain has only its own (0) and 2 TerrainMaterials row(s)"));
+    try std.testing.expect(mentions(diagnostics, .err, "\"Painted\" (id 1): TerrainScatter rule 1 grows \"tree.glb\", which is no primitive"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Alone\" (id 2): TerrainScatter without a Terrain grows nothing"));
+    for (diagnostics) |diagnostic| {
+        try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "row 1's mask") == null);
+        try std.testing.expect(std.mem.indexOf(u8, diagnostic.message, "rule 2") == null);
+    }
+}

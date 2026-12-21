@@ -26,6 +26,7 @@ const planet = @import("../procgen/planet.zig");
 const terrain_gen = @import("../procgen/terrain.zig");
 const edits_mod = @import("../procgen/edits.zig");
 const height_terrain_ops = @import("height_terrain_ops.zig");
+const terrain_ground_ops = @import("terrain_ground_ops.zig");
 const crowd_system = @import("../crowd/system.zig");
 const wfc = @import("../procgen/wfc.zig");
 const floating_origin = @import("../procgen/floating_origin.zig");
@@ -60,6 +61,8 @@ pub const State = struct {
     terrain_bodies: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
     /// The maps and the ground of terrains with a height map.
     height_maps: height_terrain_ops.State = .{},
+    /// The masks of terrains' materials and growth.
+    ground_masks: terrain_ground_ops.State = .{},
     /// The physics world was reset: every body is gone, add them again.
     bodies_stale: bool = false,
     warned_2d: bool = false,
@@ -75,6 +78,7 @@ pub const State = struct {
         self.bodies.deinit(self.registry.allocator);
         self.terrain_bodies.deinit(self.registry.allocator);
         self.height_maps.deinit(self.registry.allocator);
+        self.ground_masks.deinit(self.registry.allocator);
         self.registry.deinit();
     }
 };
@@ -85,6 +89,7 @@ pub const State = struct {
 /// the components, stream each within its budget, mirror the physics.
 pub fn update(session: *Session) void {
     height_terrain_ops.prepare(session);
+    terrain_ground_ops.update(session);
     syncInstances(session);
     if (session.procgen.registry.count() == 0) {
         syncPhysics(session);
@@ -105,6 +110,7 @@ pub fn update(session: *Session) void {
 /// was still pending. The rest streams within the budget in `pump`.
 pub fn tick(session: *Session) void {
     height_terrain_ops.tick(session);
+    terrain_ground_ops.update(session);
     syncInstances(session);
     if (session.procgen.registry.count() > 0) {
         // The game's own camera, always: what a frame builds is simulation
@@ -213,6 +219,7 @@ pub fn onReset(session: *Session) void {
 /// frame, an edit log is reloaded unless it already holds what the file says.
 pub fn onAssetChanged(session: *Session, path: []const u8) void {
     height_terrain_ops.onAssetChanged(session, path);
+    terrain_ground_ops.onAssetChanged(session, path);
     var instances = session.procgen.registry.iterator();
     while (instances.next()) |entry| {
         const instance = entry.*;
@@ -252,6 +259,7 @@ pub fn onAssetChanged(session: *Session, path: []const u8) void {
 /// to `zigame.planet.density` on a planet that was plainly there).
 pub fn sync(session: *Session) void {
     height_terrain_ops.load(session);
+    terrain_ground_ops.update(session);
     syncInstances(session);
 }
 

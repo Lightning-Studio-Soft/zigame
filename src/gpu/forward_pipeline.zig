@@ -63,6 +63,7 @@ const environment_maps = @import("environment_maps.zig");
 const submit = @import("submit.zig");
 const jobs = @import("../util/jobs.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const height_ground = @import("height_ground.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 
 const SceneUniforms = gpu_types.SceneUniforms;
@@ -111,6 +112,10 @@ pub const DrawCommand = struct {
     layers: surface_layers.LayerSet = .empty,
     /// The maps of those layers, if they have any.
     layer_textures: ?*layered_pipeline.LayerTextures = null,
+    /// A height-mapped terrain's materials (docs/RENDERING.md → "Ground
+    /// materials"): drawn through `GroundPipelines` with this group 3, or
+    /// null for every other surface.
+    ground: ?*const height_ground.Ground = null,
     /// Whether the shadow passes draw this command (`MeshRenderer.cast_shadows`).
     cast_shadows: bool = true,
     /// Alpha-blended: drawn with the depth write off, after every opaque draw.
@@ -385,6 +390,8 @@ pub const ForwardPipeline = struct {
     lit: LitPipelines = .{},
     /// The pipelines of surfaces with layers; empty until one is drawn.
     layered: layered_pipeline.LayeredPipelines = .{},
+    /// The pipelines of terrains with ground materials; empty until one is drawn.
+    ground: height_ground.GroundPipelines = .{},
     shadow_pipeline: wgpu.WGPURenderPipeline,
     /// The alpha-tested shadow variant: a fragment stage that samples the base
     /// colour and discards below the instance's cutoff. Only cutout draws use
@@ -1005,6 +1012,7 @@ pub const ForwardPipeline = struct {
             self.ensureLit(variant);
         }
         layered_pipeline.LayeredPipelines.prepare(self, draws, hdr);
+        height_ground.GroundPipelines.prepare(self, draws, hdr);
     }
 
     /// A pipeline whose `module` holds the layers after `pbr.wgsl`
@@ -1461,10 +1469,14 @@ pub const ForwardPipeline = struct {
         // It exists by now: `renderWithSky` and `renderTranslucent` build what
         // their draws need before recording (`ensureVariantsFor`).
         // A custom material brings its own pair (docs/RENDERING.md → "Custom
-        // materials"), and so does one with layers.
-        const layered = if (draw.custom == null) self.layered.pipelineFor(self, draw, hdr) else null;
+        // materials"), and so do one with layers and a terrain with ground
+        // materials (docs/RENDERING.md → "Ground materials").
+        const grounded = if (draw.custom == null) self.ground.pipelineFor(self, draw, hdr) else null;
+        const layered = if (draw.custom == null and grounded == null) self.layered.pipelineFor(self, draw, hdr) else null;
         const pipeline = if (draw.custom) |custom|
             (if (hdr) custom.hdr else custom.ldr)
+        else if (grounded) |with_ground|
+            with_ground
         else if (layered) |with_layers|
             with_layers
         else
@@ -1493,6 +1505,11 @@ pub const ForwardPipeline = struct {
             const unused: u32 = 0;
             if (!skinned) wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, self.joint_bind_group, 1, &unused);
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 3, self.layered.groupFor(draw), 0, null);
+        }
+        if (grounded != null) {
+            const unused: u32 = 0;
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, self.joint_bind_group, 1, &unused);
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 3, draw.ground.?.group, 0, null);
         }
         if (draw.custom == null) if (draw.uv_pair_buffer) |uvs| {
             wgpu.wgpuRenderPassEncoderSetVertexBuffer(pass, uvPairSlot(skinned), uvs, 0, @as(u64, draw.vertex_count) * uv_pair_stride);
@@ -1828,6 +1845,7 @@ pub const ForwardPipeline = struct {
     pub fn deinit(self: *ForwardPipeline) void {
         self.lit.deinit();
         self.layered.deinit();
+        self.ground.deinit();
         pipeline_share.releaseRenderPipeline(self.shadow_pipeline);
         pipeline_share.releaseRenderPipeline(self.cutout_shadow_pipeline);
         pipeline_share.releaseRenderPipeline(self.skin_cutout_shadow_pipeline);

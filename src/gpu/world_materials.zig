@@ -22,6 +22,7 @@ const post_pipeline_mod = @import("post_pipeline.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const gltf_material = @import("../assets/gltf_material.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const height_ground = @import("height_ground.zig");
 const LayerTextures = layered_pipeline.LayerTextures;
 const LayerParams = layered_pipeline.LayerParams;
 const velocity_pass_mod = @import("velocity_pass.zig");
@@ -194,6 +195,9 @@ pub const ResolvedMaterial = struct {
     /// layers"). Nothing for a toon, unlit or custom material, whose shading
     /// is not metal and roughness.
     layers: SurfaceLayers = .{},
+    /// A height-mapped terrain's materials (`gpu/height_ground.zig`), set by
+    /// the terrain's own collector alone.
+    ground: ?*const height_ground.Ground = null,
 
     /// Alpha below 1 and no alpha test — the draw belongs in the sorted
     /// translucent pass. A cutout is binary and stays with the opaque draws,

@@ -70,6 +70,7 @@ pub const PendingDraw = struct {
             left.occlusion_map == right.occlusion_map and
             left.layers.eql(right.layers) and
             left.layer_textures == right.layer_textures and
+            left.ground == right.ground and
             left.scene_bind_group == right.scene_bind_group and
             left.custom == right.custom;
     }
@@ -124,6 +125,7 @@ pub const PendingOpaque = struct {
             left.occlusion_map == right.occlusion_map and
             left.layers.eql(right.layers) and
             left.layer_textures == right.layer_textures and
+            left.ground == right.ground and
             left.scene_bind_group == right.scene_bind_group and
             left.custom == right.custom and
             @as(u32, @bitCast(left.alpha_cutoff)) == @as(u32, @bitCast(right.alpha_cutoff));
@@ -146,7 +148,7 @@ pub const PendingOpaque = struct {
 
     /// Everything two draws must share to be one instanced call
     /// (`batchesWith`), as plain words a hash map can key on.
-    fn batchKey(draw: forward.DrawCommand) [10]usize {
+    fn batchKey(draw: forward.DrawCommand) [11]usize {
         return .{
             if (draw.scene_bind_group) |group| @intFromPtr(group) else 0,
             @intFromPtr(draw.material_bind_group),
@@ -159,6 +161,7 @@ pub const PendingOpaque = struct {
                 (@as(usize, @intFromBool(draw.shadow_only)) << 2) | (@as(usize, @intFromBool(draw.cast_shadows)) << 1) | @intFromBool(draw.double_sided),
             if (draw.custom) |custom| @intFromPtr(custom) else 0,
             if (draw.layer_textures) |textures| @intFromPtr(textures) else 0,
+            if (draw.ground) |ground| @intFromPtr(ground) else 0,
         };
     }
 };
@@ -535,7 +538,7 @@ pub fn flushOpaque(self: *WorldRenderer, arena: std.mem.Allocator) !void {
     // those through the sort was most of its cost at 10,500 meshes (the
     // translucent sort learned the same).
     const ranks = try arena.alloc(u32, pending.len);
-    var batches: std.AutoHashMapUnmanaged([10]usize, u32) = .empty;
+    var batches: std.AutoHashMapUnmanaged([11]usize, u32) = .empty;
     // Each batch by its nearest member, and by where its first one appeared.
     var nearest: std.ArrayList(Batch) = .empty;
     for (pending, ranks) |*item, *rank| {
@@ -847,6 +850,7 @@ pub fn pushDraw(
         .uv_pair_buffer = if (second_uv) mesh.uv_pair_buffer else null,
         .layers = layers,
         .layer_textures = if (layered) material.layers.textures else null,
+        .ground = material.ground,
         .color_buffer = mesh.color_buffer,
         .custom = material.custom,
         // A blended surface has no single depth to write into the shadow map,

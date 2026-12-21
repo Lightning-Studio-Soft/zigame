@@ -220,6 +220,19 @@ fn populate(world: *World) !void {
     var terrain = components.Terrain{ .size = 120, .resolution = 96, .height = 14, .frequency = 0.03, .octaves = 6, .seed = -7, .cast_shadows = false, .receive_shadows = false };
     terrain.setMaterial("assets/materials/grass.json");
     try world.setComponent(level, components.Terrain, terrain);
+    // What the ground wears and grows (rows of every kind of field).
+    var ground = components.TerrainMaterials{};
+    const scree = ground.add(.{ .tile = 7.5, .mask_channel = .alpha, .slope_min = 30, .slope_blend = 3, .height_max = 80, .height_blend = 6 }).?;
+    scree.setMaterial("assets/rock.png");
+    scree.setMask("assets/scree.png");
+    _ = ground.add(.{ .height_min = 120 }).?;
+    try world.setComponent(level, components.TerrainMaterials, ground);
+    var growth = components.TerrainScatter{};
+    const pines = growth.add(.{ .density = 0.02, .spacing = 3, .slope_max = 25, .height_min = 5, .mask_channel = .green, .on_material = 1, .scale = math.vec3(2, 7, 2), .scale_jitter = 0.4, .sink = 0.3, .tilt = 0.5, .seed = 11, .draw_distance = 400, .cast_shadows = false }).?;
+    pines.setMesh("cone");
+    pines.setMaterial("#2e5a2a");
+    pines.setMask("assets/forest.png");
+    try world.setComponent(level, components.TerrainScatter, growth);
     try world.setComponent(level, components.ReflectionProbe, .{ .size = math.vec3(8, 4, 6), .intensity = 0.7, .resolution = 64, .realtime = true });
     try world.setComponent(level, components.Occluder, .{ .enabled = false });
     try world.setComponent(hero, components.PlayerSlot, .{ .slot = 2 });

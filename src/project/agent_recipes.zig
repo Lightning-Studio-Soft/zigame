@@ -672,15 +672,20 @@ pub const all = [_]Recipe{
         \\-> 0..65535 -> two bytes each. Give it large shapes first (a valley to play in, one
         \\landmark), then finer ones. Place things by asking for the ground: `zigame.terrain.height(x, z)`
         \\and `zigame.terrain.normal(x, z)` answer anywhere on the map, drawn or not.
+        \\
+        \\**Ground and growth.** `TerrainMaterials` paints up to 8 materials over the map, each where
+        \\its slope, its height and a `mask` picture say, each row over the ones before. `TerrainScatter`
+        \\grows primitives by rule (density, spacing, slope, height, a mask, `on_material`, a seed): the
+        \\same places everywhere, drawn out to `draw_distance`, never solid.
         ,
         .tools = &.{"eval"},
         .example = &.{
-            .{ .tool = "spawn", .args = "{\"name\":\"Land\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"Terrain\":{\"heightmap\":\"land.r16\",\"size\":1024,\"height\":160,\"material\":\"#5d7a45\"}}}", .note = "assets/land.r16, 1025 x 1025 samples" },
+            .{ .tool = "spawn", .args = "{\"name\":\"Land\",\"components\":{\"Transform\":{\"position\":[0,0,0]},\"Terrain\":{\"heightmap\":\"land.r16\",\"size\":1024,\"height\":160,\"material\":\"#5d7a45\"},\"TerrainMaterials\":{\"materials\":[{\"material\":\"#77736b\",\"slope_min\":30},{\"material\":\"#f2f2f2\",\"height_min\":120,\"height_blend\":12}]},\"TerrainScatter\":{\"rules\":[{\"mesh\":\"cone\",\"material\":\"#2e5a2a\",\"density\":0.004,\"spacing\":4,\"on_material\":0,\"scale\":[2,6,2]}]}}}", .note = "assets/land.r16, 1025 x 1025 samples; rock on the steep, snow up high, trees on the rest" },
             .{ .tool = "eval", .args = "{\"expression\":\"terrain.height(120, -80)\"}", .note = "where to stand something" },
             .{ .tool = "spawn", .args = "{\"name\":\"Ball\",\"components\":{\"Transform\":{\"position\":[120,165,-80]},\"MeshRenderer\":{\"mesh\":\"sphere\"},\"Collider\":{\"shape\":\"sphere\",\"size\":[0.5,0.5,0.5]},\"RigidBody\":{\"motion\":\"dynamic\"}}}" },
         },
         .verify = &.{
-            .{ .tool = "check", .note = "a map that is missing, not grey, not square or too large is named" },
+            .{ .tool = "check", .note = "a map that is missing, not grey, not square or too large is named; so are a mask that is not there and growth on a material slot the terrain has not" },
             .{ .tool = "play" },
             .{ .tool = "step", .args = "{\"frames\":480}" },
             .{ .tool = "eval", .args = "{\"expression\":\"Ball.Transform.position.y - terrain.height(Ball.Transform.position.x, Ball.Transform.position.z)\"}", .note = "above 0: it stands on the ground" },

@@ -54,7 +54,14 @@ pub fn check(
         // A material naming a file reads exactly as a MeshRenderer's does.
         if (asset_path.isAssetRef(terrain.getMaterial())) try checkers.texture(allocator, collector, project, rel, label, terrain.getMaterial());
         if (terrain.getHeightmap().len > 0) try checkHeightmap(allocator, collector, project, rel, label, terrain.getHeightmap());
+        try checkGround(allocator, collector, project, world, rel, label, entity, terrain, checkers);
     }
+    for (world.entitiesWith(components.TerrainMaterials)) |entity| if (!world.hasComponent(entity, components.Terrain)) {
+        try collector.add(.warn, rel, null, "{s}: TerrainMaterials without a Terrain paints nothing", .{labelOf(world, entity, &label_buffer)});
+    };
+    for (world.entitiesWith(components.TerrainScatter)) |entity| if (!world.hasComponent(entity, components.Terrain)) {
+        try collector.add(.warn, rel, null, "{s}: TerrainScatter without a Terrain grows nothing", .{labelOf(world, entity, &label_buffer)});
+    };
     for (world.entitiesWith(components.Occluder)) |entity| {
         const label = labelOf(world, entity, &label_buffer);
         const renderer = world.getComponent(entity, components.MeshRenderer) orelse {
@@ -206,6 +213,40 @@ fn checkHeightmap(allocator: std.mem.Allocator, collector: anytype, project: *co
         error.Refused => return collector.add(.err, rel, null, "{s}: {s}", .{ label, report.problem() }),
     };
     if (report.warning().len > 0) try collector.add(.warn, rel, null, "{s}: {s}", .{ label, report.warning() });
+}
+
+/// The primitives a `TerrainScatter` rule may grow (the renderer's own list).
+const scatter_meshes = [_][]const u8{ "cube", "sphere", "plane", "cylinder", "cone", "torus" };
+
+/// A terrain's `TerrainMaterials` and `TerrainScatter` (docs/RENDERING.md →
+/// "Ground materials", "What grows on the ground"): every mask is a picture
+/// that is there, a row's material file is checked as a MeshRenderer's, and a
+/// rule grows on a material slot the terrain has and as a primitive.
+fn checkGround(allocator: std.mem.Allocator, collector: anytype, project: *const project_mod.Project, world: *const World, rel: []const u8, label: []const u8, entity: Entity, terrain: *const components.Terrain, comptime checkers: anytype) error{OutOfMemory}!void {
+    var what_buffer: [64]u8 = undefined;
+    const set = world.getComponent(entity, components.TerrainMaterials);
+    const rows: usize = if (set) |materials| materials.rows().len else 0;
+    if (set) |materials| {
+        if (terrain.getHeightmap().len == 0) try collector.add(.warn, rel, null, "{s}: TerrainMaterials paints a Terrain on a heightmap only; this one wears its own material alone", .{label});
+        for (materials.rows(), 0..) |*row, index| {
+            const what = std.fmt.bufPrint(&what_buffer, "TerrainMaterials row {d}'s mask", .{index}) catch "a TerrainMaterials mask";
+            try checkPicture(collector, project, rel, label, what, row.getMask());
+            if (asset_path.isAssetRef(row.getMaterial())) try checkers.texture(allocator, collector, project, rel, label, row.getMaterial());
+        }
+    }
+    const growth = world.getComponent(entity, components.TerrainScatter) orelse return;
+    if (terrain.getHeightmap().len == 0) try collector.add(.warn, rel, null, "{s}: TerrainScatter grows on a Terrain on a heightmap only; nothing grows on this one", .{label});
+    for (growth.used(), 0..) |*rule, index| {
+        const what = std.fmt.bufPrint(&what_buffer, "TerrainScatter rule {d}'s mask", .{index}) catch "a TerrainScatter mask";
+        try checkPicture(collector, project, rel, label, what, rule.getMask());
+        if (rule.on_material >= 0 and @as(usize, @intCast(rule.on_material)) > rows) {
+            try collector.add(.err, rel, null, "{s}: TerrainScatter rule {d} grows on material {d}, but the terrain has only its own (0) and {d} TerrainMaterials row(s) (1 to {d}); it grows nowhere", .{ label, index, rule.on_material, rows, rows });
+        }
+        var known = false;
+        for (scatter_meshes) |name| known = known or std.mem.eql(u8, name, rule.getMesh());
+        if (!known) try collector.add(.err, rel, null, "{s}: TerrainScatter rule {d} grows \"{s}\", which is no primitive (cube, sphere, plane, cylinder, cone or torus); nothing is drawn", .{ label, index, rule.getMesh() });
+        if (asset_path.isAssetRef(rule.getMaterial())) try checkers.texture(allocator, collector, project, rel, label, rule.getMaterial());
+    }
 }
 
 /// A picture a component names: empty is fine (the component says what that

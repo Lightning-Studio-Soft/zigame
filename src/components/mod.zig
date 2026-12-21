@@ -116,6 +116,8 @@ pub const cloth_mod = @import("cloth.zig");
 pub const cloth_collider_mod = @import("cloth_collider.zig");
 pub const animation_layers_mod = @import("animation_layers.zig");
 pub const animation_states_mod = @import("animation_states.zig");
+pub const terrain_materials_mod = @import("terrain_materials.zig");
+pub const terrain_scatter_mod = @import("terrain_scatter.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -303,6 +305,14 @@ pub const AnimationStates = animation_states_mod.AnimationStates;
 pub const AnimationLayerState = animation_states_mod.LayerState;
 pub const AnimationStatesParameter = animation_states_mod.Parameter;
 pub const AnimationStatesTaken = animation_states_mod.Taken;
+/// Up to eight surface materials over a height-mapped Terrain (docs/RENDERING.md -> "Ground materials").
+pub const TerrainMaterials = terrain_materials_mod.TerrainMaterials;
+/// Grass, rocks and trees grown on a height-mapped Terrain by rule (docs/RENDERING.md -> "What grows on the ground").
+pub const TerrainScatter = terrain_scatter_mod.TerrainScatter;
+/// One row of `TerrainMaterials`.
+pub const GroundMaterial = terrain_materials_mod.GroundMaterial;
+/// One rule of `TerrainScatter`.
+pub const ScatterRule = terrain_scatter_mod.ScatterRule;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -416,6 +426,8 @@ pub const cloth_meta = cloth_mod.meta;
 pub const cloth_collider_meta = cloth_collider_mod.meta;
 pub const animation_layers_meta = animation_layers_mod.meta;
 pub const animation_states_meta = animation_states_mod.meta;
+pub const terrain_materials_meta = terrain_materials_mod.meta;
+pub const terrain_scatter_meta = terrain_scatter_mod.meta;
 
 /// Every built-in meta, in registration (and scene file) order.
 pub const builtin_metas = [_]ComponentMeta{
@@ -515,6 +527,8 @@ pub const builtin_metas = [_]ComponentMeta{
     cloth_collider_meta,
     animation_layers_meta,
     animation_states_meta,
+    terrain_materials_meta,
+    terrain_scatter_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -588,6 +602,7 @@ test {
     _ = @import("decal_tests.zig");
     _ = @import("light2d_tests.zig");
     _ = @import("terrain_water_tests.zig");
+    _ = @import("terrain_materials.zig");
     _ = @import("procgen_components_tests.zig");
     // Phase 22: the presentation tick, and the stylized components as data.
     _ = @import("presentation.zig");
