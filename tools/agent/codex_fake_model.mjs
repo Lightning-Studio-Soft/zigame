@@ -32,7 +32,8 @@
 //   --codex EXE        the codex executable (default: the desktop app's, newest)
 //   --model SLUG       the model name Codex is told (default fake-model; a built-in
 //                      slug such as gpt-5.5 makes Codex use that model's real tool set)
-//   --allowlist        pre-approve `spawn` and `list_entities` per tool, as the adapter does
+//   --allowlist        approve the server's tools by default, as the adapter does (it names
+//                      the tools that still ask as `auto`; the stand-in has none of them)
 //   --approve-for-me   exec's only on-request mode (instead of --sandbox workspace-write)
 //   --hook             the adapter's PermissionRequest hook (an mcp_tool hook calling
 //                      `approve`), trusted through `codex app-server`'s hooks/list
@@ -429,6 +430,11 @@ const providerArgs = [
   ...(flag('code-mode') ? ['features.code_mode=true'] : []),
 ].flatMap((entry) => ['-c', entry]);
 
+/// `--allowlist`: the adapter's allowlist (src/agent/codex.zig,
+/// `mcp_default_approval_override` and `mcp_tools_override`): every tool of
+/// the server approved, but the ones the tools table names as `auto`.
+const allowlistArgs = ['-c', "mcp_servers.zigame.default_tools_approval_mode='approve'", '-c', 'mcp_servers.zigame.tools={}'];
+
 // ─── the adapter's PermissionRequest hook (src/agent/codex_hook.zig) ──────
 const hookConfig =
   'hooks.PermissionRequest=[{hooks = [{type = "mcp_tool", server = "zigame", tool = "approve", timeout = 660, ' +
@@ -478,7 +484,7 @@ function captureStdout(child, start) {
 
 async function runCodex() {
   const extra = [];
-  if (flag('allowlist')) extra.push('-c', "mcp_servers.zigame.tools={spawn.approval_mode='approve',list_entities.approval_mode='approve'}");
+  if (flag('allowlist')) extra.push(...allowlistArgs);
   if (flag('hook')) extra.push('-c', hookConfig, '-c', await hookTrust());
   const args = [
     'exec', '--json', '--color', 'never', '--skip-git-repo-check',
@@ -505,7 +511,7 @@ async function runCodex() {
 /// makes (an approval) is declined and logged.
 async function runAppServer() {
   const extra = [];
-  if (flag('allowlist')) extra.push('-c', "mcp_servers.zigame.tools={spawn.approval_mode='approve',list_entities.approval_mode='approve'}");
+  if (flag('allowlist')) extra.push(...allowlistArgs);
   if (flag('hook')) extra.push('-c', hookConfig, '-c', await hookTrust());
   const args = ['app-server', '-c', `mcp_servers.zigame.url="${mcpUrl}"`, ...providerArgs, ...extra];
   fs.writeFileSync(path.join(outDir, 'argv.json'), JSON.stringify([codexExe, ...args], null, 1));
