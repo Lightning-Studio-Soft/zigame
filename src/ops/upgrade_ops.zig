@@ -341,7 +341,22 @@ fn report(host: *Host, arena: Allocator, folder: []const u8, detail: bool) api.E
         .to = state.to,
         .copy = copy,
     };
-    const shown = if (detail) found else try lean(arena, found);
+    if (detail) return reported(arena, state, found, found, copy);
+    // `lean` measures each row alone; the copy's path, the pictures' paths and
+    // the nesting grow with the machine's folders, so the whole answer is
+    // measured as it goes out and the last row dropped while it is over.
+    var shown = try lean(arena, found);
+    while (true) {
+        const answer = try reported(arena, state, found, shown, copy);
+        if (shown.differences.len <= 1) return answer;
+        if ((try answerJson(arena, answer)).len <= answer_budget.ceiling) return answer;
+        shown.differences = shown.differences[0 .. shown.differences.len - 1];
+    }
+}
+
+/// The answer for a finished try: `shown` is the report as given, `found` the
+/// whole one.
+fn reported(arena: Allocator, state: State, found: upgrade.Report, shown: upgrade.Report, copy: []const u8) Allocator.Error!Answer {
     const real = found.real();
     const rest = found.differences.len - shown.differences.len;
     return .{
