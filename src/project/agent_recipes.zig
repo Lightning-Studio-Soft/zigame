@@ -517,8 +517,8 @@ pub const all = [_]Recipe{
     },
     .{
         .key = "animation",
-        .title = "Animation: clips, trees, layers, state machines and limbs",
-        .when = "before a clip, a blend of gaits, arms that act while the legs walk, idle-walk-run-jump, or a hand that grabs",
+        .title = "Animation: clips, trees, layers, state machines, limbs",
+        .when = "before a clip, gait blends, arms acting as legs walk, idle-walk-run-jump, or a grab",
         .budget = 7 * 1024 + 512,
         .intro =
         \\`Animator` plays one clip of the model, or a `BlendTree` by its `name` (idle, walk and run
