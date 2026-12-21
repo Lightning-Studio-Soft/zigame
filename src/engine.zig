@@ -373,6 +373,9 @@ test {
     // `zigame-server`'s dispatch (`src/server_main.zig` is its own binary): its
     // tests run in this one too, so the reachability scan finds them.
     _ = @import("cli/server_commands.zig");
+    // `zigame upgrade` opens a Session, so its tests ride here, not on the
+    // parser's core-tier block (which must not reach `commands.zig`).
+    _ = @import("cli/upgrade_commands.zig");
     // `refAllDecls` references a module's decls but does not pull in its `test`
     // blocks; the HUD's tests need naming here to run.
     _ = @import("gpu/hud.zig");

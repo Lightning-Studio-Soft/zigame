@@ -2750,7 +2750,6 @@ test {
     // `zigame add`, `packages` and `tool`: core tier, like the parser.
     _ = @import("package_commands.zig");
     _ = @import("engine_commands.zig");
-    _ = @import("upgrade_commands.zig");
     _ = @import("engine_handover.zig");
     // The console a double-clicked zigame lets go of: decided from the parse.
     _ = @import("console_release.zig");
