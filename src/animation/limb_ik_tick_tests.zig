@@ -10,6 +10,8 @@ const system = @import("system.zig");
 const library_mod = @import("library.zig");
 const limb_ik = @import("limb_ik.zig");
 const climb = @import("climb_fixture.zig");
+const layers = @import("layers.zig");
+const machine_mod = @import("states_machine.zig");
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -325,4 +327,72 @@ test "same input, same bytes: two worlds that climb alike leave the same solve a
     try testing.expectEqual(left.gap, right.gap);
     try testing.expectEqual(left.palm, right.palm);
     try testing.expectEqual(first.ik().offset, second.ik().offset);
+}
+
+/// A machine that cross-fades the climber from standing to hanging.
+const hang_machine =
+    \\{
+    \\  "parameters": [{ "name": "hang", "kind": "bool" }],
+    \\  "states": [
+    \\    { "name": "Stand", "clip": "Idle" },
+    \\    { "name": "Hang", "clip": "Hang" }
+    \\  ],
+    \\  "transitions": [{ "from": "Stand", "to": "Hang", "when": "hang", "fade": 0.25 }]
+    \\}
+;
+const hang_path = "assets/hang.states.json";
+
+/// Where the left wrist is in the clips alone (no limb IK), model space.
+fn clipWrist(rig: *Rig) !Vec {
+    const model = &rig.library.get("assets/climber.glb").?.model;
+    const plan = layers.clipPlanOf(testing.allocator, &rig.world, rig.entity, model).?;
+    var pose = try layers.evaluate(testing.allocator, model, &plan);
+    defer pose.deinit(testing.allocator);
+    const world = try limb_ik.worldOf(testing.allocator, model, &pose);
+    defer testing.allocator.free(world);
+    return limb_ik.positionOf(world[climb.node("LeftHand")]);
+}
+
+test "a state machine picks the clip and limb IK bends it after: a planted hand holds its point through the machine's cross-fade" {
+    var rig: Rig = undefined;
+    try rig.init();
+    defer rig.deinit();
+    var machine: machine_mod.Machine = .{};
+    var diag: machine_mod.Diag = .{};
+    try machine_mod.parse(testing.allocator, hang_machine, &machine, &diag);
+    try rig.library.machines.put(testing.allocator, hang_path, machine);
+    try rig.world.setComponent(rig.entity, components.Animator, .{});
+    var states = components.AnimationStates{};
+    states.setMachine(hang_path);
+    try rig.world.setComponent(rig.entity, components.AnimationStates, states);
+
+    var rock = FakeRock{ .planes = &wall };
+    const point = math.vec3(0.45, 1.8, 0.4);
+    rig.leftHand().reachFor(point, math.vec3(0, 0, -1));
+    for (0..8) |_| system.tickWith(&rig.world, rock.hooks(&rig.library), dt);
+    try testing.expect(rig.limb(0).planted);
+    try testing.expectEqualStrings("Idle", rig.world.getComponent(rig.entity, components.Animator).?.getClip());
+    const standing = try clipWrist(&rig);
+    // The wrist sits a palm's length from the contact the hand holds.
+    const palm_length = math.length3(math.vec3(climb.left_palm[0], climb.left_palm[1], climb.left_palm[2]))[0];
+
+    try testing.expect(rig.world.getComponentMut(rig.entity, components.AnimationStates).?.setParameter("hang", 1));
+    var mid_fade = false;
+    for (0..30) |_| {
+        system.tickWith(&rig.world, rock.hooks(&rig.library), dt);
+        const animator = rig.world.getComponent(rig.entity, components.Animator).?;
+        if (animator.fadeWeight() > 0.2 and animator.fadeWeight() < 0.8) mid_fade = true;
+        const hand = rig.limb(0);
+        try testing.expect(hand.planted);
+        try testing.expect(hand.gap < 1e-3);
+        try testing.expect(hand.drift < 1e-4);
+        // As it is drawn: the machine's clip, then the limbs (`planOf`).
+        const wrist = system.boneWorldTransform(&rig.world, &rig.library, rig.entity, "LeftHand").?.position;
+        try testing.expectApproxEqAbs(palm_length, math.length3(wrist - point)[0], 1e-3);
+    }
+    try testing.expect(mid_fade);
+    try testing.expectEqualStrings("Hang", rig.world.getComponentMut(rig.entity, components.AnimationStates).?.findLayer("").?.getState());
+    try testing.expectEqualStrings("Hang", rig.world.getComponent(rig.entity, components.Animator).?.getClip());
+    // The machine's clip did move the arm under the held hand.
+    try testing.expect(math.length3(try clipWrist(&rig) - standing)[0] > 0.05);
 }

@@ -1898,7 +1898,8 @@ above it (2 for an arm or a leg). A limb is `free` (the clip's), `reach` (a poin
 world, with the surface's normal when one is given) or `find` (a ray along `cast` through
 `target`, or from the limb's first joint through it, against the physics world but never
 a character: the surface it hits, whatever its angle). Each tick while playing, after
-the layers and before the skin is drawn: the clip's pose with its layers is evaluated;
+the state machines have chosen the clips and the layers have advanced, and before the skin
+is drawn: the clip's pose with its layers is evaluated;
 each limb's chain bends toward its goal — two bends exactly (the law of cosines in the
 clip's own bend plane, swivelled toward `pole` when one is given), any other count by
 cyclic coordinate descent within `bend` of the clip — and a goal out of reach leaves the

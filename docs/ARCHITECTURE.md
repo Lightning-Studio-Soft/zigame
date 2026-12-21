@@ -334,8 +334,9 @@ labels           {name} bindings resolve from the game's Variables, and @key
                  through the project's strings table
 screens          every shown screen's Text, Button and Bar resolve against the world
                  as it now is, so a health bar is this frame's health
-animation        Animator.time and each AnimationLayers row's clock and fade advance; then each
-                 LimbIk limb reaches, plants or steps and the body follows it
+animation        each AnimationStates machine steps and chooses the clips; Animator.time and
+                 each AnimationLayers row's clock and fade advance; then each LimbIk limb
+                 reaches, plants or steps and the body follows it
 particles        emitters simulate
 Spinner          (superseded by Mover in `rotate` mode; skipped on an entity
                   that has one)
