@@ -10,6 +10,7 @@ const headless = @import("headless.zig");
 const gpu_errors = @import("gpu_errors.zig");
 const reference_picture = @import("reference_picture.zig");
 const world_renderer = @import("world_renderer.zig");
+const detail_choice = @import("detail_choice.zig");
 const kept_gather = @import("kept_gather.zig");
 const kept_hide = @import("kept_hide.zig");
 const world_hiding = @import("world_hiding.zig");
@@ -157,7 +158,8 @@ pub const Pair = struct {
         allocator.free(self.last);
         self.last = pictures[0];
         errdefer std.debug.print("\n[kept draws] {s}\n", .{what});
-        try expect(self.renderers[0].kept.ready);
+        // A program's own keeps nothing of a world it has not drawn twice.
+        try expect(self.renderers[0].kept.ready or self.renderers[0].kept.patient);
         try expect(!self.renderers[1].kept.ready);
         try expectSameDraws(&self.renderers[0], &self.renderers[1]);
         var counted = self.renderers[0].frameStats();
@@ -1154,6 +1156,26 @@ fn expectBoxes(renderer: *const WorldRenderer, mark: u64, middles: []const [3]f3
         }
         index += 1;
     };
+}
+
+test "kept draws: a file that lands leaves a detail level on its way to the next alone" {
+    const pair = try Pair.create(.here);
+    defer pair.destroy();
+    try writeFiles(pair);
+    _ = try pair.mesh("assets/statue.glb", "", Transform.ident);
+    pair.kept().kept.patient = true;
+    var away: f32 = 4;
+    while (pair.renderers[1].draws.items.len < 2) : (away += 0.25) {
+        pair.view = .lookingAt(.{ 0, 1, away, 1 }, .{ 0, 1, 0, 1 });
+        _ = try pair.frame("the camera backs off");
+        try expect(away < 60);
+    }
+    for (0..detail_choice.fade_frames) |step| {
+        // Nothing in the picture wears it.
+        if (step == 2) pair.edited("assets/leaf.png");
+        _ = try pair.frame("half of one level and half of the next");
+    }
+    try expectEqual(1, pair.renderers[1].draws.items.len);
 }
 
 test "kept draws: a follow camera's fade draws through what is kept" {

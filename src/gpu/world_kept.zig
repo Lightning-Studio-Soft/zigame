@@ -237,6 +237,8 @@ fn bringUp(self: *WorldRenderer, arena: Allocator, world: *const World, eye: Vec
         if (kept.patient and !(if (kept.passed) |passed| tellsApart(self, world, passed, now) else false)) {
             // Another world in between: the rows wait for theirs to come back.
             if (kept.from) |from| if (isSameWorld(from, now)) {
+                // The levels it shows go back to where this frame looks for them.
+                table.clear(allocator, &self.detail.choices);
                 kept.from = null;
             };
             return false;
