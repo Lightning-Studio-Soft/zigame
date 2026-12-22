@@ -38,6 +38,7 @@ Thumbs.db
 /scale-*.json
 /scale-*.err
 /scale-new.out
+/bench-new.out
 /gate13*.out
 /fuzz-*.out
 /fuzz-current.bin
