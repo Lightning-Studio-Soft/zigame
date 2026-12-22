@@ -150,6 +150,18 @@ pub fn keepTitleBar(ns_window: *anyopaque, keeper: *Keeper) void {
     if (can_measure) keeper.note(fromNSRect(message(fn (Id, Sel) callconv(.c) NSRect)(window, selector("frame"))));
 }
 
+/// Whether the request to quit AppKit is handing over comes from the session
+/// ending (log out, restart, shut down): the Apple event then says why. Cmd+Q
+/// has no such event, and the Dock's Quit gives no reason.
+pub fn sessionIsEnding() bool {
+    if (!available) return false;
+    const quit_reason: u32 = std.mem.readInt(u32, "why?", .big); // kAEQuitReason
+    const manager = message(fn (Id, Sel) callconv(.c) Id)(runtime.objc_getClass("NSAppleEventManager"), selector("sharedAppleEventManager"));
+    const event = message(fn (Id, Sel) callconv(.c) Id)(manager, selector("currentAppleEvent"));
+    if (event == null) return false;
+    return message(fn (Id, Sel, u32) callconv(.c) Id)(event, selector("attributeDescriptorForKeyword:"), quit_reason) != null;
+}
+
 /// A window's frame in screen points, AppKit's way round (the origin at the
 /// bottom left).
 pub const Frame = struct {

@@ -54,6 +54,7 @@ const welcome_mod = @import("welcome.zig");
 const context_mod = @import("context.zig");
 const window_keys = @import("window_keys.zig");
 const tour_mod = @import("tour.zig");
+const closing_question = @import("closing_question.zig");
 const lane_views_demo = @import("lane_views_demo.zig");
 const state_graph_demo = @import("state_graph_demo.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
@@ -782,6 +783,9 @@ pub const Scene = struct {
     /// frames (`Shell.handOverSheets`), so `/settings` typed into the composer
     /// opens `/settings`. Off by default, like the chords above.
     hand_over: bool = false,
+    /// A close that could not save, and its dialog over the frame, as the
+    /// shell's.
+    closing: closing_question.Question = .{},
 
     /// The chat column's share of the width, as the shell's default.
     pub const split_ratio: f32 = 0.30;
@@ -847,6 +851,16 @@ pub const Scene = struct {
     /// restored window gets on the system pictured (`title_bar.edgeFor`): none
     /// on macOS, where the OS draws it.
     pub fn draw(self: *Scene) void {
+        const Window = struct {
+            scene: *Scene,
+            pub fn draw(window: @This()) void {
+                window.scene.drawWindow();
+            }
+        };
+        self.closing.over(Window{ .scene = self });
+    }
+
+    fn drawWindow(self: *Scene) void {
         // Before the frame, like the editor's own loop: the preview reads the
         // rect its LAST draw measured, so the first frames still show the
         // placeholder and the picture appears once the target exists.

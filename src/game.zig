@@ -312,7 +312,14 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
 
     std.log.info("editor shell ready: {d}x{d} px, content scale {d:.2}", .{ gpu_device.width, gpu_device.height, window.content_scale });
 
-    while (!dvui_backend.quit) {
+    // Who asks the window to close, and whether anyone could answer a question.
+    const close_request = @import("platform/close_request.zig");
+    const closing_question = @import("editor/closing_question.zig");
+    close_request.watch();
+    defer close_request.unwatch();
+    const scripted = options.driver_file != null or options.say != null or options.demo;
+
+    while (true) {
         // The frame's own span, top of the loop to after its present: the
         // time between two presents, split into exactly the phases below.
         const frame_top = window.getTime();
@@ -320,8 +327,16 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
         // 1. Events, then the ops other threads queued (mailbox → watcher), then
         //    the agent's events into the chat, before the UI reads any of it.
         dvui_backend.addAllEvents(&dvui_window);
-        if (dvui_backend.quit) break;
-        if (project) |live| live.pump();
+        if (dvui_backend.quit) {
+            const asker = close_request.take();
+            const live = project orelse break;
+            if (closing_question.asked(&live.shell, if (scripted) .system else asker)) break;
+            dvui_backend.quit = false;
+        }
+        if (project) |live| {
+            if (closing_question.answered(&live.shell)) break;
+            live.pump();
+        }
 
         // 1b. **Files dragged onto the window** (docs/ASSETS.md → the drop
         //     target). A drag-and-drop is not a dvui event — SDL spreads one

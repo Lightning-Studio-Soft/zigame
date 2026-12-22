@@ -245,14 +245,32 @@ Permissions, or `/turbo`.
 The window goes the moment you close it, whatever is still running. What zigame has to finish goes on
 for a moment without it:
 
-- **The chat is written first**, with what the agent said last, and so is the conversation it resumes
-  the next time. A turn under way is stopped, as the Stop button does it.
+- **Your last change is saved.** The editor saves what you change by itself a moment after you make it;
+  closing sooner than that saves it on the spot, and it gets its checkpoint like any other.
+- **What the agent built is saved too.** A turn under way is stopped, as the Stop button does it, and
+  what it had changed is a checkpoint named "interrupted, the editor was closed", which Undo and
+  History have.
+- **The chat is written**, with what the agent said last, and so is the conversation it resumes the
+  next time.
 - **The agent, the lanes' workers and their agents are all asked to end at once**, and get a second and
   a half together. One that is still there is ended, with what it started. Nothing zigame started for
   the project stays behind, except what you opened yourself: a browser, a game's window.
 - **A merge being written, an `.art` export under way and a model order just being sent to Tripo
   finish.** A play-test run or a Blender step the agent had asked for is ended.
-- **Scene changes you have not saved are not asked about.** `Ctrl+S` saves the scene.
+
+**If the scene cannot be saved, the editor stays open and says why**: the disk is full, zigame may not
+write there, the file was changed and no longer opens. **Try again** (Enter) saves and closes once that
+is put right, **Close without saving** gives up what changed since the last save, and **Cancel** (Esc,
+or a click beside the dialog) goes back to the editor with the change still there. The scene's file is
+never left half written. You are not asked when nobody is there to answer: a log-out or a signal that
+ends the editor, and an editor started with `--driver`, `--say` or `--demo`, save what they can and
+close. On Windows a log-out ends the editor before it can save anything more.
+
+A save by itself that fails while you work is said in the chat, once, with the reason, and so is the
+first one that works again.
+
+While a game plays, what is saved is the scene as it was when you pressed Play. A scene file that
+something else changed at that very moment is left as it is.
 
 You can open the project again at once: the new window waits up to five seconds for the one that is
 still closing, and the chat says so when that took a moment. **Update and restart**, and handing a

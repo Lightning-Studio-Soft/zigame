@@ -9,15 +9,17 @@
 //! `destroy` unwinds it in exactly the reverse order the frame loop used to
 //! encode in its `defer`s:
 //!
-//! 1. what must be kept is written: the agent's last words, the chat, the
-//!    edit trail,
+//! 1. what must be kept is written: the scene, unless the close wrote it with
+//!    the window still up (`closing_question.zig`), the agent's last words, the
+//!    chat, the edit trail,
 //! 2. everything the editor started is asked to end, all at once, and what
 //!    only answers a question is killed,
 //! 3. the mailbox closes, failing anything still waiting instead of
 //!    deadlocking the listener join, and the MCP server's listener joins, so
 //!    its port is free,
 //! 4. what was asked to end is collected, in one grace for all of it
-//!    (`agent/process_tree.zig` `Grace`),
+//!    (`agent/process_tree.zig` `Grace`), and the last hand edit and the turn it
+//!    stopped get their checkpoints,
 //! 5. the renderer is unhooked from the session (it points into the shell) and
 //!    the shell is released (before the dvui renderer it borrows), then the
 //!    session goes.
@@ -49,6 +51,7 @@ const asset_cache = @import("../assets/cache.zig");
 const trust_card = @import("trust_card.zig");
 const driver_mod = @import("driver.zig");
 const closing_lock = @import("closing_lock.zig");
+const closing_question = @import("closing_question.zig");
 const child_run = @import("../util/child_run.zig");
 const process_tree = @import("../agent/process_tree.zig");
 
@@ -333,7 +336,9 @@ pub const ProjectRuntime = struct {
         // export, and a second editor must not read files half written.
         var lock: closing_lock.Lock = .take(self.allocator, self.session.io, &self.session.project);
         defer lock.release();
-        // What must be kept, before anything is asked to end.
+        // What must be kept, before anything is asked to end; the files first,
+        // unless the close wrote them while its window was up.
+        closing_question.settle(&self.shell);
         const turn_running = self.shell.chat.isBusy();
         self.shell.chat.keepLast();
         self.session.keepEditTrail();
@@ -356,6 +361,9 @@ pub const ProjectRuntime = struct {
         if (self.agent) |live| live.stopBy(grace);
         if (self.codex_lanes) |lanes| lanes.stopBy(grace);
         if (self.lane_workers) |workers| workers.stopBy(grace);
+        // The checkpoints of what was written, now that no one writes more.
+        self.shell.preview.commitLastEdit();
+        self.shell.chat.endClosedTurn();
         self.session.setHaptics(null);
         self.session.setRenderer(null);
         self.shell.deinit();

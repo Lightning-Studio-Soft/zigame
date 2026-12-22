@@ -695,6 +695,8 @@ pub const ChatPane = struct {
     newest_thinking: ?usize = null,
     /// A user turn is in flight (send → result).
     busy: bool = false,
+    /// The editor is closing (`keepLast`): checkpoints commit what is on disk.
+    closing: bool = false,
     /// Turns completed in this pane.
     turn: u32 = 0,
     /// **Answers from cards the agent stopped waiting on**, oldest first: each
@@ -1078,11 +1080,30 @@ pub const ChatPane = struct {
             .demo => return,
         };
         agent.closing = true;
+        self.closing = true;
         if (agent.poll(self.allocator)) |events| {
             defer agent.freeEvents(self.allocator, events);
             for (events) |event| self.fold(agent, event) catch |err| log.err("agent event not applied: {s}", .{@errorName(err)});
         } else |err| log.warn("the agent's last words were not read: {s}", .{@errorName(err)});
         self.saveChat();
+    }
+
+    /// **The turn the editor closed in the middle of ends**, once the agent has
+    /// stopped: as Stop ends one, so what it changed has its checkpoint.
+    pub fn endClosedTurn(self: *ChatPane) void {
+        const agent = switch (self.mode) {
+            .live => |agent| agent,
+            .demo => return,
+        };
+        if (!self.busy) return;
+        self.fold(agent, .{ .result = .{
+            .ok = false,
+            .text = chat_fold.closed_text,
+            .num_turns = 0,
+            .cost_usd = 0,
+            .duration_ms = 0,
+            .session_id = "",
+        } }) catch |err| log.err("the turn the editor closed in was not checkpointed: {s}", .{@errorName(err)});
     }
 
     /// **Put back what was said before the project was closed**

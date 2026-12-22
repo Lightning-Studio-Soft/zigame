@@ -21,6 +21,7 @@ const keyboard_focus = @import("keyboard_focus.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const layout = @import("layout.zig");
 const tour_mod = @import("tour.zig");
+const closing_question = @import("closing_question.zig");
 const Session = @import("../ops/ops.zig").Session;
 pub const Context = @import("context.zig").Context;
 /// The window's other state: what it shows before a project is open.
@@ -41,6 +42,8 @@ pub const Shell = struct {
     settings: settings.Store,
     chat: ChatPane,
     preview: PreviewPane,
+    /// A close that could not save, and its dialog.
+    closing: closing_question.Question = .{},
     /// The ratio the paned widget edits in place (a clamped copy of the setting).
     layout_ratio: f32,
     /// The preview's screenshot counter last handed to the chat pane.
@@ -185,6 +188,7 @@ pub const Shell = struct {
         // state on its view's label, its View link, and the views' Ask about
         // this copy (`chat_subagents.joinViews`).
         if (self.preview.lane_views) |views| self.chat.joinLaneViews(views);
+        closing_question.tellSaves(self);
         self.chat.update(dt);
     }
 
@@ -193,7 +197,19 @@ pub const Shell = struct {
         try self.preview.renderScene(ctx);
     }
 
-    /// Draw the whole window: title bar, then chat | preview.
+    /// Draw the whole window, and over it the question a close may ask.
+    pub fn draw(self: *Shell, ctx: *Context) void {
+        const Window = struct {
+            shell: *Shell,
+            ctx: *Context,
+            pub fn draw(window: @This()) void {
+                window.shell.drawWindow(window.ctx);
+            }
+        };
+        self.closing.over(Window{ .shell = self, .ctx = ctx });
+    }
+
+    /// Title bar, then chat | preview.
     ///
     /// The outermost widget is `title_bar.windowRoot`: on a borderless window
     /// `ds.windowFrame`, the double hairline (a near-black outer ring against
@@ -202,7 +218,7 @@ pub const Shell = struct {
     /// rectangle of paint; the inner ring dims when the OS takes focus away, so
     /// an unfocused window recedes. On macOS, where the OS draws the window's
     /// edge, a plain fill.
-    pub fn draw(self: *Shell, ctx: *Context) void {
+    fn drawWindow(self: *Shell, ctx: *Context) void {
         var root = title_bar.windowRoot(@src(), ctx.window.isFocused(), title_bar.edgeOf(ctx.window));
         defer root.deinit();
         // The chords that work from anywhere — `Ctrl+P`, `Ctrl+K`, ``Ctrl+` ``

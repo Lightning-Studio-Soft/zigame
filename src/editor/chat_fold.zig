@@ -17,9 +17,18 @@ const permissions = @import("../project/permissions.zig");
 const turn_summary = @import("turn_summary.zig");
 const blender_card_mod = @import("blender_card.zig");
 const interrupted_text = @import("../agent/stream.zig").interrupted_text;
+/// The same for a turn the editor's closing ended: the end of its row in the
+/// chat, and its checkpoint's caption in Undo and History.
+pub const closed_text = interrupted_text ++ ", the editor was closed";
+
+/// Whether a turn's result says it was stopped rather than that it failed.
+pub fn isInterrupted(text: []const u8) bool {
+    return std.mem.eql(u8, text, interrupted_text) or std.mem.eql(u8, text, closed_text);
+}
 const checkpoint_summary = @import("checkpoint_summary.zig");
 const Session = @import("../ops/ops.zig").Session;
 const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
+const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const AgentSession = agent_session.AgentSession;
 const Event = agent_api.Event;
 const Stringify = std.json.Stringify;
@@ -204,7 +213,7 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             self.turn += 1;
             // The next turn says again what ran without asking.
             self.always_allowed_said_count = 0;
-            const interrupted = std.mem.eql(u8, result.text, interrupted_text);
+            const interrupted = isInterrupted(result.text);
             if (result.ok) {
                 // A turn that worked is signed in: no setup card.
                 self.setup_open = false;
@@ -317,7 +326,13 @@ pub fn checkpointTurn(self: *ChatPane, reply: []const u8, caption: []const u8) !
     const first = agent_session.firstLine(reply, summary_max_len);
     var fallback_buffer: [24]u8 = undefined;
     const summary = if (first.len > 0) first else std.fmt.bufPrint(&fallback_buffer, "turn {d}", .{self.turn}) catch "turn";
-    const result = self.session.ops().checkpoint(self.allocator, .{ .summary = summary }) catch |err| {
+    // Closing, the scene is in its file already (`closing_question.zig`), and
+    // the agent may have written that file since.
+    const made = if (self.closing)
+        checkpoint_ops.commitFiles(self.session, self.allocator, .{ .summary = summary }, "")
+    else
+        self.session.ops().checkpoint(self.allocator, .{ .summary = summary });
+    const result = made catch |err| {
         try self.convo.appendSystemFmt("checkpoint failed: {s} (see the log drawer)", .{@errorName(err)});
         if (caption.len > 0) try self.convo.appendSystemOwned(caption);
         return agent_files;

@@ -13,6 +13,7 @@ const scene_file_ops = @import("scene_file_ops.zig");
 const history_mod = @import("../history/history.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const checkpoint_pictures = @import("checkpoint_pictures.zig");
+const serialization = @import("../scene/serialization.zig");
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.ops);
 
@@ -149,6 +150,44 @@ pub fn headSha(self: *Session, allocator: Allocator) ?[]u8 {
 /// left as it is and the checkpoint goes on: the file is what there is to keep,
 /// and a checkpoint that failed here would leave no way back.
 pub fn saveOpenScene(self: *Session) api.Error!bool {
+    var save: Save = .{};
+    return saveOpen(self, &save);
+}
+
+/// One save of what is open: what it is for, and how it went.
+const Save = struct {
+    /// A person's own edit is in it: one that its file cannot take is kept as
+    /// `scene_guard.unsaved`. An agent's is the agent's own file half written.
+    by_hand: bool = false,
+    closing: bool = false,
+    all_saved: bool = true,
+
+    fn missed(self: *Save, session: *Session, path: []const u8, why: []const u8) void {
+        if (!self.by_hand) return;
+        session.scene_files.unsaved.note(path, why);
+        self.all_saved = false;
+    }
+};
+
+/// **The editor is closing**: the open scene goes to its file now, and the
+/// commit comes later (`commitFiles`), once the window is gone. False when it
+/// did not get there; `scene_guard.unsaved` then says why.
+///
+/// A file changed on disk a moment ago and not read here yet stays as it is:
+/// the reload that was coming would have put it in the place of what is open.
+/// One that no longer opens stays too, and is a failed save only when a
+/// person's own edit waits behind it.
+pub fn saveForClosing(self: *Session, by_hand: bool) bool {
+    if (!self.project.side_files) return true;
+    var save: Save = .{ .by_hand = by_hand, .closing = true };
+    _ = saveOpen(self, &save) catch |err| {
+        if (scene_guard.unsaved(self) == null) scene_guard.noteFailedWrite(self, self.snapshot_scene_path orelse self.scene_path orelse "", err);
+        return false;
+    };
+    return save.all_saved;
+}
+
+fn saveOpen(self: *Session, save: *Save) api.Error!bool {
     // Several scenes loaded: every one to its own file.
     if (!scene_file_ops.sceneSavesWholeWorld(self)) {
         // Not while the game plays: that membership is the running game's
@@ -164,28 +203,44 @@ pub fn saveOpenScene(self: *Session) api.Error!bool {
             const loaded = self.scene_set.scenes[index].getPath();
             const target = buffer[0..loaded.len];
             @memcpy(target, loaded);
-            if (try keepsUnreadable(self, target)) continue;
-            try scene_ops.saveLoaded(self, index, target);
+            if (try keepsFile(self, target, save)) continue;
+            scene_ops.saveLoaded(self, index, target) catch |err| {
+                if (!save.closing) return err;
+                // The others are still worth writing.
+                save.all_saved = false;
+                continue;
+            };
             saved = true;
         }
         return saved;
     }
     // While playing, the scene Stop returns to (a door may have swapped
     // the live one for another level).
-    const current = (if (self.play_state != .stopped) self.snapshot_scene_path else null) orelse self.scene_path orelse return false;
+    const current = (if (self.play_state != .stopped) self.snapshot_scene_path else null) orelse self.scene_path orelse {
+        save.missed(self, "", "It has no scene file to go to.");
+        return false;
+    };
     // `opSaveScene` replaces `scene_path`; keep our own copy of the name.
     const path = self.allocator.dupe(u8, current) catch return error.OutOfMemory;
     defer self.allocator.free(path);
-    if (try keepsUnreadable(self, path)) return false;
+    if (try keepsFile(self, path, save)) return false;
     try scene_file_ops.opSaveScene(self, path);
     return true;
 }
 
 /// Whether the file at `path` is one a save may not replace; says so once.
-fn keepsUnreadable(self: *Session, path: []const u8) error{OutOfMemory}!bool {
+fn keepsFile(self: *Session, path: []const u8, save: *Save) error{OutOfMemory}!bool {
     var refusal = scene_guard.Refusal{};
-    if (!try scene_guard.refuses(self, path, &refusal)) return false;
-    log.warn("the checkpoint keeps the file on disk: {s}", .{refusal.text()});
+    if (try scene_guard.refuses(self, path, &refusal)) {
+        log.warn("the checkpoint keeps the file on disk: {s}", .{refusal.text()});
+        save.missed(self, path, refusal.words);
+        return true;
+    }
+    if (!save.closing) return false;
+    const bytes = self.project.readFile(self.allocator, path, serialization.max_scene_bytes) catch return false;
+    defer self.allocator.free(bytes);
+    if (!self.scene_files.changedSince(path, bytes)) return false;
+    log.info("{s} was just changed on disk: closing leaves it as it is", .{path});
     return true;
 }
 
@@ -195,9 +250,14 @@ pub fn opCheckpoint(ctx: *anyopaque, allocator: Allocator, request: api.Checkpoi
     // `spawn` / `set_component` / `destroy` only touch the live World; the
     // checkpoint is what makes a piece of work persist, so the open scene is
     // written before git looks at the tree.
-    const scene_saved = try saveOpenScene(self);
-    const saved_note: []const u8 = if (scene_saved) " (scene saved)" else "";
+    var save: Save = .{ .by_hand = request.kind == .direct_edit };
+    const scene_saved = try saveOpen(self, &save);
+    return commitFiles(self, allocator, request, if (scene_saved) " (scene saved)" else "");
+}
 
+/// The commit half of a checkpoint: the project's files as they are on disk.
+/// `saved_note` is for the log.
+pub fn commitFiles(self: *Session, allocator: Allocator, request: api.CheckpointRequest, saved_note: []const u8) api.Error!api.CheckpointResult {
     const add = try git(self, allocator, &.{ "git", "add", "-A" });
     defer freeGitResult(allocator, add);
     if (!add.ok) return fail("git add", trimmed(add.stderr), error.GitFailed);

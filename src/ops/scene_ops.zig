@@ -16,6 +16,7 @@
 const std = @import("std");
 const api = @import("api.zig");
 const scene_guard = @import("scene_guard.zig");
+const prefab_ops = @import("prefab_ops.zig");
 const ops_mod = @import("ops.zig");
 const world_mod = @import("../ecs/world.zig");
 const scene_set = @import("../scene/scene_set.zig");
@@ -288,8 +289,10 @@ pub fn saveLoaded(session: *Session, index: usize, target: []const u8) api.Error
     defer session.allocator.free(text);
     for (notes.items()) |item| log.warn("{s}: {s}", .{ target, item.message });
     if (session.watcher) |watcher| watcher.expectWrite(target) catch |err| log.warn("save_scene: self-write not suppressed ({s})", .{@errorName(err)});
-    if (std.fs.path.dirname(absolute)) |parent| std.Io.Dir.cwd().createDirPath(session.io, parent) catch {};
-    std.Io.Dir.cwd().writeFile(session.io, .{ .sub_path = absolute, .data = text }) catch |err| return fail("save_scene", @errorName(err), error.IoFailed);
+    prefab_ops.writeSceneBytes(session.io, absolute, text) catch |err| {
+        scene_guard.noteFailedWrite(session, target, err);
+        return fail("save_scene", @errorName(err), error.IoFailed);
+    };
     session.scene_files.noteGood(target, text);
     if (session.watcher) |watcher| watcher.confirmWrite(target) catch {};
     log.info("scene saved: {s} ({d} entities)", .{ target, report.written });

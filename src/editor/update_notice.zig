@@ -40,7 +40,6 @@ const update_swap = @import("../package/update_engine_swap.zig");
 const update_run = @import("../package/update_engine_run.zig");
 const engine_update_ops = @import("../ops/engine_update_ops.zig");
 const blocking_io = @import("../util/blocking_io.zig");
-const sdl3 = @import("sdl3");
 
 const ChatPane = chat_pane.ChatPane;
 const State = engine_release.State;
@@ -795,7 +794,7 @@ pub const Installer = struct {
         if (builtin.is_test) return;
         // The window's close button's path: the editor closes as it always
         // does, and the command line's `Edge.end` takes over.
-        sdl3.events.push(.{ .quit = .{ .common = .{ .timestamp = 0 } } }) catch |err| {
+        @import("../platform/close_request.zig").ask() catch |err| {
             log.err("the editor could not close for the update: {s}", .{@errorName(err)});
         };
     }

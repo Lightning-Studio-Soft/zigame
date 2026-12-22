@@ -2027,6 +2027,7 @@ pub const PreviewPane = struct {
     pub const recordDirectEditKeyed = preview_commands.recordDirectEditKeyed;
     pub const recordHistoryAction = preview_commands.recordHistoryAction;
     pub const flushCheckpoint = preview_commands.flushCheckpoint;
+    pub const commitLastEdit = preview_commands.commitLastEdit;
     pub const checkpoint = preview_commands.checkpoint;
     pub const recallBookmark = preview_commands.recallBookmark;
     pub const saveBookmark = preview_commands.saveBookmark;

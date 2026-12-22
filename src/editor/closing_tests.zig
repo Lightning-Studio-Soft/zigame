@@ -13,6 +13,8 @@ const shell_mod = @import("shell.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const project_runtime = @import("project_runtime.zig");
 const workers_mod = @import("../lanes/workers.zig");
+const test_project = @import("../project/test_project.zig");
+const git_process = @import("../util/git_process.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const testing = std.testing;
@@ -73,6 +75,10 @@ const Editor = struct {
     runtime: *project_runtime.ProjectRuntime,
 
     fn open(self: *Editor, posix: []const u8, windows: []const u8) !void {
+        return self.openWith(posix, windows, .{});
+    }
+
+    fn openWith(self: *Editor, posix: []const u8, windows: []const u8, options: struct { git: bool = false }) !void {
         self.tmp = testing.tmpDir(.{});
         errdefer self.tmp.cleanup();
         var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
@@ -80,8 +86,12 @@ const Editor = struct {
         errdefer allocator.free(self.base);
         self.root = try std.fs.path.join(allocator, &.{ self.base, "game" });
         errdefer allocator.free(self.root);
-        var made = try ops.Project.createWithOptions(allocator, self.root, "empty", "Closing", .{ .git = false });
-        made.deinit();
+        if (options.git) {
+            try test_project.createWithGit(self.root, "empty", "Closing");
+        } else {
+            var made = try ops.Project.createWithOptions(allocator, self.root, "empty", "Closing", .{ .git = false });
+            made.deinit();
+        }
         self.harness = try harness_mod.openShared(allocator, 640, 480);
         errdefer self.harness.deinit();
 
@@ -266,4 +276,93 @@ test "an agent inside one of our tool calls hears that it failed, and is not wai
     editor.runtime.destroyIn(.startWith(io, patient_ms, patient_ms));
     thread.join();
     try expect(editor.has("ended"));
+}
+
+/// The open scene's file, as it is on disk. The caller frees it.
+fn sceneOnDisk(editor: *const Editor) ![]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(io, try pathIn(editor, "scenes/main.json"), allocator, .limited(1 << 22));
+}
+
+/// The newest commit's subject, or how many there are. The caller frees it.
+fn gitSays(editor: *const Editor, argv: []const []const u8) ![]u8 {
+    const result = try git_process.run(allocator, io, editor.root, argv);
+    allocator.free(result.stderr);
+    return result.stdout;
+}
+
+const newest_subject = [_][]const u8{ "git", "log", "-1", "--format=%s" };
+const commit_count = [_][]const u8{ "git", "rev-list", "--count", "HEAD" };
+
+test "a hand edit made a moment before the close is in the scene's file, with its own checkpoint" {
+    if (!test_project.hasGit()) return error.SkipZigTest;
+    var editor: Editor = undefined;
+    try editor.openWith(sh_in_call, ps_in_call, .{ .git = true });
+    defer editor.deinit();
+    _ = try editor.runtime.session.ops().spawn(.{ .name = "Moved by hand" });
+    editor.runtime.shell.preview.recordDirectEdit("Added Moved by hand");
+    try expect(editor.runtime.shell.preview.pending.isPending());
+    std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try pathIn(&editor, "answered"), .data = "" }) catch {};
+    editor.runtime.destroyIn(.startWith(io, patient_ms, patient_ms));
+    const text = try sceneOnDisk(&editor);
+    defer allocator.free(text);
+    try expect(std.mem.indexOf(u8, text, "Moved by hand") != null);
+    const subject = try gitSays(&editor, &newest_subject);
+    defer allocator.free(subject);
+    try testing.expectEqualStrings("edit: Added Moved by hand\n", subject);
+}
+
+test "with nothing unsaved, closing writes no scene and makes no checkpoint" {
+    if (!test_project.hasGit()) return error.SkipZigTest;
+    var editor: Editor = undefined;
+    try editor.openWith(sh_in_call, ps_in_call, .{ .git = true });
+    defer editor.deinit();
+    const count_before = try gitSays(&editor, &commit_count);
+    defer allocator.free(count_before);
+    const before = try sceneOnDisk(&editor);
+    defer allocator.free(before);
+    // In the world and nobody's edit: a scene written anyway would show it.
+    _ = try editor.runtime.session.ops().spawn(.{ .name = "Nobody's" });
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try pathIn(&editor, "answered"), .data = "" });
+    editor.runtime.destroyIn(.startWith(io, patient_ms, patient_ms));
+    const text = try sceneOnDisk(&editor);
+    defer allocator.free(text);
+    try testing.expectEqualStrings(before, text);
+    const count_after = try gitSays(&editor, &commit_count);
+    defer allocator.free(count_after);
+    try testing.expectEqualStrings(count_before, count_after);
+}
+
+test "closing in the middle of a turn saves what the agent built and checkpoints it as Stop does" {
+    if (!test_project.hasGit()) return error.SkipZigTest;
+    var editor: Editor = undefined;
+    try editor.openWith(sh_mid_turn, ps_mid_turn, .{ .git = true });
+    defer editor.deinit();
+    editor.runtime.shell.chat.say("Make a cube");
+    try editor.awaitFile("said");
+    _ = try editor.runtime.session.ops().spawn(.{ .name = "Built by the agent" });
+    editor.runtime.destroyIn(.startWith(io, patient_ms, patient_ms));
+    const text = try sceneOnDisk(&editor);
+    defer allocator.free(text);
+    try expect(std.mem.indexOf(u8, text, "Built by the agent") != null);
+    const subject = try gitSays(&editor, &newest_subject);
+    defer allocator.free(subject);
+    try testing.expectEqualStrings("agent: interrupted, the editor was closed\n", subject);
+    // The chat says how the turn ended, for the next time it is open.
+    const chat = try std.Io.Dir.cwd().readFileAlloc(io, try pathIn(&editor, @import("chat_log.zig").file), allocator, .limited(1 << 20));
+    defer allocator.free(chat);
+    try expect(std.mem.indexOf(u8, chat, "turn ended: interrupted, the editor was closed") != null);
+}
+
+test "a scene file the agent wrote a moment before the close is not written over" {
+    var editor: Editor = undefined;
+    try editor.open(sh_mid_turn, ps_mid_turn);
+    defer editor.deinit();
+    editor.runtime.shell.chat.say("Make a cube");
+    try editor.awaitFile("said");
+    const written = "{\"zigame_scene\":1,\"entities\":[{\"id\":0,\"name\":\"From the agent's own hand\",\"parent\":null,\"components\":{}}]}";
+    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try pathIn(&editor, "scenes/main.json"), .data = written });
+    editor.runtime.destroyIn(.startWith(io, patient_ms, patient_ms));
+    const text = try sceneOnDisk(&editor);
+    defer allocator.free(text);
+    try testing.expectEqualStrings(written, text);
 }
