@@ -646,8 +646,8 @@ test "the first-look recipe builds a playable first version from the engine's ow
     }
 
     // What it says: build at once, no web, downloads or shell, then the one
-    // card, and the full pass by the real-game recipe's own title.
-    const real_game = recipes.find("real_game") orelse return error.RecipeMissing;
+    // card, and the full pass by the name of its recipe.
+    try expect(recipes.find("real_game") != null);
     for ([_][]const u8{
         "do not ask first", "too vague", // the question waits, unless the idea cannot start
         "No web search, downloads, shell", // the first hour's ~40 cards
@@ -656,7 +656,7 @@ test "the first-look recipe builds a playable first version from the engine's ow
         "`make_music`",
         "ONE `ask_person` card",
         "\"What next?\"",
-        real_game.title,
+        "**real_game**",
         "End the turn",
     }) |needle| {
         if (std.mem.indexOf(u8, text, needle) == null) {
@@ -734,14 +734,16 @@ test "each recipe is a file of its own under .zigame/recipes/, named by its key,
     for (recipes.paths) |path| try expect(!std.mem.eql(u8, path, recipes.legacy_file_path));
 }
 
-test "the guide's index names each recipe's file with its line on when to read it, and says to read the one a step needs" {
+test "the guide's index says once where the recipes are, gives each a line on when to read it, and says to read the one a step needs" {
     var out: std.Io.Writer.Allocating = .init(allocator);
     defer out.deinit();
     try recipes.writeIndex(&out.writer);
     const index = out.written();
+    try std.testing.expectEqual(@as(usize, 1), std.mem.count(u8, index, recipes.dir_path));
+    try expect(std.mem.indexOf(u8, index, "`" ++ recipes.dir_path ++ "/<name>.md`") != null);
     for (&recipes.all) |*recipe| {
         var buffer: [512]u8 = undefined;
-        const line = try std.fmt.bufPrint(&buffer, "- `{s}` — **{s}**: {s}\n", .{ recipes.pathFor(recipe.key).?, recipe.title, recipe.when });
+        const line = try std.fmt.bufPrint(&buffer, "\n- **{s}**: {s}\n", .{ recipe.key, recipe.when });
         if (std.mem.indexOf(u8, index, line) == null) {
             std.debug.print("the index has no line \"{s}\":\n{s}\n", .{ line, index });
             return error.RecipeNotIndexed;
@@ -770,7 +772,7 @@ test "each recipe file stays inside its own budget, and no budget is past the ce
     defer allocator.free(guide);
     for (&recipes.all) |*recipe| {
         try expect(std.mem.indexOf(u8, guide, recipe.intro) == null);
-        try expect(std.mem.indexOf(u8, guide, recipe.title) != null);
+        try expect(std.mem.indexOf(u8, guide, recipe.when) != null);
     }
 }
 
@@ -783,7 +785,7 @@ test "the fighting recipe: the index leads to it from a person's own words, it r
     try recipes.writeIndex(&out.writer);
     var lines = std.mem.splitScalar(u8, out.written(), '\n');
     const line = while (lines.next()) |each| {
-        if (std.mem.indexOf(u8, each, recipes.pathFor("fighting").?) != null) break each;
+        if (std.mem.startsWith(u8, each, "- **fighting**: ")) break each;
     } else return error.RecipeNotIndexed;
     for ([_][]const u8{ "fighting game", "versus", "combo" }) |words| {
         if (std.ascii.findIgnoreCase(line, words) == null) {

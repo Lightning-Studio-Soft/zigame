@@ -152,14 +152,14 @@ test "the guide indexes every recipe, and the recipes file teaches each one" {
     defer sandbox.deinit();
     var project = try sandbox.project("Recipes");
     defer project.deinit();
-    // The guide read on every turn names each recipe's file.
+    // The guide read on every turn says once where the files are, then names each.
     const index = try readGuide(&project, "AGENTS.md");
     defer allocator.free(index);
     for (&agent_recipes.all, agent_recipes.paths) |*recipe, path| {
         var line: [256]u8 = undefined;
-        const wanted = try std.fmt.bufPrint(&line, "- `{s}` — **{s}**:", .{ path, recipe.title });
+        const wanted = try std.fmt.bufPrint(&line, "\n- **{s}**: {s}\n", .{ recipe.key, recipe.when });
         if (std.mem.indexOf(u8, index, wanted) == null) {
-            std.debug.print("the guide's index does not list \"{s}\"\n", .{recipe.title});
+            std.debug.print("the guide's index does not list `{s}`\n", .{recipe.key});
             return error.RecipeNotIndexed;
         }
         // …and the file is there.
@@ -552,9 +552,9 @@ test "the guide sends a first idea to the first-look recipe and the full pass to
     const first_look = agent_recipes.find("first_look") orelse return error.FirstLookRecipeMissing;
     const recipe = agent_recipes.find("real_game") orelse return error.RecipeMissing;
     var first_buffer: [160]u8 = undefined;
-    const first_lead = try std.fmt.bufPrint(&first_buffer, "A first idea for a game? Start with **{s}**", .{first_look.title});
+    const first_lead = try std.fmt.bufPrint(&first_buffer, "A first idea for a game? Start with **{s}**", .{first_look.key});
     var buffer: [160]u8 = undefined;
-    const lead = try std.fmt.bufPrint(&buffer, "The full art pass, a level or a big change? Start with **{s}**", .{recipe.title});
+    const lead = try std.fmt.bufPrint(&buffer, "The full art pass, a level or a big change? Start with **{s}**", .{recipe.key});
     const first_at = std.mem.indexOf(u8, guide, first_lead) orelse {
         std.debug.print("the guide does not say \"{s}\"\n", .{first_lead});
         return error.FirstLookLeadMissing;

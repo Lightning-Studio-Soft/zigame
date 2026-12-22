@@ -186,7 +186,7 @@ pub const all = [_]Recipe{
         \\   at the pictures; `check`; `checkpoint`.
         \\4. **Show it** in three lines: what it is, the keys, what is a stand-in.
         \\5. **Then ONE `ask_person` card, "What next?"**: the full art and asset pass first and
-        \\   recommended (the recipe "A real game, from a description": its questions, then real
+        \\   recommended (the recipe **real_game**: its questions, then real
         \\   models, sky and sound), more gameplay, or their own direction (Other). End the turn
         \\   there.
         ,
@@ -1209,11 +1209,11 @@ pub fn pathFor(key: []const u8) ?[]const u8 {
     return null;
 }
 
-/// **The guide's recipe index** (2026-09-29; a file per recipe since
-/// 2026-10-18): every recipe's file, title and when to read it. The recipes
-/// grew past what a file read on EVERY turn should carry, so the guide names
-/// them and the agent opens the one a step needs — as it already does
-/// `SCRIPTING.md`.
+/// **The guide's recipe index**: where the recipe files are, then every
+/// recipe's name and when to read it. The recipes grew past what a file read on
+/// EVERY turn should carry, so the guide names them and the agent opens the one
+/// a step needs — as it already does `SCRIPTING.md`. The folder is said once
+/// and a title not at all: it is the file's own heading, and `when` says as much.
 pub fn writeIndex(writer: *std.Io.Writer) std.Io.Writer.Error!void {
     // The craft lead: an agent CLI started in the project by hand never reads
     // the editor's standing instructions, only this guide.
@@ -1222,16 +1222,16 @@ pub fn writeIndex(writer: *std.Io.Writer) std.Io.Writer.Error!void {
     try writer.print(
         \\## Recipes: how each feature is built here
         \\
-        \\Each recipe is a file in `{s}/`: what the feature is, its doors, a worked example in
-        \\call order and how to verify it. **Read the one recipe a step needs, when you reach that
+        \\Each recipe is a file, `{s}/<name>.md`: what the feature is, its doors, a worked example
+        \\in call order and how to verify it. **Read the one recipe a step needs, when you reach that
         \\step** — never all of them first.
         \\A first idea for a game? Start with **{s}**: a playable first version, then one question.
         \\The full art pass, a level or a big change? Start with **{s}**: the passes, in order, and the bar.
         \\
         \\
-    , .{ dir_path, first_look.title, real_game.title });
-    for (&all, paths) |*recipe, path| {
-        try writer.print("- `{s}` — **{s}**: {s}\n", .{ path, recipe.title, recipe.when });
+    , .{ dir_path, first_look.key, real_game.key });
+    for (&all) |*recipe| {
+        try writer.print("- **{s}**: {s}\n", .{ recipe.key, recipe.when });
     }
     try writer.writeAll("\n");
 }

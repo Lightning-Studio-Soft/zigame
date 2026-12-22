@@ -485,8 +485,8 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\  `.zigame/schema/scene.schema.json`.
         \\- `scripts/*.lua` — behaviour in Lua, attached with a `Script` component.
         \\- `assets/` — models, pictures, sounds and fonts, by project-relative path.
-        \\- `prefabs/*.json` — a scene file with ONE root, used as instances (recipe "Prefabs").
-        \\- `ui/*.json` — screens: a scene file with a `Screen` root (recipe "Screens").
+        \\- `prefabs/*.json` — a scene file with ONE root, used as instances (recipe **prefabs**).
+        \\- `ui/*.json` — screens: a scene file with a `Screen` root (recipe **screens**).
         \\- `packages/<name>/` — shared behaviours and prefabs pinned in `project.json`
         \\  (`add_package`, `list_packages`); tune them through their Script fields, never edit them.
         \\- `tools/*.lua` — tools this project gives YOU (`.zigame/SCRIPTING.md`, "Project tools");
