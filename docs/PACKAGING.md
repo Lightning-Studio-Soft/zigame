@@ -323,8 +323,10 @@ The whole project folder is copied into `game/`, minus the workshop:
 | `.github/` (top level) | the publish workflow |
 | `.blend` and Blender's `.blend1` backups (any depth) | the art's sources; the game loads the `.glb` made from each, and the engine cannot read a `.blend` |
 | `.pfx`, `.p12` (any depth) | a signing certificate holds a private key |
+| `.replay.perf.json` (any depth) | what a recording's frames took names the machine it was played on (docs/TESTING.md → "The last ten minutes") |
 
-`bundle.isSkipped` is the one rule: the folder and the browser build's `game.tar` both ask it.
+`project/carried_files.zig` is the one rule: the folder, the browser build's `game.tar` and the download
+budget (docs/PROJECT_FORMAT.md → "How big the download is") all ask it.
 
 Everything else comes along, `.gitignore` and any folder of your own included. Directory
 symlinks are **not** followed (they are reported and skipped); file permissions are copied,
@@ -370,7 +372,7 @@ an older build cannot survive into a new one. The safety rules around that:
 any error: a missing default scene, a scene that does not parse, a component that does not
 exist, an asset a scene references and cannot be found. The errors are printed
 `path:line: severity: message`, and nothing is written. Warnings are printed and the build
-continues.
+continues: a game larger than its `perf.download_budget_mb` is one.
 
 ## Native code
 

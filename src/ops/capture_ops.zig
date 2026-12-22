@@ -508,6 +508,12 @@ pub fn screenshotPixels(self: *Session, request: api.ScreenshotRequest) api.Erro
     // the person has on. Cleared after, so nothing else draws them.
     self.render_debug_draw = request.debug_draw orelse self.debug_draw;
     defer self.render_debug_draw = .{};
+    self.render_view = request.view;
+    self.render_view_seen = request.seen;
+    defer {
+        self.render_view = .none;
+        self.render_view_seen = null;
+    }
     // The procedural worlds exist before the renderer streams them for
     // this picture (a `zigame screenshot` process has never pumped).
     procgen_ops.sync(self);

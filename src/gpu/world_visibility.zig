@@ -84,6 +84,7 @@ fn unionBox(left: culling.Box, right: culling.Box) culling.Box {
 /// `culling_enabled` off there is no view, and nothing is culled.
 pub fn prepareCulling(self: *WorldRenderer, view_proj: Mat, frame: *const shadow.ShadowFrameData, lights: []const @import("../scene/light/light.zig").GpuLight) void {
     self.cull_stats = .{};
+    self.views.beginFrame();
     self.view_depth = .{ view_proj[0][3], view_proj[1][3], view_proj[2][3], view_proj[3][3] };
     if (!self.culling_enabled) {
         self.cull_view = null;
@@ -125,6 +126,7 @@ pub fn occludedBox(self: *WorldRenderer, box: culling.Box) bool {
     const buffer = self.occlusion orelse return false;
     if (!buffer.occluded(box)) return false;
     self.cull_stats.occluded +|= 1;
+    self.views.noteHidden(self.allocator, box);
     return true;
 }
 

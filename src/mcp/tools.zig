@@ -1064,7 +1064,7 @@ fn callTool(
         .merge_lane => try merge_lane_tool.mergeLane(ctx, args, out),
         .lane_agent => try lane_session_tools.laneAgent(ctx, args, out),
         .lane_wait => try lane_session_tools.laneWait(ctx, args, out),
-        .get_perf => try playtest_tools.getPerf(ctx, out),
+        .get_perf => try playtest_tools.getPerf(ctx, args, out),
         .get_perf_settings => try settings_tools.getPerfSettings(ctx, out),
         .set_perf_settings => try settings_tools.setPerfSettings(ctx, args, out),
         .get_net_settings => try settings_tools.getNetSettings(ctx, out),

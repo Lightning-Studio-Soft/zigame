@@ -5,7 +5,7 @@
 //!
 //! The choice is `detail_choice.zig`'s. A picture read back (a screenshot, a
 //! golden, a thumbnail) always draws the full mesh, so none depends on the
-//! frames before it.
+//! frames before it; a view of the detail levels chooses them afresh.
 const std = @import("std");
 const wgpu = @import("wgpu");
 const cooker = @import("../assets/cooker.zig");
@@ -56,13 +56,16 @@ pub const Use = enum {
     packaged,
     /// The same with everything made before the first frame, to be measured.
     measured,
+    /// Detail levels as the game draws them, and every texel: a picture of
+    /// what the frame costs (`frame_view_reading.zig`).
+    viewed,
 };
 
 /// Draw for `use` from now on. What was loaded for another loads again.
 pub fn setAssetUse(self: *WorldRenderer, use: Use) void {
     const levels = use != .still;
     const blocks = wgpu.wgpuDeviceHasFeature(self.device, wgpu.WGPUFeatureName_TextureCompressionBC) != 0;
-    const textures: texture_cook.Mode = if (use == .still or !blocks)
+    const textures: texture_cook.Mode = if (use == .still or use == .viewed or !blocks)
         .exact
     else if (use == .measured and cooker.worthwhile) .cook else .kept;
     self.assets.cooks = use == .live and cooker.worthwhile;
@@ -76,7 +79,7 @@ pub fn setAssetUse(self: *WorldRenderer, use: Use) void {
 
 pub fn beginDetail(self: *WorldRenderer, view_proj: math.Mat, eye: math.Vec, height: u32) void {
     self.detail.view = null;
-    if (!self.detail.on or self.readback or self.capturing) return;
+    if (!self.detail.on or self.capturing or (self.readback and !self.views.needsLevels())) return;
     self.detail.choices.begin();
     self.detail.view = .of(.{ view_proj[0], view_proj[1], view_proj[2], view_proj[3] }, .{ eye[0], eye[1], eye[2] }, height);
 }

@@ -484,6 +484,8 @@ test {
     _ = @import("assets/fbx_textures.zig");
     _ = @import("assets/model_convert.zig");
     _ = @import("project/packed_check.zig");
+    _ = @import("project/carried_files.zig");
+    _ = @import("project/download_check.zig");
     _ = @import("assets/gltf_lights.zig");
     _ = @import("assets/converted_import.zig");
     _ = @import("project/shader_check.zig");
@@ -574,6 +576,7 @@ test {
     _ = @import("gpu/hud.zig");
     _ = @import("history/git.zig");
     _ = @import("history/instance_merge.zig");
+    _ = @import("history/left_out.zig");
     _ = @import("history/picture_files.zig");
     _ = @import("image/jpeg_encode.zig");
     _ = @import("video/avi.zig");
@@ -584,6 +587,7 @@ test {
     _ = @import("mcp/tools.zig");
     _ = @import("ops/agent_model_ops.zig");
     _ = @import("ops/gpu_times.zig");
+    _ = @import("ops/budget_readings.zig");
     _ = @import("ops/play_look_report.zig");
     _ = @import("procgen/noise.zig");
     _ = @import("procgen/terrain.zig");

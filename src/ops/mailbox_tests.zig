@@ -23,6 +23,7 @@ const StubOps = struct {
     selected: usize = 0,
     /// What `set_debug_draw` turned on (a by-value request across the hop).
     debug_draw: api.DebugDraw = .{},
+    debug_view: api.DebugView = .none,
     /// The last rumble request that crossed the hop.
     rumbled: api.RumbleRequest = .{ .low = -1 },
     /// The last crowd requests that crossed the hop (by-value structs with a
@@ -525,6 +526,11 @@ const StubOps = struct {
         self.debug_draw = (request.only orelse self.debug_draw).with(request.show).without(request.hide);
         return self.debug_draw;
     }
+    fn debugView(ctx: *anyopaque, change: ?api.DebugView) api.Error!api.DebugView {
+        const self = from(ctx);
+        if (change) |view| self.debug_view = view;
+        return self.debug_view;
+    }
 
     // ─── Checkpoint history: enough to prove each one crosses the hop ────
     //
@@ -915,6 +921,7 @@ const StubOps = struct {
         .getSelection = getSelection,
         .getDebugDraw = getDebugDraw,
         .setDebugDraw = setDebugDraw,
+        .debugView = debugView,
         .history = history,
         .planRollback = planRollback,
         .rollback = rollback,

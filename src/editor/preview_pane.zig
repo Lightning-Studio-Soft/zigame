@@ -26,6 +26,7 @@ pub const photo_width: u32 = 3840;
 pub const photo_height: u32 = 2160;
 const preview_scene = @import("preview_scene.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
+const frame_costs = @import("../gpu/frame_costs.zig");
 const inspect_drawer = @import("inspect_drawer.zig");
 const input_map = @import("../runtime/input_map.zig");
 const local_players = @import("../runtime/local_players.zig");
@@ -1043,6 +1044,7 @@ pub const PreviewPane = struct {
         // texture cache on their pointer).
         self.style_sheet.deinit(self.allocator);
         self.merge_sheet.deinit();
+        self.perf_overlay.deinit();
         self.state_graph_sheet.deinit(self.allocator);
         if (self.lane_views) |views| views.destroy(self.renderer);
         self.lane_views = null;
@@ -1090,6 +1092,8 @@ pub const PreviewPane = struct {
         const session = self.scene.session;
         const clock = session.perfClock();
         const started = clock.now();
+        session.pictureBegins();
+        self.perf_overlay.syncView(session);
         // The GPU's time, pass by pass, while somebody is reading it.
         const picture = &self.scene.renderer;
         const timed = self.perf_overlay.open;
@@ -1100,8 +1104,10 @@ pub const PreviewPane = struct {
         self.noteGpuErrors();
         const stats = self.scene.renderer.frameStats();
         const elapsed = clock.now() - started;
+        defer self.perf_overlay.pictureDrawn(session);
         session.noteRender(.{
             .gpu = if (timed) picture.frame_clock.latest() else null,
+            .made = frame_costs.madeBy(picture),
             .ns = if (elapsed > 0) @intCast(elapsed) else 0,
             .draw_calls = stats.draw_calls,
             .triangles = stats.triangles,
@@ -1413,6 +1419,7 @@ pub const PreviewPane = struct {
                 .none => {},
                 .close => self.perf_overlay.open = false,
                 .budget => |milliseconds| self.setFrameBudget(milliseconds),
+                .select => |entity| if (self.scene.session.world.isAlive(entity)) self.drawer.state.selection.set(entity),
             }
         }
         // A finished recording's notice, and the line while one is watched:
@@ -1818,6 +1825,7 @@ pub const PreviewPane = struct {
         hash.update(std.mem.asBytes(&self.scene.show_hud));
         // A layer switched on or off changes the still picture too.
         hash.update(std.mem.asBytes(&session.debug_draw));
+        hash.update(std.mem.asBytes(&session.debug_view));
         hash.update(std.mem.asBytes(&session.play_state));
         hash.update(std.mem.asBytes(&session.frame));
         hash.update(std.mem.asBytes(&session.reloads));

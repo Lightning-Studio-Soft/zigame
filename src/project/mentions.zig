@@ -1,0 +1,242 @@
+//! **Whether any file of the project still speaks of another**: the last look
+//! before anybody is told that nothing names it (`download_check.zig`). The
+//! where-used index (`assets/usage.zig`) reads the files the engine reads. A
+//! person's notes, a table in columns, a list for a tool of their own or a
+//! file in the game's own format can name one too, and then it is not for us
+//! to call it unused.
+//!
+//! Every file is searched, for a name wherever its folder is written
+//! (`boss.glb`), and for the name without its ending as a word by itself
+//! (`boss`), in large or small letters. Not searched: pictures, models, sounds
+//! and fonts; the engine's folder, git's and the builds; and what only lists
+//! the files there are, which is no use of them: the credits, an import
+//! sidecar, a made sound's recipe, what a recording's frames took, the
+//! engine's own part of the agent guide.
+const std = @import("std");
+const asset_import = @import("../assets/import.zig");
+const import_settings = @import("../assets/import_settings.zig");
+const credits = @import("../assets/credits.zig");
+const recipe = @import("../sound_design/recipe.zig");
+const frame_history = @import("../harness/frame_history.zig");
+const agent_files = @import("agent_files.zig");
+const carried_files = @import("carried_files.zig");
+
+const Allocator = std.mem.Allocator;
+const Dir = std.Io.Dir;
+
+/// Who speaks of a file.
+pub const Mention = struct {
+    /// Project-relative.
+    file: []const u8,
+    /// What it calls it. Null: that file could not be read, and may.
+    word: ?[]const u8,
+};
+
+/// A name without its ending is a word to look for from this length on: a
+/// shorter one is in every other text.
+const shortest_word = 4;
+
+/// Read at once.
+const chunk_bytes = 1 << 20;
+
+/// A file that is no text is searched up to this size.
+const most_binary_bytes = 64 << 20;
+
+/// For each of `paths` (project-relative files, each with an ending), the
+/// first file found that speaks of it, or null when none does. Everything in
+/// the answer is `arena`'s.
+pub fn find(arena: Allocator, io: std.Io, root: []const u8, paths: []const []const u8) error{OutOfMemory}![]const ?Mention {
+    var search: Search = .{ .arena = arena, .io = io, .paths = paths, .found = try arena.alloc(?Mention, paths.len), .left = paths.len };
+    @memset(search.found, null);
+    const names = try arena.alloc([]const u8, paths.len);
+    for (paths, names, 0..) |path, *name, place| {
+        name.* = try std.ascii.allocLowerString(arena, std.fs.path.basenamePosix(path));
+        search.longest = @max(search.longest, name.len);
+        if (name.len < shortest_word) continue;
+        const beginning = name.*[0..shortest_word].*;
+        search.beginnings.set(slotOf(beginning));
+        const slot = try search.by_beginning.getOrPut(arena, beginning);
+        if (!slot.found_existing) slot.value_ptr.* = .empty;
+        try slot.value_ptr.append(arena, place);
+    }
+    search.names = names;
+    if (paths.len == 0) return search.found;
+    search.buffer = try arena.alloc(u8, chunk_bytes + 2 * (search.longest + 1));
+    if (Dir.cwd().openDir(io, root, .{ .iterate = true })) |opened| {
+        var dir = opened;
+        defer dir.close(io);
+        try search.folder(dir, "", 0);
+    } else |_| search.unread = "the project's folder";
+    if (search.unread) |file| for (search.found) |*found| {
+        if (found.* == null) found.* = .{ .file = file, .word = null };
+    };
+    return search.found;
+}
+
+const Beginning = [shortest_word]u8;
+
+fn slotOf(beginning: Beginning) u16 {
+    const word: u32 = @bitCast(beginning);
+    return @truncate((word *% 0x9E3779B1) >> 16);
+}
+
+const Search = struct {
+    arena: Allocator,
+    io: std.Io,
+    paths: []const []const u8,
+    /// In small letters, as the text is made before it is searched.
+    names: []const []const u8 = &.{},
+    longest: usize = 0,
+    found: []?Mention,
+    left: usize,
+    /// The first file or folder that could not be read.
+    unread: ?[]const u8 = null,
+    /// Names by how they begin, and which beginnings there are.
+    by_beginning: std.AutoHashMapUnmanaged(Beginning, std.ArrayList(usize)) = .empty,
+    beginnings: std.StaticBitSet(1 << 16) = .empty,
+    buffer: []u8 = &.{},
+
+    fn folder(self: *Search, dir: Dir, path: []const u8, depth: usize) error{OutOfMemory}!void {
+        var entries = dir.iterate();
+        while (entries.next(self.io) catch return self.missed(path)) |entry| {
+            if (self.left == 0) return;
+            const inside = if (path.len == 0) try self.arena.dupe(u8, entry.name) else try std.fmt.allocPrint(self.arena, "{s}/{s}", .{ path, entry.name });
+            if (isPassedOver(inside, entry.name, depth)) continue;
+            const kind = switch (entry.kind) {
+                .file, .directory => entry.kind,
+                // A link: to a file, that one is read; to a folder, it could
+                // go round in a circle.
+                .sym_link, .unknown => if (dir.statFile(self.io, entry.name, .{})) |stat| stat.kind else |_| {
+                    self.missed(inside);
+                    continue;
+                },
+                else => continue,
+            };
+            switch (kind) {
+                .file => self.file(dir, entry.name, inside) catch |err| switch (err) {
+                    error.OutOfMemory => return error.OutOfMemory,
+                    error.Unreadable => self.missed(inside),
+                },
+                .directory => {
+                    if (entry.kind != .directory or depth + 1 >= carried_files.max_depth) {
+                        self.missed(inside);
+                        continue;
+                    }
+                    var child = dir.openDir(self.io, entry.name, .{ .iterate = true }) catch {
+                        self.missed(inside);
+                        continue;
+                    };
+                    defer child.close(self.io);
+                    try self.folder(child, inside, depth + 1);
+                },
+                else => {},
+            }
+        }
+    }
+
+    fn missed(self: *Search, path: []const u8) void {
+        if (self.unread == null) self.unread = path;
+    }
+
+    fn file(self: *Search, dir: Dir, name: []const u8, path: []const u8) error{ OutOfMemory, Unreadable }!void {
+        if (isGuide(path)) {
+            const text = dir.readFileAlloc(self.io, name, self.arena, .limited(chunk_bytes)) catch |err| switch (err) {
+                error.OutOfMemory => return error.OutOfMemory,
+                else => return error.Unreadable,
+            };
+            const ours = agent_files.locate(text);
+            _ = std.ascii.lowerString(text, text);
+            self.look(text[0..ours.start], 0, ours.start, path);
+            self.look(text[ours.end..], 0, text.len - ours.end, path);
+            return;
+        }
+        var opened = dir.openFile(self.io, name, .{}) catch return error.Unreadable;
+        defer opened.close(self.io);
+        var reading: [4096]u8 = undefined;
+        var reader = opened.reader(self.io, &reading);
+        // Where a name may begin that was not looked at yet, with the letter
+        // before it.
+        var from: usize = 0;
+        var filled: usize = 0;
+        var total: u64 = 0;
+        while (self.left != 0) {
+            const room = self.buffer[filled..];
+            const got = reader.interface.readSliceShort(room) catch return error.Unreadable;
+            if (total == 0 and std.mem.indexOfScalar(u8, room[0..got], 0) != null) {
+                const stat = opened.stat(self.io) catch return error.Unreadable;
+                if (stat.size > most_binary_bytes) return;
+            }
+            total += got;
+            _ = std.ascii.lowerString(room[0..got], room[0..got]);
+            filled += got;
+            const ended = got < room.len;
+            const until = if (ended) filled else filled - (self.longest + 1);
+            self.look(self.buffer[0..filled], from, until, path);
+            if (ended) return;
+            const kept = self.buffer[until - 1 .. filled];
+            @memmove(self.buffer[0..kept.len], kept);
+            filled = kept.len;
+            from = 1;
+        }
+    }
+
+    /// Find the names that begin in `text[from..until]`.
+    fn look(self: *Search, text: []const u8, from: usize, until: usize, path: []const u8) void {
+        var at = from;
+        while (at < until and at + shortest_word <= text.len) : (at += 1) {
+            const beginning = text[at..][0..shortest_word].*;
+            if (!self.beginnings.isSet(slotOf(beginning))) continue;
+            const places = self.by_beginning.getPtr(beginning) orelse continue;
+            if (at != 0 and isWordByte(text[at - 1])) continue;
+            var index = places.items.len;
+            while (index != 0) {
+                index -= 1;
+                const place = places.items[index];
+                const word = wordAt(text[at..], self.names[place]) orelse continue;
+                self.found[place] = .{ .file = path, .word = std.fs.path.basenamePosix(self.paths[place])[0..word.len] };
+                _ = places.swapRemove(index);
+                self.left -= 1;
+            }
+        }
+    }
+};
+
+/// The part of `name` that `text` begins with: all of it, or without its
+/// ending, as a word by itself.
+fn wordAt(text: []const u8, name: []const u8) ?[]const u8 {
+    if (std.mem.startsWith(u8, text, name) and (text.len == name.len or !isWordByte(text[name.len]))) return name;
+    const stem = std.fs.path.stem(name);
+    if (stem.len < shortest_word or std.mem.indexOfAny(u8, stem, "abcdefghijklmnopqrstuvwxyz") == null) return null;
+    if (!std.mem.startsWith(u8, text, stem)) return null;
+    const rest = text[stem.len..];
+    if (rest.len == 0) return stem;
+    if (isWordByte(rest[0])) return null;
+    // `boss.png` is another file than `boss.glb`.
+    if (rest[0] == '.') {
+        const end = std.mem.indexOfNonePos(u8, rest, 1, "abcdefghijklmnopqrstuvwxyz0123456789") orelse rest.len;
+        if (asset_import.classify(text[0 .. stem.len + end]) != null) return null;
+    }
+    return stem;
+}
+
+/// Bytes past ASCII are letters of some alphabet.
+fn isWordByte(byte: u8) bool {
+    return std.ascii.isAlphanumeric(byte) or byte == '_' or byte == '-' or byte >= 0x80;
+}
+
+fn isGuide(path: []const u8) bool {
+    return std.mem.eql(u8, path, "AGENTS.md") or std.mem.eql(u8, path, ".claude/CLAUDE.md");
+}
+
+fn isPassedOver(path: []const u8, name: []const u8, depth: usize) bool {
+    for (carried_files.skipped_anywhere) |skipped| if (std.mem.eql(u8, name, skipped)) return true;
+    if (depth == 0) for ([_][]const u8{ carried_files.build_folder, credits.file_name, credits.markdown_name }) |skipped| {
+        if (std.mem.eql(u8, name, skipped)) return true;
+    };
+    return asset_import.classify(name) != null or import_settings.isSidecar(name) or recipe.isRecipe(name) or
+        std.ascii.endsWithIgnoreCase(path, frame_history.beside_extension) or carried_files.isBlend(name);
+}
+
+test {
+    _ = @import("mentions_tests.zig");
+}

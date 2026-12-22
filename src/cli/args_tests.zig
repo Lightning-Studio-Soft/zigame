@@ -133,6 +133,28 @@ test "the frame budget has CLI read and partial write commands" {
     try expectError(error.UnknownPerfAction, parse(&.{ "perf", "demo", "measure" }));
 }
 
+test "perf with a project alone asks why it is slow, with a run's own flags" {
+    const plain = try parse(&.{ "perf", "demo" });
+    try expectEqual(args.Command.perf, plain.command);
+    try expectEqual(null, plain.perf_action);
+    try expectEqualStrings("demo", plain.dir.?);
+    const asked = try parse(&.{ "perf", "demo", "--frames", "120", "--replay", "replays/slow.replay", "--scene", "scenes/town.json", "--render", "1280x720", "--json" });
+    try expectEqual(@as(?u32, 120), asked.frames);
+    try expectEqualStrings("replays/slow.replay", asked.replay.?);
+    try expectEqualStrings("scenes/town.json", asked.scene.?);
+    try expectEqual(@as(?u32, 1280), asked.render_width);
+    try expect(asked.json);
+    try expectEqual(null, asked.frame);
+    const opened = try parse(&.{ "perf", "demo", "--replay", "replays/slow.replay", "--frame", "5210" });
+    try expectEqual(@as(?u64, 5210), opened.frame);
+    try expectError(error.InvalidOptionValue, parse(&.{ "perf", "demo", "--frame", "last" }));
+    try expect(!plain.memory);
+    const memory = try parse(&.{ "perf", "demo", "--memory", "--frames", "900" });
+    try expect(memory.memory);
+    try expectEqual(@as(?u32, 900), memory.frames);
+    try expectError(error.MissingArgument, parse(&.{"perf"}));
+}
+
 test "net simulate, host and join take the action first, then the project, and their flags" {
     const simulate = try parse(&.{ "net", "simulate", "demo", "--peers", "3", "--model", "rollback", "--latency", "150", "--jitter", "20", "--loss", "5", "--seconds", "600", "--seed", "7", "--json" });
     try expectEqual(args.Command.net, simulate.command);
@@ -470,6 +492,14 @@ test "screenshot --debug names the debug-draw layers over the picture" {
     try expect(!none.debug_draw.?.any());
     // A word that is not a layer is refused, not ignored.
     try expectError(error.InvalidOptionValue, parse(&.{ "screenshot", ".", "--debug", "coliders" }));
+}
+
+test "screenshot --view names the view of what the picture costs" {
+    const plain = try parse(&.{ "screenshot", "." });
+    try expectEqual(.none, plain.debug_view);
+    const lights = try parse(&.{ "screenshot", ".", "--view", "lights" });
+    try expectEqual(.lights, lights.debug_view);
+    try expectError(error.InvalidOptionValue, parse(&.{ "screenshot", ".", "--view", "wireframe" }));
 }
 
 test "camera bookmarks have CLI list, set and remove commands" {

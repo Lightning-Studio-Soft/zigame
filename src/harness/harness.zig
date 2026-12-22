@@ -27,6 +27,12 @@
 //! | `frame_spans.zig` | the per-frame, per-system span ring a timeline is kept in |
 //! | `chrome_trace.zig` | that timeline as a Chrome trace (Perfetto, `chrome://tracing`) |
 //! | `gpu_timings.zig` | what each GPU pass cost, added up over the frames |
+//! | `steady.zig` | what the last second's frames take, without the few that stood out |
+//! | `frame_window.zig` | the same of the frames a monitor or a run has: each system's time |
+//! | `work_clock.zig` | a clock that leaves out what other programs had the processor for |
+//! | `frame_report.zig` | why a frame is slow: the culprit and the next step in words, then the tables |
+//! | `frame_history.zig` | the last ten minutes: each frame's time, and what happened in those that stood out |
+//! | `memory_report.zig` | what holds the memory: by file and by kind, what grew, and the next step in words |
 //! | `perf.zig` | the perf monitor: recent frames, the budget line, the sustained window and its warning |
 //! | `pacing.zig` | how evenly a window host's frames reach the screen: interval percentiles, steps per frame, judder |
 //! | `scale_scene.zig` | the generated 10,000 + 500 entity project Phase 18's targets are measured on |
@@ -47,7 +53,13 @@ pub const output_file = @import("output_file.zig");
 pub const frame_spans = @import("frame_spans.zig");
 pub const chrome_trace = @import("chrome_trace.zig");
 pub const perf = @import("perf.zig");
+pub const frame_report = @import("frame_report.zig");
+pub const frame_history = @import("frame_history.zig");
+pub const memory_report = @import("memory_report.zig");
 pub const gpu_timings = @import("gpu_timings.zig");
+pub const steady = @import("steady.zig");
+pub const work_clock = @import("work_clock.zig");
+pub const parts = @import("parts.zig");
 pub const pacing = @import("pacing.zig");
 pub const scale_scene = @import("scale_scene.zig");
 pub const dense_scene = @import("dense_scene.zig");
@@ -60,6 +72,7 @@ pub const Replay = replay.Replay;
 pub const FrameBudget = bench.FrameBudget;
 pub const SystemTimings = bench.SystemTimings;
 pub const FrameSpans = frame_spans.FrameSpans;
+pub const WorkClock = work_clock.WorkClock;
 
 /// Hash the world's whole state into one number (docs/TESTING.md).
 pub const worldDigest = digest.worldDigest;
@@ -80,7 +93,14 @@ test {
     _ = frame_spans;
     _ = chrome_trace;
     _ = perf;
+    _ = parts;
+    _ = frame_report;
+    _ = frame_history;
+    _ = memory_report;
     _ = gpu_timings;
+    _ = steady;
+    _ = @import("frame_window.zig");
+    _ = work_clock;
     _ = pacing;
     _ = scale_scene;
     _ = dense_scene;

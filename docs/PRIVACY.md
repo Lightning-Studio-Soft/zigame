@@ -305,6 +305,19 @@ callers; the report then lists the calls of zigame's own still on the stack, and
 had returned. Packaged games and every other `zigame` command never write a report — only the
 editor turns the switch on.
 
+## What a recording holds
+
+A `.replay` holds what was pressed, frame by frame. The `.replay.perf.json` beside it (docs/TESTING.md →
+"The last ten minutes") holds what those frames took, how long other programs had the processor in
+them (never which programs), the names of the scripts, levels and assets behind the slow ones, and the
+machine: the operating system, the processor, the graphics card and its driver. Both are plain files in
+the project's folder. Nothing sends them: they go where you send them.
+
+The second is about your computer and not about the game, so it stays on it. A packaged game never carries
+it, and no checkpoint takes it, so a project you push does not have it. A new project's `.gitignore` says so; in
+a project made before that, zigame tells the project's own repository (`.git/info/exclude`) and leaves your
+`.gitignore` as it is.
+
 ## Checking this after a change
 
 - **The engine sends nothing anywhere by default**, so a new network path must appear in the

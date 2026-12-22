@@ -137,7 +137,8 @@ src/
 ├── harness/            the testing + debugging harness (core tier): state digest, event ring, injected input,
 │                       .replay files, per-system frame timings, NaN/watchdog guards, golden pixels,
 │                       the `tests/*.lua` runner, the perf monitor (perf.zig: the overlay's frames, the
-│                       budget line and its one warning per sustained breach), the pacing line (pacing.zig: how
+│                       budget line and its one warning per sustained breach), the frame report (frame_report.zig:
+│                       why a game is slow, in words), the pacing line (pacing.zig: how
 │                       evenly a window host's frames reach the screen), the machine a bench
 │                       baseline was recorded on (machine.zig; bench.judge decides if it answers here); docs/TESTING.md
 ├── runtime/            action_map.zig (the project's input map: named actions -> keys, mouse, gamepad), input_map.zig (the raw input every host feeds to scripts), sdl_keys.zig (keyboard + the process's controllers), standalone.zig (`zigame run`: the game window), frame_clock.zig (the window hosts' clock: the compositor's jitter filtered — docs/RENDERING.md -> "Smooth motion")

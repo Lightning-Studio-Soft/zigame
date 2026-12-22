@@ -4,6 +4,7 @@
 const std = @import("std");
 const web_archive = @import("web_archive.zig");
 const archive = @import("archive.zig");
+const carried_files = @import("../project/carried_files.zig");
 
 const io = std.testing.io;
 const allocator = std.testing.allocator;
@@ -46,6 +47,8 @@ const Fixture = struct {
             .{ "project/art/hero.blend", "a source" },
             .{ "project/art/hero.blend1", "its backup" },
             .{ "project/art/hero.blend.png", "a picture is the game's" },
+            .{ "project/replays/bug.replay.perf.json", "the machine it was played on" },
+            .{ "project/data/engine.perf.json", "a table of the game's own" },
             // …and nested, where only `.zigame` and `.git` are the workshop's:
             .{ "project/assets/.zigame/thumb.png", "cache" },
             .{ "project/scripts/.git/HEAD", "ref" },
@@ -128,6 +131,7 @@ test "game.tar holds the launch file first, then exactly the game's files under 
         "game/assets/dist/level.txt",
         "game/assets/empty.txt",
         "game/assets/sprites/hero.png",
+        "game/data/engine.perf.json",
         "game/project.json",
         "game/scenes/main.json",
         "game/scripts/player.lua",
@@ -136,10 +140,35 @@ test "game.tar holds the launch file first, then exactly the game's files under 
     for (expected, entries) |want, entry| try expectEqualStrings(want, entry.path);
     try expectEqualStrings(launch_json, entries[0].data);
     try expectEqualStrings("upper", entries[2].data);
-    try expectEqualStrings("function on_update() end\n", entries[9].data);
-    try expectEqual(@as(usize, 10), result.files);
+    try expectEqualStrings("function on_update() end\n", entries[10].data);
+    try expectEqual(expected.len, result.files);
     const stat = try std.Io.Dir.cwd().statFile(io, out, .{});
     try expectEqual(stat.size, result.archive_bytes);
+}
+
+test "what a project's download is counted by is what game.tar carries of it, file for file" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    _ = try build(&fixture, "game.tar", &.{});
+    const out = try fixture.path("game.tar");
+    defer allocator.free(out);
+    const entries = try readEntries(out);
+    defer {
+        freeEntries(entries);
+        allocator.free(entries);
+    }
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    const project = try fixture.path("project");
+    defer allocator.free(project);
+    const counted = try carried_files.list(arena.allocator(), io, project);
+    try expectEqual(entries.len - 1, counted.len);
+    for (counted) |file| {
+        const carried = for (entries) |entry| {
+            if (std.mem.eql(u8, entry.path["game/".len..], file.path)) break entry;
+        } else return error.NotCarried;
+        try expectEqual(@as(u64, carried.data.len), file.bytes);
+    }
 }
 
 test "the same project always writes the same bytes (zeroed times, sorted entries)" {
@@ -201,5 +230,5 @@ test "an --out folder inside the project is never archived into itself" {
     }
     for (entries) |entry| try expect(std.mem.indexOf(u8, entry.path, "Web Test-web") == null);
     try expectEqualStrings("game/web-out/notes.txt", entries[entries.len - 1].path);
-    try expectEqual(@as(usize, 11), entries.len);
+    try expectEqual(@as(usize, 12), entries.len);
 }

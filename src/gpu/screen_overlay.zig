@@ -8,7 +8,12 @@ const log = @import("../util/log.zig").scoped(.screens);
 
 /// Paint authored UI or shown screens over the world. Screenshot sizes never
 /// change the live input coordinate system; the window host owns ui_width/height.
+/// How long it takes is kept for whoever asks why the picture takes long
+/// (`Session.screens_drawn_ns`).
 pub fn draw(session: *Session, overlay: *HudOverlay, view: wgpu.WGPUTextureView, width: u32, height: u32) void {
+    const clock = session.workClock();
+    const began = clock.now();
+    defer session.screens_drawn_ns = @intCast(@max(clock.now() - began, 0));
     overlay.asset_root = session.project.root;
     var nodes: std.ArrayList(layout.Node) = .empty;
     defer nodes.deinit(session.allocator);

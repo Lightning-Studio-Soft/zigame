@@ -11,6 +11,7 @@ const scene_guard = @import("scene_guard.zig");
 const run_lua_ops = @import("run_lua_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const history_mod = @import("../history/history.zig");
+const left_out = @import("../history/left_out.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const checkpoint_pictures = @import("checkpoint_pictures.zig");
 const serialization = @import("../scene/serialization.zig");
@@ -258,6 +259,11 @@ pub fn opCheckpoint(ctx: *anyopaque, allocator: Allocator, request: api.Checkpoi
 /// The commit half of a checkpoint: the project's files as they are on disk.
 /// `saved_note` is for the log.
 pub fn commitFiles(self: *Session, allocator: Allocator, request: api.CheckpointRequest, saved_note: []const u8) api.Error!api.CheckpointResult {
+    {
+        var scratch: std.heap.ArenaAllocator = .init(allocator);
+        defer scratch.deinit();
+        left_out.ensure(scratch.allocator(), self.io, self.project.root) catch |err| log.warn("measurements of this computer are not kept out of the checkpoint ({s})", .{@errorName(err)});
+    }
     const add = try git(self, allocator, &.{ "git", "add", "-A" });
     defer freeGitResult(allocator, add);
     if (!add.ok) return fail("git add", trimmed(add.stderr), error.GitFailed);

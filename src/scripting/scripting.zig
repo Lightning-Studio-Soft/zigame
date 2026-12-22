@@ -70,4 +70,7 @@ test {
     _ = @import("block_pool.zig");
     // zigame's Lua patch: linked in, and counting as stock Lua 5.4.8 does.
     _ = @import("lua_patch_tests.zig");
+    // The line a script's time goes to, and what the scripts keep.
+    _ = @import("line_finder_tests.zig");
+    _ = @import("heap_walk_tests.zig");
 }

@@ -480,6 +480,12 @@ test {
     // The design system's faces a web build ships (`main.zig` hands them to package/web.zig):
     // dvui_ds is this tier's.
     _ = @import("web/faces.zig");
+    // What a picture was made of, for the frame report. Named so a filter finds it.
+    _ = @import("gpu/frame_costs.zig");
+    _ = @import("gpu/held_memory.zig");
+    _ = @import("gpu/frame_view_reading.zig");
+    _ = @import("gpu/frame_report_scene_tests.zig");
+    _ = @import("gpu/frame_report_template_tests.zig");
     // No Entypo pictogram in what a game ships (THIRD_PARTY_NOTICES.md -> "Lucide icons"):
     // it scans this binary for dvui's Entypo data, so it needs dvui, this tier's.
     _ = @import("package/notices_icons_tests.zig");

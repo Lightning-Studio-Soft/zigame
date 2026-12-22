@@ -16,8 +16,8 @@ Compare screenshots and footage with released games of the same kind.
 - **It feels good.** Controls that respond at once, a camera that frames the action, and feedback on
   every hit, pickup and failure.
 - **It holds attention** for as long as it lasts. Three to five minutes is plenty for a first game.
-- **It runs.** 60 frames a second on the machine it is meant for, and a packaged build that starts on a
-  computer that has never seen it.
+- **It runs.** 60 frames a second on the machine it is meant for (`zigame perf` names what is in the
+  way), and a packaged build that starts on a computer that has never seen it.
 
 ## How to get there
 

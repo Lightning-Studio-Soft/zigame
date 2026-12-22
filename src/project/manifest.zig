@@ -283,7 +283,7 @@ pub fn diagnose(allocator: std.mem.Allocator, json: []const u8) error{OutOfMemor
     };
     if (value.audio) |audio| audio.validate() catch |err| return try keyProblem(allocator, json, "audio", "the audio buses are not valid", err);
     if (value.rendering) |rendering| rendering.validate() catch |err| return try keyProblem(allocator, json, "rendering", "the rendering settings are out of range", err);
-    if (value.perf) |perf| perf.validate() catch |err| return try keyProblem(allocator, json, "perf", "the frame budget must be 1 to 1000 ms and a memory budget 16 to 262144 MB", err);
+    if (value.perf) |perf| perf.validate() catch |err| return try keyProblem(allocator, json, "perf", perf_settings.limits_text, err);
     if (value.net) |net| net.validate() catch |err| return try keyProblem(allocator, json, "net", "the lockstep tick rate is 60, 30, 20 or 15", err);
     if (value.publish) |publish| publish.validate() catch |err| return try keyProblem(allocator, json, "publish", "the publish settings are not valid (targets, an itch.io user/game page, channels, an https:// update URL)", err);
     _ = value.metadataSettings() catch |err| {

@@ -21,6 +21,20 @@ pub const DebugDraw = @import("../../debug_draw/toggles.zig").Toggles;
 /// One debug-draw layer, by name (the tools' enums are built from it).
 pub const DebugDrawLayer = @import("../../debug_draw/toggles.zig").Layer;
 
+/// A view of what a picture costs, in the picture's place: overdraw, lights,
+/// detail levels … (docs/RENDERING.md → "Views of what a picture costs").
+pub const DebugView = @import("../../debug_draw/views.zig").View;
+
+/// Their names as a JSON array, for the tools' schemas.
+pub const debug_view_names = blk: {
+    var names: []const u8 = "[";
+    for (@typeInfo(DebugView).@"enum".field_names, 0..) |name, index| names = names ++ (if (index == 0) "\"" else ",\"") ++ name ++ "\"";
+    break :blk names ++ "]";
+};
+
+/// What a drawn view says, in numbers and in words.
+pub const DebugViewSeen = @import("../../debug_draw/views.zig").Seen;
+
 /// `set_debug_draw`: `only` replaces the whole set first (null keeps what is
 /// on), then `show` switches layers on and `hide` switches them off.
 pub const DebugDrawRequest = struct {
@@ -54,6 +68,12 @@ pub const ScreenshotRequest = struct {
     /// colliders,triggers`). Null draws what the session has on — in the
     /// editor, what the person is looking at; in a fresh CLI session, nothing.
     debug_draw: ?DebugDraw = null,
+    /// A view of what the picture costs in its place, without the game's
+    /// screens over it (`zigame screenshot --view overdraw`). It is asked for
+    /// by name: one the editor shows is not in a picture that did not ask.
+    view: DebugView = .none,
+    /// Where what the view says goes, when somebody wants to read it.
+    seen: ?*DebugViewSeen = null,
 };
 
 /// A capture (docs/RENDERING.md → "Capture"): one frame at any size, full

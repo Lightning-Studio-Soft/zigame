@@ -10,7 +10,10 @@ const tools = @import("tools.zig");
 const tool_args = @import("tool_args.zig");
 const answer_budget = @import("answer_budget.zig");
 const perf_mod = @import("../harness/perf.zig");
+const frame_report = @import("../harness/frame_report.zig");
+const memory_report = @import("../harness/memory_report.zig");
 const gpu_times = @import("../ops/gpu_times.zig");
+const budget_readings = @import("../ops/budget_readings.zig");
 
 const Stringify = std.json.Stringify;
 const Context = tools.Context;
@@ -22,6 +25,11 @@ const writeOpsError = tool_args.writeOpsError;
 const writeSentence = tool_args.writeSentence;
 const layer_names = tool_args.layer_names;
 const readProjectFile = tools.readProjectFile;
+
+/// Findings `get_perf` tells without `detail`: above the panel's numbers, and
+/// of a run, whose answer is the report alone.
+const live_findings = 3;
+const run_findings = 6;
 
 /// `capture`: one full-resolution still (docs/RENDERING.md → "Capture"). The
 /// sequence and the video are the person's command line, so the tool has no
@@ -97,6 +105,9 @@ pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
         break :blk api.DebugDraw.parse(text, &bad) catch
             return args.fail("unknown debug-draw layer \"{s}\": use " ++ layer_names ++ ", all or none", .{bad});
     } else null;
+    // `view`: the same names `zigame screenshot --view` takes.
+    const view = try @import("settings_tools.zig").viewNamed(args) orelse .none;
+    var seen: api.DebugViewSeen = .{};
     const request: api.ScreenshotRequest = .{
         .path = path,
         .width = try args.optionalU32("width", defaults.width),
@@ -104,6 +115,8 @@ pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .camera = choice orelse defaults.camera,
         .bookmark = if (choice == null) camera_text else null,
         .debug_draw = debug_draw,
+        .view = view,
+        .seen = &seen,
     };
     ctx.ops.screenshot(request) catch |err| return writeOpsError(out, err);
     // The PNG is returned inline too, so a client that cannot read files still
@@ -129,6 +142,7 @@ pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
         try json.objectField("debug");
         try json.write(drawn.format(&layer_buffer));
     }
+    if (view != .none) try seen.writeFields(&json);
     // The moment it shows while the game is played, so one picture of a play is
     // told from the next.
     if (ctx.ops.getState(ctx.arena, .{})) |state| {
@@ -701,6 +715,10 @@ pub fn bench(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try json.write(result.ms_per_frame);
     try json.objectField("worst_frame_ms");
     try json.write(result.worst_frame_ms);
+    if (budget_readings.heldUp(&result)) {
+        try json.objectField("other_programs_ms");
+        try json.write(result.other_programs_ms);
+    }
     try json.objectField("entities");
     try json.write(result.entities);
     try json.objectField("draw_calls");
@@ -762,6 +780,7 @@ pub fn bench(ctx: Context, args: Args, out: *Stringify) CallError!void {
         try json.objectField("chrome_trace");
         try json.write(result.chrome_trace);
     }
+    try budget_readings.writeField(&json, result.budgets);
     try json.endObject();
     try writeTextResult(out, document.written());
 }
@@ -912,15 +931,60 @@ pub fn getTimings(ctx: Context, out: *Stringify) CallError!void {
     try writeTextResult(out, document.written());
 }
 
-/// `get_perf`: the numbers the editor's perf overlay draws and every budget
-/// warning since Play, as one JSON object (the same shape `PerfResult` has).
-pub fn getPerf(ctx: Context, out: *Stringify) CallError!void {
-    const result = ctx.ops.getPerf(ctx.arena) catch |err| return writeOpsError(out, err);
+/// Rows of each table and findings after the first that `get_perf` answers of
+/// the memory when nobody asks for the detail.
+const memory_rows = 5;
+const memory_findings = 2;
+
+/// `get_perf` with `memory`: what holds the memory (docs/TESTING.md → "What
+/// holds the memory?"), of the session as it is or of a run.
+fn getMemory(ctx: Context, args: Args, detail: bool, out: *Stringify) CallError!void {
+    const answer = ctx.ops.memoryReport(ctx.arena, .{
+        .frames = try args.optionalU32("frames", 0),
+        .replay = (try args.optionalString("replay")) orelse "",
+        .scene = (try args.optionalString("scene")) orelse "",
+        .width = try args.optionalU32("width", 0),
+        .height = try args.optionalU32("height", 0),
+        .from_here = (try args.optionalBool("from_here")) orelse false,
+    }) catch |err| return writeOpsError(out, err);
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
     try json.beginObject();
-    try json.objectField("budget_ms");
-    try json.write(result.budget_ms);
+    try memory_report.writeJson(&json, ctx.arena, &answer.report, if (detail) .{} else .{ .rows = memory_rows, .findings = memory_findings });
+    try json.endObject();
+    try writeTextResult(out, document.written());
+}
+
+/// `get_perf`: why it is slow and what to do about it (the frame report,
+/// docs/TESTING.md → "Why is it slow?"), and then, as the game plays, the
+/// numbers the editor's perf overlay draws and every budget warning since
+/// Play (the shape `PerfResult` has). With `frames` or a `replay` it is the
+/// report of that run, and with `frame` that of one frame, and nothing of what
+/// the live session is at. With `memory` it is what holds the memory instead.
+pub fn getPerf(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const detail = (try args.optionalBool("detail")) orelse false;
+    if ((try args.optionalBool("memory")) orelse false) return getMemory(ctx, args, detail, out);
+    const request: api.PerfReportRequest = .{
+        .frames = try args.optionalU32("frames", 0),
+        .replay = (try args.optionalString("replay")) orelse "",
+        .frame = try args.optionalU64("frame"),
+        .scene = (try args.optionalString("scene")) orelse "",
+        .width = try args.optionalU32("width", 0),
+        .height = try args.optionalU32("height", 0),
+    };
+    // The report alone: a run's, or one frame's. Neither is about now.
+    const alone = request.frames != 0 or request.replay.len != 0 or request.frame != null;
+    const answer = ctx.ops.perfReport(ctx.arena, request) catch |err| return writeOpsError(out, err);
+    var document: std.Io.Writer.Allocating = .init(ctx.arena);
+    var json: Stringify = .{ .writer = &document.writer };
+    try json.beginObject();
+    const findings: usize = if (detail) frame_report.max_findings else if (alone) run_findings else live_findings;
+    try frame_report.writeJson(&json, ctx.arena, &answer.report, .{ .findings = findings, .tables = detail or request.frame != null });
+    if (alone) {
+        try json.endObject();
+        return writeTextResult(out, document.written());
+    }
+    const result = ctx.ops.getPerf(ctx.arena) catch |err| return writeOpsError(out, err);
     try json.objectField("playing");
     try json.write(result.playing);
     try json.objectField("frames");

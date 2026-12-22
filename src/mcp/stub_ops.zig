@@ -111,6 +111,7 @@ pub const StubOps = struct {
     selection_primary: ?Entity = null,
     /// What `set_debug_draw` turned on and `get_debug_draw` reads.
     debug_draw: api.DebugDraw = .{},
+    debug_view: api.DebugView = .none,
     /// The game variables a client can drive without a project (fixed, so the
     /// stub still allocates nothing per call).
     variables: [8]StubVariable = @splat(.{}),
@@ -475,6 +476,8 @@ pub const StubOps = struct {
         .fighterFrames = fighterFramesFn,
         .bakeVat = bakeVatFn,
         .getPerf = getPerfFn,
+        .perfReport = perfReportFn,
+        .memoryReport = memoryReportFn,
         .getPerfSettings = getPerfSettingsFn,
         .setPerfSettings = setPerfSettingsFn,
         .getNetSettings = getNetSettingsFn,
@@ -513,6 +516,7 @@ pub const StubOps = struct {
         .getSelection = getSelectionFn,
         .getDebugDraw = getDebugDrawFn,
         .setDebugDraw = setDebugDrawFn,
+        .debugView = debugViewFn,
         .history = historyFn,
         .planRollback = planRollbackFn,
         .rollback = rollbackFn,
@@ -827,6 +831,27 @@ pub const StubOps = struct {
             .regression_ratio = 0,
             .regressed_system = "",
         };
+    }
+
+    fn perfReportFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.PerfReportRequest) api.Error!api.PerfReport {
+        const self = fromCtx(ctx);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.note("warning", "perf report: the stub plays nothing ({d} frames asked for)", .{request.frames}) catch {};
+        const arena = try api.newArena(allocator);
+        errdefer api.freeArena(arena);
+        const budget_ms = @import("../project/perf_settings.zig").default_budget_ms;
+        return .{ .arena = arena, .report = try @import("../harness/frame_report.zig").judge(arena.allocator(), &.{ .budget_ms = budget_ms }) };
+    }
+
+    fn memoryReportFn(ctx: *anyopaque, allocator: std.mem.Allocator, request: api.MemoryReportRequest) api.Error!api.MemoryReport {
+        const self = fromCtx(ctx);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        self.note("warning", "memory report: the stub keeps nothing ({d} frames asked for)", .{request.frames}) catch {};
+        const arena = try api.newArena(allocator);
+        errdefer api.freeArena(arena);
+        return .{ .arena = arena, .report = try @import("../harness/memory_report.zig").judge(arena.allocator(), &.{ .moments = &.{} }) };
     }
 
     fn getPerfFn(ctx: *anyopaque, allocator: std.mem.Allocator) api.Error!api.PerfResult {
@@ -1328,6 +1353,14 @@ pub const StubOps = struct {
         defer self.mutex.unlock(self.io);
         self.debug_draw = (request.only orelse self.debug_draw).with(request.show).without(request.hide);
         return self.debug_draw;
+    }
+
+    fn debugViewFn(ctx: *anyopaque, change: ?api.DebugView) api.Error!api.DebugView {
+        const self = fromCtx(ctx);
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        if (change) |view| self.debug_view = view;
+        return self.debug_view;
     }
 
     // ─── Checkpoint history (docs/HISTORY.md) ────────────────────────────────
@@ -1912,6 +1945,11 @@ pub const StubOps = struct {
         encodeStubPng(&png_writer) catch return error.RenderFailed;
         try self.ensureParentDir(request.path);
         std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = request.path, .data = png_writer.buffered() }) catch return error.IoFailed;
+        // A view of the stub's picture has its first colour everywhere.
+        if (request.view != .none) if (request.seen) |seen| {
+            seen.* = .{ .view = request.view };
+            for (0..png_width * png_height) |_| seen.count(0);
+        };
         try self.note("info", "screenshot {d}x{d} ({s} camera) -> \"{s}\" (stub renders {d}x{d})", .{
             request.width, request.height, request.bookmark orelse @tagName(request.camera), request.path, png_width, png_height,
         });

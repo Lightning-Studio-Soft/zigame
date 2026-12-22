@@ -338,6 +338,7 @@ test "words take the types the tool's schema gives them" {
     // A Lua expression keeps its quotes and spaces.
     try expectEqualStrings("eval {\"expression\":\"\\\"a\\\" .. 'b'\"}", try built(arena, "/eval \"a\" .. 'b'"));
     try expectEqualStrings("set_debug_draw {\"only\":[\"colliders\",\"triggers\"]}", try built(arena, "/set_debug_draw only colliders,triggers"));
+    try expectEqualStrings("set_debug_draw {\"view\":\"overdraw\"}", try built(arena, "/set_debug_draw view overdraw"));
     try expectEqualStrings("set_variable {\"name\":\"alive\",\"flag\":true}", try built(arena, "/set_variable alive true"));
     try expectEqualStrings("set_variable {\"name\":\"hero\",\"text\":\"Ada\"}", try built(arena, "/vars set hero Ada"));
     try expectEqualStrings("set_variable {\"name\":\"coins\",\"number\":5,\"add\":true}", try built(arena, "/vars add coins 5"));

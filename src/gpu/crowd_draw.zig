@@ -1016,6 +1016,9 @@ pub const CrowdDraw = struct {
             .main_offset = section_mesh * args_words * 4,
             .indexed = true,
             .shadow = if (look_now.vat) |vat| (if (vat.closed) self.shadow_vat_closed else self.shadow_vat) else if (look_now.closed) self.shadow else self.shadow_open,
+            .stage = if (look_now.vat != null) .vat else .mesh,
+            .has_further = look_now.lod != null or cards,
+            .shadow_copies = state.counts.shadow,
         };
         for (0..forward.indirect_shadow_lists) |list| {
             const section: u32 = @intCast(section_cascade + list);
@@ -1046,6 +1049,9 @@ pub const CrowdDraw = struct {
                 .main_offset = section_lod * args_words * 4,
                 .indexed = true,
                 .shadow = if (lod.closed) self.shadow_vat_lod_closed else self.shadow_vat_lod,
+                .stage = .vat_lod,
+                .has_further = cards,
+                .shadow_copies = state.counts.lod_shadow,
             };
             for (0..forward.indirect_shadow_lists) |list| {
                 const section: u32 = @intCast(section_lod_cascade + list);
@@ -1076,6 +1082,8 @@ pub const CrowdDraw = struct {
                 .main_offset = section_impostor * args_words * 4,
                 .indexed = false,
                 .shadow = self.shadow_card,
+                .stage = .card,
+                .shadow_copies = state.counts.card_shadow,
             };
             // The same quad into every sun cascade and every point/spot map.
             for (0..forward.indirect_shadow_lists) |list| {
@@ -1485,7 +1493,7 @@ const shadow_source = common_source ++ placed_source ++ @embedFile("../shaders/c
 const bake_source = common_source ++ placed_source ++ @embedFile("../shaders/crowd_bake.wgsl");
 /// The crowd's main stages spliced into the forward pipeline's module, as a
 /// custom material is (`forward_pipeline.custom_prefix`).
-const main_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++
+pub const main_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++
     common_source ++ placed_source ++ @embedFile("../shaders/crowd_vs.wgsl") ++ @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl");
 
 /// The atlas: normals in RGB, coverage in alpha (and the look's albedo +

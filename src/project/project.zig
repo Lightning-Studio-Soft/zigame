@@ -59,13 +59,16 @@ pub const testing_reference_path = ".zigame/TESTING.md";
 
 /// `.gitignore` written by `create`. `__pycache__/` and `*.pyc` are the bytecode
 /// Python leaves beside a project's own scripts (`design/*.py`; run 6 committed
-/// it). A package copies this file, so the publish sheet's folder size moves
-/// with it (`publish_sheet@1.75` in every fixture set).
+/// it); `*.replay.perf.json` is what a recording's frames took, and on which
+/// computer (`history/left_out.zig`). A package copies this file, so the
+/// publish sheet's folder size moves with it.
 pub const gitignore_contents =
     \\# zigame engine cache, exported schema, logs, screenshots
     \\.zigame/
     \\__pycache__/
     \\*.pyc
+    \\# what a recording's frames took, and on which computer
+    \\*.replay.perf.json
     \\
 ;
 

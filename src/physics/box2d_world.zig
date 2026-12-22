@@ -1767,6 +1767,12 @@ pub const Box2dWorld = struct {
         return self.bodies.contains(entity);
     }
 
+    /// Whether the entity's body is being simulated, not asleep or still.
+    pub fn isAwake(self: *const Box2dWorld, entity: Entity) bool {
+        const record = self.bodies.get(entity) orelse return false;
+        return record.motion != .static and box2d.b2Body_IsAwake(record.id);
+    }
+
     /// Live characters.
     pub fn characterCount(self: *const Box2dWorld) usize {
         return self.characters.count();

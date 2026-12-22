@@ -113,6 +113,7 @@ const culling = @import("culling.zig");
 const occlusion_mod = @import("occlusion.zig");
 const occluder_fade = @import("occluder_fade.zig");
 const world_detail = @import("world_detail.zig");
+const frame_views = @import("frame_views.zig");
 const transparency = @import("transparency.zig");
 const cube_lut = @import("../assets/cube_lut.zig");
 const shader_check = @import("../project/shader_check.zig");
@@ -729,6 +730,9 @@ pub const WorldRenderer = struct {
     /// Detail levels (docs/ASSETS.md → "Detail levels"): which one each mesh
     /// shows. Off until a host that draws live asks (`setAssetUse`).
     detail: world_detail.Detail = .{},
+    /// A view of what the picture costs, in its place (docs/RENDERING.md →
+    /// "Views of what a picture costs"). None, and nothing kept, until asked.
+    views: frame_views.Views = .{},
 
     /// Create the pipeline (depth-sized to a placeholder; `render` resizes it).
     /// Call `setAssetRoot` before rendering scenes that reference `assets/`.
@@ -829,6 +833,7 @@ pub const WorldRenderer = struct {
         self.dropMorphBuffers();
         self.morph_buffers.deinit(self.allocator);
         self.detail.choices.deinit(self.allocator);
+        self.views.deinit(self.allocator);
         self.particle_instances.deinit(self.allocator);
         self.particle_draws.deinit(self.allocator);
         wgpu.wgpuBufferRelease(self.particle_instance_buffer);
@@ -1405,6 +1410,7 @@ pub const WorldRenderer = struct {
         // crate comes back faded rather than solid. Null for every host but the
         // editor preview — no pass, no cost.
         if (self.capturing) return;
+        try self.views.draw(self, world, target, &frame, view_proj);
         if (self.overlay_batch) |batch| {
             self.overlay.render(target.view, self.pipeline.depth_view, self.pipeline.depth_generation, batch, view_proj, target.width, target.height);
         }
@@ -1647,6 +1653,8 @@ test {
     // is drawn through a screen door, and nothing else changes.
     _ = @import("occluder_fade_render_tests.zig");
     _ = @import("detail_render_tests.zig");
+    // The views of what a picture costs: each number against a scene made for it.
+    _ = @import("frame_views.zig");
     _ = @import("block_texture_tests.zig");
     // Translucent meshes: their own pass, merged runs, sorted across queues.
     _ = @import("transparency_render_tests.zig");

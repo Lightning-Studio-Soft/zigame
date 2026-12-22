@@ -224,7 +224,17 @@ fn Handle(comptime kind: Kind) type {
     };
 }
 
+/// Render and compute pipelines made since the program started, on every
+/// device: a frame that made some spent its time compiling their shaders
+/// (docs/TESTING.md → "The last ten minutes").
+var pipelines_made: std.atomic.Value(usize) = .init(0);
+
+pub fn pipelinesMade() usize {
+    return pipelines_made.load(.monotonic);
+}
+
 fn createRaw(comptime kind: Kind, device: wgpu.WGPUDevice, descriptor: anytype) Handle(kind) {
+    if (kind == .render_pipeline or kind == .compute_pipeline) _ = pipelines_made.fetchAdd(1, .monotonic);
     return switch (kind) {
         .shader_module => wgpu.wgpuDeviceCreateShaderModule(device, descriptor),
         .bind_group_layout => wgpu.wgpuDeviceCreateBindGroupLayout(device, descriptor),

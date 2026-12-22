@@ -441,10 +441,33 @@ pub const GpuTimes = struct {
     passes: []const GpuPassTime,
 };
 
+/// The budgets `project.json` can set (`perf`).
+pub const Budget = enum { frame, memory, download };
+
+/// One of them, and what a bench measured of it
+/// (docs/PROJECT_FORMAT.md → "Performance budget").
+pub const BudgetReading = struct {
+    budget: Budget,
+    /// Milliseconds of a frame, megabytes of the others.
+    used: f64,
+    allowed: f64,
+    over: bool,
+    /// Measured without a picture, so the graphics card's part is not in it.
+    without_picture: bool = false,
+    /// What was measured and what is allowed, in a sentence.
+    says: []const u8,
+    /// What to do about it; "" where it is not passed.
+    next: []const u8,
+};
+
 pub const BenchResult = struct {
     frames: u32,
     ms_per_frame: f64,
     worst_frame_ms: f64,
+    /// Milliseconds of each frame in which the game was ready to go on and
+    /// other programs had the processor: every time here has it in it, but for
+    /// the budgets'. 0 where the system does not count it.
+    other_programs_ms: f64 = 0,
     systems: []const BenchSystem,
     entities: u32,
     draw_calls: u32,
@@ -496,6 +519,9 @@ pub const BenchResult = struct {
     baseline_allocations_per_frame: ?f64 = null,
     baseline_script_blocks_per_frame: ?f64 = null,
     baseline_draw_calls: ?u32 = null,
+    /// What was measured against the project's budgets: the frame always, the
+    /// memory and the download where `project.json` sets them.
+    budgets: []const BudgetReading = &.{},
 };
 
 /// Whether a baseline could answer a compare here (`bench.Verdict`).

@@ -134,7 +134,8 @@ zig-out/bin/zigame drive <file> status | transcript [--since N] [--detail] | sen
                                                # clicks (Enter, the question card, Allow once/Deny, Stop, a window picture), run on the
                                                # frame thread. A thin MCP client like `ui dump`, NOT an ops function: it drives the
                                                # editor's window, not the project. Exit 0, 1 refused/no editor, 2 usage
-zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors
+zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors. A game past its download budget
+                                               # (perf.download_budget_mb) is a warning
 zig-out/bin/zigame native <dir> [--force] [--json]   # build the project's native code (src/root.zig, Zig) with the pinned compiler and load it:
                                                # its components, systems and any src/root.zig:<line> error (the build_native op,
                                                # docs/PROJECT_FORMAT.md -> "Native code"). Opening any session builds a changed src/ too
@@ -419,12 +420,21 @@ zig-out/bin/zigame window <dir> ls|set <json-object>        # next-run title/siz
 zig-out/bin/zigame physics <dir> ls|set <json-object>       # mode/gravity/collision matrix; partial patches, apply only while stopped
 zig-out/bin/zigame audio <dir> ls|set <json-object>         # saved bus names/starting gains; null resets/removes a bus; stopped Apply
 zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback; camera overrides keep priority
-zig-out/bin/zigame perf <dir> ls|set <json-object>          # the frame budget (perf.budget_ms, 16.6 by default) the editor's perf
-                                               # overlay (tool bar chip, F3) and its chat warning hold the game to; the live
-                                               # numbers and warnings are the overlay and the get_perf tool (no CLI: a CLI
-                                               # process has no live session) — docs/TESTING.md -> "The perf monitor".
-                                               # perf.memory_budget_mb is the memory budget (GPU textures, meshes, ECS,
-                                               # Lua heap, decoded audio together; none by default), warned about the same way
+zig-out/bin/zigame perf <dir> [--frames N | --replay R] [--frame N] [--scene S] [--render WxH] [--json]   # why a game is slow: the verdict, what
+                                               # costs the most (the script and its line, the light, the texture, the effect)
+                                               # and the next step, then the tables. Plays the saved scene (300 frames) or a
+                                               # recording twice, in the slowest second of it: docs/TESTING.md -> "Why is it slow?"
+                                               # The frames it stuttered at are listed with what happened in them, and --frame N
+                                               # opens one: docs/TESTING.md -> "The last ten minutes"
+zig-out/bin/zigame perf <dir> --memory [--frames N | --replay R] [--json]   # what holds the memory, by kind and by file, and
+                                                            # what goes on growing (docs/TESTING.md → "What holds the memory?")
+zig-out/bin/zigame perf <dir> ls|set <json-object>          # the budgets (project.json perf). budget_ms is one frame's, 16.6 by default:
+                                               # the editor's perf overlay (tool bar chip, F3) and its chat warning hold the
+                                               # game being played to it (docs/TESTING.md -> "The perf monitor").
+                                               # memory_budget_mb is the memory's (GPU textures, meshes, ECS, Lua heap, decoded
+                                               # audio together; none by default), warned about the same way.
+                                               # download_budget_mb is what the game's own files may take in a build (none by
+                                               # default), which check and a build warn past. A bench holds a run to all three
 zig-out/bin/zigame network <dir> ls|set <json-object>       # how the game plays over the network (project.json net): tick_rate, lockstep's
                                                # ticks a second (60 by default; 30, 20, 15 send fewer frames while the game still
                                                # steps at 60 Hz) — get_net_settings / set_net_settings; refused while a match is live
@@ -474,6 +484,9 @@ zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera gam
                                                # the game's sound, 1280x720 at 30 fps unless told: the video the editor's Record makes
                                                # (.mp4 needs ffmpeg on PATH, else the .avi is written). --progress prints progress 120/300
 zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<saved view name or slot>] [--debug colliders,triggers,...|all]
+                              [--view overdraw|lights|detail|shadows|textures|hidden]
+                                               # --view draws what the picture costs in its place, and says what that shows
+                                               # and what to do (docs/RENDERING.md -> "Views of what a picture costs")
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
                                                # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth —):
                                                # how you SEE a collider that is missing, thin, grey (no
@@ -551,7 +564,9 @@ zig-out/bin/zigame bench <dir> [--scene S] [--frames N] [--render WxH] [--runs N
                                                # --chrome-trace also writes every frame as a timeline (Perfetto / chrome://tracing);
                                                # --runs keeps each timing's best of N; a baseline (bench/baseline.json or --baseline) records the
                                                # machine, build and scenario, so another machine's gates the counts only and another build's or
-                                               # scenario's is refused (exit 1) — docs/TESTING.md
+                                               # scenario's is refused (exit 1) — docs/TESTING.md;
+                                               # the last lines hold it to the budgets of project.json (perf): OVER BUDGET says what
+                                               # is passed and what to do, and leaves the exit code alone
 zig-out/bin/zigame snapshot <dir> <name>|ls    # save the live world to snapshots/<name>.json, or list what is there
 zig-out/bin/zigame replay <dir> ls             # the recordings in replays/ (frames, seed, scene); run one with `run --replay`
 zig-out/bin/zigame run <dir> [--headless] [--seconds N] [--record out.replay] [--replay in.replay [--watch]] [--until N] [--digest] [--trace out.jsonl] [--chrome-trace out.json]

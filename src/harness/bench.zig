@@ -229,6 +229,17 @@ pub const SystemTimings = struct {
         if (frame_nanoseconds > self.worst_frame_ns) self.worst_frame_ns = frame_nanoseconds;
     }
 
+    /// Close a frame that is no measure of the game: it is in a timeline
+    /// where one is kept, and in nothing that is added up.
+    pub fn leaveOut(self: *SystemTimings, frame_nanoseconds: u64) void {
+        const before = self.*;
+        self.endFrame(frame_nanoseconds);
+        inline for (.{
+            "totals",      "frames",                  "frame_total_ns", "worst_frame_ns", "worst_simulation_ns",
+            "allocations", "worst_frame_allocations", "script_blocks",
+        }) |field| @field(self, field) = @field(before, field);
+    }
+
     /// Forget every measurement. An attached timeline stays attached.
     pub fn reset(self: *SystemTimings) void {
         // Between frames (never inside one), so no Tracy zone is open here.
@@ -293,6 +304,9 @@ pub const Clock = union(enum) {
     pub const Virtual = struct {
         ctx: *anyopaque,
         read: *const fn (ctx: *anyopaque) i96,
+        /// How much of that other programs had the processor for, so far
+        /// (`work_clock.zig`). Null: nobody counts it.
+        waited: ?*const fn (ctx: *anyopaque) u64 = null,
     };
 
     /// Nanoseconds on this clock.

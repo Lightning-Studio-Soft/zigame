@@ -34,6 +34,8 @@ const api_blender = @import("api/blender.zig");
 const api_publish = @import("api/publish.zig");
 const api_packages = @import("api/packages.zig");
 const api_asset_render = @import("api/asset_render.zig");
+const api_frame_report = @import("api/frame_report.zig");
+const api_memory_report = @import("api/memory_report.zig");
 const api_authoring = @import("api/authoring.zig");
 const api_entity_batch = @import("api/entity_batch.zig");
 const api_play_look = @import("api/play_look.zig");
@@ -102,6 +104,9 @@ pub const CameraChoice = api_media.CameraChoice;
 pub const DebugDraw = api_media.DebugDraw;
 pub const DebugDrawLayer = api_media.DebugDrawLayer;
 pub const DebugDrawRequest = api_media.DebugDrawRequest;
+pub const DebugView = api_media.DebugView;
+pub const DebugViewSeen = api_media.DebugViewSeen;
+pub const debug_view_names = api_media.debug_view_names;
 pub const max_render_side = api_media.max_render_side;
 pub const ScreenshotRequest = api_media.ScreenshotRequest;
 pub const CaptureRequest = api_media.CaptureRequest;
@@ -201,12 +206,20 @@ pub const TestRunResult = api_play.TestRunResult;
 pub const BenchRequest = api_play.BenchRequest;
 pub const BenchSystem = api_play.BenchSystem;
 pub const BenchResult = api_play.BenchResult;
+pub const Budget = api_play.Budget;
+pub const BudgetReading = api_play.BudgetReading;
 pub const BaselineVerdict = api_play.BaselineVerdict;
 pub const max_bench_runs = api_play.max_bench_runs;
 pub const max_bench_frames = api_play.max_bench_frames;
 pub const PerfSystem = api_play.PerfSystem;
 pub const PerfWarning = api_play.PerfWarning;
 pub const PerfResult = api_play.PerfResult;
+pub const PerfReportRequest = api_frame_report.PerfReportRequest;
+pub const PerfReport = api_frame_report.PerfReport;
+pub const default_perf_frames = api_frame_report.default_perf_frames;
+pub const MemoryReportRequest = api_memory_report.MemoryReportRequest;
+pub const MemoryReport = api_memory_report.MemoryReport;
+pub const default_memory_frames = api_memory_report.default_memory_frames;
 pub const GpuTimes = api_play.GpuTimes;
 pub const GpuPassTime = api_play.GpuPassTime;
 pub const SnapshotRequest = api_play.SnapshotRequest;
@@ -1024,6 +1037,12 @@ pub const Ops = struct {
         renderAsset: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: RenderAssetRequest) Error!RenderAssetResult = api_asset_render.renderAssetUnsupported,
         /// The perf overlay's numbers and the budget warnings, measuring nothing.
         getPerf: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!PerfResult,
+        /// Why it is slow: what a frame spends, on what and on whom
+        /// (docs/TESTING.md → "Why is it slow?").
+        perfReport: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PerfReportRequest) Error!PerfReport = api_frame_report.perfReportUnsupported,
+        /// What holds the memory, by kind and by file, and what grew
+        /// (docs/TESTING.md → "What holds the memory?").
+        memoryReport: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: MemoryReportRequest) Error!MemoryReport = api_memory_report.memoryReportUnsupported,
         netSimulate: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: NetSimulateRequest) Error!NetSimulateResult,
         netStatus: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator) Error!NetStatus,
         /// The person's yes to the network request the game made in the agent's
@@ -1123,6 +1142,8 @@ pub const Ops = struct {
         getDebugDraw: *const fn (ctx: *anyopaque) Error!DebugDraw,
         /// Switch debug-draw layers on and off; answers what is on afterwards.
         setDebugDraw: *const fn (ctx: *anyopaque, request: DebugDrawRequest) Error!DebugDraw,
+        /// The view of what a picture costs that the editor shows; answers it.
+        debugView: *const fn (ctx: *anyopaque, change: ?DebugView) Error!DebugView,
         // ─── Checkpoint history (docs/HISTORY.md) ────────────────────────
         history: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, options: HistoryOptions) HistoryError!HistoryLog,
         planRollback: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, id: []const u8) HistoryError!RollbackPlan,
@@ -1781,6 +1802,17 @@ pub const Ops = struct {
     pub fn getPerf(self: Ops, allocator: std.mem.Allocator) Error!PerfResult {
         return self.vtable.getPerf(self.ctx, allocator);
     }
+    /// **Why is it slow?** What a frame spends, on what and on whom, and what
+    /// to do about it: as the game plays, or over a run nobody sees.
+    pub fn perfReport(self: Ops, allocator: std.mem.Allocator, request: PerfReportRequest) Error!PerfReport {
+        return self.vtable.perfReport(self.ctx, allocator, request);
+    }
+    /// **What holds the memory?** What a game keeps, on the graphics card and
+    /// in RAM, by kind and by file, what grew, and what to do about it: of
+    /// the session as it is, or over a run nobody sees.
+    pub fn memoryReport(self: Ops, allocator: std.mem.Allocator, request: MemoryReportRequest) Error!MemoryReport {
+        return self.vtable.memoryReport(self.ctx, allocator, request);
+    }
     /// N sessions of this project through the simulated network, in this
     /// process: did they stay in sync (docs/NETWORKING.md)?
     pub fn netSimulate(self: Ops, allocator: std.mem.Allocator, request: NetSimulateRequest) Error!NetSimulateResult {
@@ -1994,6 +2026,13 @@ pub const Ops = struct {
     /// checkpoint); answers the set that is on afterwards.
     pub fn setDebugDraw(self: Ops, request: DebugDrawRequest) Error!DebugDraw {
         return self.vtable.setDebugDraw(self.ctx, request);
+    }
+    /// Show `change` in place of the game in the editor's preview (`none` is
+    /// the game again), or null to change nothing; answers the one shown
+    /// (docs/RENDERING.md → "Views of what a picture costs"). View state, as
+    /// the layers are. A picture of one: `screenshot`'s `view`.
+    pub fn debugView(self: Ops, change: ?DebugView) Error!DebugView {
+        return self.vtable.debugView(self.ctx, change);
     }
 
     // ─── Checkpoint history (docs/HISTORY.md) ────────────────────────────

@@ -116,12 +116,7 @@ test "the overlay is sized to its content and measures clean at 1.0 and 1.75" {
         const panel = perf_fixture.tagged(&dump, perf_overlay.panel_tag) orelse return error.NoOverlay;
         try std.testing.expectApproxEqAbs(perf_overlay.panelHeight(scale), panel.border.h, 0.01);
         try std.testing.expectApproxEqAbs(perf_overlay.panel_width, panel.border.w, 0.01);
-        var findings = try dump.lint(allocator, .{});
-        defer findings.deinit();
-        for (findings.items) |finding| {
-            std.debug.print("@{d}: {s}:{d} {s} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.widget, finding.message });
-        }
-        try expectEqual(@as(usize, 0), findings.items.len);
+        try perf_fixture.expectPageLook(&dump, scale, .{ .at_edge = &.{perf_overlay.summary_tag}, .paragraphs = &.{perf_overlay.summary_tag} });
     }
 }
 
@@ -180,6 +175,46 @@ fn maskRect(pixels: []u8, width: u32, height: u32, rect: @import("ui_lint.zig").
     for (top..bottom) |row| {
         @memset(pixels[(row * width + left) * 4 ..][0 .. (right - left) * 4], 0);
     }
+}
+
+test "the panel grows with its page at once, and gets shorter when less has been enough for a while" {
+    const Fit = perf_overlay.Fit;
+    var fit: Fit = .{ .at_once = 0 };
+    for ([_]f32{ 200, 260 }) |needed| {
+        fit.take(needed, 400);
+        try expectEqual(needed, fit.height);
+    }
+    // Numbers that change every second do not make it jump.
+    for (0..Fit.patience - 1) |_| fit.take(180, 400);
+    fit.take(255, 400);
+    fit.take(260, 400);
+    for (0..Fit.patience) |_| {
+        fit.take(180, 400);
+        try expectEqual(260, fit.height);
+        try expectEqual(260, fit.seen);
+    }
+    fit.take(180, 400);
+    try expectEqual(180, fit.height);
+    // What was pressed is waited for by nobody.
+    fit.take(260, 400);
+    fit.followAtOnce();
+    fit.take(180, 400);
+    try expectEqual(180, fit.height);
+    // With a page that is longer than the room it ends under a whole line.
+    fit.whole = 390;
+    fit.take(900, 400);
+    try expectEqual(390, fit.height);
+    try expectEqual(390, fit.seen);
+    // A line less is not a jump either, and no half line is seen meanwhile.
+    fit.at_once = 0;
+    fit.whole = 374;
+    fit.take(900, 400);
+    try expectEqual(390, fit.height);
+    try expectEqual(374, fit.seen);
+    // A window made smaller is not waited for.
+    fit.take(900, 300);
+    try expectEqual(300, fit.height);
+    try expectEqual(300, fit.seen);
 }
 
 test "the summary line says what the newest frame cost against the line" {

@@ -1652,6 +1652,17 @@ budget and scripts took the time, the warning names the entity whose script cost
 across the slow frames, with the script's path (docs/TESTING.md → "The perf monitor"). A timer or a coroutine is billed to the script that
 started it. Nothing about the cost is visible to the script itself.
 
+The same calls are added up **by file** (`ScriptRuntime.costs`), over every entity that runs it:
+200 coins with one script are one row. Up to 4,096 files have one; what the rest take is told as that.
+`zigame perf` and `get_perf` name the dearest file, the entity in it that costs the most and **the line
+the time goes to** (docs/TESTING.md → "Why is it slow?"). The line comes from Lua's line hook, which times every line while it is on; the lines inside a
+function are its caller's until it returns to it, and a call into the engine (`zigame.world.set`,
+`string.rep`) is the line's that made it. A script runs several times slower under it and computes the
+same. A run that nobody sees has it on for a few frames, over the 16 dearest scripts
+(`ScriptRuntime.lookForLines`), with room for about 3,000 lines in 768 files. A line there is no room for
+is never told as another one: then the script has no line. In a game that goes on, only the script that leads is watched, until it
+has done what it does in a frame, and those frames are in no cost (`lookForLinesOf`).
+
 **How many entities Lua can move.** 20 script instances move 10,000 or 100,000 sprites
 bouncing in a 1280x720 view, three ways, measured 2026-12-09 with `zigame bench`
 (ReleaseFast, headless, a Ryzen AI Max+ 395): the median of three runs, each next to a run of

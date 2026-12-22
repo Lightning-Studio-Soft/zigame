@@ -85,6 +85,72 @@ test "a material file and a Lua script are users too" {
     try std.testing.expectEqual(@as(u32, 1), index.get("assets/sounds/coin.wav"));
 }
 
+test "a screen, a theme, a state graph, a moveset, the game's own tables and native code are users too" {
+    var host = try Sandbox.init();
+    defer host.deinit();
+    const named = [_]struct { file: []const u8, text: []const u8, asset: []const u8 }{
+        .{ .file = "ui/title.json", .text = "{\"entities\":[{\"components\":{\"Image\":{\"texture\":\"assets/ui/logo.png\"}}}]}", .asset = "assets/ui/logo.png" },
+        .{ .file = "ui/theme.json", .text = "{\"fonts\":{\"title\":\"assets/fonts/title.ttf\"}}", .asset = "assets/fonts/title.ttf" },
+        .{ .file = "assets/hero/hero.states.json", .text = "{\"states\":[{\"clip\":\"assets/hero/run.glb\"}]}", .asset = "assets/hero/run.glb" },
+        .{ .file = "assets/fight/ryu.moves.json", .text = "{\"moves\":[{\"sound\":\"assets/fight/hit.wav\"}]}", .asset = "assets/fight/hit.wav" },
+        .{ .file = "data/cards.json", .text = "[{\"art\":\"assets/cards/ace.png\"}]", .asset = "assets/cards/ace.png" },
+        .{ .file = "snapshots/late.json", .text = "{\"entities\":[{\"components\":{\"MeshRenderer\":{\"mesh\":\"assets/late.glb\"}}}]}", .asset = "assets/late.glb" },
+        .{ .file = "packages/enemies/prefabs/slime.json", .text = "{\"mesh\":\"packages/enemies/assets/slime.glb\"}", .asset = "packages/enemies/assets/slime.glb" },
+        .{ .file = "packages/enemies/scripts/slime.lua", .text = "zigame.audio.play('packages/enemies/assets/hop.wav')\n", .asset = "packages/enemies/assets/hop.wav" },
+        .{ .file = "src/root.zig", .text = "pub const boss = \"assets/boss.glb\";\n", .asset = "assets/boss.glb" },
+        .{ .file = "tests/boss.lua", .text = "zigame.spawn({mesh = \"assets/target.glb\"})\n", .asset = "assets/target.glb" },
+        .{ .file = "tools/level.lua", .text = "local tile = 'assets/tile.png' -- the floor's\n", .asset = "assets/tile.png" },
+    };
+    for (&named) |*one| try host.project.writeFile(one.file, one.text);
+    var index = try usage.ReferenceIndex.build(allocator, &host.project);
+    defer index.deinit();
+    for (&named) |*one| {
+        errdefer std.debug.print("{s}, which only {s} names\n", .{ one.asset, one.file });
+        try std.testing.expectEqual(1, index.get(one.asset));
+    }
+}
+
+test "a name the game puts together itself is a user of every file it can be" {
+    var host = try Sandbox.init();
+    defer host.deinit();
+    try host.project.writeFile("scripts/level.lua",
+        \\local map = "assets/levels/level_" .. number .. ".png"
+        \\local face = string.format("assets/faces/%s.png", name)
+        \\local card = "cards/" .. row.id .. ".png"
+        \\local track = ("music/track_%02d.ogg"):format(number)
+        \\health.text = hp .. "/" .. most
+        \\
+    );
+    try host.project.writeFile("data/land.json", "{\"heightmap\":\"assets/land/tile_{x}_{y}.png\",\"trees\":\"assets/trees/oak_\"}");
+    try host.project.writeFile("src/root.zig", "const path = try std.fmt.bufPrint(&buffer, \"assets/{s}/ship.glb\", .{side});\n");
+    var index = try usage.ReferenceIndex.build(allocator, &host.project);
+    defer index.deinit();
+    for ([_][]const u8{
+        "assets/levels/level_3.png", "assets/faces/old man.png", "assets/cards/ace.png", "assets/music/track_07.ogg",
+        "assets/land/tile_0_1.png",  "assets/trees/oak_2.glb",   "assets/red/ship.glb",
+    }) |path| {
+        errdefer std.debug.print("of {s}\n", .{path});
+        try std.testing.expectEqual(1, index.get(path));
+    }
+    for ([_][]const u8{
+        "assets/levels/level_3.glb", "assets/levels/other.png",  "assets/faces/old man.glb", "assets/music/theme.ogg",
+        "assets/land/sea.png",       "assets/trees/birch_1.glb", "assets/red/shop.glb",
+    }) |path| {
+        errdefer std.debug.print("of {s}\n", .{path});
+        try std.testing.expectEqual(0, index.get(path));
+    }
+}
+
+test "the credits and a made sound's recipe are no users of the file they are about" {
+    var host = try Sandbox.init();
+    defer host.deinit();
+    try host.project.writeFile("credits.json", "{\"credits\":[{\"path\":\"assets/sounds/hop.wav\",\"license\":\"own\"}]}");
+    try host.project.writeFile("assets/sounds/hop.wav.recipe.json", "{\"kind\":\"sound\",\"file\":\"assets/sounds/hop.wav\"}");
+    var index = try usage.ReferenceIndex.build(allocator, &host.project);
+    defer index.deinit();
+    try std.testing.expectEqual(0, index.get("assets/sounds/hop.wav"));
+}
+
 test "an import sidecar is not a user of its own asset" {
     var host = try Sandbox.init();
     defer host.deinit();

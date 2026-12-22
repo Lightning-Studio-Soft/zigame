@@ -498,6 +498,14 @@ pub const PhysicsWorld = struct {
         };
     }
 
+    /// Whether the entity's body moves this step and costs its share of it: one
+    /// at rest sleeps, and one that never moves is never awake.
+    pub fn isAwake(self: *const PhysicsWorld, entity: Entity) bool {
+        return switch (self.backend) {
+            inline else => |backend| backend.isAwake(entity),
+        };
+    }
+
     /// Live characters.
     pub fn characterCount(self: *const PhysicsWorld) usize {
         return switch (self.backend) {

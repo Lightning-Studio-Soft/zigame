@@ -317,7 +317,7 @@ test "a bench and a play-test run measure frames without filling the overlay or 
     _ = try fixture.scripted("Tower", "scripts/slow.lua");
     const ops = fixture.session.ops();
     const result = try ops.bench(allocator, .{ .frames = 120 });
-    defer allocator.free(result.systems);
+    defer Session.freeBenchResult(allocator, result);
     try expectEqual(@as(usize, 0), fixture.session.perf.warningList().len);
     try expect(fixture.session.perf.enabled);
 }

@@ -148,6 +148,9 @@ const golden_mod = harness.golden;
 const test_runner = harness.test_runner;
 const perf_mod = harness.perf;
 const perf_ops = @import("perf_ops.zig");
+const frame_report_ops = @import("frame_report_ops.zig");
+const memory_report_ops = @import("memory_report_ops.zig");
+const frame_history_ops = @import("frame_history_ops.zig");
 const net_ops = @import("net_ops.zig");
 const agent_model_ops = @import("agent_model_ops.zig");
 const net_live = @import("../net/live.zig");
@@ -198,6 +201,16 @@ pub const Renderer = struct {
         /// Answers the renderer's counts; the caller times it. Null: the
         /// backend cannot, and such a bench answers `NotSupported`.
         renderFrame: ?*const fn (ctx: *anyopaque, session: *Session, width: u32, height: u32) anyerror!perf_mod.RenderStats = null,
+        /// What the last frame of `session` (`renderFrame`, or the host's own)
+        /// was made of, for the frame report: its lights, its models by mesh
+        /// and material, its textures (docs/TESTING.md → "Why is it slow?").
+        /// Everything is `arena`'s. Null: the backend cannot say.
+        describeFrame: ?*const fn (ctx: *anyopaque, arena: Allocator, session: *Session, width: u32, height: u32) anyerror!harness.frame_report.Picture = null,
+
+        /// What the renderer keeps on the graphics card, by file and by use
+        /// (docs/TESTING.md → "What holds the memory?"). Everything is
+        /// `arena`'s. Null: the backend cannot say.
+        describeMemory: ?*const fn (ctx: *anyopaque, arena: Allocator, session: *Session, width: u32, height: u32) anyerror![]const harness.memory_report.Held = null,
     };
 
     pub fn render(self: Renderer, allocator: Allocator, world: *const World, camera: api.CameraChoice, width: u32, height: u32, time: f32) anyerror![]u8 {
@@ -226,6 +239,20 @@ pub const Renderer = struct {
     pub fn renderFrame(self: Renderer, session: *Session, width: u32, height: u32) anyerror!perf_mod.RenderStats {
         const draw = self.vtable.renderFrame orelse return error.NotSupported;
         return draw(self.ctx, session, width, height);
+    }
+
+    /// What the last frame of `session` was made of (`VTable.describeFrame`),
+    /// or an empty picture where the backend cannot say.
+    pub fn describeFrame(self: Renderer, arena: Allocator, session: *Session, width: u32, height: u32) anyerror!harness.frame_report.Picture {
+        const describe = self.vtable.describeFrame orelse return .{};
+        return describe(self.ctx, arena, session, width, height);
+    }
+
+    /// What it keeps on the graphics card (`VTable.describeMemory`), or
+    /// nothing where the backend cannot say.
+    pub fn describeMemory(self: Renderer, arena: Allocator, session: *Session, width: u32, height: u32) anyerror![]const harness.memory_report.Held {
+        const describe = self.vtable.describeMemory orelse return &.{};
+        return describe(self.ctx, arena, session, width, height);
     }
 };
 
@@ -416,6 +443,15 @@ pub const Session = struct {
     /// it for its one call and clears it, so `probe_pixels`, a golden and
     /// `bench` — which render the same way — never measure debug lines.
     render_debug_draw: api.DebugDraw = .{},
+    /// **The view of what the picture costs that the editor's preview shows**
+    /// (docs/RENDERING.md → "Views of what a picture costs"). For as long as
+    /// somebody looks: no file has it, and closing the performance panel ends
+    /// it.
+    debug_view: api.DebugView = .none,
+    /// The same for the render IN PROGRESS, and where its numbers go:
+    /// `screenshot` sets both for its one call and clears them.
+    render_view: api.DebugView = .none,
+    render_view_seen: ?*api.DebugViewSeen = null,
     /// **What a person tuned while the scene was playing**:
     /// the drawer and the gizmo record
     /// into it while `play_state != .stopped`, a fresh Play empties it, a load
@@ -711,6 +747,9 @@ pub const Session = struct {
     /// from: null is the real clock; a test injects a virtual one
     /// (`setPerfClock`) so a frame costs exactly what it says.
     perf_clock: ?bench_mod.Clock = null,
+    /// The same without what other programs had the processor for, while a
+    /// bench measures (`workClock`).
+    work_clock: ?bench_mod.Clock = null,
     /// **The GPU this host renders on**, for a bench baseline's header
     /// (docs/TESTING.md): the adapter's name and its
     /// driver as the host's device reports them (`setHostGpu`). Empty is "not
@@ -740,6 +779,26 @@ pub const Session = struct {
     /// handed it over with `noteRender` (docs/TESTING.md → "GPU time, pass by
     /// pass"). Empty while nobody times the passes.
     gpu_timings: harness.gpu_timings.Timings = .{},
+    /// What is timed for itself inside a system's slice of a step: native
+    /// code, the fights, the ground (docs/TESTING.md → "Why is it slow?").
+    parts: harness.parts.Parts = .{},
+    /// What the CPU painted the game's screens and labels in, of the picture
+    /// drawn last (`gpu/screen_overlay.zig`).
+    screens_drawn_ns: u64 = 0,
+    /// The pictures no frame has had yet (`noteRender`).
+    billed: perf_ops.Billed = .{},
+    /// Whether the host had the last picture it drew timed.
+    host_times_gpu: bool = false,
+    /// The last ten minutes a person played (docs/TESTING.md → "The last ten
+    /// minutes"), kept through a Stop and a scene load. Null: this host keeps
+    /// none (`frame_history_ops.keep`).
+    frame_history: ?*harness.frame_history.History = null,
+    /// What was kept when somebody last asked what holds the memory, for what
+    /// grew since (docs/TESTING.md → "What holds the memory?").
+    memory_looks: memory_report_ops.Looks = .{},
+    /// Moved by every return to frame 0 (`harness_ops.resetHarness`): what is
+    /// from before a scene load or a Stop is told from what is after it.
+    epoch: u32 = 0,
     /// The snapshot Play starts from instead of the scene, once
     /// `load_snapshot` set one (owned scene JSON).
     play_start_override: ?[]u8 = null,
@@ -1284,6 +1343,9 @@ pub const Session = struct {
         self.ui_nodes.deinit(allocator);
         self.event_log.deinit(allocator);
         self.motion.deinit();
+        if (self.frame_history) |history| history.destroy(self.host_allocator);
+        self.memory_looks.deinit(self.host_allocator);
+        self.parts.deinit(self.host_allocator);
         self.input_map.deinit();
         self.input_rows.deinit(allocator);
         self.world.deinit();
@@ -1601,11 +1663,14 @@ pub const Session = struct {
     // Performance (docs/TESTING.md -> "The perf monitor"): `perf_ops.zig`.
     pub const perfClock = perf_ops.perfClock;
     pub const setPerfClock = perf_ops.setPerfClock;
+    pub const workClock = perf_ops.workClock;
     pub const timingTrust = perf_ops.timingTrust;
     pub const setHostGpu = perf_ops.setHostGpu;
     pub const noteRender = perf_ops.noteRender;
     pub const beginHostFrame = perf_ops.beginHostFrame;
     pub const endHostFrame = perf_ops.endHostFrame;
+    pub const keepFrames = frame_history_ops.keep;
+    pub const pictureBegins = frame_history_ops.pictureBegins;
     pub const freePerfResult = perf_ops.freePerfResult;
 
     // `bench`: `bench_ops.zig`.
@@ -1799,6 +1864,8 @@ pub const Session = struct {
         .bakeVat = vat_ops.opBakeVat,
         .renderAsset = asset_render_ops.opRenderAsset,
         .getPerf = perf_ops.opGetPerf,
+        .perfReport = frame_report_ops.opPerfReport,
+        .memoryReport = memory_report_ops.opMemoryReport,
         .getPerfSettings = perf_ops.opGetPerfSettings,
         .setPerfSettings = perf_ops.opSetPerfSettings,
         .getNetSettings = net_ops.opGetNetSettings,
@@ -1840,6 +1907,7 @@ pub const Session = struct {
         .getSelection = transform_ops.opGetSelection,
         .getDebugDraw = transform_ops.opGetDebugDraw,
         .setDebugDraw = transform_ops.opSetDebugDraw,
+        .debugView = transform_ops.opDebugView,
         .history = history_ops.opHistory,
         .planRollback = history_ops.opPlanRollback,
         .rollback = history_ops.opRollback,
@@ -2311,6 +2379,10 @@ test {
     _ = @import("player_slots_ops_tests.zig");
     _ = @import("net_ops_tests.zig");
     _ = @import("perf_ops_tests.zig");
+    // Why it is slow: the report's run, its trials, and who it names.
+    _ = @import("frame_report_ops.zig");
+    _ = @import("memory_report_ops.zig");
+    _ = @import("frame_history_ops.zig");
     // `bench --chrome-trace` and a live session's timeline (docs/TESTING.md).
     _ = @import("chrome_trace_ops_tests.zig");
     // Phase 18's targets: the scale scene, the load time, `bench --render`.
