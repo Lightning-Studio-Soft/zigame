@@ -3084,8 +3084,9 @@ the view-frame counter held) — so nothing on the render path may assume one re
 cube per texel), undoing the gamma and the ACES curve the faces were written with. All on the
 GPU, no readback — so it runs in the browser build as it does natively. A probe is captured
 the first time it is drawn and again only when its world matrix, its resolution or the sky's
-yaw change (`probe_captures_total` counts); `realtime` recaptures every frame. The box a draw
-must stand in is tested at the entity's position; the smallest box holding it wins.
+yaw change, or a GPU error dropped part of the last capture (`probe_captures_total` counts);
+`realtime` recaptures every frame. The box a draw must stand in is tested at the entity's
+position; the smallest box holding it wins.
 
 Measured (`gpu/probe_render_tests.zig`): a mirror ball (metal, roughness 0) at the centre of a
 6 m room of unlit walls — red +X, green −X, white ceiling, blue behind the camera — reads
@@ -4170,8 +4171,10 @@ wgpu-native treats as fatal for an invalid buffer, callback or not. The next fra
 and draws, so a frame that fails every time shows the last good picture and the editor stays
 usable (undo the change that broke it) rather than stopping the preview. What the GPU works out
 ahead of a frame ("Kept draws", "What hides what") is submitted with it, so both are dropped or
-neither, and the instances it keeps are written again after that. With crash reports on,
-the first few messages are also written beside them as `gpu-error-<UTC time>.txt` (docs/PRIVACY.md).
+neither, and the instances it keeps are written again after that. A height map's tiles and a
+reflection probe's capture, submitted by themselves, are made again in the next frame. With crash
+reports on, the first few messages are also written beside them as `gpu-error-<UTC time>.txt`
+(docs/PRIVACY.md).
 
 A lost device is said plainly ("save your work and restart") and nothing is submitted after it:
 wgpu-native's `wgpuQueueSubmit` to a lost device is fatal whatever it is handed. wgpu-native (v29)

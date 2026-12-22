@@ -20,6 +20,7 @@ const decal_pipeline_mod = @import("decal_pipeline.zig");
 const reflection_probes = @import("reflection_probes.zig");
 const environment_maps_mod = @import("environment_maps.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
+const gpu_errors = @import("gpu_errors.zig");
 const culling = @import("culling.zig");
 const Vec = math.Vec;
 const Mat = math.Mat;
@@ -143,6 +144,7 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
         const stale = if (capture.captured_key) |last| !std.mem.eql(u32, &last, &key) else true;
         if (!stale and !probe.realtime) continue;
         const eye = math.vec3(model[3][0], model[3][1], model[3][2]);
+        const lost = gpu_errors.droppedSubmits();
         for (reflection_probes.faces, capture.face_views) |face, view| {
             const face_camera = EntityCamera{
                 .pos = eye,
@@ -161,7 +163,8 @@ pub fn captureProbes(self: *WorldRenderer, world: *const World, time: f32, setti
             };
         } else {
             self.probe_prefilter.run(capture, yaw_cos, yaw_sin);
-            capture.captured_key = key;
+            // Not when a GPU error dropped one of its pictures: it is taken again.
+            if (gpu_errors.droppedSubmits() == lost) capture.captured_key = key;
             capture.captures +|= 1;
             self.probe_captures_total +|= 1;
         }
