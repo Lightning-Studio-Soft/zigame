@@ -25,7 +25,8 @@ name: release
 #
 # A pre-release tag (`v1.1.0-rc.1`) makes a GitHub pre-release that is never the
 # latest (tools/ci/release_flags.sh), so releases/latest keeps naming the newest
-# full release, and it has no MSI.
+# full release, and it has no MSI. A full release is made not the latest too, and a
+# person makes it the latest once every download is there, the signed Mac one included.
 #
 # A trial builds, tests and packages all of it and publishes nothing: every night, and on a pull
 # request that changes this file, so a release's build fails before its tag does. Its tag is the
@@ -129,8 +130,8 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null | grep -qx zigame-macos-aarch64.dmg; then
             echo "::error::$TAG already has its signed Mac download: this release is finished"; exit 1
           fi
-          # A pre-release tag (v1.1.0-rc.1) makes a pre-release that is never the latest, so
-          # every releases/latest/download/<asset> link keeps naming the newest full release.
+          # Never the latest from here, so every releases/latest/download/<asset> link keeps naming
+          # a release that has all its files. A pre-release tag (v1.1.0-rc.1) makes a pre-release.
           FLAGS_LINE="$(tools/ci/release_flags.sh "$TAG")"
           read -ra FLAGS <<< "$FLAGS_LINE"
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
