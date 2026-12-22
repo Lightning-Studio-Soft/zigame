@@ -566,6 +566,64 @@ test "a person scrolled up to read is never pulled down by new entries" {
     }
 }
 
+/// Tab until the keyboard is on something in the transcript.
+fn tabIntoTranscript(harness: *harness_mod.Harness, fixture: *Fixture) !void {
+    for (0..40) |_| {
+        try harness.open();
+        try harness.pressKey(.tab);
+        fixture.draw();
+        try harness.close();
+        try frames(harness, fixture, 1);
+        if (fixture.pane.keyboard_in_transcript) return;
+    }
+    return error.KeyboardNeverInTranscript;
+}
+
+/// How far the transcript is from its end, logical px; an error when it all fits.
+fn fromEnd(fixture: *const Fixture) !f32 {
+    const scroll = fixture.pane.motion.scroll;
+    if (scroll.max < 40) return error.NothingToScroll;
+    return scroll.max - scroll.offset;
+}
+
+test "a chat that opens where the keyboard already is opens at its end and follows it, until a key moves the keyboard" {
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var harness = try harness_mod.openShared(allocator, 640, 1000);
+        defer harness.deinit();
+        harness.drawn = false;
+        harness.scale = scale;
+        const request: agent_mod.Event = .{ .permission_request = .{ .id = "req-1", .tool_name = "Write", .input_json = "{\"file_path\":\"run.sh\",\"content\":\"echo coins\"}", .suggestions_json = "[]" } };
+        {
+            const last = try Fixture.init();
+            defer last.deinit();
+            try last.fillTurn(14);
+            try last.pane.foldEventForTest(request);
+            try frames(&harness, last, 6);
+            try tabIntoTranscript(&harness, last);
+        }
+        const fixture = try Fixture.init();
+        defer fixture.deinit();
+        try fixture.fillTurn(14);
+        try fixture.pane.foldEventForTest(request);
+        try frames(&harness, fixture, 6);
+        try expect(fixture.pane.keyboard_in_transcript);
+        try expect(try fromEnd(fixture) < 2);
+        try toolCall(fixture, alternate[0], "news-1", "{\"name\":\"Coin\"}");
+        try fixture.pane.foldEventForTest(.{ .text_delta = "The first coin is in place, and the next one goes over the gap." });
+        try frames(&harness, fixture, 4);
+        try expect(try fromEnd(fixture) < 2);
+        // The person's own Tab: now they read, and news leaves them there.
+        try tabIntoTranscript(&harness, fixture);
+        try frames(&harness, fixture, 4);
+        const reading = fixture.pane.motion.scroll.offset;
+        try toolCall(fixture, alternate[1], "news-2", "{\"name\":\"Coin\"}");
+        try fixture.pane.foldEventForTest(.{ .text_delta = "The second coin is in place too, and the path is walked once more from the start to be sure." });
+        try frames(&harness, fixture, 60);
+        try expect(@abs(fixture.pane.motion.scroll.offset - reading) < 1);
+        try expect(try fromEnd(fixture) > 10);
+    }
+}
+
 test "the pane resized and the interface scale changed mid-stream leave the transcript at its end" {
     var harness = try harness_mod.openShared(allocator, 900, 1100);
     defer harness.deinit();

@@ -158,14 +158,23 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
     // and a click on a card the person had scrolled up to — the setup
     // card's Install — snapped the chat to the bottom and took Confirm
     // install off screen (the clean-account live gate, 2026-09-27).
-    const keyboard_here = ds.focusVisible() and dvui.lastFocusedIdInFrameSince(focused_before) != null;
-    if (keyboard_here) {
-        self.stick_to_bottom = false;
-        self.unstuck_until = ctx.now + unstick_grace_seconds;
+    //
+    // Only a key that MOVES the keyboard is that person. A chat can open where
+    // the keyboard already is (the next chat's card where the last one's was
+    // answered with Enter): nobody put it there, so the chat opens at its end,
+    // its request's buttons in view.
+    const keyboard: ?dvui.Id = if (ds.focusVisible()) dvui.lastFocusedIdInFrameSince(focused_before) else null;
+    if (keyboard) |id| {
+        const moved = if (self.transcript_focus) |before| before != id else false;
+        if (moved or !self.stick_to_bottom) {
+            self.stick_to_bottom = false;
+            self.unstuck_until = ctx.now + unstick_grace_seconds;
+        }
     } else if (self.keyboard_in_transcript and ds.focusVisible()) {
         self.stick_to_bottom = true;
     }
-    self.keyboard_in_transcript = keyboard_here;
+    self.keyboard_in_transcript = keyboard != null;
+    self.transcript_focus = keyboard orelse .zero;
     answerHomeEnd(self, container);
     scroll.deinit();
     holder.deinit();

@@ -70,8 +70,9 @@ project's files, plays the game, looks at screenshots and runs the tests through
   (a whole reply within half a second), the chat glides to its end, and an answered card shrinks to
   its one line. Under reduced motion everything stops at its end at once and the bar stands still.
 - **It follows the newest line only while you are at its end.** Scroll up by the wheel, the scroll
-  bar, `Page Up` or `Home`, and the line you are reading stays where it is on the screen, whatever
-  arrives, grows, folds or loads above and below it, and when you resize the window or drag the panes.
+  bar, `Page Up` or `Home`, or `Tab` to a card, and the line you are reading stays where it is on the
+  screen, whatever arrives, grows, folds or loads above and below it, and when you resize the window or
+  drag the panes. A chat opens at its end, its question's buttons in view, wherever the keyboard is.
   While you hold the scroll bar, only your hand moves the chat. Go back to the end, press `End` or
   click *New messages*, and it follows again.
 - **Many calls to one tool in a row are one card**, such as *set_component ×452 · 140 entities*: its

@@ -684,6 +684,9 @@ pub const ChatPane = struct {
     /// The keyboard was on a widget in the transcript last frame (Phase 16):
     /// following the stream pauses while it is, and resumes when it leaves.
     keyboard_in_transcript: bool = false,
+    /// The widget it was on (`.zero`: none in the transcript), null before the
+    /// first pass: where the keyboard stands when a chat opens says nothing.
+    transcript_focus: ?dvui.Id = null,
     unstuck_until: f64 = 0,
     followups: [8]Followup = undefined,
     followup_count: usize = 0,
