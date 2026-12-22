@@ -58,6 +58,11 @@ pub const Making = struct {
         return .fromMatrixWithFlags(matrix, self.params, self.flags);
     }
 
+    /// How rough each of them is for the reflections.
+    pub fn smoothness(self: *const Making) f32 {
+        return kept_draws.smoothOf(&self.instanceOf(self.model));
+    }
+
     /// `placed` as instances of this frame alone.
     pub fn compose(self: *const Making, renderer: *WorldRenderer, placed: []const scatter.Placed) Allocator.Error!void {
         const allocator = renderer.allocator;

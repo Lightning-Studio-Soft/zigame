@@ -291,6 +291,8 @@ pub fn collect(self: *WorldRenderer, world: *const World, entity: Entity, terrai
         const growth = &cache.growth;
         const look = if (worthKeeping(self, draw.instance_count)) try growth.lookOf(self.allocator, entity, @intCast(rule_index), &making) else null;
         if (look) |known| {
+            // Only the GPU has them: the reflections ask the draw how rough they are.
+            draw.smoothest = making.smoothness();
             const first = growth.picks.items.len;
             const triangles = kept_hide.cornersOf(&draw) / 3;
             for (shown.items) |*item| {

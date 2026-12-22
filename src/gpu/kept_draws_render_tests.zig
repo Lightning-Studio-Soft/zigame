@@ -118,7 +118,7 @@ pub const Pair = struct {
         return self.root_buffer[0..self.root_len];
     }
 
-    fn write(self: *Pair, path: []const u8, bytes: []const u8) !void {
+    pub fn write(self: *Pair, path: []const u8, bytes: []const u8) !void {
         try self.tmp.dir.writeFile(std.testing.io, .{ .sub_path = path, .data = bytes });
     }
 

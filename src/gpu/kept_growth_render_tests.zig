@@ -14,6 +14,7 @@ const world_renderer = @import("world_renderer.zig");
 const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/world.zig").Entity;
 const components = @import("../components/mod.zig");
+const fixtures = @import("../assets/fixtures.zig");
 const height_map = @import("../terrain/height_map.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
@@ -295,6 +296,30 @@ test "kept growth: whatever is done to the land, the picture is the one composed
             try land.settle();
         }
         if (way == .hiding) try expect(land.pair.hidden().tested > 0);
+    }
+}
+
+test "kept growth: rocks smooth enough mirror the screen, by a number or by a picture" {
+    for ([_]Way{ .gpu, .hiding }) |way| {
+        var land = try Land.create(way);
+        defer land.destroy();
+        try land.build();
+        const pair = land.pair;
+        const eye = try pair.world.createNamedEntity("Camera");
+        try pair.world.setComponent(eye, components.CameraComponent, .{ .active = true });
+        // The number alone says it is as rough as can be.
+        const smooth = try fixtures.checkerPng(allocator, 2, 4, .{ 0, 20, 255, 255 }, .{ 0, 20, 255, 255 });
+        defer allocator.free(smooth);
+        try pair.write("assets/smooth.png", smooth);
+        try pair.write("assets/materials/wet.json", "{\"roughness\": 1, \"metallic\": 1, \"metallic_roughness_texture\": \"assets/smooth.png\"}");
+        for ([_][]const u8{ "gold", "assets/materials/wet.json" }) |material| {
+            land.rule(1).setMaterial(material);
+            try pair.world.setComponent(eye, components.PostProcess, .{});
+            _ = try land.frame("without reflections");
+            try pair.world.setComponent(eye, components.PostProcess, .{ .ssr = 1 });
+            try expect(try land.frame(material));
+        }
+        try expect(land.growth_of().picks.items.len > 1000);
     }
 }
 
