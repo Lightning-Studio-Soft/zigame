@@ -29,7 +29,8 @@ start() {
     mkdir -p "$state"
     : > "$log"
     echo $$ > "$state/pid"
-    trap 'kill $(tree $(pgrep -P $$)) 2>/dev/null; rm -f "$state/pid"' EXIT
+    # Gone, not only told to go: whoever ran `stop` may start another at once.
+    trap 'kill $(tree $(pgrep -P $$)) 2>/dev/null; wait; rm -f "$state/pid"' EXIT
     trap 'exit 130' INT TERM
     echo "watching: the first build takes a few minutes, each save after it a few seconds (log: $log)"
     # A cache of its own, so an ordinary build beside it never waits for this one.
@@ -39,11 +40,11 @@ start() {
 }
 
 # The build's output with the time each build ended after its summary line.
-stamp() { perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } print; printf "\@\@done %.2f\n", time if /Build Summary/'; }
+stamp() { perl -MTime::HiRes=time -ne 'BEGIN { $| = 1 } print; printf "\@\@done %.6f\n", time if /Build Summary/'; }
 
 # When the newest file a build reads was saved.
 newest() {
-    perl -MFile::Find -MTime::HiRes=stat -e 'my $new = 0; find({ no_chdir => 1, wanted => sub { my @s = stat($_) or return; $new = $s[9] if -f _ && $s[9] > $new } }, grep { -e } @ARGV); printf "%.2f\n", $new' \
+    perl -MFile::Find -MTime::HiRes=stat -e 'my $new = 0; find({ no_chdir => 1, wanted => sub { my @s = stat($_) or return; $new = $s[9] if -f _ && $s[9] > $new } }, grep { -e } @ARGV); printf "%.6f\n", $new' \
         src game tests tools vendor assets build.zig build.zig.zon
 }
 

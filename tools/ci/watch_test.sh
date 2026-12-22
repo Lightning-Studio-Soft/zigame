@@ -59,6 +59,7 @@ save "passes"
 tools/watch.sh start test:core a sum > start.out 2>&1 &
 sleep 0.5
 expect "the first build" 0 "2/2 tests passed" tools/watch.sh wait 20
+expect "when a build ended, to the microsecond" 0 "" grep -qE '^@@done [0-9]+\.[0-9]{6}$' .zig-cache/watch/log
 expect "one at a time" 1 "a watch runs already" tools/watch.sh start test:core a
 save "fails"
 expect "a failing test, with what it said" 1 "expected 3, found 2" tools/watch.sh wait 20
@@ -68,11 +69,22 @@ save "slow"
 expect "a build that takes longer than asked" 2 "still building" tools/watch.sh wait 2
 expect "and then its result" 0 "2/2 tests passed" tools/watch.sh wait 20
 expect "the filters reach the compiler" 0 "test:core -Dtest-filter=a -Dtest-filter=sum" cat args
-zig_pid="$(pgrep -f "$repo/tools/zig|tools/zig build test:core -Dtest-filter=a -Dtest-filter=sum" | head -1)"
+# This watch's own processes: by its command line another one's would be found too.
+mapfile -t started < <(pgrep -P "$(cat .zig-cache/watch/pid)")
 expect "stop" 0 "" tools/watch.sh stop
+left=""
+for pid in "${started[@]}"; do if kill -0 "$pid" 2>/dev/null; then left="$left $pid"; fi; done
 wait
-if [ -n "$zig_pid" ] && kill -0 "$zig_pid" 2>/dev/null; then echo "FAIL stop left the compiler running"; failed=$((failed + 1)); else passed=$((passed + 1)); fi
+if [ "${#started[@]}" -gt 0 ] && [ -z "$left" ]; then passed=$((passed + 1)); else echo "FAIL stop left the compiler running:$left (of ${#started[@]})"; failed=$((failed + 1)); fi
 expect "stopped" 3 "no watch runs" tools/watch.sh wait 2
+
+# A build that ends in the same hundredth of a second as the save it answers.
+sleep 30 &
+echo $! > .zig-cache/watch/pid
+perl -MTime::HiRes=utime -e 'utime(1700000000.006, 1700000000.006, @ARGV)' src src/* tools tools/*
+printf 'Build Summary: 3/3 steps succeeded; 2/2 tests passed\n@@done 1700000000.008000\n' > .zig-cache/watch/log
+expect "a result two milliseconds after the save" 0 "2/2 tests passed" tools/watch.sh wait 5
+kill "$(cat .zig-cache/watch/pid)"; rm .zig-cache/watch/pid
 
 echo "watch.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

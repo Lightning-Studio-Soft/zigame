@@ -126,8 +126,10 @@ const Steps = struct {
     /// Natural order.
     bytes: [64]u8,
     /// One over the step and the transform's own scale, laid out as
-    /// `transform` leaves a block: column by column.
-    scale: [8]Lanes,
+    /// `transform` leaves a block: column by column. Plain floats, not `Lanes`:
+    /// a value that holds a vector wider than 128 bits loses the error returned
+    /// in its place on arm64 (.claude/rules/zig-conventions.md -> "Types").
+    scale: [8][8]f32,
 
     fn of(base: *const [64]u8, quality: u8) Steps {
         const asked: u32 = std.math.clamp(quality, 1, 100);
@@ -333,7 +335,7 @@ fn writeBlock(block: *Block, steps: *const Steps, previous: *i32, dc: *const [25
     // One bit per level that is not zero, by its place in `levels`.
     var used: u64 = 0;
     for (block, steps.scale, 0..) |lanes, scale, column| {
-        const rounded: @Vector(8, i32) = @intFromFloat(@round(lanes * scale));
+        const rounded: @Vector(8, i32) = @intFromFloat(@round(lanes * @as(Lanes, scale)));
         levels[column * 8 ..][0..8].* = rounded;
         const present: u8 = @bitCast(rounded != @as(@Vector(8, i32), @splat(0)));
         used |= @as(u64, present) << @intCast(column * 8);
