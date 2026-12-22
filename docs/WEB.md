@@ -7,7 +7,9 @@ stays browser-clean, so the seam never regresses silently.
 Two halves, two checks:
 
 - **The browser-clean core** (`web-check`, below): the pure tier compiles for
-  `wasm32-freestanding` and imports nothing.
+  `wasm32-freestanding` and imports nothing. The same step reads the whole web game for the
+  compiler's errors (no module comes out, so it takes seconds): a thread, a process spawn or a
+  64-bit count where the browser's `usize` has 32 is named there.
 - **The web game** ([The web game](#the-web-game)): Lua, then the engine,
   for `wasm32-wasi`, with its own tests run as wasm under Node (`web-test`), played by
   [the page](#the-page) — [with sound](#sound) — and packaged by
