@@ -175,10 +175,15 @@ pub fn saveShot(harness: *harness_mod.Harness, comptime format: []const u8, args
     try ui_dump.writeShot(allocator, .{ .pixels = image, .width = harness.width, .height = harness.height }, try std.fmt.bufPrint(&name, ".zig-cache/ui-review/" ++ format, args));
 }
 
+/// The frame just drawn, four bytes a pixel. The caller frees it.
+fn pixels(harness: *harness_mod.Harness) ![]u8 {
+    return headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+}
+
 /// How far a pixel of `area` is from its right and lower neighbours, on
 /// average: large for sharp edges, near nothing for a blur of them.
 pub fn detail(harness: *harness_mod.Harness, area: dvui.Rect.Physical) !f32 {
-    const image = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const image = try pixels(harness);
     defer allocator.free(image);
     const width = harness.width;
     var sum: u64 = 0;
@@ -448,6 +453,170 @@ test "sheet_blur: over the lanes, the merge sheet and a sheet over one lane's vi
         try editor.save("sheets/lane-scenes@{d}.png", .{scale});
         try expectBlurred("scenes over a lane's view", scale, alone, try detail(&editor.harness, strip));
     }
+}
+
+test "sheet_blur: a dialog is blurred behind from its second frame, each time it opens" {
+    // The closing dialog's scene is there only while the dialog is, so every
+    // time it is a new one. No fade here: the blur is there or it is not.
+    theme_dvui.setBackdropCapture(true);
+    defer theme_dvui.setBackdropCapture(null);
+    ds.motion.setReduced(true);
+    defer ds.motion.setReduced(false);
+    const editor = try Editor.create("platformer_game", 1500, 900, 1);
+    defer editor.destroy();
+    try editor.hangBars();
+    try editor.frames(30);
+    const bare = try editor.bareDetail();
+    for ([_][]const u8{ "the closing dialog", "the closing dialog, the second time" }) |what| {
+        editor.scene.closing.open = true;
+        try editor.frames(2);
+        try expectBlurred(what, 1, bare, try editor.detailBeside());
+        editor.scene.closing.open = false;
+        try editor.frames(3);
+        try expect(try editor.detailBeside() > bare * 0.9);
+    }
+}
+
+test "sheet_blur: what comes into view a few frames after a scene opens is in its blur" {
+    // A picture still on its way to the card, a panel laid out at no size yet:
+    // nothing the scene's witness can say, and what is blurred must not stay
+    // without it.
+    theme_dvui.setBackdropCapture(true);
+    defer theme_dvui.setBackdropCapture(null);
+    ds.motion.setReduced(true);
+    defer ds.motion.setReduced(false);
+    var harness = try harness_mod.openShared(allocator, 480, 240);
+    defer harness.deinit();
+    harness.fixed_clock = true;
+    var late: Late = .{};
+    try late.frames(&harness, 3);
+    late.bar = true;
+    try late.frames(&harness, of_age - 4);
+    try late.expectInBlur(&harness);
+}
+
+/// The frames, each of two passes, in which a capture comes of age
+/// (`glass_capture.zig`: a quarter of a second).
+const of_age: usize = @intCast(@divFloor(250 * std.time.ns_per_ms, 2 * harness_mod.frame_step_ns) + 1);
+
+test "sheet_blur: a change nobody counts is in the blur within a quarter of a second" {
+    // An agent's edit before its checkpoint, a texture that arrives late, a
+    // reply that streams in under a sheet: the scene's witness stays as it was.
+    theme_dvui.setBackdropCapture(true);
+    defer theme_dvui.setBackdropCapture(null);
+    ds.motion.setReduced(true);
+    defer ds.motion.setReduced(false);
+    var harness = try harness_mod.openShared(allocator, 480, 240);
+    defer harness.deinit();
+    harness.fixed_clock = true;
+    var late: Late = .{};
+    try late.frames(&harness, 40);
+    late.bar = true;
+    try late.frames(&harness, of_age);
+    try late.expectInBlur(&harness);
+}
+
+/// A white bar on black that is not there at first, behind a scrim.
+const Late = struct {
+    bar: bool = false,
+
+    fn frames(self: *Late, harness: *harness_mod.Harness, count: usize) !void {
+        for (0..count) |_| {
+            try harness.openSettle();
+            self.draw();
+            try harness.closeSettle();
+            try harness.open();
+            self.draw();
+            try harness.close();
+        }
+    }
+
+    fn expectInBlur(_: *const Late, harness: *harness_mod.Harness) !void {
+        const image = try pixels(harness);
+        defer allocator.free(image);
+        const middle = image[(120 * 480 + 240) * 4];
+        const corner = image[(120 * 480 + 8) * 4];
+        if (middle > @as(u32, corner) + 20) return;
+        std.debug.print("the bar is not in the blur: {d} where it is, {d} away from it\n", .{ middle, corner });
+        return error.StaleBlur;
+    }
+
+    fn draw(self: *Late) void {
+        const area: dvui.Rect = .{ .w = 480, .h = 240 };
+        const scene = glass_capture.begin(ds.glassScene(@src()).witness(1).rect(area));
+        {
+            var page = dvui.box(@src(), .{}, .{ .rect = area, .background = true, .color_fill = .{ .color = .black } });
+            defer page.deinit();
+            if (self.bar) {
+                var bar = dvui.box(@src(), .{}, .{ .rect = .{ .x = 180, .w = 120, .h = 240 }, .background = true, .color_fill = .{ .color = .white } });
+                bar.deinit();
+            }
+        }
+        _ = ds.scrim(@src()).rect(area).scene(scene.handle).draw();
+        scene.end();
+    }
+};
+
+test "sheet_blur: what stands still is blurred again four times a second, and nobody sees it" {
+    // A capture draws its scene once more and blurs it in a dozen passes, each
+    // of which takes a slot of the frame's uniforms; the window itself takes
+    // one. The preview's scene is open in every frame there is.
+    theme_dvui.setBackdropCapture(true);
+    defer theme_dvui.setBackdropCapture(null);
+    const editor = try Editor.create("platformer_game", 1500, 900, 1);
+    defer editor.destroy();
+    const preview = &editor.scene.preview;
+    const Showing = enum { nothing, settings, @"the closing dialog" };
+    for (std.enums.values(Showing)) |showing| {
+        switch (showing) {
+            .nothing => {},
+            .settings => openSheet(preview, .settings),
+            .@"the closing dialog" => {
+                preview.settings_sheet.open = false;
+                editor.scene.closing.open = true;
+            },
+        }
+        try editor.frames(40);
+        var last = try pixels(&editor.harness);
+        defer allocator.free(last);
+        var again: usize = 0;
+        const watched = of_age + of_age / 2;
+        for (0..watched) |_| {
+            try editor.frames(1);
+            again += @intFromBool(editor.harness.overlay.renderer.uniform_slots_used > 1);
+            const image = try pixels(&editor.harness);
+            defer {
+                allocator.free(last);
+                last = image;
+            }
+            try expectSame(@tagName(showing), editor.harness.width, last, image);
+        }
+        // The dialog's scene is over the preview's; each keeps its own time.
+        const scenes: usize = if (showing == .@"the closing dialog") 2 else 1;
+        if (again > 0 and again <= 2 * scenes) continue;
+        std.debug.print("with {s} up, {d} of {d} still frames blurred it again\n", .{ @tagName(showing), again, watched });
+        return error.BlurredAgain;
+    }
+}
+
+/// Fails unless two frames look the same: a view that is blurred again must not
+/// flicker.
+fn expectSame(what: []const u8, width: u32, one: []const u8, other: []const u8) !void {
+    var most: u32 = 0;
+    var where: usize = 0;
+    var different: usize = 0;
+    for (one, other, 0..) |before, after, at| {
+        const apart = @abs(@as(i32, before) - after);
+        if (apart <= 2) continue;
+        different += 1;
+        if (apart > most) {
+            most = apart;
+            where = at / 4;
+        }
+    }
+    if (different == 0) return;
+    std.debug.print("with {s} up, a still frame differs from the one before it in {d} values, by up to {d} at {d},{d}\n", .{ what, different, most, where % width, where / width });
+    return error.Flickers;
 }
 
 test "sheet_blur: every sheet the pane draws is one the scrim is under" {

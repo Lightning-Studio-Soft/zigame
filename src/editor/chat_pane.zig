@@ -1502,9 +1502,7 @@ pub const ChatPane = struct {
         // it but still inside** (ds `widgets/glass.zig`): an open bracket is
         // what makes dvui defer the backdrop's drawing, so a panel drawn after
         // `scene.end()` is painted first and then covered by the replayed
-        // background — invisible, with no error. The witness is the
-        // conversation's own revision, so the blur is recaptured when the
-        // messages under it change and never on a quiet frame.
+        // background — invisible, with no error.
         var scene_plan = ds.glassScene(@src()).witness(self.glassWitness());
         if (theme_dvui.backdropCapture() and (self.sheet != null or self.script_sheet != null or self.document != null)) {
             scene_plan = scene_plan.rect(dvui.windowRectScale().rectFromPhysical(column_rect));
@@ -1558,9 +1556,9 @@ pub const ChatPane = struct {
         self.applyFollowups();
     }
 
-    /// What re-blurs the sheet's backdrop: the conversation's own revision plus
-    /// the checkpoint strip's, so a sheet over a streaming reply keeps up and a
-    /// sheet over a quiet column captures once.
+    /// What re-blurs the sheet's backdrop at once: a card more in the column, a
+    /// checkpoint more in the strip. A reply that streams in is in the blur a
+    /// moment later (`glass_capture.zig`: no capture gets old).
     fn glassWitness(self: *const ChatPane) u64 {
         var hash = std.hash.Wyhash.init(0);
         const revision = self.history_revision orelse 0;

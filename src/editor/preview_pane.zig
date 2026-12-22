@@ -978,8 +978,8 @@ pub const PreviewPane = struct {
 
     /// How many times the STILL picture has changed since the editor opened.
     /// It is the glass panels' witness while the scene is stopped or paused,
-    /// so a preview nobody is touching is captured once and then costs nothing
-    /// — and one that is being orbited, edited or reloaded re-blurs.
+    /// so a preview nobody is touching costs next to nothing — and one that is
+    /// being orbited, edited or reloaded re-blurs.
     still_revision: u64 = 0,
     /// The value `stillKey` answered last frame; a difference is what bumps
     /// `still_revision`.
@@ -1278,8 +1278,7 @@ pub const PreviewPane = struct {
             // background — no error, just an invisible panel (ds
             // `widgets/glass.zig`). The witness is what re-blurs: the render's
             // frame counter while the scene is playing, the scene's revision
-            // when it is not, so a stopped preview captures once and then
-            // costs nothing.
+            // when it is not, so a stopped preview costs next to nothing.
             // ⚠ The capture is GATED (`theme_dvui.backdropCapture`): the wgpu
             // render backend cannot render into a texture target correctly yet,
             // and asking it to costs the whole frame's command buffer. Without
@@ -1793,9 +1792,10 @@ pub const PreviewPane = struct {
     /// While the scene is PLAYING the picture is different every simulated
     /// frame, so the frame counter is the honest witness. While it is stopped
     /// or paused the picture only changes when somebody changes it — the
-    /// camera, an edit, a reload, the selection outline, the drawer sliding —
-    /// and `still_revision` counts exactly those, so a stopped scene captures
-    /// once and never again.
+    /// camera, a checkpoint, a reload, the selection outline, the drawer
+    /// sliding — and `still_revision` counts those. What it does not count (an
+    /// agent's edit before its checkpoint, a texture that arrives late) is in
+    /// the blur a moment later (`glass_capture.zig`: no capture gets old).
     pub fn glassWitness(self: *const PreviewPane) u64 {
         const session = self.scene.session;
         if (session.play_state == .playing) return playWitness(session.frame);

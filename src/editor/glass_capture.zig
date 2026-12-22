@@ -12,8 +12,14 @@
 //! So the layout pass never captures: it leaves the last capture where it is
 //! and owes a new one to the visible pass of the same frame.
 //!
+//! **No capture is older than a quarter of a second** (`oldest_ns`). A scene's
+//! witness names the changes it knows of, and each is captured at once. An
+//! agent's edit before its checkpoint, a texture that arrives late, a reply
+//! that streams in under a sheet are in nobody's witness.
+//!
 //! ⚠ **Every glass scene of the editor is opened here**, never with
 //! `ds.glassScene(…).begin()`: `sheet_blur_tests.zig` scans for it.
+const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 
@@ -26,18 +32,43 @@ pub const Scene = struct {
 
     /// Close the bracket. In the layout pass a changed scene stays marked, so
     /// the visible pass is the one that captures it.
+    ///
+    /// **A new scene's first captures are shown, and taken again.** dvui reads
+    /// each of them back and throws an empty one away (`probes_left`), for
+    /// content that comes into view a few frames late. Here every one reads
+    /// empty: the read reaches the card before the frame that draws the
+    /// capture does. A dialog then stood on a sharp picture for its first eight
+    /// frames, each held up by a read. So they are kept unread, and as many are
+    /// still taken: what comes late is in the last one.
     pub fn end(self: Scene) void {
+        const backdrop = self.handle.backdrop orelse return;
+        const early = if (backdrop.dirty) backdrop.probes_left else 0;
+        if (early > 0) backdrop.probes_left = 0;
         self.handle.end();
-        if (!self.owed) return;
-        if (self.handle.backdrop) |backdrop| backdrop.markDirty();
+        if (early > 0) {
+            backdrop.probes_left = early - 1;
+            dvui.refresh(null, @src(), null);
+        }
+        if (early > 0 or self.owed) backdrop.markDirty();
     }
 };
 
+/// The age at which a capture is taken again, whatever its witness says.
+const oldest_ns = 250 * std.time.ns_per_ms;
+
 /// Open `plan`, capturing only when this pass can draw.
 pub fn begin(plan: ds.GlassScene) Scene {
+    if (plan.area == null) return .{ .handle = plan.begin() };
+    const now = dvui.frameTimeNS();
+    const taken = dvui.dataGetPtrDefault(null, dvui.parentGet().extendId(plan.src, 0), "glass_taken", i128, now);
+    if (now - taken.* >= oldest_ns) dvui.BlurBackdrop.get(plan.src).markDirty();
     const handle = plan.begin();
     const backdrop = handle.backdrop orelse return .{ .handle = handle };
-    if (!backdrop.dirty or drawing()) return .{ .handle = handle };
+    if (!backdrop.dirty) return .{ .handle = handle };
+    if (drawing()) {
+        taken.* = now;
+        return .{ .handle = handle };
+    }
     // Put back what `BlurBackdrop.init` did to record this frame, and tell its
     // `deinit` there is nothing to capture; `end` marks it again.
     _ = dvui.renderingSet(backdrop.prev_rendering);
