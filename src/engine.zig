@@ -396,6 +396,59 @@ test {
     // HERE rather than from `ops.zig` — `zig build test` (core, no C deps)
     // could not compile `gpu/headless.zig` at all.
     _ = @import("ops/gate9_tests.zig");
+    // Files the engine reaches only through a declaration no test block names. A filtered build
+    // finds their tests as long as something it analyses happens to use them; named here, it always
+    // does (docs/TESTING.md -> "A test file a filter cannot find"), which is what lets CI run GPU
+    // tests by filters. `tools/graph plan --tier engine` lists any that is missing, and its
+    // real-tree test fails on one.
+    _ = @import("assets/cache.zig");
+    _ = @import("assets/texture.zig");
+    _ = @import("cli/command_session.zig");
+    _ = @import("cli/commands.zig");
+    _ = @import("editor/asset_drop.zig");
+    _ = @import("editor/assets_sheet.zig");
+    _ = @import("editor/asset_thumbs.zig");
+    _ = @import("editor/blender_card.zig");
+    _ = @import("editor/blender_jobs_card.zig");
+    _ = @import("editor/camera_sheet.zig");
+    _ = @import("editor/chat_turbo.zig");
+    _ = @import("editor/console_card.zig");
+    _ = @import("editor/drawer_states.zig");
+    _ = @import("editor/environment_card.zig");
+    _ = @import("editor/gizmo.zig");
+    _ = @import("editor/history_cards.zig");
+    _ = @import("editor/history_thumbs.zig");
+    _ = @import("editor/host_look.zig");
+    _ = @import("editor/import_card.zig");
+    _ = @import("editor/inspect_drawer.zig");
+    _ = @import("editor/mentions.zig");
+    _ = @import("editor/prefab_card_tests.zig");
+    _ = @import("editor/prefab_card.zig");
+    _ = @import("editor/prefabs_sheet.zig");
+    _ = @import("editor/preview_pane.zig");
+    _ = @import("editor/scene_tree.zig");
+    _ = @import("editor/shortcuts.zig");
+    _ = @import("editor/slash_commands.zig");
+    _ = @import("editor/sound_sheet.zig");
+    _ = @import("editor/tag_chip.zig");
+    _ = @import("editor/thumbnail.zig");
+    _ = @import("editor/tripo_card.zig");
+    _ = @import("editor/trust_card.zig");
+    _ = @import("editor/turn_summary.zig");
+    _ = @import("editor/update_notice.zig");
+    _ = @import("editor/upgrade_card.zig");
+    _ = @import("gpu/environment_maps.zig");
+    _ = @import("gpu/overlay_surface.zig");
+    _ = @import("gpu/particle_pipeline.zig");
+    _ = @import("gpu/passes.zig");
+    _ = @import("gpu/post_effects.zig");
+    _ = @import("gpu/post_pipeline.zig");
+    _ = @import("gpu/sprite_pipeline.zig");
+    _ = @import("gpu/world_instances.zig");
+    _ = @import("gpu/world_lighting.zig");
+    _ = @import("lanes/person_door.zig");
+    _ = @import("platform/gamepad.zig");
+    _ = @import("runtime/sdl_keys.zig");
     // render_asset's pictures (docs/ASSETS.md -> "The engine's own views"): the views on a
     // real device, named here for the same reason as the gate above.
     _ = @import("ops/asset_render_gpu_tests.zig");
