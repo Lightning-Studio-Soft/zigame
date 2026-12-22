@@ -1506,11 +1506,13 @@ yes on its approval card, every time) and `upgrade_report`. All of them call one
 **What a try does.**
 
 1. It copies the project to `<cache>/zigame/upgrades/<name>-<16 hex of its path>/copy/`, beside
-   `engines/`, leaving out `.git`, `.zigame`, `.zig-cache`, `zig-out` and `dist`. The project is not
-   touched until you take it. A project has one try at a time. A link to a file is copied as that
-   file. A project with a link to a folder is refused before anything is copied, as the copy would be
-   without that folder: put the folder itself in the link's place for the upgrade, and the link back
-   after.
+   `engines/`, leaving out `.git`, `.zigame`, `.zig-cache`, `zig-out`, `dist`, `.claude/worktrees`,
+   `.mcp.json`, and what a file browser writes by itself (`.DS_Store`, `Thumbs.db`, `desktop.ini`).
+   The project is not touched until you take it. A project has one try at a time, and one zigame at a
+   time is at it: while the editor plays it, `zigame upgrade` in a terminal says so and leaves it
+   alone. A link to a file is copied as that file. A project with a link to a folder is refused before
+   anything is copied, as the copy would be without that folder: put the folder itself in the link's
+   place for the upgrade, and the link back after.
 2. The project's own engine, from the store above, plays the copy and records:
    - a 640×360 picture of each scene;
    - each screen's layout at 1280×720;
@@ -1530,10 +1532,14 @@ Each engine runs as its own program on the copy. Each is told it was started for
 (`ZIGAME_ENGINE_LAUNCH`), so it does not hand the copy on to another version. The project's code
 runs, so a project you have not trusted is refused (docs/PRIVACY.md → "Trusting a project").
 
+A try that can't go on says what stopped it: a file of the project that can't be read, a full disk, a
+file that another program has open. The project is as it was. Once the cause is gone, start it again.
+
 What the game writes while an engine plays it is no part of the upgrade. After each play the copy's
 `saves/`, `snapshots/` and `project.json` are put back as they were, also after one that was ended
 midway, so both engines start from the same saves, and taking the upgrade leaves your own saves as
-they are.
+they are. You can play the copy yourself, to see the game on the new version: `again` and `take` put
+its `saves/` and `snapshots/` back first.
 
 **The report** lists the differences worst first, as words, or as JSON with `--json`. The agent's
 answer gives the worst ones that fit its budget, 12 at most, with long sentences cut, unless it
@@ -1559,22 +1565,24 @@ the copy alone, and the report says it is one-sided and how to get the old engin
 failing test, a replay that leaves its recording, a scene that cannot be drawn.
 
 **Closing zigame ends a try**, with the engine that plays. What that side had played is not kept, as
-half of it would read as a difference. The report then says how to go on: `again` plays the copy anew,
-and a try that was still on the old engine is left and started again.
+half of it would read as a difference. The report then says so: `again` plays the copy anew, and
+begins a try from the start that was still on the old engine.
 
 **Fixing it in the copy.** Fix what the report names in `copy/`; the path is in the report. Then run
 `again`. The new engine plays the copy again, the old engine's record is kept, and the report names
 each file changed in the copy as a note. Taking it brings those changes too.
 
 **Taking it** writes the files the copy changed into the project as one checkpoint,
-`upgrade: 1.0.0 → 1.2.0`, and deletes the copy. The open scene is saved first. Changes to those
-files that are in no checkpoint yet become one of their own, `edit: saved before upgrading …`, so
-Undo of the upgrade keeps them. Taking it is refused, with nothing written, in these cases:
+`upgrade: 1.0.0 → 1.2.0`, and deletes the copy. Changes to those files that are in no checkpoint yet
+become one of their own, `edit: saved before upgrading …`, so Undo of the upgrade keeps them. Taking
+it is refused, with nothing written, in these cases:
 
 - the game is playing;
-- the project has no checkpoints yet;
-- a file it would write was changed in the project since the copy was made. Leave the try and start
-  again;
+- the project has no checkpoint yet, or no git history of its own (`git init` in its folder begins
+  one);
+- a file it would write was changed in the project since the copy was made, and is not what the copy
+  has. Leave the try and start again;
+- a scene it would write is open with a change that is not saved yet. Save it, then the same;
 - git ignores `project.json`, so no checkpoint could bring the old version back.
 
 Any other file that git ignores is left as it is, for the same reason, and the answer names it. So is
@@ -1582,10 +1590,16 @@ a file that is a link in the project: what it leads to may belong to others too.
 both as they are.
 
 An upgrade is written whole or not at all. When a file can't be written, or git makes no checkpoint
-of them, every file is put back as it was, and the answer says why. The copy stays: take it again
-once the cause is gone. If zigame itself is ended while it writes, the next `zigame upgrade` of the
-project puts the files back before it does anything else. A file you changed in between stays as you
-left it, and the answer names it.
+of them, every file is put back as it was, git's index with them, and the answer says why. The copy
+stays: take it again once the cause is gone. If zigame itself is ended while it writes, the next look
+at the upgrade (any `zigame upgrade` of the project, the editor's card, the agent's report) puts the
+files back before it does anything else, and names them. What is left alone then:
+
+- an upgrade that is in a checkpoint already, whoever made it: it is taken;
+- a file that a checkpoint made since has, and one you changed in between. The answer names both.
+
+While another git has the index, nothing is put back yet, so that no commit takes half an upgrade. The
+answer says so, and asks you to look again once that git is done.
 
 A file keeps its permissions, so a script that could be run still can be. `project.json` keeps its
 lines, spaces and numbers as they are written; only what the upgrade changes in it is new. JSON lets

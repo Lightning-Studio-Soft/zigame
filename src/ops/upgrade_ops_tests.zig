@@ -24,7 +24,7 @@ const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 const expectError = std.testing.expectError;
 
-fn expectSays(text: []const u8, wanted: []const u8) !void {
+pub fn expectSays(text: []const u8, wanted: []const u8) !void {
     if (std.mem.indexOf(u8, text, wanted) != null) return;
     std.debug.print("\"{s}\" is not in:\n{s}\n", .{ wanted, text });
     return error.NotSaid;
@@ -126,13 +126,13 @@ pub const Fake = struct {
     }
 };
 
-fn write(arena: std.mem.Allocator, root: []const u8, path: []const u8, data: []const u8) !void {
+pub fn write(arena: std.mem.Allocator, root: []const u8, path: []const u8, data: []const u8) !void {
     const whole = try std.fs.path.join(arena, &.{ root, path });
     try Dir.cwd().createDirPath(io, std.fs.path.dirname(whole).?);
     try Dir.cwd().writeFile(io, .{ .sub_path = whole, .data = data });
 }
 
-fn read(arena: std.mem.Allocator, root: []const u8, path: []const u8) ![]const u8 {
+pub fn read(arena: std.mem.Allocator, root: []const u8, path: []const u8) ![]const u8 {
     return Dir.cwd().readFileAlloc(io, try std.fs.path.join(arena, &.{ root, path }), arena, .limited(1 << 20));
 }
 
@@ -374,7 +374,13 @@ test "upgrade project: a play the editor's closing cuts short leaves no report, 
     const early = try closedDuring(&bench, &go_on, .old_engine, .{});
     defer allocator.free(early);
     try expectSays(early, "\"state\": \"failed\"");
-    try expectSays(early, "zigame closed before the try was done: leave it and start again");
+    try expectSays(early, "zigame closed before the try was done: it can be tried again");
+    // No file was brought forward yet, so there is no copy to play: it starts anew.
+    try expect(std.mem.indexOf(u8, early, "\"copy\": \"\"") != null);
+    const anew = try bench.tryAndWait(.{ .action = .again });
+    defer allocator.free(anew);
+    try expectSays(anew, "\"state\": \"reported\"");
+    try expectSays(anew, "\"one_sided\": false");
 }
 
 test "upgrade project: an old side that was cut short is played anew, and its half is never taken for the engine's answer" {
@@ -498,7 +504,7 @@ test "upgrade project: a linked folder, which a copy would be without, stops it 
     try expectSays(linked, "project.json is a link here");
     try root.rename("../shared/project.json", root, "project.json", io);
     try expectEqual(@as(usize, 0), bench.fake.calls.items.len);
-    try expectError(error.FileNotFound, Dir.cwd().access(io, bench.folder, .{}));
+    try expectError(error.FileNotFound, Dir.cwd().access(io, upgrade_ops.tryFolder(bench.session, arena).?, .{}));
 
     try write(arena, bench.root, "../shared/fixed.txt", "everybody's\n");
     try root.symLink(io, "../shared/fixed.txt", "fixed.txt", .{});
@@ -657,13 +663,13 @@ test "upgrade project: take refuses, writing nothing, while the game plays and w
 }
 
 /// The project's own files, without what git keeps of them.
-fn filesOf(arena: std.mem.Allocator, bench: *Bench) ![]const files_mod.File {
+pub fn filesOf(arena: std.mem.Allocator, bench: *Bench) ![]const files_mod.File {
     return files_mod.files(arena, io, bench.root);
 }
 
 /// Nothing in the project is other than `was`, git has nothing to say of it,
 /// and the session runs on the project's own engine.
-fn expectAsItWas(arena: std.mem.Allocator, bench: *Bench, was: []const files_mod.File) !void {
+pub fn expectAsItWas(arena: std.mem.Allocator, bench: *Bench, was: []const files_mod.File) !void {
     const changed = try files_mod.changes(arena, was, try filesOf(arena, bench));
     for (changed) |change| std.debug.print("{s} was {t}\n", .{ change.path, change.how });
     try expectEqual(@as(usize, 0), changed.len);
@@ -672,7 +678,7 @@ fn expectAsItWas(arena: std.mem.Allocator, bench: *Bench, was: []const files_mod
 }
 
 /// Taken now, as one checkpoint with `files` in it, and Undo brings back `was`.
-fn expectTaken(arena: std.mem.Allocator, bench: *Bench, files: []const u8, was: []const files_mod.File) !void {
+pub fn expectTaken(arena: std.mem.Allocator, bench: *Bench, files: []const u8, was: []const files_mod.File) !void {
     const taken = try bench.call(.{ .action = .take });
     defer allocator.free(taken);
     try expectSays(taken, "\"state\": \"taken\"");
@@ -756,12 +762,12 @@ test "upgrade project: a file that cannot be written takes the ones before it ba
 
 /// What a zigame leaves that was ended while it wrote the files of a take:
 /// some of them, and its notes of them all.
-fn cutShort(arena: std.mem.Allocator, bench: *Bench, written: []const []const u8) !void {
+pub fn cutShort(arena: std.mem.Allocator, bench: *Bench, written: []const []const u8) !void {
     const folder = upgrade_ops.tryFolder(bench.session, arena).?;
     const state = upgrade_ops.readState(arena, io, folder).?;
     const changes = try files_mod.changes(arena, state.files, try files_mod.files(arena, io, try bench.copy()));
-    const files = try upgrade_ops.takeFiles(bench.session, arena, folder, state, changes);
-    try upgrade_ops.beginTaking(&files, state);
+    var files = try upgrade_ops.takeFiles(bench.session, arena, folder, state, changes);
+    _ = try upgrade_ops.beginTaking(&files, state, .{});
     for (written) |path| try write(arena, bench.root, path, try read(arena, files.copy, path));
 }
 
@@ -815,7 +821,7 @@ test "upgrade project: while another zigame writes it into the project, this one
     try write(arena, try bench.copy(), "fixed.txt", "the jump is higher\n");
     const was = try filesOf(arena, &bench);
 
-    const other = (try upgrade_ops.take_mod.Turn.begin(io, arena, upgrade_ops.tryFolder(bench.session, arena).?)).?;
+    var other = (try upgrade_ops.take_mod.Turn.begin(io, arena, upgrade_ops.tryFolder(bench.session, arena).?, .some)).?;
     try cutShort(arena, &bench, &.{"fixed.txt"});
     for ([_]@FieldType(api.UpgradeRequest, "action"){ .report, .take, .leave, .again }) |action| {
         const said = try bench.call(.{ .action = action });
@@ -842,12 +848,18 @@ test "upgrade project: one ended right after its checkpoint was made is taken, a
     allocator.free(try bench.tryAndWait(.{}));
     try write(arena, try bench.copy(), "fixed.txt", "the jump is higher\n");
     try cutShort(arena, &bench, &.{ "fixed.txt", "project.json" });
+    try bench.session.project.reloadManifest(allocator);
     _ = try bench.git(arena, &.{ "add", "fixed.txt", "project.json" });
     _ = try bench.git(arena, &.{ "commit", "-q", "-m", "upgrade: 1.0.0 → 1.2.0" });
 
+    // Leaving it is too late, and the answer says so once.
     const left = try bench.call(.{ .action = .leave });
     defer allocator.free(left);
-    try expectSays(left, "\"state\": \"none\"");
+    try expectSays(left, "\"state\": \"taken\"");
+    try expectSays(left, try bench.git(arena, &.{ "rev-parse", "HEAD" }));
+    const none = try bench.call(.{ .action = .leave });
+    defer allocator.free(none);
+    try expectSays(none, "\"state\": \"none\"");
     try expectEqualStrings("1.2.0", try bench.engineOnDisk(arena));
     try expectEqualStrings("the jump is higher\n", try read(arena, bench.root, "fixed.txt"));
     try expectEqualStrings("", try bench.git(arena, &.{ "status", "--porcelain" }));

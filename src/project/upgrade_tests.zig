@@ -425,8 +425,12 @@ test "upgrade files: the copy leaves out the history, zigame's own folder, build
     try writeText(project, "dist/releases/1.0.0/windows/Demo.exe", "packaged");
     try writeText(project, ".claude/worktrees/lane/project.json", "{}\n");
     try writeText(project, ".claude/settings.json", "{}\n");
+    // What a program writes there by itself: zigame its port, macOS and Windows
+    // where somebody looked at a folder.
+    try writeText(project, ".mcp.json", "{}\n");
+    for ([_][]const u8{ ".DS_Store", "scenes/.DS_Store", "assets/deep/Thumbs.db", "assets/desktop.ini", "assets/Desktop.ini" }) |path| try writeText(project, path, "looked at");
 
-    const copied = try files_mod.copyProject(arena, io, project, copy, null);
+    const copied = try files_mod.copyProject(arena, io, project, copy, .{});
     try expectEqual(4, copied.len);
     try expectEqualStrings(".claude/settings.json", copied[0].path);
     try expectEqualStrings("assets/deep/a.bin", copied[1].path);
@@ -448,8 +452,38 @@ test "upgrade files: the copy leaves out the history, zigame's own folder, build
     try expectEqualStrings("scenes/new.json", found[2].path);
     try expectEqual(upgrade.Change.How.added, found[2].how);
 
-    try expectEqualStrings(files_mod.digestIn(copied, "project.json").?, (try files_mod.digestAt(arena, io, project, "project.json")).?);
-    try expect(try files_mod.digestAt(arena, io, project, "nothing.json") == null);
+    try expectEqualStrings(files_mod.digestIn(copied, "project.json").?, (try files_mod.digestAt(arena, io, project, "project.json", .{})).?);
+    try expect(try files_mod.digestAt(arena, io, project, "nothing.json", .{}) == null);
+}
+
+test "upgrade files: a file that cannot be read, or written, is named with why" {
+    if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const project = try std.fs.path.join(arena, &.{ sandbox.path(), "game" });
+    try writeText(project, "project.json", "{}\n");
+    try writeText(project, "scenes/main.json", "{}\n");
+    const main = try std.fs.path.join(arena, &.{ project, "scenes/main.json" });
+    try Dir.cwd().setFilePermissions(io, main, .fromMode(0), .{});
+    // Nothing is kept from an administrator.
+    if (Dir.cwd().access(io, main, .{ .read = true })) |_| return error.SkipZigTest else |_| {}
+    var trouble: files_mod.Trouble = .{};
+    const copy = try std.fs.path.join(arena, &.{ sandbox.path(), "copy" });
+    try std.testing.expectError(error.IoFailed, files_mod.copyProject(arena, io, project, copy, .{ .trouble = &trouble }));
+    try expectEqualStrings("scenes/main.json could not be read: it may not be read, or another program has it open", try trouble.words(arena));
+    trouble = .{};
+    try std.testing.expectError(error.IoFailed, files_mod.copyToPlay(arena, io, project, copy, .{ .trouble = &trouble }));
+    try expectEqualStrings("scenes/main.json could not be read: it may not be read, or another program has it open", try trouble.words(arena));
+
+    try Dir.cwd().setFilePermissions(io, main, .default_file, .{});
+    try writeText(sandbox.path(), "full", "a file where the copy's folder goes");
+    const nowhere = try std.fs.path.join(arena, &.{ sandbox.path(), "full", "copy" });
+    trouble = .{};
+    try std.testing.expectError(error.IoFailed, files_mod.copyProject(arena, io, project, nowhere, .{ .trouble = &trouble }));
+    try expect(std.mem.endsWith(u8, try trouble.words(arena), "could not be written: there is a file where its folder goes"));
 }
 
 test "upgrade files: a copy that is told to stop goes no further, and one to be played has every file" {
@@ -463,11 +497,11 @@ test "upgrade files: a copy that is told to stop goes no further, and one to be 
     try writeText(project, "scenes/main.json", "{}\n");
     var stop: std.atomic.Value(bool) = .init(true);
     const never = try std.fs.path.join(arena, &.{ sandbox.path(), "never" });
-    try std.testing.expectError(error.IoFailed, files_mod.copyToPlay(arena, io, project, never, &stop));
-    try std.testing.expectError(error.IoFailed, files_mod.copyProject(arena, io, project, never, &stop));
+    try std.testing.expectError(error.IoFailed, files_mod.copyToPlay(arena, io, project, never, .{ .stop = &stop }));
+    try std.testing.expectError(error.IoFailed, files_mod.copyProject(arena, io, project, never, .{ .stop = &stop }));
     try std.testing.expectError(error.FileNotFound, Dir.cwd().access(io, never, .{}));
     stop.store(false, .release);
     const copy = try std.fs.path.join(arena, &.{ sandbox.path(), "copy" });
-    try files_mod.copyToPlay(arena, io, project, copy, &stop);
+    try files_mod.copyToPlay(arena, io, project, copy, .{ .stop = &stop });
     try expectEqual(@as(usize, 0), (try files_mod.changes(arena, try files_mod.files(arena, io, project), try files_mod.files(arena, io, copy))).len);
 }

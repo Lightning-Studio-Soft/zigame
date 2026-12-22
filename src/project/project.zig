@@ -34,6 +34,7 @@ const schema = @import("../schema/schema.zig");
 const components = @import("../components/mod.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const held_file = @import("../util/held_file.zig");
 const history_git = @import("../history/git.zig");
 const formats = @import("formats.zig");
 const newer_file = @import("newer_file.zig");
@@ -626,7 +627,11 @@ pub const Project = struct {
         var writer = staged.file.writer(io, &buffer);
         writer.interface.writeAll(document) catch return error.ManifestWriteFailed;
         writer.flush() catch return error.ManifestWriteFailed;
-        staged.replace(io) catch return error.ManifestWriteFailed;
+        var tries: held_file.Tries = .{};
+        while (true) {
+            staged.replace(io) catch |err| if (tries.again(io, err)) continue else return error.ManifestWriteFailed;
+            break;
+        }
         self.parsed_manifest.deinit();
         self.parsed_manifest = candidate;
         self.keepManifestText(text);

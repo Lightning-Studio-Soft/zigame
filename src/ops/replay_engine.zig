@@ -184,10 +184,12 @@ pub fn copyOf(place: *const Place, arena: Allocator) Allocator.Error!Copied {
         .path = try std.fs.path.join(arena, &.{ folder, "copy" }),
         .trace = if (!place.keeps_events) null else try std.fs.path.join(arena, &.{ folder, "events.jsonl" }),
     };
-    files_mod.copyToPlay(arena, place.io, place.root, copy.path, place.stop) catch |err| {
+    var trouble: files_mod.Trouble = .{};
+    files_mod.copyToPlay(arena, place.io, place.root, copy.path, .{ .stop = place.stop, .trouble = &trouble }) catch |err| {
         copy.delete(place.io);
         if (place.stopped()) return .{ .not = "stopped" };
-        return if (err == error.OutOfMemory) error.OutOfMemory else no_copy;
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        return .{ .not = try std.fmt.allocPrint(arena, "{s}: {s}", .{ no_copy.not, try trouble.words(arena) }) };
     };
     return .{ .made = copy };
 }

@@ -32,6 +32,7 @@ const manifest_mod = @import("../project/manifest.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
+const held_file = @import("../util/held_file.zig");
 const log = @import("../util/log.zig").scoped(.engine);
 
 /// The person's store, beside `runtimes/` in the cache folder.
@@ -599,13 +600,18 @@ fn partialPath(arena: Allocator, io: std.Io, path: []const u8) Allocator.Error![
 }
 
 /// Write `bytes` so that a reader sees the old file or the new one. A file that
-/// is there keeps its permissions: a script stays a program.
+/// is there keeps its permissions: a script stays a program. One that another
+/// program has open is asked for again (`held_file.zig`).
 pub fn writeWhole(arena: Allocator, io: std.Io, path: []const u8, bytes: []const u8) !void {
     const partial = try partialPath(arena, io, path);
     errdefer Dir.cwd().deleteFile(io, partial) catch {};
     const permissions: std.Io.File.Permissions = if (Dir.cwd().statFile(io, path, .{})) |stat| stat.permissions else |_| .default_file;
     try Dir.cwd().writeFile(io, .{ .sub_path = partial, .data = bytes, .flags = .{ .permissions = permissions } });
-    try Dir.cwd().rename(partial, Dir.cwd(), path, io);
+    var tries: held_file.Tries = .{};
+    while (true) {
+        Dir.cwd().rename(partial, Dir.cwd(), path, io) catch |err| if (tries.again(io, err)) continue else return err;
+        return;
+    }
 }
 
 fn indexOf(releases: []const Release, version: []const u8) ?usize {

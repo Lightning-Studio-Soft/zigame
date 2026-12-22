@@ -63,6 +63,8 @@ pub const Chain = struct {
     migrations: []const Migration = &chain,
     /// The components whose old names are looked for; null is the built-in ones.
     registry: ?*const ComponentRegistry = null,
+    /// Where it says which file stopped it.
+    trouble: ?*files_mod.Trouble = null,
 };
 
 /// The versions a project on `from` passes through to reach `to`: every
@@ -86,6 +88,7 @@ pub fn road(arena: Allocator, known: []const []const u8, from: []const u8, to: [
 /// changed; the last one also writes the new name wherever a file says an old
 /// one, and sets `engine`. Each step names the files it changed. Lives in `arena`.
 pub fn bringForward(arena: Allocator, io: std.Io, root: []const u8, from: []const u8, versions: []const []const u8, by: Chain) Error![]upgrade.Step {
+    const watch: files_mod.Watch = .{ .trouble = by.trouble };
     var steps: std.ArrayList(upgrade.Step) = .empty;
     var at = from;
     for (versions, 0..) |version, index| {
@@ -95,20 +98,20 @@ pub fn bringForward(arena: Allocator, io: std.Io, root: []const u8, from: []cons
         for (by.migrations) |migration| due = due or isDue(migration.to, at, version, last);
         // Reading every file costs; a step with nothing to run changes nothing
         // but the last one's `engine`.
-        const before = if (due or last) try files_mod.files(arena, io, root) else &.{};
+        const before = if (due or last) try files_mod.filesWith(arena, io, root, watch) else &.{};
         for (by.migrations) |migration| {
             if (!isDue(migration.to, at, version, last)) continue;
             try migration.run(.{ .arena = arena, .io = io, .root = root });
             try did.append(arena, migration.what);
         }
         // The last one leaves no file behind, whatever version it came from.
-        if (!formats.none() and (due or last)) try writeAnew(arena, io, root, if (last) null else version, &did);
+        if (!formats.none() and (due or last)) try writeAnew(arena, io, root, if (last) null else version, &did, watch);
         if (last) {
-            try writeNewNames(arena, io, root, by.registry, &did);
-            try keepBehaviour(arena, io, root, version, &did);
-            try setEngine(arena, io, root, version);
+            try writeNewNames(arena, io, root, by.registry, &did, watch);
+            try keepBehaviour(arena, io, root, version, &did, watch);
+            try setEngine(arena, io, root, version, watch);
         }
-        const changed = if (due or last) try files_mod.changes(arena, before, try files_mod.files(arena, io, root)) else &.{};
+        const changed = if (due or last) try files_mod.changes(arena, before, try files_mod.filesWith(arena, io, root, watch)) else &.{};
         try steps.append(arena, .{ .from = at, .to = version, .did = did.items, .changed = changed });
         at = version;
     }
@@ -133,11 +136,11 @@ fn formatChanged(at: []const u8, version: []const u8) bool {
 
 /// Write anew every file a format's step changes, up to `version` (all of them
 /// for null), and tell each step with how many files it changed.
-fn writeAnew(arena: Allocator, io: std.Io, root: []const u8, version: ?[]const u8, did: *std.ArrayList([]const u8)) Error!void {
+fn writeAnew(arena: Allocator, io: std.Io, root: []const u8, version: ?[]const u8, did: *std.ArrayList([]const u8), watch: files_mod.Watch) Error!void {
     var told: std.ArrayList(struct { step: *const formats.Step, files: usize }) = .empty;
     var one_file: std.heap.ArenaAllocator = .init(arena);
     defer one_file.deinit();
-    for (try files_mod.files(arena, io, root)) |file| {
+    for (try files_mod.filesWith(arena, io, root, watch)) |file| {
         if (old_ways.whichAt(file.path) == null) continue;
         _ = one_file.reset(.retain_capacity);
         const scratch = one_file.allocator();
@@ -145,11 +148,11 @@ fn writeAnew(arena: Allocator, io: std.Io, root: []const u8, version: ?[]const u
         const bytes = Dir.cwd().readFileAlloc(io, absolute, scratch, .limited(old_ways.max_bytes)) catch |err| switch (err) {
             // `writeNewNames` tells it.
             error.StreamTooLong => continue,
-            else => return error.IoFailed,
+            else => return watch.failed(file.path, .read, err),
         };
         var took: std.ArrayList(*const formats.Step) = .empty;
         const now = try old_ways.forward(scratch, file.path, bytes, version, &took) orelse continue;
-        store.writeWhole(scratch, io, absolute, now) catch return error.IoFailed;
+        store.writeWhole(scratch, io, absolute, now) catch |err| return watch.failed(file.path, .written, err);
         for (took.items) |step| {
             for (told.items) |*seen| {
                 if (seen.step != step) continue;
@@ -165,7 +168,7 @@ fn writeAnew(arena: Allocator, io: std.Io, root: []const u8, version: ?[]const u
 /// how many places it was in. One that is left for somebody to look at
 /// (`old_names.Found.left`) is told with its line, and a file nobody looked into
 /// (`old_ways.unread`) by its path.
-fn writeNewNames(arena: Allocator, io: std.Io, root: []const u8, given: ?*const ComponentRegistry, did: *std.ArrayList([]const u8)) Error!void {
+fn writeNewNames(arena: Allocator, io: std.Io, root: []const u8, given: ?*const ComponentRegistry, did: *std.ArrayList([]const u8), watch: files_mod.Watch) Error!void {
     var own: ComponentRegistry = .init(arena);
     const registry = given orelse built_in: {
         components.registerBuiltins(&own) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.Refused;
@@ -177,7 +180,7 @@ fn writeNewNames(arena: Allocator, io: std.Io, root: []const u8, given: ?*const 
     var left: Left = .{ .arena = arena };
     var one_file: std.heap.ArenaAllocator = .init(arena);
     defer one_file.deinit();
-    for (try files_mod.files(arena, io, root)) |file| {
+    for (try files_mod.filesWith(arena, io, root, watch)) |file| {
         _ = one_file.reset(.retain_capacity);
         const scratch = one_file.allocator();
         if (!old_ways.looksInto(file.path)) continue;
@@ -187,7 +190,7 @@ fn writeNewNames(arena: Allocator, io: std.Io, root: []const u8, given: ?*const 
                 try left.add("{s}: {s}", .{ file.path, old_ways.unread.too_large });
                 continue;
             },
-            else => return error.IoFailed,
+            else => return watch.failed(file.path, .read, err),
         };
         const found = look.namesIn(scratch, file.path, bytes) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -197,7 +200,7 @@ fn writeNewNames(arena: Allocator, io: std.Io, root: []const u8, given: ?*const 
             },
         };
         const now = try old_names.rewrite(scratch, bytes, found);
-        if (!std.mem.eql(u8, now, bytes)) store.writeWhole(scratch, io, absolute, now) catch return error.IoFailed;
+        if (!std.mem.eql(u8, now, bytes)) store.writeWhole(scratch, io, absolute, now) catch |err| return watch.failed(file.path, .written, err);
         for (found) |one| {
             if (one.left.len != 0) {
                 try left.add("{s}:{d}: {f}. {s}", .{ file.path, one.line, one.use, one.left });
@@ -247,17 +250,17 @@ fn pathIn(arena: Allocator, root: []const u8, path: []const u8) error{OutOfMemor
 }
 
 /// `project.json` → `engine` set to `version` in the copy.
-pub fn setEngine(arena: Allocator, io: std.Io, root: []const u8, version: []const u8) Error!void {
-    return setKey(arena, io, root, "engine", .{ .string = version });
+pub fn setEngine(arena: Allocator, io: std.Io, root: []const u8, version: []const u8, watch: files_mod.Watch) Error!void {
+    return setKey(arena, io, root, "engine", .{ .string = version }, watch);
 }
 
 /// **The project goes on as it was** where zigame `version` does something else
 /// than the one it is on (`behaviour.zig`): `project.json` → `behaviour` says
 /// so, and `did` which. Before `setEngine`, which forgets the version it was on.
-fn keepBehaviour(arena: Allocator, io: std.Io, root: []const u8, version: []const u8, did: *std.ArrayList([]const u8)) Error!void {
-    const before = try behaviourAt(arena, io, root);
+fn keepBehaviour(arena: Allocator, io: std.Io, root: []const u8, version: []const u8, did: *std.ArrayList([]const u8), watch: files_mod.Watch) Error!void {
+    const before = behaviourAt(arena, io, root) catch |err| return if (err == error.IoFailed) watch.failed(manifest_mod.file_name, .read, err) else err;
     const block = try before.moved(arena, version);
-    if (block != null or before.block != null) try setKey(arena, io, root, behaviour.key, block);
+    if (block != null or before.block != null) try setKey(arena, io, root, behaviour.key, block, watch);
     const kept = try behaviourKept(arena, .{ .engine = version, .block = block });
     if (kept.len == 0) return;
     var names: std.ArrayList(u8) = .empty;
@@ -284,16 +287,16 @@ pub fn behaviourKept(arena: Allocator, said: behaviour.Said) Error![]const behav
 
 /// Set `key` in the copy's `project.json`, or take it out for null. Every other
 /// byte stays its own: a person laid the file out.
-fn setKey(arena: Allocator, io: std.Io, root: []const u8, key: []const u8, value: ?std.json.Value) Error!void {
+fn setKey(arena: Allocator, io: std.Io, root: []const u8, key: []const u8, value: ?std.json.Value, watch: files_mod.Watch) Error!void {
     const path = std.fs.path.join(arena, &.{ root, manifest_mod.file_name }) catch return error.OutOfMemory;
-    const bytes = Dir.cwd().readFileAlloc(io, path, arena, .limited(manifest_mod.max_bytes)) catch return error.IoFailed;
+    const bytes = Dir.cwd().readFileAlloc(io, path, arena, .limited(manifest_mod.max_bytes)) catch |err| return watch.failed(manifest_mod.file_name, .read, err);
     if (json_depth.exceeds(bytes, json_depth.max_depth)) return error.Refused;
     var file = std.json.parseFromSliceLeaky(std.json.Value, arena, bytes, .{ .parse_numbers = false }) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else error.Refused;
     if (file != .object) return error.Refused;
     if (value) |now| try file.object.put(arena, key, now) else _ = file.object.orderedRemove(key);
     const written = try json_rewrite.rewrite(arena, bytes, file);
     if (written.ptr == bytes.ptr) return;
-    store.writeWhole(arena, io, path, written) catch return error.IoFailed;
+    store.writeWhole(arena, io, path, written) catch |err| return watch.failed(manifest_mod.file_name, .written, err);
 }
 
 fn contains(list: []const []const u8, wanted: []const u8) bool {
