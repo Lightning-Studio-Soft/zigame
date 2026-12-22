@@ -384,7 +384,7 @@ test "this version plays its own recordings, one that names nobody, and any othe
         .{ .by = "one point \\u001b[2J", .note = "" },
         .{ .by = "1.0.0", .asked = true, .note = "recorded on zigame 1.0.0 and played on 1.1.0, where it can come out differently" },
         .{ .by = "1.0.0", .released = false, .note = "recorded on zigame 1.0.0 and played on 1.1.0, where it can come out differently: a development build plays every recording itself" },
-        .{ .by = "0.9.0", .note = "recorded on zigame 0.9.0 and played on 1.1.0, where it can come out differently: no zigame 0.9.0 was released, as far as this zigame knows" },
+        .{ .by = "0.9.0", .note = "recorded on zigame 0.9.0 and played on 1.1.0, where it can come out differently: no zigame 0.9.0 was released, as far as this zigame knows (`zigame engine fetch 0.9.0` looks for it in the list of releases)" },
         .{ .by = "1.0.0", .native = true, .note = "recorded on zigame 1.0.0 and played on 1.1.0, where it can come out differently: the project has native code, which was built for this version" },
     }) |case| {
         host.released = case.released;
@@ -470,7 +470,7 @@ test "a recording a newer zigame wrote in a way of its own is that version's to 
     const place: replay_engine.Place = try .of(bench.game.session, arena);
     const choice = try replay_engine.choose(&place, arena, "1.3.0", false);
     try expect(choice.engine == null);
-    try expectEqualStrings("no zigame 1.3.0 was released, as far as this zigame knows", choice.away);
+    try expectEqualStrings("no zigame 1.3.0 was released, as far as this zigame knows (`zigame engine fetch 1.3.0` looks for it in the list of releases)", choice.away);
 }
 
 test "the list says which zigame made a recording, when that is another one" {

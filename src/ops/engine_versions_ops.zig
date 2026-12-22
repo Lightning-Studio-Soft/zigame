@@ -233,7 +233,8 @@ pub fn needed(arena: Allocator, store: *const Store, project_root: ?[]const u8, 
             found.release.version, try inPlaceOf(arena, wanted, found.release.version), found.release.version,
         }) },
         .no_build => .{ .away = try std.fmt.allocPrint(arena, "zigame {s} has no program for this computer", .{wanted}) },
-        .unknown => .{ .away = try std.fmt.allocPrint(arena, "no zigame {s} was released, as far as this zigame knows", .{wanted}) },
+        // Its list may be older than the release: a fetch reads it anew.
+        .unknown => .{ .away = try std.fmt.allocPrint(arena, "no zigame {s} was released, as far as this zigame knows (`zigame engine fetch {s}` looks for it in the list of releases)", .{ wanted, wanted }) },
     };
 }
 

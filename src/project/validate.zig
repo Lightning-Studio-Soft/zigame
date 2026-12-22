@@ -353,14 +353,27 @@ fn checkInputMap(allocator: std.mem.Allocator, collector: *Collector, project: *
     }
 }
 
+/// Whether `text`, a project.json that was read, says `key` itself.
+fn hasKey(arena: std.mem.Allocator, text: []const u8, key: []const u8) error{OutOfMemory}!bool {
+    const said = std.json.parseFromSliceLeaky(std.json.Value, arena, text, .{ .duplicate_field_behavior = .use_last }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => true,
+    };
+    return said != .object or said.object.contains(key);
+}
+
 fn checkManifest(collector: *Collector, project: *const Project) error{OutOfMemory}!void {
     const manifest = project.manifest();
     const path = manifest_mod.file_name;
+    var arena: std.heap.ArenaAllocator = .init(collector.allocator);
+    defer arena.deinit();
     if (manifest.name.len == 0) try collector.add(.err, path, null, "\"name\" is empty", .{});
     if (manifest.engine.len == 0) {
         try collector.add(.err, path, null, "\"engine\" is empty (expected \"{s}\")", .{manifest_mod.engine_version});
     } else if (!std.mem.eql(u8, manifest.engine, manifest_mod.engine_version)) {
         try collector.add(.warn, path, null, "project targets engine {s}; this engine is {s}", .{ manifest.engine, manifest_mod.engine_version });
+    } else if (!try hasKey(arena.allocator(), project.manifest_text, "engine")) {
+        try collector.add(.warn, path, null, "\"engine\" is missing, so the project counts as made with this zigame, {s}. If an older one made it, write that version, such as \"engine\": \"1.0.0\", and it goes on as it did there", .{manifest_mod.engine_version});
     }
     if (!std.mem.endsWith(u8, manifest.default_scene, ".json")) {
         try collector.add(.err, path, null, "\"default_scene\" must be a .json file (got \"{s}\")", .{manifest.default_scene});
@@ -377,8 +390,6 @@ fn checkManifest(collector: *Collector, project: *const Project) error{OutOfMemo
         try collector.add(.warn, path, null, "{s}", .{problem});
     }
     // What of its `behaviour` counts for nothing: the project opens without it.
-    var arena: std.heap.ArenaAllocator = .init(collector.allocator);
-    defer arena.deinit();
     for (try behaviour.Said.in(manifest).problems(arena.allocator())) |problem| {
         try collector.add(.warn, path, std.math.lossyCast(u32, manifest_mod.keyPlace(project.manifest_text, behaviour.key).line), "{s}", .{problem});
     }

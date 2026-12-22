@@ -175,6 +175,37 @@ test "behaviour: project.json holds the block, and a new project has no need of 
     try std.testing.expectEqualDeep(behaviour.Set{}, behaviour.of(&new.value));
 }
 
+test "behaviour: check says of a project that names no version whose behaviour it has, and what to write" {
+    const allocator = std.testing.allocator;
+    const nothing = "\"engine\" is missing, so the project counts as made with this zigame, " ++ manifest_mod.engine_version ++ ". If an older one made it, write that version, such as \"engine\": \"1.0.0\", and it goes on as it did there";
+    for ([_][]const u8{
+        "{ \"name\": \"Old\" }",
+        // One of another block is none of the project's.
+        "{ \"name\": \"Old\", \"editor\": { \"engine\": \"1.0.0\" } }",
+        "{ \"name\": \"Old\", \"engine\": \"1.0.0\" }",
+        "{ \"name\": \"Old\", \"engine\": \"" ++ manifest_mod.engine_version ++ "\" }",
+    }, [_]usize{ 1, 1, 0, 0 }) |text, times| {
+        var tmp = std.testing.tmpDir(.{});
+        defer tmp.cleanup();
+        try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "project.json", .data = text });
+        var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+        var project = try Project.openWith(allocator, buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)], .{ .side_files = false });
+        defer project.deinit();
+        var registry: ComponentRegistry = .init(allocator);
+        defer registry.deinit();
+        try components.registerBuiltins(&registry);
+        const found = try validate.validateProject(allocator, &project, &registry);
+        defer validate.freeDiagnostics(allocator, found);
+        var said: usize = 0;
+        for (found) |one| {
+            if (!std.mem.eql(u8, one.message, nothing)) continue;
+            said += 1;
+            try expectEqual(validate.Severity.warn, one.severity);
+        }
+        try expectEqual(times, said);
+    }
+}
+
 test "behaviour: check names what of the block counts for nothing, at its line" {
     const allocator = std.testing.allocator;
     var tmp = std.testing.tmpDir(.{});

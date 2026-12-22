@@ -579,6 +579,8 @@ A development build (one built without `-Drelease=true`) opens every project its
   word, and a fix on the same line (1.0.3 for 1.0.2) is named and not taken. To use one, write its
   version in `project.json`. The one exception is 1.0.0 on Linux, whose program doesn't start on
   every PC: its projects run on 1.0.1 there (docs/PACKAGING.md → "Engines kept side by side").
+- **A `project.json` without `"engine"`** counts as made with the zigame that opens it, so the game
+  behaves as in that version. `zigame check` says so. If an older zigame made it, write its version.
 - **Moving to a newer version:** `zigame upgrade <dir>` (the editor's `/upgrade`) tries it on a copy
   first, on both versions, and sets `"engine"` only when you take it, as one checkpoint that Undo
   reverts (docs/PACKAGING.md → "Upgrading a project").
@@ -647,7 +649,8 @@ scripts, commands and agents that say it go on working, and zigame writes the ne
   it for you. It does the same with a comparison with an old word there, since the engine answers
   today's. A script that isn't Lua and a file over 64 MB are listed as not looked at.
 - **A copy that a script makes with `pairs`** of a component's table has today's field names alone: an
-  old one read from it gives nil, and nothing lists that.
+  old one read from it gives nil, and nothing lists that. Nor does anything list a text that a script
+  builds from a word, such as `"models/" .. hand.shape .. ".glb"`: it has today's word in it.
 - **A permission rule** in `.claude/settings.json` that names a tool is rewritten too, since a rule
   is matched against today's names and an old one would allow or refuse nothing. In
   `.claude/settings.local.json` it is listed and stays: no checkpoint has that file, so Undo could
