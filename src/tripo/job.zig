@@ -28,8 +28,7 @@ pub const format_version: u32 = 1;
 /// More than any job file this writes.
 pub const max_file_bytes: usize = 64 * 1024;
 
-/// **The budget when the project names none** (D44 leaves the default to the
-/// owner; this is the assumption until it is ruled): 500 credits, about five
+/// **The budget when the project names none** (D44): 500 credits, about five
 /// dollars at Tripo's one cent a credit — two character jobs at the presets'
 /// estimates. The person raises it with `zigame tripo <dir> budget <credits>`;
 /// no tool can.
