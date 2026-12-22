@@ -31,6 +31,14 @@ const many_decls = blk: {
     break :blk text;
 };
 
+/// A file whose imports alone are longer than an answer.
+const many_imports = blk: {
+    @setEvalBranchQuota(1_000_000);
+    var text: []const u8 = "//! Every part in one place.\n";
+    for (0..400) |i| text = text ++ std.fmt.comptimePrint("const a_part_of_the_game{d} = @import(\"part{d}.zig\");\n", .{ i, i });
+    break :blk text ++ "/// The way in.\npub fn open() void {}\n";
+};
+
 const files = [_]test_tree.File{
     .{ "build.zig", "const std = @import(\"std\");\npub fn build(b: *std.Build) void {\n    _ = b.path(\"src/core.zig\");\n}\n" },
     .{ ".zigversion", "0.1\n" },
@@ -108,6 +116,7 @@ const files = [_]test_tree.File{
     .{ "src/other_pane.zig", "const k = @import(\"kit\");\npub fn draw() void {\n    k.tip(\"there\");\n}\n" },
     .{ "src/long.zig", long_fn ++ "\n" ++ long_type },
     .{ "src/crowd.zig", many_decls },
+    .{ "src/hub.zig", many_imports },
     .{ "vendor/vmath/build.zig", "pub fn build(b: anytype) void {\n    _ = b.addModule(\"root\", .{\n        .root_source_file = b.path(\"src/root.zig\"),\n    });\n}\n" },
     .{ "vendor/vmath/src/root.zig", "/// The sum.\npub fn add(a: f32, b: f32) f32 {\n    return a + b;\n}\n\npub fn reset() void {}\n" },
     .{ "zig-pkg/kit-2.0-new/build.zig", "pub fn build(b: anytype) void {\n    const kit_mod = b.addModule(\"kit\", .{\n        .root_source_file = b.path(\"src/kit.zig\"),\n    });\n    _ = kit_mod;\n}\n" },
@@ -299,6 +308,23 @@ test "graph outline: a crowded file folds to fit 60 lines and still names everyt
     defer gpa.free(all);
     try expectHas(all, "fn helper17() void\n");
     try expectLacks(all, "private fns:");
+}
+
+test "graph outline: imports that are too many for an answer are counted, with the command that lists them" {
+    var tree = try Tree.init(&files);
+    defer tree.deinit();
+    const answer = try tree.ask(&.{ "outline", "src/hub.zig" });
+    defer gpa.free(answer);
+    try expectHas(answer, " pub fn open() void — The way in.\n");
+    try expectHas(answer, "\nimports: 400 names (`imports src/hub.zig --all` lists them)\n");
+    try expectHas(answer, "\ncomplete: every declaration is above, the imports by their number;");
+    const all = try tree.ask(&.{ "outline", "src/hub.zig", "--all" });
+    defer gpa.free(all);
+    try expectHas(all, ", a_part_of_the_game399\n");
+    // Few enough are named, as before.
+    const few = try tree.ask(&.{ "outline", "src/crowd.zig" });
+    defer gpa.free(few);
+    try expectHas(few, "\nimports: std\n");
 }
 
 // ─── The libraries ───────────────────────────────────────────────────────────
