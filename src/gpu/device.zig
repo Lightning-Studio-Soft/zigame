@@ -73,6 +73,21 @@ pub fn adapterPreference(os: std.Target.Os.Tag, backend_env: ?[]const u8) Adapte
     };
 }
 
+/// `ZIGAME_BACKEND`, or null when it is unset.
+pub fn backendEnv() ?[]const u8 {
+    return std.mem.sliceTo(std.c.getenv("ZIGAME_BACKEND") orelse return null, 0);
+}
+
+/// What to say when zigame draws with `backend`, or null when it can draw everything. OpenGL is
+/// what is left on a PC with no Vulkan driver at all, not even Mesa's software one: it draws the
+/// interface and 2D, and has no form of what the 3D shaders read.
+pub fn backendWarning(backend: wgpu.WGPUBackendType) ?[]const u8 {
+    return switch (backend) {
+        wgpu.WGPUBackendType_OpenGL, wgpu.WGPUBackendType_OpenGLES => "there is no Vulkan driver here, so zigame draws with OpenGL, which cannot draw a 3D scene: install your graphics card's Vulkan driver",
+        else => null,
+    };
+}
+
 /// Up to two backends to request an adapter for, in order.
 pub const AdapterPreference = struct {
     backends: [2]wgpu.WGPUBackendType = @splat(wgpu.WGPUBackendType_Undefined),
@@ -210,8 +225,7 @@ pub const GpuDevice = struct {
         // Request an adapter: Vulkan by name first where that is the answer
         // anyway, then any (`adapterPreference`; `ZIGAME_BACKEND=vulkan|d3d12`
         // overrides for a diagnosis).
-        const backend_env: ?[]const u8 = if (std.c.getenv("ZIGAME_BACKEND")) |env| std.mem.sliceTo(env, 0) else null;
-        const preference = adapterPreference(@import("builtin").os.tag, backend_env);
+        const preference = adapterPreference(@import("builtin").os.tag, backendEnv());
         var adapter: wgpu.WGPUAdapter = null;
         for (preference.slice()) |backend| {
             adapter = requestAdapter(instance, surface, backend);
@@ -273,6 +287,7 @@ pub const GpuDevice = struct {
                 info.description.data[0..info.description.length],
                 info.backendType,
             });
+            if (backendWarning(info.backendType)) |words| std.log.warn("{s}", .{words});
         }
 
         // Configure the surface in a format it OFFERS (`surface_format.choose`):
