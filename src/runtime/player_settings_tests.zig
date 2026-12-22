@@ -175,6 +175,16 @@ test "player_settings: speed, reversed looking and a worn stick are in the map" 
     try expectEqual(@as(f32, 0), snapshot.axis("Horizontal"));
 }
 
+test "player_settings: a file that nests without end is no file of ours" {
+    var text: std.Io.Writer.Allocating = .init(allocator);
+    defer text.deinit();
+    try text.writer.writeAll("{\"zigame_player_settings\": 1, \"more\": ");
+    try text.writer.splatByteAll('[', 300);
+    try text.writer.splatByteAll(']', 300);
+    try text.writer.writeAll("}");
+    try std.testing.expectError(error.Malformed, player_settings.parse(allocator, text.written()));
+}
+
 test "player_settings: with the sticks swapped the right one walks" {
     const base = action_map.builtin();
     var player: Player = .{};

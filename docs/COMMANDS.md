@@ -479,7 +479,7 @@ zig-out/bin/zigame player <dir> bind <control> <input> [swap|take|both] [slot=2]
 zig-out/bin/zigame player <dir> clear <control> keyboard|pad [slot=2] | once <control> on|off
 zig-out/bin/zigame player <dir> set <option> <value> | reset [controls|options|<control>]
                                                # an option (text.size 1.5, colors deutan, one_hand left, read_aloud on), or
-                                               # back to the game as it is
+                                               # back to the game as it is. A change that cannot be written fails with why
 zig-out/bin/zigame subtitles <dir> ls [--json] # the words of the project's sounds (subtitles.json, docs/AUDIO.md -> "Subtitles"),
                                                # and the sounds that have none
 zig-out/bin/zigame subtitles <dir> set <sound> <words> [speaker=<who>] [at=<seconds>] [seconds=<seconds>] | rm <sound> [at=<seconds>]

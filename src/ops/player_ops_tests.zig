@@ -382,6 +382,98 @@ test "player_ops: a file that does not read costs the player their changes and n
     try expectEqual(@as(f64, 1), game.count("pressed_jump"));
 }
 
+/// The file, spelled in one way whatever its lines and spaces.
+fn expectFile(session: *Session, wanted: []const u8) !void {
+    var buffer: [8192]u8 = undefined;
+    const parsed = try std.json.parseFromSlice(std.json.Value, allocator, fileText(session, &buffer), .{});
+    defer parsed.deinit();
+    const short = try std.json.Stringify.valueAlloc(allocator, parsed.value, .{});
+    defer allocator.free(short);
+    try expectEqualStrings(wanted, short);
+}
+
+test "player_ops: what a later version wrote in the file is there after a change and after a reset" {
+    var game = try Game.init(input);
+    defer game.deinit();
+    const session = game.session;
+    try session.ops().setPlayState(.stopped);
+    try session.project.writeFile("saves/player settings.json",
+        \\{ "zigame_player_settings": 99, "cloud": { "id": 7 }, "players": [
+        \\  { "avatar": "fox",
+        \\    "controls": { "glide": { "hum": true }, "horn": { "pad": ["paddle9"] },
+        \\                  "jump": { "keyboard": ["K"], "pad": ["south", "paddle9"], "paddles": ["left"] } },
+        \\    "options": { "colors": "sunset", "text.size": 1.5, "wind.sound": 0.25 } } ] }
+    );
+    try playAsPerson(&game);
+    // A button nobody here knows is no button cleared.
+    const now = try session.ops().playerSettings(allocator, .{ .option = "look.mouse", .value = "2" });
+    defer now.deinit();
+    for (now.controls) |row| if (std.mem.eql(u8, row.name, "Horn")) {
+        try expectEqual(@as(usize, 1), row.pad.len);
+        try expectEqualStrings("west", row.pad[0]);
+    };
+    try expectFile(session,
+        \\{"zigame_player_settings":99,"players":[{"controls":{"jump":{"keyboard":["K"],"pad":["south","paddle9"],"paddles":["left"]},"glide":{"hum":true},"horn":{"pad":["paddle9"]}},"options":{"look.mouse":2,"text.size":1.5,"colors":"sunset","wind.sound":0.25},"avatar":"fox"}],"cloud":{"id":7}}
+    );
+    // What the player changes is theirs, whatever stood there.
+    try change(session, .{ .control = "Jump", .device = .pad, .input = "east" });
+    try change(session, .{ .option = "colors", .value = "deutan" });
+    try expectFile(session,
+        \\{"zigame_player_settings":99,"players":[{"controls":{"jump":{"keyboard":["K"],"pad":["east"],"paddles":["left"]},"glide":{"hum":true},"horn":{"pad":["paddle9"]}},"options":{"look.mouse":2,"text.size":1.5,"colors":"deutan","wind.sound":0.25},"avatar":"fox"}],"cloud":{"id":7}}
+    );
+    // What only the later version knows of Jump is not ours to put back.
+    try change(session, .{ .reset = .all });
+    try expectFile(session,
+        \\{"zigame_player_settings":99,"players":[{"controls":{"jump":{"paddles":["left"]},"glide":{"hum":true},"horn":{"pad":["paddle9"]}},"options":{"wind.sound":0.25},"avatar":"fox"}],"cloud":{"id":7}}
+    );
+}
+
+test "player_ops: two games that run at once keep each other's changes, and nobody reads half a file" {
+    var game = try Game.init(input);
+    defer game.deinit();
+    const session = game.session;
+    try playAsPerson(&game);
+    const other = try Session.open(allocator, std.testing.io, game.root);
+    defer other.deinit();
+    // Both have read the file, which is not there yet.
+    try change(session, .{});
+    try change(other, .{});
+    try change(other, .{ .option = "text.size", .value = "1.5" });
+    try change(other, .{ .player = 2, .control = "Horn", .input = "J" });
+    var folder = try std.Io.Dir.cwd().openDir(std.testing.io, session.project.root, .{});
+    defer folder.close(std.testing.io);
+    const early = try folder.openFile(std.testing.io, "saves/player settings.json", .{});
+    var early_open = true;
+    defer if (early_open) early.close(std.testing.io);
+
+    try change(session, .{ .control = "Jump", .input = "K" });
+    try expectFile(session,
+        \\{"zigame_player_settings":1,"players":[{"controls":{"jump":{"keyboard":["K"]}},"options":{"text.size":1.5}},{"controls":{"horn":{"keyboard":["J"]}}}]}
+    );
+    // The other's changes are here from then on, and the one here is there
+    // after its next.
+    try expectEqual(@as(f32, 1.5), player_ops.optionOf(session, 1, .text_size));
+    try change(other, .{ .option = "text.size", .value = "1" });
+    try expectFile(session,
+        \\{"zigame_player_settings":1,"players":[{"controls":{"jump":{"keyboard":["K"]}}},{"controls":{"horn":{"keyboard":["J"]}}}]}
+    );
+
+    // Whoever had it open still reads the whole of what it was.
+    if (@import("builtin").os.tag != .windows) {
+        var buffer: [4096]u8 = undefined;
+        var reader = early.reader(std.testing.io, &.{});
+        const length = try reader.interface.readSliceShort(&buffer);
+        try expect(std.mem.indexOf(u8, buffer[0..length], "\"text.size\": 1.5") != null);
+        try expect(std.mem.indexOf(u8, buffer[0..length], "\"K\"") == null);
+    }
+    early.close(std.testing.io);
+    early_open = false;
+    var saves = try folder.openDir(std.testing.io, "saves", .{ .iterate = true });
+    defer saves.close(std.testing.io);
+    var names = saves.iterate();
+    while (try names.next(std.testing.io)) |entry| try expectEqualStrings("player settings.json", entry.name);
+}
+
 test "player_ops: a game shakes and flashes as much as its player wants, and is the same game" {
     var game = try Game.init(input);
     defer game.deinit();

@@ -27,11 +27,13 @@ const std = @import("std");
 const Allocator = std.mem.Allocator;
 const action_map = @import("action_map.zig");
 const gyro = @import("gyro.zig");
+const json_depth = @import("../util/json_depth.zig");
 const player_options = @import("player_options.zig");
 
 const Action = action_map.Action;
 const ActionMap = action_map.ActionMap;
 const Binding = action_map.Binding;
+const Object = std.json.ObjectMap;
 const Option = player_options.Option;
 const Values = player_options.Values;
 
@@ -525,13 +527,9 @@ pub const ParseError = error{ Malformed, OutOfMemory };
 /// Read the file. What cannot be a setting is left out and the rest kept: a
 /// player must not lose their controls to one bad line.
 pub fn parse(allocator: Allocator, text: []const u8) ParseError!Book {
-    var parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{ .duplicate_field_behavior = .use_last }) catch |err| return switch (err) {
-        error.OutOfMemory => error.OutOfMemory,
-        else => error.Malformed,
-    };
+    var parsed = try treeOf(allocator, text);
     defer parsed.deinit();
-    const root = objectOf(parsed.value) orelse return error.Malformed;
-    if (root.get(version_key) == null) return error.Malformed;
+    const root = parsed.value.object;
     var book: Book = .{};
     errdefer book.deinit(allocator);
     const list = switch (root.get("players") orelse return book) {
@@ -540,39 +538,66 @@ pub fn parse(allocator: Allocator, text: []const u8) ParseError!Book {
     };
     for (list[0..@min(list.len, max_players)], book.players[0..@min(list.len, max_players)]) |item, *player| {
         const row = objectOf(item) orelse continue;
-        if (objectOf(row.get("options") orelse .null)) |options| {
+        if (objectOf(row.get("options"))) |options| {
             for (&player_options.table) |*info| {
                 const value = options.get(info.name) orelse continue;
                 if (player_options.readValue(info.option, value)) |read| player.options.set(info.option, read);
             }
         }
-        const controls = objectOf(row.get("controls") orelse .null) orelse continue;
+        const controls = objectOf(row.get("controls")) orelse continue;
         var rows = controls.iterator();
         while (rows.next()) |entry| try readChange(allocator, player, entry.key_ptr.*, entry.value_ptr.*);
     }
     return book;
 }
 
-fn objectOf(value: std.json.Value) ?std.json.ObjectMap {
-    return switch (value) {
+/// The file as JSON, when it is one of ours: an object with the version in it.
+fn treeOf(allocator: Allocator, text: []const u8) ParseError!std.json.Parsed(std.json.Value) {
+    // What stays in it is written out again, and the writer has room for so
+    // many levels and no more.
+    if (json_depth.exceeds(text, json_depth.max_depth)) return error.Malformed;
+    const parsed = std.json.parseFromSlice(std.json.Value, allocator, text, .{ .duplicate_field_behavior = .use_last }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        else => error.Malformed,
+    };
+    errdefer parsed.deinit();
+    const root = objectOf(parsed.value) orelse return error.Malformed;
+    if (root.get(version_key) == null) return error.Malformed;
+    return parsed;
+}
+
+fn objectOf(value: ?std.json.Value) ?Object {
+    return switch (value orelse return null) {
         .object => |object| object,
         else => null,
     };
+}
+
+/// What stands under `key`, null for nothing.
+fn standing(old: ?Object, key: []const u8) ?std.json.Value {
+    return (old orelse return null).get(key);
+}
+
+/// One list of inputs, as far as this version knows them. Null when it knows
+/// none of what is there, which is then no list of no inputs.
+fn readList(list: List, value: std.json.Value) ?Inputs {
+    const items = switch (value) {
+        .array => |array| array.items,
+        else => return null,
+    };
+    var inputs: Inputs = .{};
+    for (items) |item| switch (item) {
+        .string => |text| if (readInput(list.side(), text)) |binding| inputs.add(binding),
+        else => {},
+    };
+    return if (inputs.count == 0 and items.len != 0) null else inputs;
 }
 
 fn readChange(allocator: Allocator, player: *Player, name: []const u8, value: std.json.Value) error{OutOfMemory}!void {
     const row = objectOf(value) orelse return;
     const change = try player.ensure(allocator, name) orelse return;
     for (std.enums.values(List)) |list| {
-        const items = switch (row.get(@tagName(list)) orelse continue) {
-            .array => |array| array.items,
-            else => continue,
-        };
-        var inputs: Inputs = .{};
-        for (items) |item| switch (item) {
-            .string => |text| if (readInput(list.side(), text)) |binding| inputs.add(binding),
-            else => {},
-        };
+        const inputs = readList(list, row.get(@tagName(list)) orelse continue) orelse continue;
         change.setList(list, &inputs);
     }
     if (row.get("once")) |once| switch (once) {
@@ -616,10 +641,23 @@ pub fn inputText(binding: *const Binding, buffer: []u8) []const u8 {
 
 /// The file's text (caller frees), one form for one set of settings.
 pub fn write(allocator: Allocator, book: *const Book) error{OutOfMemory}![]u8 {
+    return writeOver(allocator, book, "");
+}
+
+/// **The same over `old`, the file as it is now** ("" for none). What this
+/// version does not know in there stays as it stands: a later one's options, a
+/// button only that one has, a ninth player, its number. What this version
+/// knows is `book`'s, spelled as it was where it says the same.
+pub fn writeOver(allocator: Allocator, book: *const Book, old: []const u8) error{OutOfMemory}![]u8 {
+    var parsed: ?std.json.Parsed(std.json.Value) = treeOf(allocator, old) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.Malformed => null,
+    };
+    defer if (parsed) |*tree| tree.deinit();
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
     var jws: std.json.Stringify = .{ .writer = &out.writer, .options = .{ .whitespace = .indent_2 } };
-    writeBook(&jws, book) catch return error.OutOfMemory;
+    writeBook(&jws, book, if (parsed) |tree| tree.value.object else null) catch return error.OutOfMemory;
     out.writer.writeByte('\n') catch return error.OutOfMemory;
     return out.toOwnedSlice();
 }
@@ -633,62 +671,197 @@ pub fn writeLine(allocator: Allocator, book: *const Book) error{OutOfMemory}![]u
     var out: std.Io.Writer.Allocating = .init(allocator);
     errdefer out.deinit();
     var jws: std.json.Stringify = .{ .writer = &out.writer };
-    writeBook(&jws, book) catch return error.OutOfMemory;
+    writeBook(&jws, book, null) catch return error.OutOfMemory;
     return out.toOwnedSlice();
 }
 
-fn writeBook(jws: *std.json.Stringify, book: *const Book) std.json.Stringify.Error!void {
-    var used: usize = 0;
+const WriteError = std.json.Stringify.Error;
+
+fn writeBook(jws: *std.json.Stringify, book: *const Book, old: ?Object) WriteError!void {
+    const rows: []const std.json.Value = switch (standing(old, "players") orelse .null) {
+        .array => |array| array.items,
+        else => &.{},
+    };
+    var used: usize = if (rows.len > max_players) max_players else 0;
     for (&book.players, 0..) |*player, index| {
-        if (!player.untouched()) used = index + 1;
+        if (hasPlayer(player, if (index < rows.len) objectOf(rows[index]) else null)) used = @max(used, index + 1);
     }
     try jws.beginObject();
     try jws.objectField(version_key);
-    try jws.write(version);
+    try jws.write(switch (standing(old, version_key) orelse .null) {
+        .integer => |theirs| @max(theirs, version),
+        else => version,
+    });
     try jws.objectField("players");
     try jws.beginArray();
-    for (book.players[0..used]) |*player| try writePlayer(jws, player);
+    for (book.players[0..used], 0..) |*player, index| try writePlayer(jws, player, if (index < rows.len) objectOf(rows[index]) else null);
+    if (rows.len > max_players) for (rows[max_players..]) |row| try jws.write(row);
     try jws.endArray();
+    try writeOthers(jws, old, &.{ version_key, "players" });
     try jws.endObject();
 }
 
-/// One player as the file and the tool have them.
-pub fn writePlayer(jws: *std.json.Stringify, player: *const Player) std.json.Stringify.Error!void {
+/// What stands under one key of the file from now on.
+const Field = union(enum) {
+    nothing,
+    /// The book's.
+    ours,
+    /// What stood there.
+    as_it_was: std.json.Value,
+
+    /// `same`: what stands there reads as what the book has.
+    fn pick(there: ?std.json.Value, same: bool, any: bool) Field {
+        if (there) |value| if (same) return .{ .as_it_was = value };
+        return if (any) .ours else .nothing;
+    }
+
+    /// The key, and what stood there; true when the book's is to follow.
+    fn begin(self: Field, jws: *std.json.Stringify, key: []const u8) WriteError!bool {
+        if (self == .nothing) return false;
+        try jws.objectField(key);
+        if (self == .ours) return true;
+        try jws.write(self.as_it_was);
+        return false;
+    }
+};
+
+fn optionField(player: *const Player, info: *const player_options.Info, old: ?Object) Field {
+    const there = standing(old, info.name);
+    const read = if (there) |value| player_options.readValue(info.option, value) orelse info.default else info.default;
+    return .pick(there, read == player.options.get(info.option), !player.options.isDefault(info.option));
+}
+
+fn listField(change: *const Change, list: List, old: ?Object) Field {
+    const there = standing(old, @tagName(list));
+    const read: ?Inputs = if (there) |value| readList(list, value) else null;
+    const here = change.list(list);
+    const same = if (here) |inputs| read != null and inputs.eql(&read.?) else read == null;
+    return .pick(there, same, here != null);
+}
+
+fn onceField(change: *const Change, old: ?Object) Field {
+    const there = standing(old, "once");
+    const read: ?bool = switch (there orelse .null) {
+        .bool => |flag| flag,
+        else => null,
+    };
+    return .pick(there, std.meta.eql(read, change.once), change.once != null);
+}
+
+/// The keys this version knows of one control's row, and of one player's.
+const change_keys = [_][]const u8{ "keyboard", "negative_keyboard", "pad", "negative_pad", "once" };
+const player_keys = [_][]const u8{ "controls", "options" };
+
+fn isKnown(known: []const []const u8, key: []const u8) bool {
+    for (known) |name| if (std.mem.eql(u8, name, key)) return true;
+    return false;
+}
+
+fn hasOthers(old: ?Object, known: []const []const u8) bool {
+    for ((old orelse return false).keys()) |key| if (!isKnown(known, key)) return true;
+    return false;
+}
+
+/// Everything of `old` under keys this version does not know.
+fn writeOthers(jws: *std.json.Stringify, old: ?Object, known: []const []const u8) WriteError!void {
+    const there = old orelse return;
+    for (there.keys(), there.values()) |key, value| {
+        if (isKnown(known, key)) continue;
+        try jws.objectField(key);
+        try jws.write(value);
+    }
+}
+
+fn hasChange(change: *const Change, old: ?Object) bool {
+    for (std.enums.values(List)) |list| if (listField(change, list, old) != .nothing) return true;
+    return onceField(change, old) != .nothing or hasOthers(old, &change_keys);
+}
+
+fn writeChange(jws: *std.json.Stringify, change: *const Change, old: ?Object) WriteError!void {
     try jws.beginObject();
-    if (player.changes.items.len > 0) {
+    for (std.enums.values(List)) |list| {
+        if (try listField(change, list, old).begin(jws, @tagName(list))) try writeInputs(jws, change.list(list).?);
+    }
+    if (try onceField(change, old).begin(jws, "once")) try jws.write(change.once.?);
+    try writeOthers(jws, old, &change_keys);
+    try jws.endObject();
+}
+
+/// A control of the file nobody changed here: what this version cannot read
+/// of it stays.
+fn isLeft(player: *const Player, name: []const u8, value: std.json.Value) bool {
+    if (player.changeOf(name) != null) return false;
+    return if (objectOf(value)) |row| hasChange(&.{}, row) else true;
+}
+
+fn hasControls(player: *const Player, old: ?Object) bool {
+    if (player.changes.items.len != 0) return true;
+    const there = old orelse return false;
+    for (there.keys(), there.values()) |name, value| if (isLeft(player, name, value)) return true;
+    return false;
+}
+
+fn isOption(key: []const u8) bool {
+    for (&player_options.table) |*info| if (std.mem.eql(u8, info.name, key)) return true;
+    return false;
+}
+
+fn hasOptions(player: *const Player, old: ?Object) bool {
+    for (&player_options.table) |*info| if (optionField(player, info, old) != .nothing) return true;
+    for ((old orelse return false).keys()) |key| if (!isOption(key)) return true;
+    return false;
+}
+
+fn hasPlayer(player: *const Player, old: ?Object) bool {
+    return hasControls(player, objectOf(standing(old, "controls"))) or
+        hasOptions(player, objectOf(standing(old, "options"))) or hasOthers(old, &player_keys);
+}
+
+fn writePlayer(jws: *std.json.Stringify, player: *const Player, old: ?Object) WriteError!void {
+    try jws.beginObject();
+    const controls = objectOf(standing(old, "controls"));
+    if (hasControls(player, controls)) {
         try jws.objectField("controls");
         try jws.beginObject();
         for (player.changes.items) |*change| {
             try jws.objectField(change.action.slice());
-            try jws.beginObject();
-            for (std.enums.values(List)) |list| {
-                const inputs = change.list(list) orelse continue;
-                try jws.objectField(@tagName(list));
-                try writeInputs(jws, inputs);
-            }
-            if (change.once) |once| {
-                try jws.objectField("once");
-                try jws.write(once);
-            }
-            try jws.endObject();
+            try writeChange(jws, change, rowNamed(controls, change.action.slice()));
         }
+        if (controls) |there| for (there.keys(), there.values()) |name, value| {
+            if (!isLeft(player, name, value)) continue;
+            try jws.objectField(name);
+            if (objectOf(value)) |row| try writeChange(jws, &.{}, row) else try jws.write(value);
+        };
         try jws.endObject();
     }
-    if (!player.options.untouched()) {
+    const options = objectOf(standing(old, "options"));
+    if (hasOptions(player, options)) {
         try jws.objectField("options");
         try jws.beginObject();
         for (&player_options.table) |*info| {
-            if (player.options.isDefault(info.option)) continue;
-            try jws.objectField(info.name);
-            try player_options.writeValue(jws, info.option, player.options.get(info.option));
+            if (try optionField(player, info, options).begin(jws, info.name)) try player_options.writeValue(jws, info.option, player.options.get(info.option));
         }
+        if (options) |there| for (there.keys(), there.values()) |name, value| {
+            if (isOption(name)) continue;
+            try jws.objectField(name);
+            try jws.write(value);
+        };
         try jws.endObject();
     }
+    try writeOthers(jws, old, &player_keys);
     try jws.endObject();
 }
 
+/// The file's row of a control, whatever its letters' case.
+fn rowNamed(controls: ?Object, name: []const u8) ?Object {
+    const there = controls orelse return null;
+    if (there.get(name)) |value| return objectOf(value);
+    for (there.keys(), there.values()) |key, value| if (std.ascii.eqlIgnoreCase(key, name)) return objectOf(value);
+    return null;
+}
+
 /// Inputs as a list of words.
-pub fn writeInputs(jws: *std.json.Stringify, inputs: *const Inputs) std.json.Stringify.Error!void {
+fn writeInputs(jws: *std.json.Stringify, inputs: *const Inputs) WriteError!void {
     try jws.beginArray();
     for (inputs.slice()) |*binding| {
         var buffer: [action_map.max_binding_len + 1]u8 = undefined;

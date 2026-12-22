@@ -62,7 +62,10 @@ fn write(json: *Stringify, arena: std.mem.Allocator, settings: *const api.Player
     try json.objectField("player");
     try json.write(settings.player);
     try json.objectField("kept");
-    try json.write(if (settings.kept.len == 0) "in this run only: the person's own settings are untouched" else settings.kept);
+    if (settings.not_kept.len != 0)
+        try json.print("\"in this run only: {s}\"", .{settings.not_kept})
+    else
+        try json.write(if (settings.kept.len == 0) "in this run only: the person's own settings are untouched" else settings.kept);
     if (settings.now.len != 0) {
         try json.objectField("now");
         try json.write(settings.now);

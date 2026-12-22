@@ -277,7 +277,16 @@ pub fn takeInput(self: *Session, instance: *ui.Instance, nodes: []const ui.layou
     // A press it took for itself is a press of the page.
     if (pressing and !frame.accept and !frame.click) instance.bus.emitAbout(.click, entity, page.null_entity, 0);
     const action = asked orelse return;
+    const before = self.players.revision;
     perform(self, instance, entity, &facts, action) catch |err| log.warn("settings page: {s}", .{@errorName(err)});
+    sayUnkept(self, before);
+}
+
+/// A change since `revision` that is not in the file is there until the game
+/// ends, and the player is told, unless the page has something else to say.
+fn sayUnkept(self: *Session, revision: u32) void {
+    if (self.players.revision == revision or self.players.unwritten == null or self.settings_page.notice_len != 0) return;
+    notice(self, "{s}", .{player_ops.words(self).say("settings.not_saved", "Not saved: the file cannot be written")});
 }
 
 /// What a page reads beside a menu's own six actions: raw keys and buttons,
@@ -367,7 +376,9 @@ fn hear(self: *Session) void {
     };
     const place = wait.place;
     state.talk = .none;
+    const before = self.players.revision;
     give(self, place, binding) catch |err| log.warn("settings page: {s}", .{@errorName(err)});
+    sayUnkept(self, before);
 }
 
 /// An input was pressed for a control: it gets it, or the page says why not,

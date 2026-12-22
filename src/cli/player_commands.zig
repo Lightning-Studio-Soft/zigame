@@ -87,13 +87,14 @@ pub fn run(arena: std.mem.Allocator, session: *ops_mod.Session, invocation: Invo
         },
     }
     const settings = session.ops().playerSettings(arena, request) catch |err| return command_session.describeOpsError(err, out);
-    const code = if (settings.refused.len == 0) exit_ok else exit_failure;
+    const wrong = if (settings.refused.len != 0) settings.refused else if (action != .ls) settings.not_kept else "";
+    const code = if (wrong.len == 0) exit_ok else exit_failure;
     if (invocation.json) {
         try writeJson(out, &settings);
         return code;
     }
     if (code != exit_ok) {
-        try out.print("zigame: {s}\n", .{settings.refused});
+        try out.print("zigame: {s}\n", .{wrong});
         return code;
     }
     switch (action) {
@@ -156,7 +157,7 @@ fn writeInputs(out: *Writer, list: []const []const u8) Writer.Error!void {
 
 fn writeJson(out: *Writer, settings: *const api.PlayerSettings) Writer.Error!void {
     var jws: std.json.Stringify = .{ .writer = out };
-    jws.write(.{ .player = settings.player, .refused = settings.refused, .kept = settings.kept, .controls = settings.controls, .options = settings.options }) catch return error.WriteFailed;
+    jws.write(.{ .player = settings.player, .refused = settings.refused, .kept = settings.kept, .not_kept = settings.not_kept, .controls = settings.controls, .options = settings.options }) catch return error.WriteFailed;
     try out.writeByte('\n');
 }
 

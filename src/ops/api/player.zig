@@ -63,8 +63,12 @@ pub const PlayerSettings = struct {
     /// Why the change was not made, in words; empty when it was, or when
     /// nothing was asked. The rest says how everything still is.
     refused: []const u8 = "",
-    /// The file they are kept in; empty for a run's own, which are forgotten.
+    /// The file they are kept in; empty for a run's own, which are forgotten,
+    /// and when `not_kept` has something to say.
     kept: []const u8 = "",
+    /// Why what was changed last is not in the file: it could not be written.
+    /// The change holds until the game ends.
+    not_kept: []const u8 = "",
     controls: []const ControlRow = &.{},
     options: []const PlayerOption = &.{},
     /// While a game runs: the contexts that are on, and what every action of

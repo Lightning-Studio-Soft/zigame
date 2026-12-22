@@ -59,6 +59,9 @@ pub const State = struct {
     trial: Book = .{},
     /// The file was read (or there was none).
     loaded: bool = false,
+    /// Why the last change is not in the file; null when it is. It holds until
+    /// the game ends.
+    unwritten: ?anyerror = null,
     /// A play test or a replay runs: `trial` counts, whoever started it.
     scratch: bool = false,
     /// Somebody watches that replay in a window: what is only to be seen, heard
@@ -185,19 +188,68 @@ fn load(self: *Session) void {
     };
 }
 
+/// What the file says now, null when there is none and when it is too large to
+/// be one of ours. Caller frees.
+fn fileNow(self: *Session, file: []const u8) !?[]u8 {
+    return std.Io.Dir.cwd().readFileAlloc(self.io, file, self.allocator, .limited(player_settings.max_bytes)) catch |err| switch (err) {
+        error.FileNotFound, error.StreamTooLong => null,
+        else => err,
+    };
+}
+
+/// **The file again, before something in it is changed**: another game that
+/// runs here may have written it since. What could not be written last time is
+/// only in `book`, which then stays as it is, and so it does where there is
+/// nothing to read.
+fn refresh(self: *Session) void {
+    const state = &self.players;
+    if (!isPersons(self)) return;
+    if (!state.loaded) return load(self);
+    if (state.unwritten != null) return;
+    const file = path(self, self.allocator) catch return;
+    defer self.allocator.free(file);
+    const text = (fileNow(self, file) catch return) orelse return;
+    defer self.allocator.free(text);
+    const book = player_settings.parse(self.allocator, text) catch return;
+    state.book.deinit(self.allocator);
+    state.book = book;
+}
+
 /// Write a person's settings back; a run's own are never written.
 fn save(self: *Session) void {
     if (!isPersons(self)) return;
-    const allocator = self.allocator;
-    const file = path(self, allocator) catch |err| return log.warn("{s} not written ({s})", .{ player_settings.file_name, @errorName(err) });
-    defer allocator.free(file);
-    const text = player_settings.write(allocator, &self.players.book) catch return;
-    defer allocator.free(text);
-    const cwd = std.Io.Dir.cwd();
-    if (std.fs.path.dirname(file)) |dir| cwd.createDirPath(self.io, dir) catch {};
-    cwd.writeFile(self.io, .{ .sub_path = file, .data = text }) catch |err| {
-        log.warn("{s} not written ({s})", .{ player_settings.file_name, @errorName(err) });
+    const state = &self.players;
+    state.unwritten = null;
+    store(self) catch |err| {
+        state.unwritten = err;
+        log.warn("{s} not written ({s}): what was changed holds until this ends", .{ player_settings.file_name, @errorName(err) });
     };
+}
+
+/// The book over what the file has by now (`player_settings.writeOver`).
+fn store(self: *Session) !void {
+    const allocator = self.allocator;
+    const file = try path(self, allocator);
+    defer allocator.free(file);
+    const old = try fileNow(self, file);
+    defer if (old) |text| allocator.free(text);
+    const text = try player_settings.writeOver(allocator, &self.players.book, old orelse "");
+    defer allocator.free(text);
+    putInPlace(self.io, file, text) catch |err| switch (err) {
+        // No other file can be made in there, or somebody holds this one open.
+        error.AccessDenied, error.PermissionDenied, error.FileBusy => try std.Io.Dir.cwd().writeFile(self.io, .{ .sub_path = file, .data = text }),
+        else => return err,
+    };
+}
+
+/// Written beside the file and then put in its place, so whoever reads it has
+/// the whole of one or of the other.
+fn putInPlace(io: std.Io, file: []const u8, text: []const u8) !void {
+    var staged = try std.Io.Dir.cwd().createFileAtomic(io, file, .{ .replace = true, .make_path = true });
+    defer staged.deinit(io);
+    var writer = staged.file.writer(io, &.{});
+    writer.interface.writeAll(text) catch |err| return writer.err orelse err;
+    try staged.replace(io);
 }
 
 /// **After every change**: kept, and in the maps by the next step.
@@ -432,10 +484,11 @@ pub fn forgetHands(self: *Session) void {
 
 /// Set one option of player `player`. Every door comes here.
 pub fn setOption(self: *Session, player: u8, option: Option, value: f32) void {
-    const values = &of(self, ownerOf(option, player)).options;
     const held = player_options.held(option, value);
-    if (values.get(option) == held) return;
-    values.set(option, held);
+    // A script may say the same every frame.
+    if (optionOf(self, player, option) == held) return;
+    refresh(self);
+    of(self, ownerOf(option, player)).options.set(option, held);
     changed(self);
 }
 
@@ -452,6 +505,7 @@ fn ownerOf(option: Option, player: u8) u8 {
 /// **Give a row of the controls page an input** (null: none) in one of its
 /// slots, and settle a clash the way the player chose.
 pub fn assign(self: *Session, player: u8, rows: []const control_rows.Row, row: usize, device: Device, slot: usize, binding: ?Binding, way: control_rows.Way) error{OutOfMemory}!void {
+    refresh(self);
     try control_rows.assign(self.allocator, &self.input_map, of(self, player), rows, row, device, slot, binding, way);
     rebound(self, player);
 }
@@ -466,6 +520,7 @@ fn rebound(self: *Session, player: u8) void {
 /// **Pressed once, or held**: one row of the controls page, whatever
 /// `hold.once` says of the rest.
 pub fn setOnce(self: *Session, player: u8, row: *const control_rows.Row, once: bool) error{OutOfMemory}!void {
+    refresh(self);
     for (row.slice()) |end| {
         const action = &self.input_map.slice()[end.action];
         if (action.kind != .digital) continue;
@@ -484,6 +539,7 @@ pub const Reset = union(enum) {
 };
 
 pub fn reset(self: *Session, player: u8, what: Reset) void {
+    refresh(self);
     const theirs = of(self, player);
     switch (what) {
         .row => |one| control_rows.reset(&self.input_map, theirs, one.row, one.device),
@@ -827,12 +883,14 @@ fn describe(self: *Session, allocator: Allocator, player: u8, rows: []const cont
             .changed = value != info.default,
         };
     }
-    const kept: []const u8 = if (!isPersons(self)) "" else blk: {
+    const unwritten = if (isPersons(self)) self.players.unwritten else null;
+    const not_kept: []const u8 = if (unwritten) |err| try std.fmt.allocPrint(arena, "{s} was not written ({s})", .{ player_settings.file_name, @errorName(err) }) else "";
+    const kept: []const u8 = if (!isPersons(self) or unwritten != null) "" else blk: {
         const file = path(self, self.allocator) catch break :blk "";
         defer self.allocator.free(file);
         break :blk try arena.dupe(u8, file);
     };
-    return .{ .arena = arena_state, .player = player, .refused = try arena.dupe(u8, refused), .kept = kept, .controls = controls, .options = options, .now = try tellNow(self, arena, player) };
+    return .{ .arena = arena_state, .player = player, .refused = try arena.dupe(u8, refused), .kept = kept, .not_kept = not_kept, .controls = controls, .options = options, .now = try tellNow(self, arena, player) };
 }
 
 /// The most actions `tellNow` names.

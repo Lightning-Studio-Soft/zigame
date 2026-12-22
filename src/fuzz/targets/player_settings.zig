@@ -2,7 +2,8 @@
 //! `runtime/player_settings.zig`), a file beside the saved games. What loads
 //! makes the map each player plays with, over the engine's own actions, with
 //! its rows, its clashes and the button prompt of every action; then it is
-//! written back, parsed again and written again: the bytes must not move.
+//! written back, parsed again and written again: the bytes must not move. Over
+//! the file it came from it is written too, which must say the same as before.
 const std = @import("std");
 const fuzz = @import("../fuzz.zig");
 const common = @import("common.zig");
@@ -61,6 +62,25 @@ fn runPlayerSettings(allocator: Allocator, input: []const u8) anyerror!void {
     if (!std.mem.eql(u8, first, second)) {
         return common.oracle("player_settings: writing it again wrote different bytes", first, second);
     }
+    try writeOverIt(allocator, input, &book, first);
+}
+
+/// What stands in a file and this version does not know stays there, and what
+/// it does know is still the same.
+fn writeOverIt(allocator: Allocator, input: []const u8, book: *const player_settings.Book, first: []const u8) anyerror!void {
+    const over = try player_settings.writeOver(allocator, book, input);
+    defer allocator.free(over);
+    var kept = player_settings.parse(allocator, over) catch |err| {
+        if (err == error.OutOfMemory) return err;
+        return common.oracleRefused("player_settings: the engine refused the file it wrote over another", over, err);
+    };
+    defer kept.deinit(allocator);
+    const same = try player_settings.write(allocator, &kept);
+    defer allocator.free(same);
+    if (!std.mem.eql(u8, first, same)) return common.oracle("player_settings: written over its own file it says something else", first, same);
+    const twice = try player_settings.writeOver(allocator, &kept, over);
+    defer allocator.free(twice);
+    if (!std.mem.eql(u8, over, twice)) return common.oracle("player_settings: written over it twice the bytes moved", over, twice);
 }
 
 /// `{action:…}` on every device: whatever a file calls its keys, a painter gets

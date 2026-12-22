@@ -391,6 +391,27 @@ fn letters(session: *Session, name: []const u8) !f32 {
     return error.NotShown;
 }
 
+test "settings_page: a change that cannot be kept is said under the list, and holds until the game ends" {
+    var game = try Game.init(input);
+    defer game.deinit();
+    const session = game.session;
+    try session.project.writeFile("saves", "in the way");
+    const seen = try Seen.open(&game, "accessibility");
+    try seen.walkTo("Sprint", "Down");
+    try expectEqualStrings("", session.settings_page.notice[0..session.settings_page.notice_len]);
+    try game.press("Return", 2);
+    try expectEqualStrings("Pressed once", seen.cell("Sprint", "value"));
+    try expectEqualStrings("Not saved: the file cannot be written", session.settings_page.notice[0..session.settings_page.notice_len]);
+    // A second change does not lose the first.
+    try game.press("PageDown", 2);
+    try seen.walkTo("Text and icons", "Down");
+    try expectEqual(@as(u8, 0), session.settings_page.notice_len);
+    try game.press("Right", 2);
+    try expect(session.settings_page.notice_len != 0);
+    try expectEqual(@as(f32, 1.1), player_ops.optionOf(session, 1, .text_size));
+    try expect(player_ops.mapOf(session, 1).find("sprint").?.toggled);
+}
+
 test "settings_page: with larger words the page has fewer rows, all of it in the window, and every line is still reached" {
     var game = try Game.init(input);
     defer game.deinit();

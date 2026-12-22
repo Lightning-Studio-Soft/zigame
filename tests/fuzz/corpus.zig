@@ -233,6 +233,7 @@ pub const folders = [_]Folder{
         seed("progress", "repro-score-1e308.json"),
     } },
     .{ .target = "player_settings", .seeds = &.{
+        seed("player_settings", "a-later-version.json"),
         seed("player_settings", "empty.json"),
         seed("player_settings", "two-players.json"),
         seed("player_settings", "what-is-no-setting.json"),

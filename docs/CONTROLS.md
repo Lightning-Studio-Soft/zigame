@@ -25,8 +25,13 @@ They are one file beside the saves, `player settings.json`, and never in the pro
   (`-lefty`); an axis has the other end's in `negative_keyboard` and `negative_pad`. A list is what the
   action has on that device, first the one a prompt shows. `[]` is nothing: cleared.
 - `once` presses an action once instead of holding it.
-- A name the game does not know is kept and passed over, a value out of its limits is held to them, and
-  a file that does not read is one line of warning: the player has the game as it is.
+- A name the game does not know is kept and passed over, and so is all that a later version of the
+  engine wrote there: its options, its buttons, its number. A value out of its limits is held to them,
+  and a file that does not read is one line of warning: the player has the game as it is.
+- Every change is in the file at once, over what stands there by then, so two games that run at the
+  same time keep each other's, and nobody ever reads half of it. If it cannot be written, the change
+  holds until the game ends, and whoever made it is told: the page says *Not saved*, `zigame player`
+  gives the reason and exit code 1, and the tool gives it in `kept`.
 
 **Whose settings count.** The file is a person's: read and written where a person plays, which is the
 editor's own Play, `zigame run` in a window, a packaged game and the browser. A play test, a replay, a

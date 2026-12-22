@@ -118,6 +118,30 @@ test "a key another control has asks for the way, and a line nobody can do chang
     try expectEqual(@as(u8, 2), try fixture.run(&.{ "once", "jump", "maybe" }));
 }
 
+test "a change that cannot be written is said, and the command has failed" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    // A file where the folder of the saves would be: nothing can be put in it.
+    try fixture.session.project.writeFile("saves", "in the way");
+    for ([_][]const []const u8{ &.{ "bind", "Jump", "K" }, &.{ "set", "text.size", "1.5" }, &.{ "once", "jump", "on" }, &.{"reset"} }) |words| {
+        try expectEqual(@as(u8, 1), try fixture.run(words));
+        try fixture.said("player settings.json was not written (");
+        try expect(std.mem.indexOf(u8, fixture.output.written(), "kept in") == null);
+    }
+    const json = try std.mem.concat(fixture.arena.allocator(), []const u8, &.{ &.{ "bind", "Jump", "K" }, &.{"--json"} });
+    try expectEqual(@as(u8, 1), try fixture.run(json));
+    try fixture.said("\"not_kept\":\"player settings.json was not written (");
+    // Nothing was asked for: a look is no failure.
+    try expectEqual(@as(u8, 0), try fixture.run(&.{"ls"}));
+
+    // Once it can be, what was changed before is in it too.
+    try fixture.tmp.dir.deleteFile(std.testing.io, "saves");
+    try expectEqual(@as(u8, 0), try fixture.run(&.{ "bind", "Jump", "K" }));
+    try expectEqual(@as(u8, 0), try fixture.run(&.{ "set", "text.size", "1.5" }));
+    try fixture.said("kept in ");
+    try expect(std.mem.indexOf(u8, fixture.file(), "\"K\"") != null);
+}
+
 test "two players' own settings are two rows of one file, and --json is the whole answer" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
