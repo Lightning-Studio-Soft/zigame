@@ -231,6 +231,7 @@ pub fn build(b: *std.Build) void {
             .use_llvm = use_llvm,
         });
         b.installArtifact(zigame_exe);
+        b.step("zigame", "Build the zigame binary alone, without the game template: half the time and memory of a plain build").dependOn(&b.addInstallArtifact(zigame_exe, .{}).step);
         zigame_artifact = zigame_exe;
 
         // `zig build run -- <args>` runs the CLI; with no args it opens the editor on

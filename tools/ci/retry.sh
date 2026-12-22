@@ -50,6 +50,18 @@ if [ -n "$hang_after" ]; then
     esac
 fi
 
+# What each test process still alive is doing, where there is `sample` (a Mac): its threads' stacks,
+# which name the test that never ended. A second each, and at most 200 lines.
+stacks() {
+    local id
+    command -v sample > /dev/null || return 0
+    for id in $(pgrep -f "^[^ ]*zig-cache/o/[^ ]*/test"); do
+        echo "::group::what test process $id is doing"
+        sample "$id" 1 -mayDie 2>&1 | awk '/^Call graph:/ { graph = 1 } /^(Total number in stack|Binary Images)/ { exit } graph' | head -200
+        echo "::endgroup::"
+    done
+}
+
 # What is still running after a hang, with its command line (`stop=1`: and stop it). On a CI
 # runner, which runs nothing else, what `stop_tree` missed is stopped too; anywhere else it could
 # be someone else's, so it is only shown.
@@ -65,6 +77,7 @@ show_and_stop() {
                 pkill -f "zig-cache/o/.*/test" || true
             else
                 ps -eo pid,ppid,etime,args | grep -E "zig|maker|/test" | grep -v grep || true
+                stacks
             fi
             ;;
     esac

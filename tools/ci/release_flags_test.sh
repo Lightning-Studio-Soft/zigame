@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Tests for tools/ci/release_flags.sh: a pre-release tag (v1.1.0-rc.1) makes a GitHub pre-release
-# that is never the latest, so every `releases/latest/download/<asset>` link (the install lines,
-# the updater, the version check) keeps naming the newest full release (docs/PACKAGING.md -> "The
-# engine's release").
+# Tests for tools/ci/release_flags.sh: no release a tag makes is the latest by itself, and a pre-release
+# tag (v1.1.0-rc.1) makes a GitHub pre-release, so every `releases/latest/download/<asset>` link (the
+# install lines, the updater, the version check) keeps naming a full release with all its files
+# (docs/PACKAGING.md -> "The engine's release").
 #
 #   bash tools/ci/release_flags_test.sh
 set -uo pipefail
@@ -26,8 +26,9 @@ expect() {
 }
 
 pre="--prerelease --latest=false"
-expect "a release tag takes no flags, so it becomes the latest" 0 "" v1.0.0
-expect "a release of many digits takes no flags" 0 "" v12.30.400
+whole="--latest=false"
+expect "a release is not the latest until a person says it is whole" 0 "$whole" v1.0.0
+expect "a release of many digits is the same" 0 "$whole" v12.30.400
 expect "a release candidate is a pre-release, not the latest" 0 "$pre" v1.1.0-rc.1
 expect "a beta is a pre-release" 0 "$pre" v2.0.0-beta
 expect "a dotted pre-release is a pre-release" 0 "$pre" v2.0.0-alpha.1.x-y

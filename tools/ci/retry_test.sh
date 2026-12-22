@@ -180,5 +180,14 @@ fi
 bash tools/ci/retry.sh > /dev/null 2>&1
 if [ $? = 2 ]; then passed=$((passed + 1)); else echo "FAIL no command is a usage error"; failed=$((failed + 1)); fi
 
+# Where there is `sample` (a Mac), a hang shows what each test process was doing: its name alone
+# does not say which test never ended.
+mkdir -p "$scratch/tools" "$scratch/.zig-cache/o/abc"
+printf '#!/usr/bin/env bash\necho "Analysis of sampling test (pid $1)"\necho "Call graph:"\necho "    800 main_thread stuck_in_this_test"\necho "Total number in stack:"\necho "Binary Images:"\n' > "$scratch/tools/sample"
+ln -s "$(command -v bash)" "$scratch/.zig-cache/o/abc/test"
+chmod +x "$scratch/tools/sample"
+PATH="$scratch/tools:$PATH" bash tools/ci/retry.sh --hang-after 1 "$scratch/.zig-cache/o/abc/test" -c "sleep 9; :" > "$scratch/out" 2>&1
+if grep -q "stuck_in_this_test" "$scratch/out" && ! grep -q "Binary Images" "$scratch/out"; then passed=$((passed + 1)); else echo "FAIL a hang shows the stack of the test process that is stuck"; failed=$((failed + 1)); fi
+
 echo "tools/ci/retry_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

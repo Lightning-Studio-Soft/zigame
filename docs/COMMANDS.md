@@ -20,12 +20,15 @@ and dependencies".
 tools/zig build                 # engine lib + zig-out/bin/zigame (+ game-template); Debug — tests and debugging only
 tools/zig build -Doptimize=ReleaseFast --prefix zig-out-release   # the zigame to play a game in or hand to a person:
                                 # a Debug editor's UI costs 6-8x and its played game reads as laggy
+tools/zig build zigame -Doptimize=ReleaseFast --prefix zig-out-release   # zigame alone, without game-template: half the time and memory
 tools/zig build run -- <args>   # run zigame; no args = the editor when the cwd is a project
 tools/zig build test            # unit tests — core only, no C deps, fast (CI)
 tools/zig build test:all        # all tests, needs GPU deps (headless render, stb cross-check); also COMPILES the browser
                                 # game (`web`'s wasm32-wasi module): a thread or process spawn reachable from the Session
                                 # fails there and nowhere else — `web-check` covers the core tier only
 tools/zig build test:all -Dtest-filter="name"   # COMPILE only the tests whose name contains this: 30 s, not 17 min
+tools/watch.sh start test:core a_tests b_tests   # keep those tests built and run them again 1 to 5 seconds after every save (`test:engine` for the
+                                # GPU ones); `tools/watch.sh wait` prints what is wrong, `stop` ends it (docs/TESTING.md -> "Seconds after a save")
 tools/zig build test -Dtest-filter=a_tests -Dtest-filter=b.c_tests.test   # given again, a test runs when its name contains any word
 tools/zig build test:core       # the core tier's own binary only (src/core.zig), and `test:rest` the rest of `test`: CI runs
                                 # `test:core` as jobs, each a list of filters from `tools/graph plan` and each in -Dtest-jobs

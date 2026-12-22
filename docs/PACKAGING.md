@@ -1094,6 +1094,10 @@ tools/ci/release_flags_test.sh`), and it has no MSI. `releases/latest` and every
 `releases/latest/download/<asset>` link (the install links, the updater, the version check)
 keep naming the newest full release.
 
+A full release isn't the latest at first either: its files arrive over an hour and the signed Mac
+download by hand, and until then those links would find nothing. When every download is there, make it
+the latest: `gh release edit v1.1.0 --latest`.
+
 A **trial** of the whole workflow runs every night and on a pull request that changes it: it builds,
 smoke-tests and packages every platform and attaches nothing, so a break in the release build
 shows before a tag does. (`bash tools/ci/release_runtime_test.sh` checks that no step can publish
