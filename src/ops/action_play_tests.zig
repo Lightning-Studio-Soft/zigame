@@ -402,6 +402,45 @@ pub const HostKeys = struct {
     }
 };
 
+test "a hundred actions down at once are all down again when their recording plays" {
+    var map: std.Io.Writer.Allocating = .init(allocator);
+    defer map.deinit();
+    try map.writer.writeByte('{');
+    for (1..100) |number| try map.writer.print("\"move_{d}\":{{\"keys\":[\"F\"]}},", .{number});
+    try map.writer.writeAll("\"jump\":{\"keys\":[\"F\"]}}");
+    var game = try Game.init(map.written());
+    defer game.deinit();
+    const session = game.session;
+    const ops = session.ops();
+    try ops.setPlayState(.stopped);
+    try ops.setPlayState(.playing);
+    var recording = try harness.Replay.init(allocator, .{ .project = "Buttons", .scene = "scenes/main.json", .seed = session.seed, .actions = true });
+    defer recording.deinit();
+    session.recorder = &recording;
+    defer session.recorder = null;
+    var keys: HostKeys = .{ .session = session };
+    for (0..40) |frame| {
+        keys.held.clear();
+        if (frame >= 10 and frame < 20) keys.held.add("F");
+        try keys.feed(&recording);
+        try recording.addDigest(session.frame, session.stateDigest());
+        try ops.step(1);
+    }
+    try expectEqual(@as(f64, 10), game.count("held_jump"));
+    try recording.addDigest(session.frame, session.stateDigest());
+    session.recorder = null;
+    const text = try recording.toOwnedText(allocator);
+    defer allocator.free(text);
+    try session.project.writeFile("replays/hundred.replay", text);
+    const again = try ops.replay(allocator, .{ .path = "replays/hundred.replay" });
+    defer Session.freeReplayResult(allocator, again);
+    try expectEqual(@as(@TypeOf(again.skipped_inputs), 0), again.skipped_inputs);
+    try expectEqual(@as(?u64, null), again.diverged_frame);
+    try ops.setPlayState(.stopped);
+    try ops.loadScene("scenes/main.json");
+    try expectSameSeen(session, "replays/hundred.replay", again.final_digest);
+}
+
 test "a person's recording plays the same after every button of the map was changed" {
     try expectSameAfter(
         \\{ "jump": { "keys": ["J"], "trigger": "double_tap" }, "dodge": { "keys": ["K"] }, "aim": { "buttons": ["west"] },

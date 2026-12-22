@@ -2,6 +2,7 @@
 //! injection changes nothing until a frame is stepped.
 const std = @import("std");
 const input = @import("input.zig");
+const action_map = @import("../runtime/action_map.zig");
 const snapshot_mod = @import("../scripting/input.zig");
 
 const InjectedInput = input.InjectedInput;
@@ -70,7 +71,6 @@ test "a hold stays down until it is released" {
 }
 
 test "an action presses every key bound to it and moves the derived axis" {
-    const action_map = @import("../runtime/action_map.zig");
     var injected = InjectedInput{};
     var snapshot = InputSnapshot{};
     try injected.submit(.{ .kind = .action, .name = "right", .phase = .hold });
@@ -153,6 +153,32 @@ test "the table refuses more distinct keys than it can hold" {
         try injected.submit(.{ .kind = .key, .name = name[0..3], .phase = .hold });
     }
     try std.testing.expectError(error.TooManyInputs, injected.submit(.{ .kind = .key, .name = "ZZ", .phase = .hold }));
+}
+
+test "actions set by name have as much room as their map has actions, and no more" {
+    var text: std.Io.Writer.Allocating = .init(std.testing.allocator);
+    defer text.deinit();
+    try text.writer.writeAll("{\"input\":{\"dodge\":{\"keys\":[\"X\"]}");
+    for (0..40) |index| try text.writer.print(",\"move_{d}\":{{\"keys\":[\"F\"]}}", .{index});
+    try text.writer.writeAll("}}");
+    var map = try action_map.fromManifestJson(std.testing.allocator, text.written());
+    defer map.deinit();
+    // One nobody gave memory to has the first few alone.
+    for ([_]?std.mem.Allocator{ null, std.testing.allocator }) |given| {
+        var injected: InjectedInput = .{ .map = &map, .allocator = given };
+        defer injected.deinit();
+        const room = if (given == null) 32 else map.count;
+        for (map.slice()[0..room]) |*action| try injected.submit(.{ .kind = .action_state, .name = action.getName(), .phase = .hold });
+        try std.testing.expectError(error.TooManyInputs, injected.submit(.{ .kind = .action_state, .name = "nobody", .phase = .hold }));
+        var snapshot: InputSnapshot = .{};
+        injected.applyRecorded(&snapshot);
+        for (map.slice(), 0..) |*action, index| if (action.kind == .digital) try std.testing.expectEqual(index < room, snapshot.actionDown(action.getName()));
+        // One let go makes room for one.
+        try injected.submit(.{ .kind = .action_state, .name = "dodge", .phase = .release });
+        injected.endFrame();
+        try injected.submit(.{ .kind = .action_state, .name = "nobody", .phase = .hold });
+        try std.testing.expect(injected.isHeld("nobody") and !injected.isHeld("dodge") and injected.isHeld("move_3"));
+    }
 }
 
 test "mouse button names accept every spelling a person would try" {

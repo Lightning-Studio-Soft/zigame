@@ -1069,6 +1069,7 @@ pub const Session = struct {
         self.controllers.players = self.input_map.local_players;
         self.controllers.bindings = &self.input_map;
         for (&self.player_injected) |*injector| injector.map = &self.input_map;
+        for (1..inject_mod.max_players + 1) |slot| input_ops.playerInjector(self, @intCast(slot)).?.allocator = self.allocator;
         self.world = World.init(self.allocator);
         self.bus = components.EventBus.init(self.allocator);
         // Every call from another thread is the agent's (`agentOps`).
@@ -1339,6 +1340,7 @@ pub const Session = struct {
         self.motion.deinit();
         self.input_map.deinit();
         self.input_rows.deinit(allocator);
+        for (1..inject_mod.max_players + 1) |slot| input_ops.playerInjector(self, @intCast(slot)).?.deinit();
         self.players.deinit(allocator);
         for (&self.action_memory) |*memory| memory.deinit();
         self.world.deinit();

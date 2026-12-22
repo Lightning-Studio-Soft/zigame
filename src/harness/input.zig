@@ -138,8 +138,9 @@ const Axis = struct {
     }
 };
 
-/// Actions that may be set by name at once.
-pub const max_stated: usize = 32;
+/// Actions set by name at once without memory of their own. A recording may
+/// set every action its map has (`InjectedInput.many`).
+const inline_stated: usize = 32;
 
 /// An action set by name, past its buttons.
 const Stated = struct {
@@ -154,8 +155,8 @@ const Stated = struct {
     }
 };
 
-/// The pending injections for one session. Owned by `ops.Session`; a plain
-/// value, safe to copy before a snapshot and restore after one.
+/// The pending injections of one player. Owned by `ops.Session`; a plain value
+/// until more than `inline_stated` actions are set by name at once.
 pub const InjectedInput = struct {
     /// The project's input map, borrowed from the session so injecting an
     /// ACTION means what the project says it means. Null uses the defaults,
@@ -165,16 +166,47 @@ pub const InjectedInput = struct {
     hold_count: usize = 0,
     axes: [max_axes]Axis = @splat(.{}),
     axis_count: usize = 0,
-    stated: [max_stated]Stated = @splat(.{}),
+    stated: [inline_stated]Stated = @splat(.{}),
     stated_count: usize = 0,
+    /// All of them, once there were more than `stated` holds: from
+    /// `allocator`, which a session gives.
+    many: []Stated = &.{},
+    allocator: ?std.mem.Allocator = null,
     /// Pointer position, or null when nothing ever moved it.
     mouse: ?[2]f32 = null,
     /// Injections accepted since the last `clear` (diagnostics and tests).
     accepted: u64 = 0,
 
+    /// Whoever gave it an `allocator` calls this.
+    pub fn deinit(self: *InjectedInput) void {
+        if (self.allocator) |allocator| allocator.free(self.many);
+        self.many = &.{};
+        self.stated_count = 0;
+    }
+
     /// The map an injected action is resolved against.
     pub fn actionMap(self: *const InjectedInput) *const action_map.ActionMap {
         return self.map orelse &action_map.builtin_map;
+    }
+
+    /// The actions set by name.
+    fn rows(self: *const InjectedInput) []Stated {
+        const room: []const Stated = if (self.many.len != 0) self.many else &self.stated;
+        return @constCast(room[0..self.stated_count]);
+    }
+
+    /// Room for one more of them: as many as the map has actions, and never
+    /// fewer than `inline_stated`.
+    fn makeRoom(self: *InjectedInput) error{TooManyInputs}!void {
+        const room = if (self.many.len != 0) self.many.len else self.stated.len;
+        if (self.stated_count < room) return;
+        const most = @max(inline_stated, self.actionMap().count);
+        const allocator = self.allocator orelse return error.TooManyInputs;
+        if (room >= most) return error.TooManyInputs;
+        const wider = allocator.alloc(Stated, @min(most, room * 2)) catch return error.TooManyInputs;
+        @memcpy(wider[0..self.stated_count], self.rows());
+        allocator.free(self.many);
+        self.many = wider;
     }
 
     /// Queue one injection. It takes effect on the next stepped frame.
@@ -242,7 +274,7 @@ pub const InjectedInput = struct {
     pub fn applyActions(self: *const InjectedInput, snapshot: *InputSnapshot) void {
         if (self.stated_count == 0) return;
         const map = self.actionMap();
-        for (self.stated[0..self.stated_count]) |*row| {
+        for (self.rows()) |*row| {
             const down = row.hold.state == .down;
             // The map has said what one let go is now, unless it has no such action.
             if (!down and map.find(row.hold.slice()) != null) continue;
@@ -264,7 +296,7 @@ pub const InjectedInput = struct {
                 .axis => snapshot.setAxis(name, if (row) |found| found.value else 0) catch {},
             }
         }
-        for (self.stated[0..self.stated_count]) |*row| {
+        for (self.rows()) |*row| {
             if (map.find(row.hold.slice()) == null) row.write(snapshot, row.hold.state == .down);
         }
     }
@@ -278,11 +310,12 @@ pub const InjectedInput = struct {
         }
         index = 0;
         while (index < self.stated_count) {
-            if (self.stated[index].hold.endFrame()) {
+            const stated = self.rows();
+            if (stated[index].hold.endFrame()) {
                 index += 1;
                 continue;
             }
-            self.stated[index] = self.stated[self.stated_count - 1];
+            stated[index] = stated[stated.len - 1];
             self.stated_count -= 1;
         }
     }
@@ -293,7 +326,7 @@ pub const InjectedInput = struct {
         if (snapshot) |live| {
             for (self.holds[0..self.hold_count]) |*entry| setKeyAndAlias(live, entry.slice(), false);
             for (self.axes[0..self.axis_count]) |*axis| live.setAxis(axis.slice(), 0) catch {};
-            for (self.stated[0..self.stated_count]) |*row| row.write(live, false);
+            for (self.rows()) |*row| row.write(live, false);
         }
         self.hold_count = 0;
         self.axis_count = 0;
@@ -325,7 +358,7 @@ pub const InjectedInput = struct {
     fn state(self: *InjectedInput, request: Request, axis: bool) Error!void {
         const name = request.name;
         if (name.len == 0 or name.len > max_name_len) return error.UnknownInput;
-        const existing: ?*Stated = @constCast(self.findStated(name));
+        const existing = self.findStated(name);
         if (request.phase == .release or (axis and request.value == 0)) {
             const row = existing orelse return;
             row.hold.state = .releasing;
@@ -334,9 +367,9 @@ pub const InjectedInput = struct {
             return;
         }
         const row = existing orelse new: {
-            if (self.stated_count >= max_stated) return error.TooManyInputs;
+            try self.makeRoom();
             self.stated_count += 1;
-            break :new &self.stated[self.stated_count - 1];
+            break :new &self.rows()[self.stated_count - 1];
         };
         row.* = .{ .axis = axis, .value = if (axis) request.value else 1, .hold = .{
             .remaining = if (axis or request.phase == .hold) null else @max(request.frames, 1),
@@ -345,8 +378,8 @@ pub const InjectedInput = struct {
         @memcpy(row.hold.name[0..name.len], name);
     }
 
-    fn findStated(self: *const InjectedInput, name: []const u8) ?*const Stated {
-        for (self.stated[0..self.stated_count]) |*row| {
+    fn findStated(self: *const InjectedInput, name: []const u8) ?*Stated {
+        for (self.rows()) |*row| {
             if (std.ascii.eqlIgnoreCase(row.hold.slice(), name)) return row;
         }
         return null;
