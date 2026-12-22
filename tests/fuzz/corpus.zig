@@ -182,6 +182,7 @@ pub const folders = [_]Folder{
         seed("net_packet", "lockstep-input.bin"),
         seed("net_packet", "refused-cut-inside-a-message.bin"),
         seed("net_packet", "refused-hello-another-version.bin"),
+        seed("net_packet", "repro-an-address-for-a-version.bin"),
         seed("net_packet", "rollback-input.bin"),
     } },
     .{ .target = "zip", .seeds = &.{

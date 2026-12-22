@@ -78,7 +78,8 @@ already real time (below).
 ### While the world is paused
 
 A screen that `pauses_world` (a pause menu, an options screen, a title, docs/UI.md) freezes
-physics, the behaviours and the game's scripts' updates. A script whose `Script` sets
+physics, the behaviours and the game's scripts' updates, and so does an online match the game
+opened until it runs (docs/NETWORKING.md → "A game's own menus"). A script whose `Script` sets
 **`runs_while_paused`** keeps running behind it:
 
 | | a script | a script that `runs_while_paused` |
@@ -1392,7 +1393,9 @@ and join without a script, and who may open a connection are docs/NETWORKING.md:
 | `zigame.net.host([port [, opts]])` | open the game to others: `opts` is `{model = "state_sync", players = 2, max_players = 8}`; `false` where a game may not use the network |
 | `zigame.net.join(address [, opts])` | join a host, `"192.168.1.20:4242"`; `false` where it may not |
 | `zigame.net.leave()` | leave the match |
-| `zigame.net.is_networked()` / `zigame.net.is_host()` | whether a match is running, and whether this side decides (true offline) |
+| `zigame.net.state()` | how the match stands: `"offline"`, `"joining"`, `"waiting"` for players, `"playing"`, `"refused"` or `"stopped"` |
+| `zigame.net.note()` | the match's last words, for a player to read (which side has to update the game, who left), or `nil` |
+| `zigame.net.is_networked()` / `zigame.net.is_host()` | whether there is a match, running or not, and whether this side decides (true offline) |
 | `zigame.net.role()` | `"offline"`, `"host"` or `"client"` |
 | `zigame.net.model()` | the match's netcode (`"state_sync"`…), or `nil` offline |
 | `zigame.net.local_slot()` | this machine's player number |

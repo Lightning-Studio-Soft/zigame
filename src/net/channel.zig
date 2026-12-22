@@ -57,7 +57,7 @@ pub const magic: u32 = 0x544E475A;
 /// (2026-12-08): a `hello` may name no model and the `welcome` names the
 /// host's, which such a joiner plays; `start` carries the digest interval;
 /// a joiner on another version is answered in its own
-/// (`session.answerOtherVersion`, `RefuseReason.wrong_version`). 6
+/// (`session.answerOther`, `RefuseReason.wrong_version`). 6
 /// (2026-12-09): an input frame carries 64 buttons, a map's most actions
 /// (`input_frame.wire_len` 24 bytes, was 20; the input message's button
 /// XOR may pass 32 bits). 7 (2026-12-09): a map holds any number of
@@ -66,7 +66,9 @@ pub const magic: u32 = 0x544E475A;
 /// one page for every map of up to 64 and 8, as in 6), and state sync's
 /// input message carries each frame in the map's own bytes, a bit per
 /// digital action and two bytes per axis (24 in 6), both read against the
-/// reader's own map.
+/// reader's own map. What a copy says of itself in the handshake since 1.1.0
+/// (`about.zig`) stands past what an earlier reader of 7 reads, so it took no
+/// number of its own.
 /// ⚠ The header and the message framing are what every version since 1
 /// reads alike, and what that answer is written in: keep them.
 pub const protocol_version: u16 = 7;

@@ -17,6 +17,7 @@ const scripting = @import("../scripting/scripting.zig");
 const sim_harness = @import("../net/sim_harness.zig");
 const sim_network = @import("../net/sim_network.zig");
 const live_mod = @import("../net/live.zig");
+const behaviour = @import("../project/behaviour.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const net_settings = @import("../project/net_settings.zig");
 
@@ -439,12 +440,23 @@ pub const GameRequest = struct {
     }
 };
 
-/// Open what `request` names: the person's `host` / `join`.
+/// Open what `request` names: the person's `host` / `join`. The game asked,
+/// so its menus go on while the match does not run (`online_menus`).
 fn openRequest(session: *Session, request: *const GameRequest) api.Error!void {
-    return switch (request.verb) {
+    try switch (request.verb) {
         .host => host(session, request.port, request.options),
         .join => join(session, request.address(), request.options),
     };
+    session.net_live.?.keeps_menus = behaviour.of(session.project.manifest()).online_menus;
+}
+
+/// **Whether the world waits for a match** the game opened itself: the host
+/// has not answered, the players are not all in, the join was refused, or it
+/// is over. `Session.advance` runs the ticks then, with the world held as
+/// behind a screen that pauses it (docs/NETWORKING.md -> "A game's own menus").
+pub fn holdsWorld(session: *const Session) bool {
+    const live = session.net_live orelse return false;
+    return live.keeps_menus and !live.isRunning();
 }
 
 /// **The one door for the game's own requests** (`door` names it in the
@@ -596,6 +608,8 @@ pub fn scriptNetInfo(ctx: *anyopaque) scripting.ScriptRuntime.NetInfo {
     const self = from(ctx);
     const live = self.net_live orelse return .{};
     return .{
+        .state = if (live.refused) .refused else if (live.stopped) .stopped else if (live.running) .playing else if (live.net.joining) .joining else .waiting,
+        .note = live.noteText(),
         .networked = true,
         .is_host = live.net.role == .host,
         .started = live.running,

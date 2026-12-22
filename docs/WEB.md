@@ -627,8 +627,9 @@ index.html?join=ws://192.168.1.20:4243
   "The host has left the game: the connection closed." when it closes after; "The host at …
   refused the join: <why>." when the host turns it away — for another sync model "…: the host
   plays state_sync, and this joined as lockstep. Open the link without &model= to join it: the
-  page then plays the host's.", for a host on another zigame "…: the host runs another version
-  of zigame (network protocol 6, this one 5).", for a full match "…: the match is full." —; "The
+  page then plays the host's.", for a host with another version of the game which of the two is
+  older and who updates (docs/NETWORKING.md → "Two versions that meet"), for a full match "…: the
+  match is full." —; "The
   match stopped: <why>" for a player leaving or a desync.
 
 The module imports nothing for it (its imports stay WASI and `"wgpu"`, so every harness that

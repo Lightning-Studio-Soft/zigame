@@ -164,7 +164,7 @@ test "old_ways: the upgrade takes each file through every version's step, then w
             "the component Clasp is called Grip since zigame 1.2.0: 3 places in 2 files",
             "Grip.range is called Grip.reach since zigame 1.2.0: 3 places in 2 files",
             "scripts/bag.lua:3: the component Clasp is called Grip since zigame 1.2.0. " ++ lua_old_names.left.own,
-            "the project still behaves as on zigame 1.0.0: strict_save_keys, keep_new_variables",
+            "the project still behaves as on zigame 1.0.0: strict_save_keys, keep_new_variables, online_menus",
         },
     };
     for (told, steps[1..]) |lines, step| {

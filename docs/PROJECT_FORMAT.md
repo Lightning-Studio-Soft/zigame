@@ -702,6 +702,7 @@ name nobody has, a version that is none. The project opens without it.
 | --- | --- | --- |
 | `strict_save_keys` (1.1.0) | loading a save puts a saved entity back onto the scene's only when both have the same `Persist` key, or both have none | a saved entity with no key goes onto whatever `Persist` entity has its id in the scene, and one with a key onto one without |
 | `keep_new_variables` (1.1.0) | loading a save from before the game had a variable gives that variable the value the scene starts with | loading a save takes away every variable the save doesn't know, so a script that asks for one the game has gained since finds none |
+| `online_menus` (1.1.0) | while a match the game opened doesn't run (it joins, waits for players, was refused or is over), the world waits, the screens answer, and the scripts that run while paused go on | once the game opens a match, nothing in it runs or answers until the match starts, and never again if the join is refused or the match ends |
 
 A crash, a wrong message or a file nothing could read is fixed for every project: no game was built
 on it. **To add a change** (in zigame's own code), add a row to `behaviour.table` and a field to

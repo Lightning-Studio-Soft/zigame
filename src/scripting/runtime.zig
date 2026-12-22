@@ -361,8 +361,25 @@ pub const ScriptRuntime = struct {
         call: *const fn (ctx: *anyopaque, entity: Entity) ?u32,
     };
 
+    /// How a match stands, as `zigame.net.state()` says it.
+    pub const NetState = enum {
+        offline,
+        /// Asked to join; the host has not answered yet.
+        joining,
+        /// In, or hosting, and the match has not started.
+        waiting,
+        playing,
+        /// The host turned this copy away.
+        refused,
+        /// Over: the other side left, or the match could not go on.
+        stopped,
+    };
+
     /// Snapshot of live network session state returned to Lua (`zigame.net.*`).
     pub const NetInfo = struct {
+        state: NetState = .offline,
+        /// The match's last words, for a player to read; "" for none.
+        note: []const u8 = "",
         networked: bool = false,
         is_host: bool = false,
         started: bool = false,

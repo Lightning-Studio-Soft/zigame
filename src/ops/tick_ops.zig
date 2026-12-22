@@ -85,12 +85,17 @@ pub fn tick(self: *Session, dt: f32) void {
 pub fn advance(self: *Session, real_seconds: f64) u32 {
     // A networked game runs at the peers' pace, never this clock's alone.
     if (self.net_live) |live| {
-        self.steps_owed = 0;
         const ran = live.advance(self, real_seconds);
         // A leave the match's own tick asked for, now nothing of it is on
         // the stack (`net_ops.leave`).
         if (live.leave_requested) net_ops.leave(self);
-        return ran;
+        if (!net_ops.holdsWorld(self)) {
+            self.steps_owed = 0;
+            return ran;
+        }
+        // It does not run, so there is no peers' pace: the menus go on at
+        // this clock's, and on this machine's keys once it is over.
+        if (live.stopped) self.useLocalInput();
     }
     self.steps_owed += time_controls.stepsFor(real_seconds, stepScale(self));
     var steps: u32 = 0;
@@ -115,8 +120,14 @@ pub fn advance(self: *Session, real_seconds: f64) u32 {
 /// itself is kept, and is back the frame the screen goes. What `advance`
 /// folds a host's frame by and a window host's pacing line expects.
 pub fn stepScale(self: *const Session) f32 {
-    if (self.play_state != .playing or self.screens.pausesWorld()) return 1;
+    if (self.play_state != .playing or worldWaits(self)) return 1;
     return self.time_scale;
+}
+
+/// Whether the world of a game that plays stands still, and only its menus
+/// go on: a screen pauses it, or the match it opened does not run.
+fn worldWaits(self: *const Session) bool {
+    return self.screens.pausesWorld() or net_ops.holdsWorld(self);
 }
 
 /// **How a window host's frame draws the world** (docs/RENDERING.md ->
@@ -255,7 +266,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     screen_ops.tickScreens(self);
     lapSystem(self, .ui, &clock);
     // …so whether the world is frozen is decided after it, not before.
-    const world_frozen = self.screens.pausesWorld();
+    const world_frozen = worldWaits(self);
     // The movers that move things go before physics, so the step carries
     // what stands on a lift to where the lift is drawn this frame
     // (docs/PHYSICS.md -> "Moving platforms"); the rest of the behaviour

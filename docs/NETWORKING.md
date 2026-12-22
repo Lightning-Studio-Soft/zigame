@@ -17,6 +17,7 @@ src/net/
 │   └── Mux           several transports as one: a host's UDP socket and WebSocket listener
 ├── channel.zig       messages over datagrams: unreliable, reliable-ordered; acks, resends, the protocol version + game identity
 ├── session.zig       who is in the game: host/join, peer ids and player slots, pings, timeouts, the host's relay
+├── about.zig         what two copies say of themselves when they meet: which is older, in words ("Two versions that meet")
 ├── input_frame.zig   one player's tick in its input map's own size: pages of 64 digital and 8 axis actions
 ├── input_wire.zig    the input message, lockstep's and rollback's: acks for every slot + the frames a link lacks, run-length coded
 ├── input_links.zig   what both models share of it: each peer's acks, the message a link is owed, the host re-encoding per client
@@ -130,7 +131,7 @@ and the input message's button change may pass 32 bits; 5 since 2026-12-08: a `h
 the `welcome` names, `start` carries the digest interval, and another version is answered in
 its own, "Sessions" below; 4 since 2026-12-06: the `hello` names the joiner's sync model; 3 since
 2026-10-03: rollback's input message became `input_wire.zig`'s too, as lockstep's did in 2 on
-2026-10-02; a peer on another one is refused as "wrong version"), flags, the sender's peer id, the **game identity** (`game_id.zig`: a hash of
+2026-10-02; a peer on another one is turned away in words, "Two versions that meet" below), flags, the sender's peer id, the **game identity** (`game_id.zig`: a hash of
 `project.json` with its `name` left out, written back compactly, and the open scene — the GAME,
 not the copy, so two people's copies of one example meet whatever each named theirs; any other
 manifest key or scene byte is another game), this packet's `seq`, the newest packet `ack`ed and a
@@ -174,17 +175,10 @@ and the host logs whom it turned away (`net: turned away a joiner at <address>: 
 lockstep, and this match is state_sync`) and plays on. A name a script or a row gives that is no
 model plays the host's, and the log says so.
 
-**Another zigame version.** A `hello` on another `protocol_version`, for this game, is answered
-in the joiner's own version (`session.answerOtherVersion`: its header, acknowledging its packet,
-one reliable `refuse` with `wrong_version` and the host's version — the header and the message
-framing are what every version reads alike), where a packet of this version would be refused
-unread. From protocol 5 the joiner says `net: the host refused the join: it runs another version
-of zigame (network protocol 6, this one 5); both sides need the same version`; a build before 5
-reads "the host gave a reason this build does not know". The host logs `net: turned away a joiner
-at <address>: it runs another version of zigame (network protocol 4, this one 5)` and plays on. A
-host before 5 answers a newer joiner with nothing, so the joiner's no-answer line (after 10 s)
-asks whether it is this version of zigame. A peer id is never one a player still holds (the
-counter wraps after 254 joins and
+**Another version of the game, or of zigame,** is turned away in words that say which copy is
+older: "Two versions that meet", below.
+
+A peer id is never one a player still holds (the counter wraps after 254 joins and
 skips held ids). A relay or broadcast tries every peer: one whose reliable window is full misses that
 message (a reliable custom message is not resent to it) and costs the others nothing. The host tells everyone of everyone (`peer_joined`, `peer_left`), says `start` with the
 player count when the match begins, and **relays**: a client's frames and digests reach the
@@ -203,6 +197,51 @@ non-finite (`NaN`/`Inf`) floats on the wire.
 and counted (`Stats.inbox_dropped`), a kind nobody here reads is never kept, a match with no
 `Planet` drops edit messages and one with no scripts custom ones, and the scripts are handed at
 most 64 custom messages a frame (`live.max_custom_per_frame`).
+
+## Two versions that meet
+
+One player updated the game yesterday and the other did not. Two copies play together only when
+they are the same game (the game identity: `project.json` less its `name`, and the open scene) on a
+zigame that speaks the same protocol. When they are not, both sides say in a player's words which
+copy is the older one and who has to update. Nobody is told a protocol number.
+
+| Who | What it says |
+| --- | --- |
+| a joiner whose copy is older | `update the game: the host has a newer version (1.2.0; this is 1.1.0)` |
+| a joiner whose copy is newer | `the host has an older version of the game (1.1.0; this is 1.2.0): ask them to update it` |
+| the host of the older copy | `update the game: a player with a newer version (1.2.0; this is 1.1.0) could not join` |
+| the host of the newer copy | `a player with an older version of the game (1.1.0; this is 1.2.0) could not join: ask them to update it` |
+| both, with nothing to tell them apart by | the joiner: `the host's copy of the game is not the same as this one: update the game on both sides` |
+
+The versions are the game's own (`version` in `project.json`, so raise it with each build players
+get), or where those are the same or missing, the zigames the copies were made with: `(made with
+zigame 1.2.0; this one with 1.1.0)`. When the names differ too it may be another game altogether,
+and the words say both: `the host plays another game, or a newer version of this one (…)`. The host
+plays on.
+
+**Whoever joins may be a stranger**, and so may a host. Of what another copy says of its version only
+the numbers are shown, and that it is a `pre-release` when it is one: the rest of a version can be made
+to read as a web address. A text that is no version (`1.2.0`, `1.2.0-rc.1`) is taken for none. A host
+answers every joiner it turns away, and is told of one an address for the same answer in ten minutes,
+never two within five seconds (`src/net/turned_away.zig`).
+
+**How the two find out** (`src/net/about.zig`). A `hello`, a `welcome` and a refusal end with what
+the copy says of itself: the zigame it runs on, the game's version and its name, each a length and
+its bytes, 48 at most. A reader that knows nothing of it stops before it, so 1.0.0 reads the
+messages it always read. A `hello` on another protocol, or for another game identity, is answered
+in the joiner's own version and for the joiner's own game (`session.answerOther`): the header and
+the message framing are what every version reads alike, and any other packet would be dropped
+unread. ⚠ Every later version keeps that part where it is and adds after it.
+
+**A zigame before 1.1.0** says nothing of itself:
+
+- as the joiner it is told what it can read, and prints its own words for it;
+- as the host it answers another version with nothing. After 10 s the joiner says `no answer from
+  the host: it is off, out of reach, or has an older version of the game (ask them to update it)`.
+
+**Two zigames can play one match** when both speak the same protocol and the game is the same (one
+of the two ran it with `--this-engine`). Each side logs that they differ, and a desync between them
+says so first: a different zigame may compute a different world from the same input.
 
 ## Lockstep
 
@@ -842,7 +881,7 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
 
 - **`zigame.net.*` (and read-only `net.*` in the console / watches):** scripts query
   `is_networked()`, `is_host()`, `role()` (`"offline"` / `"host"` / `"client"`), `model()` (nil on a
-  joiner until the host's welcome names it),
+  joiner until the host's welcome names it), `state()` and `note()` ("A game's own menus", below),
   `local_slot()`, `peer_count()`, `rtt()`, and `players()` (`{ { peer, slot, rtt_ms }, ... }`).
   Write-mode scripts can also start or stop sessions via `host(port [, { model, players, max_players }])`,
   `join(address [, { model }])` (no `model`: the host's, "Sessions"), and `leave()` (asked from inside the match's own tick — `on_update`,
@@ -889,6 +928,49 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
 - **LAN beacon encoding (`src/net/lan_discovery.zig`):** compact `ZGL1` beacon encode/decode and
   TTL-pruned `LobbyTable` for local server browsers; it lists at most 64 games
   (`max_lobby_entries`: beacons are anyone's UDP, so a flood of made-up hosts stops there).
+
+### A game's own menus
+
+A game that hosts or joins from its own menu has a player waiting in front of it, and zigame draws no
+screen for that: the browser page and the editor say how a match stands, a packaged game says what its
+own screens say. Two calls tell a script:
+
+| `zigame.net.state()` | when |
+| --- | --- |
+| `"offline"` | there is no match |
+| `"joining"` | the host has not answered |
+| `"waiting"` | hosting, or in, and the match has not started |
+| `"playing"` | the match runs |
+| `"refused"` | the host turned this copy away |
+| `"stopped"` | the match is over: a player left, or the host did |
+
+`zigame.net.note()` is the match's last words, written for a player to read: who joined or left, that
+nobody answers, or which side has to update the game ("Two versions that meet"). It is `nil` when there
+are none.
+
+**While a match the game opened doesn't run, the world waits and the menus go on**, as behind a screen
+that pauses it: the screens answer, and the scripts with `runs_while_paused` run. A game finished on
+1.0.0 stands still as it did then, until you turn `online_menus` on (docs/PROJECT_FORMAT.md →
+"Behaviour"). A match that a command or a page opened always holds the whole game until it runs.
+
+What the game has to do itself is one script with `runs_while_paused` on its menu:
+
+```lua
+function on_update(self, dt)
+  local state = zigame.net.state()
+  if state == "playing" then
+    zigame.ui.hide("title")
+  elseif state ~= "offline" then
+    zigame.ui.set_text("status", zigame.net.note() or "Waiting for the other player")
+  end
+  if state == "refused" or state == "stopped" then zigame.net.leave() end
+end
+```
+
+- **Take the menu away on `"playing"`**, which every side reads first on the match's first tick. Taken
+  away while it waits, it can go a tick earlier on one side than on the other, and the two worlds differ.
+- **Leave a match that was refused or is over**: until then `host` and `join` answer false. They may
+  follow `leave()` in the same frame, for a "Try again" button.
 
 ## Procedural worlds over the network
 

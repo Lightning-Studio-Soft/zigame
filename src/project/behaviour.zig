@@ -59,12 +59,19 @@ pub const table = [_]Change{
         .now = "loading a save from before the game had a variable gives that variable the value the scene starts with",
         .before = "loading a save takes away every variable the save does not know, so a script that asks for one the game has gained since finds none",
     },
+    .{
+        .name = "online_menus",
+        .since = "1.1.0",
+        .now = "while a match the game opened does not run (it joins, waits for players, was refused or is over), the world waits, the screens answer, and the scripts that run while paused go on",
+        .before = "once the game opens a match, nothing in it runs or answers until the match starts, and never again if the join is refused or the match ends",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
 pub const Set = struct {
     strict_save_keys: bool = true,
     keep_new_variables: bool = true,
+    online_menus: bool = true,
 };
 
 comptime {

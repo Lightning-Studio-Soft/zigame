@@ -442,6 +442,8 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "is_host", luaNetIsHost);
     setFn(lua, "role", luaNetRole);
     setFn(lua, "model", luaNetModel);
+    setFn(lua, "state", luaNetState);
+    setFn(lua, "note", luaNetNote);
     setFn(lua, "local_slot", luaNetLocalSlot);
     setFn(lua, "peer_count", luaNetPeerCount);
     setFn(lua, "rtt", luaNetRtt);
@@ -5080,6 +5082,17 @@ fn luaNetModel(lua: *Lua) i32 {
     } else {
         _ = lua.pushString(info.model);
     }
+    return 1;
+}
+
+fn luaNetState(lua: *Lua) i32 {
+    _ = lua.pushString(@tagName(netInfoOf(ScriptRuntime.fromState(lua)).state));
+    return 1;
+}
+
+fn luaNetNote(lua: *Lua) i32 {
+    const note = netInfoOf(ScriptRuntime.fromState(lua)).note;
+    if (note.len == 0) lua.pushNil() else _ = lua.pushString(note);
     return 1;
 }
 
