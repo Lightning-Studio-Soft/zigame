@@ -127,6 +127,28 @@ pub const HostInput = struct {
     }
 };
 
+/// **What a person did that polling does not show**: a key or a button that
+/// went down (it may be up again by the time the state is read), and the
+/// wheel's notches. A window keeps it until a step of the game has seen it: a
+/// game that runs slower than the screen draws pictures without one.
+pub const Quick = struct {
+    down: HostInput = .{},
+    wheel: f32 = 0,
+
+    /// Into what the host has this frame.
+    pub fn into(self: *const Quick, held: *HostInput) void {
+        for (0..self.down.count) |index| held.add(self.down.get(index));
+        if (self.wheel != 0) held.setAxis(mouse_wheel_axis, self.wheel);
+    }
+
+    /// This frame ran `steps` steps: any at all, and it was seen.
+    pub fn stepped(self: *Quick, steps: u64) void {
+        if (steps == 0) return;
+        self.down.clear();
+        self.wheel = 0;
+    }
+};
+
 /// What `HostInput` used to be called, when it only carried keys. Kept as an
 /// alias so a host that only feeds keys reads the same as it always did.
 pub const HeldKeys = HostInput;

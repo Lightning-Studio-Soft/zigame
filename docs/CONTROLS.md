@@ -31,7 +31,8 @@ They are one file beside the saves, `player settings.json`, and never in the pro
 - Every change is in the file at once, over what stands there by then, so two games that run at the
   same time keep each other's, and nobody ever reads half of it. If it cannot be written, the change
   holds until the game ends, and whoever made it is told: the page says *Not saved*, `zigame player`
-  gives the reason and exit code 1, and the tool gives it in `kept`.
+  gives the reason and exit code 1, and the tool gives it in `kept`. A browser that refuses to keep it
+  says so in its console only ([Saves](WEB.md#saves)).
 
 **Whose settings count.** The file is a person's: read and written where a person plays, which is the
 editor's own Play, `zigame run` in a window, a packaged game and the browser. A play test, a replay, a

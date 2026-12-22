@@ -132,6 +132,8 @@ const Stand = struct {
     told: std.Io.Writer.Allocating = .init(allocator),
     /// Told, and not said yet.
     lines: usize = 0,
+    /// Told one, ever: before that it is neither at one nor done.
+    began: bool = false,
 
     const nothing: u8 = 0;
     const table: Sapi.Voice.Table = .{
@@ -159,6 +161,7 @@ const Stand = struct {
         self.told.writer.writeAll(if (flags & 2 != 0) "!" else "+") catch return -1;
         if (words) |some| {
             self.lines += 1;
+            self.began = true;
             self.told.writer.print("{f}", .{std.unicode.fmtUtf16Le(std.mem.span(some))}) catch return -1;
         }
         self.told.writer.writeByte('\n') catch return -1;
@@ -166,7 +169,8 @@ const Stand = struct {
     }
 
     fn getStatus(voice: *Sapi.Voice, status: *Sapi.Status, _: ?*?[*:0]u16) callconv(Sapi.calls) i32 {
-        status.* = .{ .state = if (from(voice).lines > 0) Sapi.Status.speaking else Sapi.Status.done };
+        const self = from(voice);
+        status.* = .{ .state = if (self.lines > 0) Sapi.Status.speaking else if (self.began) Sapi.Status.done else 0 };
         return 0;
     }
 
@@ -205,6 +209,15 @@ test "system voice: Windows is told a line when it is done with the one before, 
     voice.stop();
     voice.pump();
     try stand.expectTold("!four\n!\n");
+}
+
+test "system voice: the very first line on Windows waits for none before it" {
+    var stand: Stand = .{};
+    defer stand.told.deinit();
+    var voice: Sapi = .{ .voice = &stand.voice, .looked = true };
+    defer voice.deinit();
+    voice.say("hello", .after);
+    try stand.expectTold("+hello\n");
 }
 
 test "system voice: a page of a running game is heard, and closing the game is quiet" {

@@ -249,6 +249,8 @@ pub const Sapi = struct {
     voice: ?*Voice = null,
     waiting: Waiting = .{},
     looked: bool = false,
+    /// It took a line. Until then it answers that it is about to begin.
+    told: bool = false,
     /// The thread's COM is ours to give back.
     began: bool = false,
 
@@ -327,8 +329,8 @@ pub const Sapi = struct {
 
     pub fn say(self: *Sapi, words: []const u8, when: When) void {
         const voice = self.find() orelse return;
-        if (when == .now) self.waiting.clear() else if (self.waiting.count > 0 or isSpeaking(voice)) return self.waiting.add(words);
-        tell(voice, words, when);
+        if (when == .now) self.waiting.clear() else if (self.waiting.count > 0 or self.isSpeaking(voice)) return self.waiting.add(words);
+        self.tell(voice, words, when);
     }
 
     pub fn stop(self: *Sapi) void {
@@ -339,23 +341,25 @@ pub const Sapi = struct {
 
     pub fn pump(self: *Sapi) void {
         const voice = self.voice orelse return;
-        if (self.waiting.count == 0 or isSpeaking(voice)) return;
+        if (self.waiting.count == 0 or self.isSpeaking(voice)) return;
         const line = self.waiting.next() orelse return;
-        tell(voice, line.slice(), .after);
+        self.tell(voice, line.slice(), .after);
     }
 
-    fn tell(voice: *Voice, words: []const u8, when: When) void {
+    fn tell(self: *Sapi, voice: *Voice, words: []const u8, when: When) void {
         var wide: [voice_mod.max_words:0]u16 = undefined;
         const length = std.unicode.utf8ToUtf16Le(&wide, letters.whole(words, voice_mod.max_words)) catch return;
         wide[length] = 0;
         const flags = and_go_on | plain_words | if (when == .now) cut_short else 0;
         const result = voice.table.speak(voice, wide[0..length :0].ptr, flags, null);
-        if (result < 0) log.debug("a line was not said (0x{x})", .{@as(u32, @bitCast(result))});
+        if (result < 0) return log.debug("a line was not said (0x{x})", .{@as(u32, @bitCast(result))});
+        self.told = true;
     }
 
     /// Whether it is at what it was told, or about to begin. One that gives no
     /// answer is not waited for.
-    fn isSpeaking(voice: *Voice) bool {
+    fn isSpeaking(self: *const Sapi, voice: *Voice) bool {
+        if (!self.told) return false;
         var status: Status = .{};
         return voice.table.get_status(voice, &status, null) >= 0 and status.state & Status.done == 0;
     }

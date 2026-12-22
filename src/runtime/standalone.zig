@@ -420,9 +420,10 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     // input is recorded once when it goes down and once when it comes up rather
     // than every frame it is held.
     var recorded = local_players.Recorded{};
-    // Keys whose `key_down` arrived this frame; merged into `held` so a tap
-    // that is already back up by the time the state is polled is not lost.
-    var tapped = input_map.HostInput{};
+    // Keys whose `key_down` arrived this frame, and the wheel's notches; merged
+    // into `held` so a tap that is already back up by the time the state is
+    // polled is not lost.
+    var quick = input_map.Quick{};
     var summary = Summary{};
     var accumulator: f64 = 0;
     // The time each frame is told passed: one refresh, however unevenly the
@@ -450,21 +451,20 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         // 1. Events. The held set is polled below; a key that goes down and up
         //    inside one frame is caught here so a tap is never lost.
         var quit = false;
-        var wheel_y: f32 = 0;
         while (sdl3.events.poll()) |event| switch (event) {
             .quit, .terminating, .window_close_requested => quit = true,
             .key_down => |key| {
                 if (key.key == .escape and escapeQuits(session)) quit = true;
-                sdl_keys.noteDown(&tapped, key.scancode);
+                sdl_keys.noteDown(&quick.down, key.scancode);
             },
             .mouse_button_down => |mouse| switch (mouse.button) {
-                .left => tapped.add("Mouse1"),
-                .right => tapped.add("Mouse2"),
-                .middle => tapped.add("Mouse3"),
+                .left => quick.down.add("Mouse1"),
+                .right => quick.down.add("Mouse2"),
+                .middle => quick.down.add("Mouse3"),
                 else => {},
             },
             .mouse_wheel => |wheel| {
-                wheel_y += wheel.scroll_y;
+                quick.wheel += wheel.scroll_y;
             },
             else => {},
         };
@@ -496,14 +496,13 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             .others = &others,
             .match = session.matchPlayer() != null,
         }) else held.clear();
-        for (0..tapped.count) |index| held.add(tapped.get(index));
+        quick.into(&held);
         const mouse = sdl3.mouse.getState();
         const logical = window.handle.getSize() catch .{ 1, 1 };
         const physical = window.framebufferSize();
         if (logical[0] > 0 and logical[1] > 0) {
             held.pointer(mouse[1] * @as(f32, @floatFromInt(physical.width)) / @as(f32, @floatFromInt(logical[0])), mouse[2] * @as(f32, @floatFromInt(physical.height)) / @as(f32, @floatFromInt(logical[1])), .{ mouse[0].left, mouse[0].right, mouse[0].middle });
         }
-        if (wheel_y != 0) held.setAxis(input_map.mouse_wheel_axis, wheel_y);
         session.ui_width = physical.width;
         session.ui_height = physical.height;
         addMouseLook(&held);
@@ -571,7 +570,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             frame_dropped = stepped.dropped;
             if (stepped.over_time) over_time = true;
         }
-        if (summary.steps > steps_before) tapped.clear();
+        quick.stepped(summary.steps - steps_before);
 
         // 4. Hot reload: a saved script re-runs in place; a saved scene file
         //    replaces the world (which stops play, so play again).
