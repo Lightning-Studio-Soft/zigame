@@ -471,6 +471,8 @@ test {
     _ = @import("project/states_check.zig");
     _ = @import("project/limb_check.zig");
     _ = @import("util/nearest_name.zig");
+    // Where a text too long for its place is cut.
+    _ = @import("util/letters.zig");
     // `check` for fights: movesets, fighters, stages, the clips a model lacks
     // (reached otherwise only through validate.zig's body, so its tests never ran).
     _ = @import("project/fight_check.zig");

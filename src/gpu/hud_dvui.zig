@@ -395,6 +395,7 @@ pub const HudOverlay = struct {
         self.syncProjectFonts();
         self.beginFrame(width, height);
         outline_pictures_left = outline_picture_budget;
+        for (self.nodes.items) |*node| node.text = drawable(node.text);
         drawItems(width, height, items);
         drawNodes(self, width, height, self.nodes.items);
         _ = try self.win.end(.{ .manage_backend = false });
@@ -426,6 +427,13 @@ pub const HudOverlay = struct {
     }
 };
 
+/// `text` as a font can take it. A script may have cut a line by bytes
+/// (`line:sub(2)`), and dvui measures nothing but whole letters: what is none
+/// is a mark in its place.
+fn drawable(text: []const u8) []const u8 {
+    return dvui.toUtf8(dvui.currentWindow().arena(), text) catch "";
+}
+
 /// The widgets. A single overlay with an explicit rect (never `.expand`, which
 /// would ask the window how big it is) holding one label per item, each placed
 /// by hand so `Label.anchor`/`offset` mean exactly what they say.
@@ -440,9 +448,10 @@ fn drawItems(width: u32, height: u32, items: []const hud.Item) void {
 
     for (items, 0..) |item, index| {
         const font = styledFont(item.font, item.size_px, item.bold);
+        const text = drawable(item.text);
         // Measure, then place: the item's alignment says which corner of the
         // text box sits on its anchor point.
-        const measured = button_pictures.textSize(font, item.text);
+        const measured = button_pictures.textSize(font, text);
         // A pixel of slack: `ellipsize` is off, but a rect a hair under the
         // measured width would still clip the last glyph.
         const box: dvui.Rect = .{
@@ -470,7 +479,7 @@ fn drawItems(width: u32, height: u32, items: []const hud.Item) void {
             .border = .{},
         });
         defer group.deinit();
-        paintLine(0, item.text, font, .{ .x = margin, .y = margin, .w = box.w, .h = box.h }, style);
+        paintLine(0, text, font, .{ .x = margin, .y = margin, .w = box.w, .h = box.h }, style);
     }
 }
 

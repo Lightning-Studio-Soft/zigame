@@ -3,6 +3,7 @@
 //! that is not there. Which voices have no words is `access_check.zig`'s.
 const std = @import("std");
 const file = @import("subtitles.zig");
+const letters = @import("../util/letters.zig");
 const Project = @import("project.zig").Project;
 
 /// Everything wrong with the file, on `collector` (`validate.zig`'s). A
@@ -26,7 +27,7 @@ pub fn checkProject(allocator: std.mem.Allocator, project: *const Project, colle
     for (problems.items) |problem| try collector.add(if (problem.severe) .err else .warn, path, null, "{s}", .{problem.text});
     for (book.sounds) |*sound| {
         if (project.exists(sound.clip)) continue;
-        try collector.add(.warn, path, null, "\"{s}\" has words, and the project has no such sound", .{file.whole(sound.clip, 160)});
+        try collector.add(.warn, path, null, "\"{s}\" has words, and the project has no such sound", .{letters.whole(sound.clip, 160)});
     }
 }
 

@@ -9,6 +9,7 @@
 const std = @import("std");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const file = @import("../project/subtitles.zig");
+const letters = @import("../util/letters.zig");
 
 const Entity = sparse_set.Entity;
 
@@ -102,8 +103,8 @@ pub const Subtitles = struct {
     /// one before: a person says one thing at a time. So does a fourth line
     /// with the oldest.
     pub fn say(self: *Subtitles, line: Said, steps_a_second: f32) void {
-        const words = file.whole(line.text, file.max_text);
-        const name = file.whole(line.speaker, file.max_name);
+        const words = letters.whole(line.text, file.max_text);
+        const name = letters.whole(line.speaker, file.max_name);
         const seconds = if (line.seconds > 0) @min(line.seconds, file.max_seconds) else readingSeconds(words);
         if (words.len == 0) return;
         for (self.slice(), 0..) |*row, index| {
@@ -195,14 +196,14 @@ pub fn stepsOf(seconds: f32, steps_a_second: f32) u32 {
 /// **How long somebody needs to read `text`**: by its letters, where one of a
 /// script that writes a word with one or two counts for more.
 pub fn readingSeconds(text: []const u8) f32 {
-    var letters: f32 = 0;
+    var count: f32 = 0;
     var rest = text;
     while (rest.len > 0) {
         const length = @min(std.unicode.utf8ByteSequenceLength(rest[0]) catch 1, rest.len);
-        letters += if (isWide(rest[0..length])) 2.5 else 1;
+        count += if (isWide(rest[0..length])) 2.5 else 1;
         rest = rest[length..];
     }
-    return std.math.clamp(letters / letters_a_second + 0.3, least_seconds, most_seconds);
+    return std.math.clamp(count / letters_a_second + 0.3, least_seconds, most_seconds);
 }
 
 /// Whether a letter is one of those as wide as they are tall (Chinese,

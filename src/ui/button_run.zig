@@ -17,6 +17,7 @@ const action_map = @import("../runtime/action_map.zig");
 const action_shape = @import("../runtime/action_shape.zig");
 const button_names = @import("../runtime/button_names.zig");
 const player_options = @import("../runtime/player_options.zig");
+const letters = @import("../util/letters.zig");
 
 const Binding = action_map.Binding;
 const Family = button_names.Family;
@@ -152,16 +153,8 @@ pub fn write(writer: *std.Io.Writer, look: Look) std.Io.Writer.Error!void {
     if (isBare(look.shape, look.mark, look.legend)) return;
     try writer.writeAll(&encoded(first_shape + @as(u21, @backingInt(look.shape))));
     if (look.mark != .none) try writer.writeAll(&encoded(first_mark + @as(u21, @backingInt(look.mark))));
-    try writer.writeAll(cut(look.legend));
+    try writer.writeAll(letters.whole(look.legend, max_legend));
     try writer.writeAll(&encoded(last_char));
-}
-
-/// `legend` in the room a picture has, never half a letter.
-fn cut(legend: []const u8) []const u8 {
-    if (legend.len <= max_legend) return legend;
-    var end: usize = max_legend;
-    while (end > 0 and legend[end] & 0xC0 == 0x80) end -= 1;
-    return legend[0..end];
 }
 
 /// **What a player presses for `binding`**, as pictures: one, or for a chord

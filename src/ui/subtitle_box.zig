@@ -13,6 +13,7 @@ const button_run = @import("button_run.zig");
 const button_names = @import("../runtime/button_names.zig");
 const subtitles = @import("../runtime/subtitles.zig");
 const file = @import("../project/subtitles.zig");
+const letters = @import("../util/letters.zig");
 
 const Node = layout.Node;
 const Rect = layout.Rect;
@@ -190,7 +191,7 @@ fn appendBox(allocator: std.mem.Allocator, out: *std.ArrayList(Node), drawn: *co
 
 /// What a box shows, kept where its widgets can borrow it.
 fn keep(drawn: *Drawn, line: *const Line, most: f32) void {
-    const name = file.whole(line.speaker, drawn.name.len);
+    const name = letters.whole(line.speaker, drawn.name.len);
     @memcpy(drawn.name[0..name.len], name);
     drawn.name_len = @intCast(name.len);
     drawn.arrow_len = 0;

@@ -11,7 +11,7 @@ const button_run = @import("../ui/button_run.zig");
 const ops_mod = @import("ops.zig");
 const player_ops = @import("player_ops.zig");
 const reader_mod = @import("../ui/read_aloud.zig");
-const subtitles = @import("../project/subtitles.zig");
+const letters = @import("../util/letters.zig");
 const subtitle_ops = @import("subtitle_ops.zig");
 const ui = @import("../ui/mod.zig");
 const voice_mod = @import("../runtime/voice.zig");
@@ -84,7 +84,7 @@ pub fn setVoice(self: *Session, voice: ?voice_mod.Voice) void {
 
 fn speak(self: *Session, screen: []const u8, words: []const u8, when: voice_mod.When) void {
     if (words.len == 0) return;
-    const kept = subtitles.whole(words, max_traced);
+    const kept = letters.whole(words, max_traced);
     self.event_log.recordFmt(.read_aloud, null, screen, "{{\"text\":{f}}}", .{std.json.fmt(kept, .{})});
     if (!player_ops.isPersons(self) and !self.players.watched) return;
     const voice = self.voice orelse return;

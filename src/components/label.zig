@@ -14,6 +14,7 @@ const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
+const letters = @import("../util/letters.zig");
 const variables = @import("variables.zig");
 const ui_common = @import("ui_common.zig");
 
@@ -137,14 +138,11 @@ pub const Label = struct {
     /// Runtime only: whether `display` holds a substituted line.
     resolved: bool = false,
 
-    /// Set the text (truncated at 255 bytes, NUL-terminated). A pending
-    /// substitution is dropped: the new text is the truth until the next tick
-    /// resolves it again.
+    /// Set the text (the whole letters of its first 255 bytes,
+    /// NUL-terminated). A pending substitution is dropped: the new text is the
+    /// truth until the next tick resolves it again.
     pub fn setText(self: *Label, text: []const u8) void {
-        const copy_len = @min(text.len, max_text_len);
-        @memcpy(self.text[0..copy_len], text[0..copy_len]);
-        self.text[copy_len] = 0;
-        self.text_len = @intCast(copy_len);
+        ui_common.setString(&self.text, &self.text_len, text);
         self.clearResolved();
     }
 
@@ -164,10 +162,7 @@ pub const Label = struct {
 
     /// Record the substituted line (`labels.resolve`).
     pub fn setResolved(self: *Label, text: []const u8) void {
-        const copy_len = @min(text.len, max_text_len);
-        @memcpy(self.display[0..copy_len], text[0..copy_len]);
-        self.display[copy_len] = 0;
-        self.display_len = @intCast(copy_len);
+        ui_common.setString(&self.display, &self.display_len, text);
         self.resolved = true;
     }
 
@@ -175,8 +170,7 @@ pub const Label = struct {
     /// shows exactly that substituted line.
     pub fn showsResolved(self: *const Label, text: []const u8) bool {
         if (!self.resolved) return false;
-        const kept = text[0..@min(text.len, max_text_len)];
-        return std.mem.eql(u8, self.display[0..self.display_len], kept);
+        return std.mem.eql(u8, self.display[0..self.display_len], letters.whole(text, max_text_len));
     }
 
     /// Forget it: `getText` answers the authored text again.
@@ -271,11 +265,11 @@ pub fn resolveWith(world: *World, table: ?Strings, prompts: ?Prompts) void {
         }
         var buffer: [max_text_len + 1]u8 = undefined;
         var copy: [max_text_len + 1]u8 = undefined;
-        const length = @min(keyed.len, max_text_len);
-        @memcpy(copy[0..length], keyed[0..length]);
+        const kept = letters.whole(keyed, max_text_len);
+        @memcpy(copy[0..kept.len], kept);
         // A button's picture first: what is left is the game's variables.
         var pictured: [max_text_len + 1]u8 = undefined;
-        const line = if (prompts) |hook| variables.substitute(copy[0..length], hook.ctx, hook.call, &pictured) else copy[0..length];
+        const line = if (prompts) |hook| variables.substitute(copy[0..kept.len], hook.ctx, hook.call, &pictured) else copy[0..kept.len];
         const shown = variables.resolve(world, line, &buffer);
         const current = world.getComponent(entity, Label) orelse continue;
         if (current.showsResolved(shown)) continue;

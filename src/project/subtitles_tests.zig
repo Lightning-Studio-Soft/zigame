@@ -182,7 +182,7 @@ test "what cannot be used is left out, each with a sentence of its own" {
         \\lost: the sound "e.wav": "lines" is a list: [{"at": 0, "text": "We have one night."}]
         \\so: the sound "f.wav": "at" is seconds after it starts, 0 to 3600
         \\lost: the sound "f.wav" has a line without words ("text")
-        \\lost: the sound "g.wav": "wwwwwwwwww wwwwwwwwwwwww…" is longer than 191 letters and is cut off: give it "lines"
+        \\lost: the sound "g.wav": "wwwwwwwwww wwwwwwwwwwwww…" is cut off after 191 letters: give it "lines"
         \\so: the sound "assets/h.wav" is said by "Moira", who is not in "speakers"
         \\
     , out.written());
@@ -193,7 +193,21 @@ test "what cannot be used is left out, each with a sentence of its own" {
     try expectEqual(subtitles.max_text, book.find("g.wav").?.lines[0].text.len);
 }
 
-test "no more lines than a sound has room for, and never half a letter" {
+test "a line too long says how many of its letters are read, in any language" {
+    var out: std.Io.Writer.Allocating = .init(allocator);
+    defer out.deinit();
+    var text: std.Io.Writer.Allocating = .init(allocator);
+    defer text.deinit();
+    try text.writer.writeAll("{\"sounds\":{\"a.wav\":\"");
+    for (0..80) |_| try text.writer.writeAll("ก");
+    try text.writer.writeAll("\"}}");
+    var book = try told(text.written(), &out);
+    defer book.deinit();
+    try expectEqualStrings("lost: the sound \"a.wav\": \"กกกกกกกก…\" is cut off after 63 letters: give it \"lines\"\n", out.written());
+    try expectEqual(@as(usize, 63 * 3), book.sounds[0].lines[0].text.len);
+}
+
+test "no more lines than a sound has room for" {
     var text: std.Io.Writer.Allocating = .init(allocator);
     defer text.deinit();
     try text.writer.writeAll("{\"sounds\":{\"a.wav\":{\"lines\":[");
@@ -205,9 +219,6 @@ test "no more lines than a sound has room for, and never half a letter" {
     defer book.deinit();
     try expectEqual(@as(usize, subtitles.max_lines), book.sounds[0].lines.len);
     try expectEqualStrings("lost: the sound \"a.wav\" has more than 64 lines: the rest is left out\n", out.written());
-
-    try expectEqualStrings("ab", subtitles.whole("ab\u{e9}", 3));
-    try expectEqualStrings("ab\u{e9}", subtitles.whole("ab\u{e9}", 4));
 }
 
 test "a file that is no JSON object is refused, however deep it is" {

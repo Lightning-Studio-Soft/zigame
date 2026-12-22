@@ -347,6 +347,10 @@ Four ways for a widget to show something that changes, and one for a number:
 
 `@key` is resolved first, so a translated line may itself hold `{name}` bindings.
 
+**A `Text` and a `Button` have room for 191 bytes**: 191 letters of English, 95 of Russian, 63 of Thai or
+Japanese. A longer one in a screen's file is an error. A longer translation, or one a script sets, ends
+with the last whole letter there is room for: make two widgets of it.
+
 **What is authored is what is saved.** The braces stay in the component and in the file;
 the substituted line lives in a runtime `display` buffer nothing serialises, so the drawer
 still edits what was written and the state digest never sees the resolved text. That is

@@ -11,6 +11,7 @@ const asset_path = @import("../assets/asset_path.zig");
 const asset_usage = @import("../assets/usage.zig");
 const file = @import("../project/subtitles.zig");
 const theme = @import("../ui/theme.zig");
+const letters = @import("../util/letters.zig");
 const ui_bindings = @import("../ui/bindings.zig");
 
 const Allocator = std.mem.Allocator;
@@ -91,7 +92,7 @@ const Change = struct {
         if (request.name != null or request.color != null) return self.refuse("name and color are a speaker's: say them with speaker alone, without a sound", .{});
         const buffer = try self.arena.alloc(u8, asset_path.max_path_len);
         const clip = asset_path.normalize(buffer, request.sound) orelse return self.refuse("a sound of {d} letters is no file in the project: say it as assets/voice/gate.wav, up to {d}", .{ request.sound.len, buffer.len });
-        if (asset_path.escapesProject(clip) or !std.unicode.utf8ValidateSlice(clip)) return self.refuse("\"{s}\" is no file in the project", .{file.whole(request.sound, 96)});
+        if (asset_path.escapesProject(clip) or !std.unicode.utf8ValidateSlice(clip)) return self.refuse("\"{s}\" is no file in the project", .{letters.whole(request.sound, 96)});
         if (request.at) |at| if (!(at >= 0 and at <= file.max_at)) return self.refuse("at is seconds after the sound starts, 0 to {d}", .{file.max_at});
         const held = book.find(clip);
         if (request.remove) {
@@ -133,7 +134,7 @@ const Change = struct {
             if (name.len > file.max_name or !std.unicode.utf8ValidateSlice(name)) return self.refuse("name is what the player reads, up to {d} letters, or @a_key of strings.json", .{file.max_name});
         }
         if (request.color) |color| {
-            if (theme.parseHex(color) == null) return self.refuse("color is #rrggbb, not \"{s}\"", .{file.whole(color, 32)});
+            if (theme.parseHex(color) == null) return self.refuse("color is #rrggbb, not \"{s}\"", .{letters.whole(color, 32)});
         }
         if (request.name == null and request.color == null and book.speaker(id) != null) return bytes;
         return self.after(bytes, .{ .speaker = .{ .id = id, .name = request.name, .color = request.color } });

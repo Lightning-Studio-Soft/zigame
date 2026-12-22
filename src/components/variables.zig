@@ -15,6 +15,7 @@ const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const world_mod = @import("../ecs/world.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
+const letters = @import("../util/letters.zig");
 
 pub const FieldDescriptor = component_meta.FieldDescriptor;
 pub const RowsDescriptor = component_meta.RowsDescriptor;
@@ -90,10 +91,10 @@ pub const Variable = struct {
 };
 
 fn writeInto(buffer: []u8, length: *u8, value: []const u8) void {
-    const copy_len = @min(value.len, buffer.len - 1);
-    @memcpy(buffer[0..copy_len], value[0..copy_len]);
-    @memset(buffer[copy_len..], 0);
-    length.* = @intCast(copy_len);
+    const kept = letters.whole(value, buffer.len - 1);
+    @memcpy(buffer[0..kept.len], kept);
+    @memset(buffer[kept.len..], 0);
+    length.* = @intCast(kept.len);
 }
 
 /// A score of 10 reads `10`, never `1e1` and never `10.0`; 0.5 reads `0.5`.
@@ -274,7 +275,7 @@ pub const Substitution = enum { substituted, unknown, malformed };
 ///   how a typo survives a playtest — `zigame check` names it as well;
 /// - `{{` is a literal `{`, so a label can still show a brace;
 /// - an unclosed `{` is left alone;
-/// - text past `out`'s capacity is cut, never wrapped.
+/// - text past `out`'s capacity is cut between two letters, never wrapped.
 pub fn resolve(world: *const World, template: []const u8, out: []u8) []const u8 {
     const vars = tableConst(world);
     var writer: std.Io.Writer = .fixed(out);
@@ -305,7 +306,7 @@ pub fn resolve(world: *const World, template: []const u8, out: []u8) []const u8 
         }
         index = close + 1;
     }
-    return writer.buffered();
+    return letters.whole(writer.buffered(), out.len);
 }
 
 /// **The host's own names in a line** (`{action:jump}`): `template` with every
@@ -332,7 +333,7 @@ pub fn substitute(
         const close = std.mem.indexOfScalarPos(u8, template, index + 1, '}') orelse break;
         var buffer: [256]u8 = undefined;
         if (lookup(ctx, template[index + 1 .. close], &buffer)) |answer| {
-            writer.writeAll(template[from..index]) catch return writer.buffered();
+            writer.writeAll(template[from..index]) catch return letters.whole(writer.buffered(), out.len);
             if (answer.len > out.len - writer.buffered().len) return writer.buffered();
             writer.writeAll(answer) catch return writer.buffered();
             from = close + 1;
@@ -340,7 +341,7 @@ pub fn substitute(
         index = close + 1;
     }
     writer.writeAll(template[from..]) catch {};
-    return writer.buffered();
+    return letters.whole(writer.buffered(), out.len);
 }
 
 /// True when the text holds at least one `{name}` binding (`{{` does not count).

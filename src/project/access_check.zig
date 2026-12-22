@@ -13,6 +13,7 @@ const asset_usage = @import("../assets/usage.zig");
 const color_vision = @import("../runtime/color_vision.zig");
 const control_rows = @import("../runtime/control_rows.zig");
 const json_depth = @import("../util/json_depth.zig");
+const letters = @import("../util/letters.zig");
 const manifest_mod = @import("manifest.zig");
 const scene_files = @import("scene_files.zig");
 
@@ -248,7 +249,7 @@ const Reader = struct {
                 try found.add(null, "{d} more lines name a key or a button", .{self.spelled.items.len - index});
                 break;
             }
-            try found.add(item.path, "\"{s}\" names {s}, and a player may have given {s} another button: write {{action:{s}}} for it", .{ subtitles.whole(item.line, 120), item.key, item.action, item.action });
+            try found.add(item.path, "\"{s}\" names {s}, and a player may have given {s} another button: write {{action:{s}}} for it", .{ letters.whole(item.line, 120), item.key, item.action, item.action });
         }
         try self.silent(found);
     }
@@ -303,7 +304,7 @@ const Reader = struct {
             if (without.items.len == 1) "" else "s",
             if (without.items.len == 1) "has" else "have",
             try listed(self.arena, without.items),
-            subtitles.whole(without.items[0], 160),
+            letters.whole(without.items[0], 160),
         });
     }
 };
@@ -312,7 +313,7 @@ const Reader = struct {
 fn listed(arena: Allocator, names: []const []const u8) error{OutOfMemory}![]const u8 {
     var line: std.Io.Writer.Allocating = .init(arena);
     for (names[0..@min(names.len, most_named)], 0..) |name, index| {
-        line.writer.print("{s}{s}", .{ if (index == 0) "" else ", ", subtitles.whole(name, 160) }) catch return error.OutOfMemory;
+        line.writer.print("{s}{s}", .{ if (index == 0) "" else ", ", letters.whole(name, 160) }) catch return error.OutOfMemory;
     }
     if (names.len > most_named) line.writer.print(" and {d} more", .{names.len - most_named}) catch return error.OutOfMemory;
     return line.written();

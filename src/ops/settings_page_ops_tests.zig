@@ -647,6 +647,36 @@ test "settings_page: the line under the rows is whole in every theme, in a wide 
     }
 }
 
+test "settings_page: a translation longer than a line ends with a whole letter, in a hint and in what it says" {
+    // Three bytes a letter, and the cut at each place inside one.
+    const phrase = "ระบบเก็บปุ่มนี้ไว้ใช้เอง ";
+    for ([_][]const u8{ "", "a", "ab" }) |start| {
+        var game = try Game.init(input);
+        defer game.deinit();
+        const session = game.session;
+        var line: std.ArrayList(u8) = .empty;
+        defer line.deinit(allocator);
+        try line.appendSlice(allocator, start);
+        while (line.items.len < 300) try line.appendSlice(allocator, phrase);
+        try session.ops().setString(.{ .key = "settings.refused_system", .value = line.items });
+        try session.ops().setString(.{ .key = "options.sticks.dead_zone.hint", .value = line.items });
+
+        const seen = try Seen.open(&game, "controls");
+        try seen.walkTo("Jump", "Down");
+        try game.press("Return", 2);
+        try game.press("PrintScreen", 2);
+        const said = seen.says("Settings.hint");
+        try expect(std.mem.indexOf(u8, said, phrase) != null);
+        try expect(std.unicode.utf8ValidateSlice(said));
+
+        try game.press("PageDown", 2);
+        try seen.walkTo("Stick dead zone", "Down");
+        const hint = seen.says("Settings.hint");
+        try expect(std.mem.startsWith(u8, hint, start) and std.mem.indexOf(u8, hint, phrase) != null);
+        try expect(std.unicode.utf8ValidateSlice(hint));
+    }
+}
+
 test "settings_page: the engine's two screens measure clean on a television and in a small window" {
     var game = try Game.init(input);
     defer game.deinit();

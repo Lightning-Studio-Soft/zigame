@@ -231,7 +231,8 @@ Deliberate, and the price of that route:
 - **one line per label** — no wrapping, no `\n`. Several lines are several entities; a
   paragraph is a screen's `Text` (docs/UI.md).
 - **two weights** — regular and bold. No italic.
-- **255 bytes** of UTF-8 per label.
+- **255 bytes** of UTF-8 per label. A translation or a script's line that is longer ends with the last
+  whole letter there is room for.
 - **no background or border** behind the text; an outline or a shadow is what makes it
   read over a bright scene, and a panel behind it is a screen (docs/UI.md).
 - **one label per entity** — several tags over one thing are several entities.

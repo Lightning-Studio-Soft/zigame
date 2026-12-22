@@ -25,6 +25,7 @@
 const std = @import("std");
 const asset_path = @import("../assets/asset_path.zig");
 const json_depth = @import("../util/json_depth.zig");
+const letters = @import("../util/letters.zig");
 const ui_common = @import("../components/ui_common.zig");
 const theme = @import("../ui/theme.zig");
 
@@ -383,9 +384,12 @@ const Reader = struct {
             try self.tell(true, "the sound \"{s}\" has a line without words (\"text\")", .{shortened(clip)});
             return null;
         }
-        const kept = whole(text, max_text);
+        const kept = letters.whole(text, max_text);
         if (kept.len < text.len) {
-            try self.tell(true, "the sound \"{s}\": \"{s}…\" is longer than {d} letters and is cut off: give it \"lines\"", .{ shortened(clip), whole(text, 24), max_text });
+            // Counted as somebody who writes the line would: most scripts have
+            // room for fewer than there are bytes.
+            const room = std.unicode.utf8CountCodepoints(kept) catch kept.len;
+            try self.tell(true, "the sound \"{s}\": \"{s}…\" is cut off after {d} letters: give it \"lines\"", .{ shortened(clip), letters.whole(text, 24), room });
         }
         var line = with;
         line.text = try self.keep.dupe(u8, kept);
@@ -431,17 +435,9 @@ pub fn isSound(path: []const u8) bool {
     return false;
 }
 
-/// `text` in at most `limit` bytes, never half a letter.
-pub fn whole(text: []const u8, limit: usize) []const u8 {
-    if (text.len <= limit) return text;
-    var end = limit;
-    while (end > 0 and text[end] & 0xC0 == 0x80) end -= 1;
-    return text[0..end];
-}
-
 /// A name of the file's own in a sentence about it.
 fn shortened(name: []const u8) []const u8 {
-    return whole(name, 96);
+    return letters.whole(name, 96);
 }
 
 // ─── Writing it ────────────────────────────────────────────────────────────

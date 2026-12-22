@@ -27,6 +27,7 @@ const ui = @import("../ui/mod.zig");
 const button_run = @import("../ui/button_run.zig");
 const subtitle_box = @import("../ui/subtitle_box.zig");
 const world_label = @import("../ui/world_label.zig");
+const letters = @import("../util/letters.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 
 const Allocator = std.mem.Allocator;
@@ -145,7 +146,7 @@ pub fn say(self: *Session, line: subtitles.Said) void {
     state.now.say(line, stepsASecond());
 
     var words: [ui.bindings.max_line + 1]u8 = undefined;
-    const shown = file.whole(asRead(self, line.text, &words), most_told);
+    const shown = letters.whole(asRead(self, line.text, &words), most_told);
     const entity: ?Entity = if (line.source) |source| source else switch (line.from) {
         .entity => |from| from,
         else => null,
@@ -162,7 +163,7 @@ pub fn asRead(self: *Session, line: []const u8, buffer: *[ui.bindings.max_line +
     const words = resolved(self, line, buffer);
     if (!button_run.has(words)) return words;
     var drawn: [ui.bindings.max_line + 1]u8 = undefined;
-    const kept = file.whole(words, drawn.len);
+    const kept = letters.whole(words, drawn.len);
     @memcpy(drawn[0..kept.len], kept);
     return button_run.plain(drawn[0..kept.len], .{}, buffer);
 }

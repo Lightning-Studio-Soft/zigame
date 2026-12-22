@@ -31,6 +31,7 @@ const engine_screens = @import("engine_screens.zig");
 const input_ops = @import("input_ops.zig");
 const player_ops = @import("player_ops.zig");
 const screen_ops = @import("screen_ops.zig");
+const letters = @import("../util/letters.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 
 const Session = ops_mod.Session;
@@ -75,7 +76,7 @@ const Talk = union(enum) {
 pub const State = struct {
     talk: Talk = .none,
     /// What just happened, shown until the focus moves from there.
-    notice: [200]u8 = @splat(0),
+    notice: [ui.bindings.max_line]u8 = @splat(0),
     notice_len: u8 = 0,
     notice_at: page.Entity = page.null_entity,
     /// The page's own Back button was pressed.
@@ -418,10 +419,7 @@ fn notice(self: *Session, comptime what: []const u8, detail: anytype) void {
     const state = &self.settings_page;
     var writer: std.Io.Writer = .fixed(&state.notice);
     writer.print(what, detail) catch {};
-    var length = writer.end;
-    // Never half of a letter.
-    while (length > 0 and length == state.notice.len and state.notice[length - 1] & 0xC0 == 0x80) length -= 1;
-    state.notice_len = @intCast(length);
+    state.notice_len = @intCast(letters.whole(writer.buffered(), state.notice.len).len);
     state.notice_at = page.null_entity;
 }
 
