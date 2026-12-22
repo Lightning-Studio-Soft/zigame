@@ -78,8 +78,10 @@ pub fn listOf(arena: std.mem.Allocator, versions: []const []const u8, seed: u8, 
 /// A network with the fake releases behind it: the list at its URL, and each
 /// release's program at its own.
 pub const FakeNet = struct {
-    /// What the list's URL serves; "" is a 404.
+    /// What the newest release serves as the list; "" is a 404.
     list: []const u8 = "",
+    /// What the pre-release channel's release serves as the list.
+    channel_list: []const u8 = "",
     /// Fail every request, as a machine with no network does.
     offline: bool = false,
     /// Serve these bytes for every program instead of the release's own.
@@ -87,25 +89,32 @@ pub const FakeNet = struct {
     /// Wait before the program's last byte until this is true.
     go_on: ?*std.atomic.Value(bool) = null,
     asked: std.ArrayList([]u8) = .empty,
+    /// How long each of `asked` was given.
+    limits: std.ArrayList(update.Limits) = .empty,
 
     const update = @import("update.zig");
 
     pub fn fetcher(self: *FakeNet) update.Fetcher {
-        return .{ .context = self, .vtable = &.{ .fetch = fetch } };
+        return .{ .context = self, .vtable = &.{ .fetch = fetch, .fetchWithin = fetchWithin } };
     }
 
     fn fetch(context: *anyopaque, url: []const u8, sink: *std.Io.Writer) update.FetchError!void {
+        return fetchWithin(context, url, sink, .{});
+    }
+
+    fn fetchWithin(context: *anyopaque, url: []const u8, sink: *std.Io.Writer, limits: update.Limits) update.FetchError!void {
         const self: *FakeNet = @ptrCast(@alignCast(context));
         {
             const copy = allocator.dupe(u8, url) catch return error.OutOfMemory;
             errdefer allocator.free(copy);
+            self.limits.append(allocator, limits) catch return error.OutOfMemory;
             self.asked.append(allocator, copy) catch return error.OutOfMemory;
         }
         if (self.offline) return error.FetchFailed;
-        if (std.mem.eql(u8, url, list_mod.latest_url)) {
-            if (self.list.len == 0) return error.FetchFailed;
-            return sink.writeAll(self.list) catch error.WriteFailed;
-        }
+        for (list_mod.places, [_][]const u8{ self.list, self.channel_list }) |place, list| if (std.mem.eql(u8, url, place)) {
+            if (list.len == 0) return error.FetchFailed;
+            return sink.writeAll(list) catch error.WriteFailed;
+        };
         const start = "https://example.invalid/v";
         if (!std.mem.startsWith(u8, url, start) or !std.mem.endsWith(u8, url, "/zigame")) return error.FetchFailed;
         const version = url[start.len .. url.len - "/zigame".len];
@@ -124,6 +133,7 @@ pub const FakeNet = struct {
     pub fn deinit(self: *FakeNet) void {
         for (self.asked.items) |url| allocator.free(url);
         self.asked.deinit(allocator);
+        self.limits.deinit(allocator);
     }
 };
 

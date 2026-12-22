@@ -405,6 +405,7 @@ test {
     _ = @import("assets/texture.zig");
     _ = @import("cli/command_session.zig");
     _ = @import("cli/commands.zig");
+    _ = @import("cli/update_commands.zig");
     _ = @import("editor/asset_drop.zig");
     _ = @import("editor/assets_sheet.zig");
     _ = @import("editor/asset_thumbs.zig");

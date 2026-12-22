@@ -182,6 +182,11 @@ zig-out/bin/zigame update new-key <secret-key-file>          # maintainers: make
 zig-out/bin/zigame update sign <downloads-dir> <version> <secret-key-file>   # maintainers: write the release's signed
                                                # zigame-update.json beside its downloads (size, SHA-256, URL of each); it expires
                                                # 180 days after signing: sign a release that is still the newest again before then
+zig-out/bin/zigame update sign-engines <pins-dir> <out-dir> <secret-key-file>   # maintainers: write the signed list of every
+                                               # release, zigame-engines.json, from one runtimes.json a release (<version>.json);
+                                               # tools/release/engine_list.sh gathers them from GitHub and runs this.
+                                               # --replaced 1.0.1/macos-aarch64: take that one program although the published
+                                               # list names another, as its file was replaced on purpose since
 zig-out/bin/zigame update finish-msi <install-dir> [start [<project-dir>]]   # started by zigame itself from a copy outside the install:
                                                # waits for its editors to close, checks the .msi against its signed list again,
                                                # runs msiexec /qn on it, keeps it for rollback, and opens the project again

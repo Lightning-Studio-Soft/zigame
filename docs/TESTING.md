@@ -2713,7 +2713,7 @@ base, and `tools/ci/changes.sh` says which checks they need. The first rule a pa
 | `web/` | `zig build web-check` and the tests that read it |
 | `tools/web/` | `zig build web-check` |
 | `tools/perf_check/` | `zig build test:rest`: the tools', perf-check's and the server's tests |
-| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
+| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, `tools/ci/engine_list_test.sh`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
 | `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, the rest of `tools/ci/` and `.github/workflows/`, `.github/actions/` | all of the above: it can reach any test |
 | `CLAUDE.md`, `.claude/`, `.gitignore`, `flake.*`, `Taskfile.yml`, the rest of `.github/` | nothing |
 

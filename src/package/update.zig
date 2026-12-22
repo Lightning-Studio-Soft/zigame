@@ -545,10 +545,19 @@ pub const Fetcher = struct {
         /// (Tripo, docs/ASSETS.md → "Tripo"). Null for a fetcher that only
         /// GETs; `send` then refuses rather than send something else.
         send: ?*const fn (context: *anyopaque, request: SendRequest, sink: *std.Io.Writer) FetchError!u16 = null,
+        /// `fetch` within `limits`. Null for a fetcher with no clock of its
+        /// own, as a test's is: it is asked through `fetch`.
+        fetchWithin: ?*const fn (context: *anyopaque, url: []const u8, sink: *std.Io.Writer, limits: Limits) FetchError!void = null,
     };
 
     pub fn fetch(self: Fetcher, url: []const u8, sink: *std.Io.Writer) FetchError!void {
         return self.vtable.fetch(self.context, url, sink);
+    }
+
+    /// `fetch`, given up when `limits` say so.
+    pub fn fetchWithin(self: Fetcher, url: []const u8, sink: *std.Io.Writer, limits: Limits) FetchError!void {
+        const function = self.vtable.fetchWithin orelse return self.fetch(url, sink);
+        return function(self.context, url, sink, limits);
     }
 
     /// `VTable.send`, or `FetchFailed` from a fetcher without it.
@@ -556,6 +565,14 @@ pub const Fetcher = struct {
         const function = self.vtable.send orelse return FetchError.FetchFailed;
         return function(self.context, request, sink);
     }
+};
+
+/// What one download may take, and who may stop it (`Fetcher.fetchWithin`).
+pub const Limits = struct {
+    /// Milliseconds, when that is less than the fetcher's own budget.
+    budget_ms: ?u32 = null,
+    /// Read all the time, so a stop ends it even while nothing arrives.
+    watch: ?*const Watch = null,
 };
 
 /// One request beyond a plain download (`Fetcher.send`): a method, a bearer
@@ -587,8 +604,11 @@ pub const HttpFetcher = struct {
     user_agent: []const u8 = "zigame-updater/1",
 
     pub fn fetcher(self: *HttpFetcher) Fetcher {
-        return .{ .context = self, .vtable = &.{ .fetch = fetchImpl, .send = sendImpl } };
+        return .{ .context = self, .vtable = &.{ .fetch = fetchImpl, .send = sendImpl, .fetchWithin = fetchWithinImpl } };
     }
+
+    /// How often a download reads whether it is told to stop.
+    const watch_look_ms: u32 = 50;
 
     /// Which side of `send`'s budget race answered first.
     const SendRace = union(enum) {
@@ -655,13 +675,19 @@ pub const HttpFetcher = struct {
     /// Which side of the budget race answered first.
     const Race = union(enum) {
         request: FetchError!void,
-        timer: void,
+        timer: FetchError,
     };
 
     fn fetchImpl(context: *anyopaque, url: []const u8, sink: *std.Io.Writer) FetchError!void {
+        return fetchWithinImpl(context, url, sink, .{});
+    }
+
+    fn fetchWithinImpl(context: *anyopaque, url: []const u8, sink: *std.Io.Writer, limits: Limits) FetchError!void {
         const self: *HttpFetcher = @ptrCast(@alignCast(context));
         if (!std.mem.startsWith(u8, url, "http://") and !std.mem.startsWith(u8, url, "https://")) return FetchError.BadUrl;
-        if (self.budget_ms == 0) return self.request(url, sink);
+        const own = if (self.budget_ms == 0) std.math.maxInt(u32) else self.budget_ms;
+        const budget = @min(own, limits.budget_ms orelse own);
+        if (budget == std.math.maxInt(u32) and limits.watch == null) return self.request(url, sink);
 
         var results: [2]Race = undefined;
         var select: std.Io.Select(Race) = .init(self.io, &results);
@@ -671,7 +697,7 @@ pub const HttpFetcher = struct {
             select.cancelDiscard();
             return self.request(url, sink);
         };
-        select.async(.timer, HttpFetcher.wait, .{ self.io, self.budget_ms });
+        select.async(.timer, HttpFetcher.givenUp, .{ self.io, budget, limits.watch });
         const first = select.await() catch {
             select.cancelDiscard();
             return FetchError.FetchFailed;
@@ -679,8 +705,25 @@ pub const HttpFetcher = struct {
         select.cancelDiscard();
         return switch (first) {
             .request => |result| result,
-            .timer => FetchError.Timeout,
+            .timer => |why| why,
         };
+    }
+
+    /// Answers when a download is given up, and why: its time is over, or
+    /// `watch` was told to stop.
+    fn givenUp(io: std.Io, milliseconds: u32, watch: ?*const Watch) FetchError {
+        const told = watch orelse {
+            wait(io, milliseconds);
+            return FetchError.Timeout;
+        };
+        var left = milliseconds;
+        while (left > 0) {
+            if (told.cancelled()) return FetchError.FetchFailed;
+            const look = @min(left, watch_look_ms);
+            std.Io.sleep(io, .fromMilliseconds(look), .awake) catch break;
+            left -= look;
+        }
+        return FetchError.Timeout;
     }
 
     fn wait(io: std.Io, milliseconds: u32) void {
@@ -719,8 +762,9 @@ pub const HttpFetcher = struct {
 
 /// **A download another thread watches, and may stop**: the bytes so far, of
 /// how many, and a request to stop. The download's writer reads `stop` at
-/// every write and fails once it is set (zigame's own update line,
-/// docs/EDITOR.md → "A newer zigame").
+/// every write and fails once it is set, and the real fetcher reads it while
+/// nothing arrives (zigame's own update line, docs/EDITOR.md → "A newer
+/// zigame").
 pub const Watch = struct {
     // `usize`, not `u64`: wasm32 has no 64-bit atomics, and the browser
     // build compiles this file (a count past it saturates).
@@ -729,7 +773,7 @@ pub const Watch = struct {
     total: std.atomic.Value(usize) = .init(0),
     stop: std.atomic.Value(bool) = .init(false),
 
-    /// Ask the download to stop: it ends at its next write.
+    /// Ask the download to stop.
     pub fn cancel(self: *Watch) void {
         self.stop.store(true, .release);
     }
@@ -1244,7 +1288,7 @@ pub fn downloadCounting(
     if (watch) |told| told.tellTotal(target.size);
     defer received.* = guard.written + guard.writer.end;
 
-    try fetcher.fetch(target.url, &guard.writer);
+    try fetcher.fetchWithin(target.url, &guard.writer, .{ .watch = watch });
     try guard.writer.flush();
     try hashed.writer.flush();
     try file_writer.end();

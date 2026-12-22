@@ -134,7 +134,7 @@ fn copyInto(store: *const store_mod.Store, arena: Allocator, source: []const u8,
     try store_mod.writeWhole(arena, store.io, try std.fs.path.join(arena, &.{ root, ignore_file }), ignore_contents);
     // The proof beside an engine only the signed list names.
     const proof = try std.fs.path.join(arena, &.{ from, list_mod.file_name });
-    const list: ?[]const u8 = Dir.cwd().readFileAlloc(store.io, proof, arena, .limited(list_mod.max_bytes)) catch |err| switch (err) {
+    const list: ?[]const u8 = Dir.cwd().readFileAlloc(store.io, proof, arena, list_mod.file_limit) catch |err| switch (err) {
         error.FileNotFound => null,
         else => return err,
     };

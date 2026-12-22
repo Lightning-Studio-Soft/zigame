@@ -6,6 +6,7 @@ const std = @import("std");
 const api = @import("../ops/api.zig");
 const agent_api = @import("../agent/api.zig");
 const runtimes = @import("../package/runtimes.zig");
+const engine_list_publish = @import("../package/engine_list_publish.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
 const OldWord = @import("../ecs/old_name.zig").OldWord;
 /// What an old command or flag is called now.
@@ -368,9 +369,10 @@ pub const TrustAction = enum { ls, add, rm };
 /// `zigame update <action>`: `check` asks GitHub for the newest zigame now;
 /// `apply` updates this copy of zigame and `rollback` goes back
 /// (docs/PACKAGING.md → "zigame updates itself"); `finish-msi` is the MSI
-/// install's helper, started by zigame itself; `new-key` and `sign` are the
-/// maintainer's, making the release's signed `zigame-update.json`.
-pub const UpdateAction = enum { check, apply, rollback, channel, @"finish-msi", @"new-key", sign };
+/// install's helper, started by zigame itself; `new-key`, `sign` and
+/// `sign-engines` are the maintainer's, making the release's signed
+/// `zigame-update.json` and `zigame-engines.json`.
+pub const UpdateAction = enum { check, apply, rollback, channel, @"finish-msi", @"new-key", sign, @"sign-engines" };
 /// `zigame engine <action>`: the versions known and kept, or download one.
 pub const EngineAction = enum { ls, fetch, keep };
 /// `zigame behaviour <dir> <action>`: list the changes, or turn one.
@@ -692,6 +694,10 @@ pub const Invocation = struct {
     /// `build --target <os-arch>`: package for that platform with its pinned
     /// runtime (`runtimes.zig`); null is this machine.
     target: ?runtimes.Target = null,
+    /// `update sign-engines --replaced 1.0.1/macos-aarch64`: the released
+    /// programs that were replaced after the list published before was made,
+    /// comma-separated and each checked here.
+    replaced: ?[]const u8 = null,
     /// `publish-workflow --targets windows-x86_64,linux-x86_64`: the platforms
     /// to build, comma-separated and each checked here; null is every pinned one.
     targets: ?[]const u8 = null,
@@ -1975,6 +1981,8 @@ fn dispatch(words: Invocation) ParseError!Invocation {
                 .@"new-key" => .{ .min = 1, .max = 1 },
                 // `<downloads folder> <version> <secret key file>`
                 .sign => .{ .min = 3, .max = 3 },
+                // `<pins folder> <out folder> <secret key file>`
+                .@"sign-engines" => .{ .min = 3, .max = 3 },
             });
         },
         // `zigame engine [ls [dir]] | fetch <version>`: the person's own
@@ -2304,6 +2312,10 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
             if (runtimes.Target.parse(std.mem.trim(u8, key_text, " ")) == null) return error.InvalidOptionValue;
         }
         invocation.targets = value;
+    } else if (std.mem.eql(u8, key, "replaced")) {
+        var programs = std.mem.splitScalar(u8, value, ',');
+        while (programs.next()) |program| if (engine_list_publish.named(program) == null) return error.InvalidOptionValue;
+        invocation.replaced = value;
     } else if (std.mem.eql(u8, key, "target")) {
         invocation.target = runtimes.Target.parse(value) orelse return error.InvalidOptionValue;
     } else if (std.mem.eql(u8, key, "bump")) {
@@ -2754,6 +2766,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame update channel [stable|pre-release]", .text = "Which zigame releases are offered, kept in the editor's own editor.json: stable (full releases only, the default) or pre-release (betas and release candidates too). With no word it prints the channel. The version check, Update and restart, Install updates automatically and zigame update apply all follow it, and only a version newer than the one running is ever offered: back on stable, a release candidate stays until a newer full release, and one downloaded for the next start is dropped. Nothing is fetched. Exit 1 for a word that names no channel (docs/PACKAGING.md -> \"zigame updates itself\")." },
     .{ .syntax = "zigame update new-key <secret-key-file>", .text = "Maintainers: make zigame's release key. Writes the secret half to <secret-key-file> (never over an existing file; readable by you alone; keep it out of every repository) and prints the public half, which goes into src/package/update_release_key.zig." },
     .{ .syntax = "zigame update sign <downloads-dir> <version> <secret-key-file>", .text = "Maintainers: write <downloads-dir>/zigame-update.json, the release's signed list: the size, SHA-256 and release URL of each zigame download in the folder (zigame-windows-x86_64.zip and .msi, zigame-macos-aarch64.app.tar.gz, zigame-linux-x86_64.AppImage and .tar.gz), signed with the secret key; it expires 180 days after signing. Attach it to the release with the downloads." },
+    .{ .syntax = "zigame update sign-engines <pins-dir> <out-dir> <secret-key-file> [--replaced <version>/<platform>,...]", .text = "Maintainers: write <out-dir>/zigame-engines.json, the signed list of every release: each version's program for each platform, with its release URL, size and SHA-256, from a folder of pins (a release's runtimes.json, named <version>.json). A zigame made before a release learns from it which engine to fetch for a project. Nothing is signed when a pin is not a release's, when a release named by the list already published (that zigame-engines.json, put in <pins-dir>) is missing or changed, or when the key is not the one built into zigame. --replaced 1.0.1/macos-aarch64 takes that one program although it is not the one the published list names, because its file was replaced on purpose since, and prints the size and digest it had and has. It expires 180 days after signing; tools/release/engine_list.sh gathers the pins and runs this." },
     .{ .syntax = "zigame update finish-msi <install-dir> [start [<project-dir>]]", .text = "Started by zigame itself, from a copy outside the install: waits for every editor of an MSI install to close, checks the downloaded .msi against its signed list again, runs it with msiexec /qn (a per-user upgrade), keeps it for rollback, and with start opens zigame again (on the project that was open). The updater window shows its steps, when there is a display." },
     .{ .syntax = "zigame planet <dir> stats [--json]", .tool = "planet_stats" },
     .{ .syntax = "zigame planet <dir> regenerate <id> [--at x,y,z] [--radius R] [--json]", .tool = "regenerate_region" },
@@ -2855,7 +2868,7 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownTripoAction => "tripo takes key set|clear|status, or a project and check, generate, poll, download, clean, import, jobs or budget (`zigame tripo . check prop art/refs/crate.png`)",
         error.UnknownDocsWhat => "docs takes one subject: components (`zigame docs components`)",
         error.UnknownTrustAction => "trust action must be ls, add <dir> or rm <dir> (`zigame trust add ./cloned-game`)",
-        error.UnknownUpdateAction => "update takes check, apply, rollback, channel, new-key or sign (`zigame update check`: is a newer zigame out?)",
+        error.UnknownUpdateAction => "update takes check, apply, rollback, channel, new-key, sign or sign-engines (`zigame update check`: is a newer zigame out?)",
         error.UnknownUpgradeAction => "upgrade takes again, report, take or leave after the folder (`zigame upgrade . --try`, then `zigame upgrade . take`)",
         error.UnknownBehaviourAction => "behaviour takes ls, on or off after the folder (`zigame behaviour .`, then `zigame behaviour . on <name>`)",
         error.UnknownSavesAction => "saves takes ls, keep <slot> or check after the folder (`zigame saves .`, then `zigame saves . keep slot1 --name v1`)",

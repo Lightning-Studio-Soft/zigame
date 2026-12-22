@@ -1370,6 +1370,59 @@ zigame's or is past its expiry, or `channel-pre` names a newer version already; 
 for the same release is copied again. Nothing is signed there: zigame believes the copy only by
 its signature (`tools/ci/channel_pre_test.sh` runs it against a fake `gh`).
 
+Last, the list of every release is made again, for the same release: the next section.
+
+### The list of every release
+
+`zigame-engines.json` names every release, with the address, size and SHA-256 of its program for
+each platform. A zigame carries the pins of the releases before it; the list is how it learns of
+one made after it, such as 1.0.1 after 1.1.0, so a project made with that version can have it
+("Engines kept side by side", below). Make it after every release, full or pre-release:
+
+```bash
+tools/release/engine_list.sh <secret-key-file>    # needs gh (signed in), jq and a built zigame
+```
+
+It comes after everything else of a release, the signed Mac files too (`tools/mac/sign_release.sh`,
+with its `runtimes.json` uploaded): the list names each file by its digest, so a file replaced later
+is not the one it names.
+
+The script uploads nothing. It reads the `runtimes.json` of every release on GitHub (and the pin
+committed in `src/package/runtimes/` where a release has none), has `zigame update sign-engines`
+write and sign `zig-out/engine-list/zigame-engines.json`, and prints the two commands that publish
+it, with the newest full release's tag filled in:
+
+```bash
+gh release upload v1.1.0 zig-out/engine-list/zigame-engines.json --repo Lightning-Studio-Soft/zigame --clobber
+gh release upload channel-pre zig-out/engine-list/zigame-engines.json --repo Lightning-Studio-Soft/zigame --clobber
+```
+
+A zigame asks those two places in that order (`engine_store_list.places`), and goes on to the next
+when one has no list, can't be reached, has not served it after 15 seconds, or serves one that was
+altered or has expired. So a release made a minute ago, whose list isn't attached yet, hides nothing.
+Another place is one more line there: the list is believed by its signature, wherever it comes from.
+
+Nothing is signed, and the script says which release and why, when:
+
+- a release's `runtimes.json` can't be read, or names another version than its tag;
+- the list published before is there and can't be downloaded, so nothing would hold the new one to it;
+- a release is not what it was: its programs differ from its committed pin, or a release in the
+  list published before is gone or changed. A release is never taken back and never changed. The one
+  way past it is for a file that was replaced on purpose after its list was published:
+  `--replaced 1.0.1/macos-aarch64` takes that release's program for that platform as it is now, and
+  prints the size and digest it had and the ones it has. Everything else is still held to. A zigame
+  that fetched the earlier file asks to fetch the new one once it reads the new list;
+- the key is not the one built into zigame (`src/package/update_release_key.zig`), as no zigame
+  would believe the list.
+
+The list is good for 180 days, as `zigame-update.json` is. Run the script again before then, new
+release or not: an expired list fetches nothing (the releases a zigame has pins for never need it).
+A zigame that has a list takes another only when it ends no sooner, so that an old one served
+again hides no release. So a list always ends later than the one published before: when that one
+was signed by a clock that was ahead, the new one ends a second after it, and the command says so.
+`tools/ci/engine_list_test.sh` runs the script against a fake `gh`, and
+`src/package/engine_list_publish_tests.zig` signs with a key of its own.
+
 ### Engines kept side by side
 
 A game is made with one version of zigame: `project.json` → `engine`. Other versions are kept
@@ -1399,12 +1452,13 @@ and `engine fetch` replaces it. The digests come from two places:
 
 - **The pins in this zigame** (`src/package/runtimes/<version>.json`): every release older than it.
   They need no network and win over the list.
-- **`zigame-engines.json`**, the signed list on the newest release. It names the releases made after
-  this zigame on an older line, such as 1.0.1. The rules are `zigame-update.json`'s: nothing in it
-  is read before its signature verifies with the release key built into zigame
-  (`update_release_key.zig`), an older list never replaces a newer one, and after its `expires` it
-  fetches nothing. An engine only the list names keeps a copy of that list beside it, so it can
-  still be checked with no network and after the list expired.
+- **`zigame-engines.json`**, the signed list of every release ("The list of every release", above).
+  It names the ones made after this zigame, such as 1.0.1 on an older line. It is read from the
+  newest release, and from the pre-release channel's when that one has no good list. The rules are
+  `zigame-update.json`'s: nothing in it is read before its signature verifies with the release key
+  built into zigame (`update_release_key.zig`), an older list never replaces a newer one, and after
+  its `expires` it fetches nothing. An engine only the list names keeps a copy of that list beside
+  it, so it can still be checked with no network and after the list expired.
 
 A fix on the project's line (1.0.1 for a project on 1.0.0) is named beside it, and is never taken
 by itself: the version that runs is the one `project.json` names.
@@ -1424,9 +1478,6 @@ engine; on Windows it starts it, waits, and ends with its exit code. The engine 
 (`ZIGAME_ENGINE_LAUNCH`, the id of the process the mark is for), and a zigame told so never starts
 another, so two versions can't hand a project back and forth. Only a release hands over:
 `release.yml` builds with `-Drelease=true`.
-
-Maintainers: a release that fixes an older line has to be in the list on the **newest** release, or
-no zigame learns of it. `engine_store_list.render` writes the list in its signed form.
 
 ### Upgrading a project
 
@@ -1449,7 +1500,7 @@ yes on its approval card, every time) and `upgrade_report`. All of them call one
 **What a try does.**
 
 1. It copies the project to `<cache>/zigame/upgrades/<name>-<16 hex of its path>/copy/`, beside
-   `engines/`, leaving out `.git`, `.zigame`, `.zig-cache` and `zig-out`. The project is not
+   `engines/`, leaving out `.git`, `.zigame`, `.zig-cache`, `zig-out` and `dist`. The project is not
    touched until you take it. A project has one try at a time. A link to a file is copied as that
    file. A project with a link to a folder is refused before anything is copied, as the copy would be
    without that folder: put the folder itself in the link's place for the upgrade, and the link back

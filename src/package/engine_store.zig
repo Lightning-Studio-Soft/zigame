@@ -41,6 +41,9 @@ pub const project_dir = ".zigame/engine";
 
 /// How long one download may take.
 pub const budget_ms: u32 = update_engine.budget_ms;
+/// How long one place may take to serve the list, a few KB: the next place
+/// waits for it.
+pub const list_budget_ms: u32 = 15 * 1000;
 /// The requests' only `user-agent`: no version, no id.
 pub const user_agent = "zigame-engine/1";
 
@@ -176,7 +179,7 @@ pub const Store = struct {
     }
 
     fn listAt(self: *const Store, arena: Allocator, path: []const u8) Allocator.Error!?list_mod.List {
-        const bytes = Dir.cwd().readFileAlloc(self.io, path, arena, .limited(list_mod.max_bytes)) catch |err| switch (err) {
+        const bytes = Dir.cwd().readFileAlloc(self.io, path, arena, list_mod.file_limit) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
         };
@@ -274,12 +277,17 @@ pub const Store = struct {
     pub const FetchOptions = struct {
         fetcher: update.Fetcher,
         version: []const u8,
-        list_url: []const u8 = list_mod.latest_url,
+        /// Where the list is asked for, in this order (`engine_store_list.places`).
+        list_urls: []const []const u8 = &list_mod.places,
         /// Tests: the clock the list's `expires` is read against (Unix
         /// seconds); null is the machine's.
         now_seconds: ?i64 = null,
         /// How much has arrived, and the way to stop it.
         watch: ?*update.Watch = null,
+
+        fn stopped(self: *const FetchOptions) bool {
+            return if (self.watch) |watch| watch.cancelled() else false;
+        }
     };
 
     /// **Download `version` into the person's store**, checked against what
@@ -326,35 +334,80 @@ pub const Store = struct {
         return .{ .outcome = .fetched, .bytes = entry.size, .path = path };
     }
 
-    /// Fetch the list of releases into the store, when a person asked.
-    /// `.refreshed`, or why not; the list kept before stays then.
+    /// Fetch the list of releases into the store, when a person asked: from
+    /// each place in turn, until one serves a good list that names
+    /// `options.version`. With no version named every place is asked, and the
+    /// list made last is kept. `.refreshed`, or why no place had a good one;
+    /// the list kept before stays then.
     pub fn refreshList(self: *const Store, arena: Allocator, options: FetchOptions) Allocator.Error!Outcome {
         const dir = self.dir orelse return .no_store;
         if (self.public_key.len == 0) return .list_refused;
+        const now = options.now_seconds orelse std.Io.Timestamp.now(self.io, .real).toSeconds();
+        var newest: ?Served = null;
+        var refused: ?Outcome = null;
+        for (options.list_urls) |url| {
+            if (options.stopped()) return .cancelled;
+            const served = switch (try self.listFrom(arena, options, url, now)) {
+                .good => |good| good,
+                .bad => |why| {
+                    refused = worseOf(refused, why);
+                    continue;
+                },
+            };
+            if (newest == null or served.list.expires > newest.?.list.expires) newest = served;
+            if (options.version.len > 0 and served.list.release(options.version) != null) break;
+        }
+        if (options.stopped()) return .cancelled;
+        const found = newest orelse return refused orelse .list_unreachable;
+        // An older list served again would hide a release already known.
+        if (try self.keptList(arena)) |before| if (before.expires > found.list.expires) return .refreshed;
+        makeFolder(self.io, dir, dir) catch return .not_private;
+        const path = try std.fs.path.join(arena, &.{ dir, list_mod.file_name });
+        writeWhole(arena, self.io, path, found.bytes) catch return .write_failed;
+        return .refreshed;
+    }
+
+    /// A list one place served, checked, and its bytes as they came.
+    const Served = struct { bytes: []const u8, list: list_mod.List };
+
+    /// The list at `url`: signed by the release key and in date, or why it
+    /// counts for nothing.
+    fn listFrom(self: *const Store, arena: Allocator, options: FetchOptions, url: []const u8, now: i64) Allocator.Error!union(enum) { good: Served, bad: Outcome } {
         var body: std.Io.Writer.Allocating = .init(arena);
         var guard_buffer: [4096]u8 = undefined;
         var guard = update.Guarded.init(&body.writer, list_mod.max_bytes, &guard_buffer);
-        options.fetcher.fetch(options.list_url, &guard.writer) catch |err| {
-            log.warn("{s}: {s}", .{ options.list_url, @errorName(err) });
-            return .list_unreachable;
+        serve(options, url, &guard) catch |err| {
+            const too_long = guard.written > guard.limit;
+            log.warn("{s}: {s}", .{ url, if (too_long) "longer than any list of releases, so it was not read" else @errorName(err) });
+            return .{ .bad = if (too_long) .list_refused else .list_unreachable };
         };
-        guard.writer.flush() catch return .list_unreachable;
         const bytes = body.written();
-        const fetched = list_mod.open(arena, bytes, self.public_key) catch |err| switch (err) {
+        const list = list_mod.open(arena, bytes, self.public_key) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => {
-                log.warn("{s}: {s}: nothing in it is believed", .{ options.list_url, @errorName(err) });
-                return .list_refused;
+                log.warn("{s}: {s}: nothing in it is believed", .{ url, @errorName(err) });
+                return .{ .bad = .list_refused };
             },
         };
-        const now = options.now_seconds orelse std.Io.Timestamp.now(self.io, .real).toSeconds();
-        if (now > fetched.expires) return .list_expired;
-        // An older list served again would hide a release already known.
-        if (try self.keptList(arena)) |before| if (before.expires > fetched.expires) return .refreshed;
-        makeFolder(self.io, dir, dir) catch return .not_private;
-        const path = try std.fs.path.join(arena, &.{ dir, list_mod.file_name });
-        writeWhole(arena, self.io, path, bytes) catch return .write_failed;
-        return .refreshed;
+        if (now > list.expires) {
+            log.warn("{s}: past the date it was signed for", .{url});
+            return .{ .bad = .list_expired };
+        }
+        return .{ .good = .{ .bytes = bytes, .list = list } };
+    }
+
+    /// The whole of what `url` serves as the list, in the time a list may take.
+    fn serve(options: FetchOptions, url: []const u8, guard: *update.Guarded) (update.FetchError || std.Io.Writer.Error)!void {
+        try options.fetcher.fetchWithin(url, &guard.writer, .{ .budget_ms = list_budget_ms, .watch = options.watch });
+        try guard.writer.flush();
+    }
+
+    /// Of two places that had no good list, the answer a person has to know
+    /// first: one that was altered, then one out of date, then no network.
+    fn worseOf(before: ?Outcome, now: Outcome) Outcome {
+        const had = before orelse return now;
+        for ([_]Outcome{ .list_refused, .list_expired }) |worse| if (had == worse or now == worse) return worse;
+        return now;
     }
 
     fn download(self: *const Store, arena: Allocator, options: FetchOptions, entry: runtimes.Entry, target: runtimes.Target, path: []const u8) !Outcome {
@@ -388,7 +441,7 @@ pub const Store = struct {
     /// A copy of the store's list beside an engine only it names.
     fn placeList(self: *const Store, arena: Allocator, from: []const u8, folder: []const u8) !void {
         const source = try std.fs.path.join(arena, &.{ from, list_mod.file_name });
-        const bytes = try Dir.cwd().readFileAlloc(self.io, source, arena, .limited(list_mod.max_bytes));
+        const bytes = try Dir.cwd().readFileAlloc(self.io, source, arena, list_mod.file_limit);
         try writeWhole(arena, self.io, try std.fs.path.join(arena, &.{ folder, list_mod.file_name }), bytes);
     }
 };

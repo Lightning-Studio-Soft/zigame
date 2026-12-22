@@ -1374,6 +1374,8 @@ pub const writeProjectToolsJson = package_tools.writeProjectToolsJson;
 test {
     // `bench` with `chrome_trace` through the tool, on a real session.
     _ = @import("bench_tool_tests.zig");
+    // `replay` of a recording another zigame made.
+    _ = @import("replay_tool_tests.zig");
     // "Publish from GitHub" through the tool, on a real session.
     _ = @import("publish_workflow_tool_tests.zig");
     // The scene tools on a real session.
