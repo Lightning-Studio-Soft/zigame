@@ -123,8 +123,9 @@ pub const Driver = struct {
     steps_per_tick: u32 = 1,
     /// Lockstep: steps of the current tick run so far; 0 at a tick's start.
     step_phase: u32 = 0,
-    /// Lockstep: every button pressed in a frame since a frame last went out,
-    /// so a tap between two ticks (or during a stall) still reaches the game.
+    /// Lockstep and rollback: every button pressed in a frame since a frame
+    /// last went out, so a tap between two of lockstep's slower ticks, or in a
+    /// frame the match waits in, still reaches the game.
     pressed_since: input_frame_mod.Frames(1) = .{},
     /// The match's frames: their shape, the map's at the first frame
     /// (`shapeFrames`), and the driver's own buffers of them.
@@ -322,7 +323,8 @@ pub const Driver = struct {
 
     /// **One 60 Hz frame.** `local` is what this machine's slot presses now;
     /// with `run_tick` false the frame keeps the wire and the bookkeeping
-    /// going and simulates nothing (the run is over, or the game is paused).
+    /// going and simulates nothing (a picture between two ticks, the run is
+    /// over, or the game is paused), and `local` is not read.
     /// Answers whether a fixed step was simulated. A frame of one page: a
     /// map of more actions plays through `frameWith`.
     pub fn frame(self: *Driver, session: *Session, local: InputFrame, run_tick: bool) error{OutOfMemory}!bool {
@@ -337,23 +339,11 @@ pub const Driver = struct {
         if (self.which == .lockstep) self.configureLockstep(session);
         try self.shapeFrames(session);
         const pages = self.inputs.pages;
-        const kept = @min(local.len, pages);
         switch (self.which) {
             .lockstep => |*step| {
-                const pressed = self.pressed_since.at(0);
-                for (pressed[0..kept], local[0..kept]) |*since, page| since.buttons |= page.buttons;
-                if (self.step_phase == 0) {
-                    // A tick's first frame: what this slot presses goes out
-                    // for `tick + delay`, with every button pressed since a
-                    // frame last went out.
-                    const sent = self.sent.at(0);
-                    @memset(sent, .{});
-                    @memcpy(sent[0..kept], local[0..kept]);
-                    for (sent, pressed) |*page, since| page.buttons |= since.buttons;
-                    const filled = step.local_filled;
-                    step.submitLocal(sent) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
-                    if (step.local_filled != filled) @memset(pressed, .{});
-                }
+                if (run_tick) self.notePressed(local);
+                // A frame goes out in a tick's first step.
+                if (self.step_phase == 0) try self.submit(step, local, run_tick);
                 step.update() catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
                 if (!run_tick) return false;
                 if (self.step_phase == 0) {
@@ -369,7 +359,8 @@ pub const Driver = struct {
                 return true;
             },
             .rollback => |*roll| {
-                roll.submitLocal(local) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
+                if (run_tick) self.notePressed(local);
+                try self.submit(roll, local, run_tick);
                 roll.update() catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
                 const plan = roll.plan();
                 const inputs = self.inputs.run(0, max_players);
@@ -419,6 +410,32 @@ pub const Driver = struct {
                 },
             },
         }
+    }
+
+    fn notePressed(self: *Driver, local: []const InputFrame) void {
+        const pressed = self.pressed_since.at(0);
+        const kept = @min(local.len, pressed.len);
+        for (pressed[0..kept], local[0..kept]) |*since, page| since.buttons |= page.buttons;
+    }
+
+    /// **What this slot presses goes out for `tick + delay`**, with every
+    /// button pressed since a frame last went out. One frame is one tick's: a
+    /// picture between two has nothing new, and only sends again what the
+    /// others have not said they got.
+    fn submit(self: *Driver, model: anytype, local: []const InputFrame, run_tick: bool) error{OutOfMemory}!void {
+        if (!run_tick) {
+            model.send_due = true;
+            return;
+        }
+        const sent = self.sent.at(0);
+        const pressed = self.pressed_since.at(0);
+        const kept = @min(local.len, sent.len);
+        @memset(sent, .{});
+        @memcpy(sent[0..kept], local[0..kept]);
+        for (sent, pressed) |*page, since| page.buttons |= since.buttons;
+        const filled = model.local_filled;
+        model.submitLocal(sent) catch |err| if (err == error.OutOfMemory) return error.OutOfMemory;
+        if (model.local_filled != filled) @memset(pressed, .{});
     }
 
     /// **The match's frames, at its first frame**: the shape of this side's

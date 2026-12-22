@@ -367,10 +367,11 @@ pub const Live = struct {
         return self;
     }
 
-    /// Leave the session and free everything. `session` is the one driven.
-    /// **What this machine's slot presses this frame**: the bot's walk, or the
-    /// keys and pads through the map, as many pages as the map's frames
-    /// have (sized again only when the map changes them).
+    /// **What this machine's slot presses in this tick**: the bot's walk, or
+    /// the keys and pads through the map, as many pages as the map's frames
+    /// have (sized again only when the map changes them). Read once a tick
+    /// that real time owes, a wait included, so a tap and a hold are as long
+    /// on a fast screen as on a slow one; the last one again without a tick.
     fn localFrame(self: *Live, session: *Session, run_tick: bool) []const input_frame_mod.InputFrame {
         const pages = input_frame_mod.Shape.of(&session.input_map).network().pages();
         if (self.local.pages != pages) {
@@ -378,14 +379,16 @@ pub const Live = struct {
             self.local.widen(self.allocator, pages) catch {};
         }
         const local = self.local.at(0);
+        if (!run_tick) return local;
         if (self.bot) |*walk| {
             const walked = self.walked.at(0);
-            if (run_tick) walk.step(&session.input_map, walked);
+            walk.step(&session.input_map, walked);
             @memcpy(local[0..@min(local.len, walked.len)], walked[0..@min(local.len, walked.len)]);
         } else session.captureInputPages(1, local);
         return local;
     }
 
+    /// Leave the session and free everything. `session` is the one driven.
     pub fn destroy(self: *Live, session: *Session) void {
         self.net.leave(self.netNow());
         if (self.edit_sync) |*es| es.deinit();

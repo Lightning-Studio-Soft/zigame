@@ -91,7 +91,8 @@ pressed, from their own keys and in their own time: a frame says that `throw` we
 has been held for 0.4 s. So they cost no byte more than the action they are (`zigame net simulate` of a
 game with nine actions, two players, 150 ms and 5 % loss: 2,998 bytes a second for each in lockstep and
 4,618 in state sync, with plain buttons and with taps, holds, double taps, repeats and contexts alike),
-a match that waits does not make a hold longer, and two players may have quite different keys. The
+a match that waits does not make a hold longer, and two players may have quite different keys. This
+machine's keys are read once a tick, so a tap and a hold are as long at 240 pictures a second as at 20. The
 **contexts** are the world's (`InputContext`, docs/PROJECT_FORMAT.md → "Contexts"): each machine reads
 those of the player it is in the match, the host's say in state sync.
 
@@ -300,7 +301,8 @@ slower ticks (`--delay 3` at 30 Hz is 100 ms), a digest stays once a second, and
 count the driver answers (`net_simulate`'s `ticks`, the live log, gate 25c) stays in fixed
 steps. A button pressed in a frame no tick sends (between two ticks, or during a stall) goes
 out with the next frame sent, so a one-frame tap still reaches the game
-(`tick_rate_tests.zig`). Rollback and state sync ignore it: they send and step every frame.
+(`tick_rate_tests.zig`); in rollback one pressed in a wait frame does too. Rollback and state sync
+ignore the rate: they send and step every frame.
 Swarmfall runs at 30 Hz, as its crowd always stepped.
 
 ## Rollback

@@ -48,8 +48,15 @@ const Match = struct {
     project: test_project.Created,
     network: *sim_network.SimNetwork,
     sessions: [2]*Session,
+    /// Where `play` is, in microseconds: now, and each machine's next picture.
+    now_us: f64 = 0,
+    next_us: [2]f64 = @splat(0),
 
     fn init(model: live_mod.Model, conditions: sim_network.Conditions) !Match {
+        return initWith(model, conditions, null);
+    }
+
+    fn initWith(model: live_mod.Model, conditions: sim_network.Conditions, input_delay: ?u32) !Match {
         var project = try test_project.create();
         errdefer project.deinit();
         try test_project.writeFile(project.root, "scripts/player.lua", script);
@@ -64,7 +71,7 @@ const Match = struct {
         }
         const network = try sim_network.SimNetwork.create(allocator, 2, conditions, 4);
         errdefer network.destroy();
-        const options = live_mod.Options{ .model = model, .expected_players = 2, .digest_interval = 30 };
+        const options = live_mod.Options{ .model = model, .expected_players = 2, .digest_interval = 30, .input_delay = input_delay };
         var sessions: [2]*Session = undefined;
         for (&sessions) |*session| {
             session.* = try Session.open(allocator, std.testing.io, project.root);
@@ -87,6 +94,26 @@ const Match = struct {
             for (self.sessions) |session| _ = session.advance(1.0 / 60.0);
             self.network.advanceMicros(16_667);
         }
+    }
+
+    /// `seconds` of real time on two screens of their own, `rates` pictures a
+    /// second, with Space down on both keyboards or up.
+    fn play(self: *Match, rates: [2]f64, seconds: f64, down: bool) !void {
+        const until = self.now_us + seconds * std.time.us_per_s;
+        while (true) {
+            const which: usize = if (self.next_us[0] <= self.next_us[1]) 0 else 1;
+            if (self.next_us[which] >= until) break;
+            self.moveTo(self.next_us[which]);
+            try self.sessions[which].scriptInput().?.setKey("Space", down);
+            _ = self.sessions[which].advance(1.0 / rates[which]);
+            self.next_us[which] += std.time.us_per_s / rates[which];
+        }
+        self.moveTo(until);
+    }
+
+    fn moveTo(self: *Match, us: f64) void {
+        self.network.advanceMicros(@as(u64, @trunc(us)) - @as(u64, @trunc(self.now_us)));
+        self.now_us = us;
     }
 
     /// `key` on machine `which`'s own keyboard for `frames_down` frames.
@@ -149,6 +176,83 @@ test "rollback: taps, holds and contexts of two players at 150 ms and 5% loss ar
 
 test "state sync: the host decides who drives, and the joiner's own taps, holds and contexts arrive as actions" {
     try playTogether(.state_sync);
+}
+
+/// Six quick taps, a press too long for a tap (0.2 s) and too short for a hold
+/// (0.3 s), then a hold: by the clock, on screens of `rates` pictures a second.
+fn tapByTheClock(model: live_mod.Model, rates: [2]f64) !void {
+    errdefer std.debug.print("{s} at {d} and {d} pictures a second\n", .{ @tagName(model), rates[0], rates[1] });
+    var match = try Match.init(model, .{ .latency_ms = 20 });
+    defer match.deinit();
+    match.frames(90);
+    for (match.sessions) |session| try expect(session.net_live.?.isRunning());
+    for (0..6) |_| {
+        try match.play(rates, 0.08, true);
+        try match.play(rates, 0.2, false);
+    }
+    try match.play(rates, 0.25, true);
+    try match.play(rates, 0.5, false);
+    for (0..2) |on| {
+        for ([_][]const u8{ "One", "Two" }) |name| {
+            const at = match.at(on, name);
+            errdefer std.debug.print("{s} on machine {d}: {d:.0} jumps, held for {d:.0} ticks\n", .{ name, on + 1, at[1], at[2] * 100 });
+            try std.testing.expectApproxEqAbs(@as(f32, 6), at[1], 2e-3);
+            try std.testing.expectApproxEqAbs(@as(f32, 0), at[2], 2e-3);
+        }
+    }
+    // Half a second: 0.3 s until it counts, and the 12 ticks after them, a
+    // picture of the slowest screen more or less.
+    try match.play(rates, 0.5, true);
+    try match.play(rates, 0.5, false);
+    for (0..2) |on| {
+        for ([_][]const u8{ "One", "Two" }) |name| {
+            const at = match.at(on, name);
+            errdefer std.debug.print("{s} on machine {d}: {d:.0} jumps, held for {d:.0} ticks\n", .{ name, on + 1, at[1], at[2] * 100 });
+            try std.testing.expectApproxEqAbs(@as(f32, 6), at[1], 2e-3);
+            try std.testing.expectApproxEqAbs(@as(f32, 0.12), at[2], 0.035);
+        }
+    }
+    const last = try match.sessions[1].net_live.?.status(allocator);
+    defer Session.freeNetStatus(allocator, last);
+    try expect(last.desync_tick == null);
+}
+
+const screens = [_][2]f64{ .{ 20, 60 }, .{ 144, 20 }, .{ 240, 144 }, .{ 60, 240 } };
+
+test "lockstep: a tap and a hold last as long at 20, 60, 144 and 240 pictures a second" {
+    for (screens) |rates| try tapByTheClock(.lockstep, rates);
+}
+
+test "rollback: a tap and a hold last as long at 20, 60, 144 and 240 pictures a second" {
+    for (screens) |rates| try tapByTheClock(.rollback, rates);
+}
+
+test "state sync: a tap and a hold last as long at 20, 60, 144 and 240 pictures a second" {
+    for (screens) |rates| try tapByTheClock(.state_sync, rates);
+}
+
+test "a tap let go in a frame the match waits in still counts, in lockstep and in rollback" {
+    for ([_]live_mod.Model{ .lockstep, .rollback }) |model| {
+        errdefer std.debug.print("{s}\n", .{@tagName(model)});
+        // The others' frames take ten ticks to come and the delay is one: they
+        // wait again and again, in rollback once it has guessed eight ticks.
+        var match = try Match.initWith(model, .{ .latency_ms = 165 }, 1);
+        defer match.deinit();
+        match.frames(120);
+        for (match.sessions) |session| try expect(session.net_live.?.isRunning());
+        for (0..30) |tap| {
+            const length = 0.05 + @as(f64, @floatFromInt(tap % 4)) / 60.0;
+            try match.play(.{ 60, 60 }, length, true);
+            try match.play(.{ 60, 60 }, 0.3 + @as(f64, @floatFromInt(tap % 7)) / 60.0, false);
+        }
+        try match.play(.{ 60, 60 }, 1, false);
+        for (0..2) |on| {
+            for ([_][]const u8{ "One", "Two" }) |name| {
+                errdefer std.debug.print("{s} on machine {d}: {d:.0} jumps of 30\n", .{ name, on + 1, match.at(on, name)[1] });
+                try std.testing.expectApproxEqAbs(@as(f32, 30), match.at(on, name)[1], 2e-3);
+            }
+        }
+    }
 }
 
 test "a component reads the stick of the player on the other machine" {
