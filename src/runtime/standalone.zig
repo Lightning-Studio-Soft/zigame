@@ -526,13 +526,14 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
         // 3. Fixed simulation steps from the real elapsed time.
         const now = window.getTime();
         const interval = now - last_time;
-        accumulator += frame_clock.next(@min(interval, max_frame_seconds));
+        const real_seconds = frame_clock.next(@min(interval, max_frame_seconds));
         last_time = now;
         lap = lapPart(&parts, .input, &window, lap);
         var over_time = false;
         const steps_before = summary.steps;
         var frame_dropped: u32 = 0;
         if (options.watch) |recording| {
+            frame_steps_mod.owe(session, &accumulator, real_seconds);
             while (accumulator >= Session.fixed_dt) {
                 if (session.frame > recording.lastFrame()) {
                     watched_all = true;
@@ -553,6 +554,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             // The live driver decides how many ticks the peers allow; the
             // seconds count the loop's own (a match waiting for a player
             // still ends when asked).
+            accumulator += real_seconds;
             summary.steps += session.advance(accumulator);
             summary.simulated_seconds += accumulator;
             accumulator = 0;
@@ -563,7 +565,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
             // As many steps as it owes, until they have cost a step's worth
             // of real time: a game whose steps cost more slows down rather
             // than owing every frame more (`frame_steps.zig`).
-            const stepped = frame_steps_mod.run(session, &accumulator, &summary.simulated_seconds, options.seconds);
+            const stepped = frame_steps_mod.run(session, real_seconds, &accumulator, &summary.simulated_seconds, options.seconds);
             summary.steps += stepped.steps;
             summary.dropped_steps += stepped.dropped;
             frame_dropped = stepped.dropped;
@@ -639,6 +641,7 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
                 .steps = frame_steps,
                 .dropped = frame_dropped,
                 .shown_ns = session.shownNanoseconds(presentation),
+                .time_scale = session.stepScale(),
                 .parts_ns = parts,
             };
             pacing_window.note(frame);

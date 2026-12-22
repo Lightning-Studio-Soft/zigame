@@ -760,9 +760,12 @@ state digest after the same number of frames** as a run at 1x, fast-forward like
 frame after frame in a second session). What that rules out is `tick(dt * scale)`: a
 quarter-length step would change every physics contact and every digest.
 
-- The one place the scale is applied is **`Session.advance(real_seconds)`**, the call a
-  host makes once per rendered frame (`game.runEditorWith`, and `ui_dump.Scene` in the
-  pane tests). It folds the frame's wall time into the steps owed — counted in *steps*,
+- The one place that says the scale is **`Session.stepScale`**, with the player's own
+  `game.speed` in it (docs/CONTROLS.md). The game's window asks it where it counts the steps it
+  owes (`runtime/frame_steps.zig`); the editor and the browser do through
+  **`Session.advance(real_seconds)`**, the call a host makes once per rendered frame
+  (`game.runEditorWith`, and `ui_dump.Scene` in the pane tests). `advance` folds the frame's
+  wall time into the steps owed — counted in *steps*,
   because an f32 `fixed_dt` is a hair over 1/60 and a seconds accumulator turns sixty
   quarter-speed frames into 14 steps instead of 15 — caps a stall at 0.25 s, and runs the
   whole steps. Stopped or paused it ticks at real time (the audio preview, the bindings),
