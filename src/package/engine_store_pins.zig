@@ -12,6 +12,7 @@ pub const versions = [_][]const u8{
     "1.0.0",
     "1.1.0-rc.1",
     "1.1.0-rc.2",
+    "1.1.0-rc.3",
 };
 
 /// Each version's pin, as committed.

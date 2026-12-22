@@ -21,6 +21,35 @@ commits; the next release lists the commits since that tag.
 
 ## [Unreleased]
 
+## [1.1.0-rc.3] - 2026-12-22
+
+The editor again: settings you can find, a picture of every checkpoint, a Record that ends with a
+video, a chat that holds still, and a window that closes at once.
+
+### Added
+
+#### The editor and the agent
+
+- **A settings page:** a gear in the title bar (`Ctrl+,`) opens pages with a search, in place of one long list. What is behind a sheet is blurred. <!-- e8a5be4 -->
+- **The agent's button:** the button under the chat names the model at work ("Opus 5.6"), holds **Plan first**, and is red while permission prompts are skipped, in place of a banner that stayed. <!-- e8a5be4 -->
+- **Pictures of checkpoints:** each checkpoint shows what the scene looked like. <!-- e8a5be4 -->
+- **Record ends with a video:** press it again and a card shows the recording and its video, kept in `.zigame/videos/` (MP4 when ffmpeg is installed, else AVI). <!-- e8a5be4 -->
+- **An agent plays and looks in one call:** `play_look` (also `zigame play-look` and `/play_look`) takes a list of moments, each some input, a wait, then pictures and values; it took a call for every step before. <!-- 00ab206 -->
+- **Parts of a game side by side:** once you like the look, the agent is told to build the layout, scenery, sound and screens at the same time. <!-- 00ab206 -->
+
+### Changed
+
+#### The editor and the agent
+
+- **Closing** the window takes a moment where it took up to six seconds: an unsaved edit is saved, and zigame asks only when a save fails. <!-- e8a5be4 -->
+- **Pictures** in an answer sit side by side. <!-- e8a5be4 -->
+
+### Fixed
+
+- The Linux downloads start on any 64-bit PC: they were built for a CPU with AVX-512 and stopped with "illegal instruction" on one without it. A Linux game packaged with 1.0.0 or 1.1.0-rc.2 has the same fault: build it again. <!-- e41a789 -->
+- The scrollbar in your hand and the text you read stay where they are while an answer comes in. <!-- e8a5be4 -->
+- The buttons of a second approval are in view when it comes after you answered the first with Enter. <!-- 5cc21fe -->
+
 ## [1.1.0-rc.2] - 2026-12-21
 
 The same as 1.1.0-rc.1, plus a way to follow the betas and release candidates.
@@ -253,7 +282,8 @@ by area.
 
 - **For work on the engine itself:** this changelog kept from the commit history (`zig build changelog`), a docs site with a link checker (`zig build docs-site`), the version written in one place, a per-machine performance gate, and the editor's layout measured as numbers (`zigame ui dump`, `zigame ui lint`).
 
-[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.2...HEAD
+[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.3...HEAD
+[1.1.0-rc.3]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.2...v1.1.0-rc.3
 [1.1.0-rc.2]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.1...v1.1.0-rc.2
 [1.1.0-rc.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.1.0-rc.1
 [1.0.0]: https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.0.0
