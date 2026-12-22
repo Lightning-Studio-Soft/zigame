@@ -88,8 +88,8 @@ pub const ProgramPlayer = struct {
         var record: upgrade.Record = .{ .engine = request.version };
         // Before the game is played, and saves.
         record.saves = try engine.saves();
-        record.pictures = try engine.pictures();
-        record.screens = try engine.screens();
+        try engine.pictures(&record);
+        try engine.screens(&record);
         record.tests = try engine.tests();
         record.replays = try engine.replays();
         record.bench = try engine.bench();
@@ -145,16 +145,19 @@ const Engine = struct {
         return runProgram(self.arena, self.io, argv, self.request.dir, &self.environ, seconds, self.request.cancelled);
     }
 
-    fn pictures(self: *Engine) Allocator.Error![]const upgrade.Picture {
-        const scenes = try listUnder(self.arena, self.io, self.request.dir, "scenes", ".json");
+    fn pictures(self: *Engine, record: *upgrade.Record) Allocator.Error!void {
+        const every = try listUnder(self.arena, self.io, self.request.dir, "scenes", ".json");
+        const scenes = every[0..@min(every.len, max_scenes)];
+        record.unpictured = every[scenes.len..];
         const manifest_path = try std.fs.path.join(self.arena, &.{ self.request.dir, manifest_mod.file_name });
-        const original = Dir.cwd().readFileAlloc(self.io, manifest_path, self.arena, .limited(manifest_mod.max_bytes)) catch
-            return self.arena.dupe(upgrade.Picture, &.{.{ .scene = manifest_mod.file_name, .problem = "the copy has no project.json" }});
+        const original = Dir.cwd().readFileAlloc(self.io, manifest_path, self.arena, .limited(manifest_mod.max_bytes)) catch {
+            record.pictures = try self.arena.dupe(upgrade.Picture, &.{.{ .scene = manifest_mod.file_name, .problem = "the copy has no project.json" }});
+            return;
+        };
         // The copy's `project.json` as it was, whatever happens below.
         defer engine_store.writeWhole(self.arena, self.io, manifest_path, original) catch |err| log.warn("upgrade: the copy's project.json was not put back: {s}", .{@errorName(err)});
         var found: std.ArrayList(upgrade.Picture) = .empty;
         for (scenes, 0..) |scene, index| {
-            if (index == max_scenes) break;
             const patch = try std.fmt.allocPrint(self.arena, "{{\"default_scene\":{f}}}", .{std.json.fmt(scene, .{})});
             const switched = json_patch.mergeBytes(self.arena, original, patch) catch {
                 try found.append(self.arena, .{ .scene = scene, .problem = "project.json does not parse" });
@@ -174,13 +177,15 @@ const Engine = struct {
                 try found.append(self.arena, .{ .scene = scene, .problem = if (ran.ok) "no picture was written" else ran.problem });
             }
         }
-        return found.items;
+        record.pictures = found.items;
     }
 
-    fn screens(self: *Engine) Allocator.Error![]const upgrade.Screen {
+    fn screens(self: *Engine, record: *upgrade.Record) Allocator.Error!void {
         const listed = try self.run(&.{ "screen", self.request.dir, "ls", "--json" }, 60);
-        if (!listed.ok) return &.{};
-        const names = parseScreenNames(self.arena, listed.stdout) orelse return &.{};
+        const names = (if (listed.ok) parseScreenNames(self.arena, listed.stdout) else null) orelse {
+            record.screens_problem = if (listed.ok) unread else listed.problem;
+            return;
+        };
         var found: std.ArrayList(upgrade.Screen) = .empty;
         var size_buffer: [24]u8 = undefined;
         const size = std.fmt.bufPrint(&size_buffer, "{d}x{d}", .{ upgrade.screen_size[0], upgrade.screen_size[1] }) catch unreachable;
@@ -192,7 +197,7 @@ const Engine = struct {
             else
                 .{ .name = name, .problem = if (laid.ok) "its layout did not parse" else laid.problem });
         }
-        return found.items;
+        record.screens = found.items;
     }
 
     fn tests(self: *Engine) Allocator.Error!?upgrade.Tests {
@@ -201,7 +206,7 @@ const Engine = struct {
         // A failing test ends the command with 1; what it printed is the answer.
         const ran = try self.run(&.{ "test", self.request.dir, "--json" }, 900);
         if (parseTests(self.arena, ran.stdout)) |cases| return .{ .cases = cases };
-        return .{ .problem = if (ran.problem.len > 0) ran.problem else "its answer did not parse" };
+        return .{ .problem = if (ran.problem.len > 0) ran.problem else unread };
     }
 
     fn replays(self: *Engine) Allocator.Error![]const upgrade.Replay {
@@ -231,16 +236,19 @@ const Engine = struct {
         // printed is the answer.
         const ran = try self.run(&.{ "saves", self.request.dir, "check", "--json" }, 900);
         if (parseSaves(self.arena, ran.stdout)) |checks| return .{ .samples = checks };
-        return .{ .problem = if (ran.problem.len > 0) ran.problem else "its answer did not parse" };
+        return .{ .problem = if (ran.problem.len > 0) ran.problem else unread };
     }
 
     fn bench(self: *Engine) Allocator.Error!?upgrade.Bench {
         const ran = try self.run(&.{ "bench", self.request.dir, "--frames", bench_frames, "--json" }, 300);
-        var result = parseBench(self.arena, ran.stdout) orelse return .{ .problem = if (ran.problem.len > 0) ran.problem else "its answer did not parse" };
+        var result = parseBench(self.arena, ran.stdout) orelse return .{ .problem = if (ran.problem.len > 0) ran.problem else unread };
         result.peak_bytes = ran.peak_bytes;
         return result;
     }
 };
+
+/// Why a command that ended well says nothing.
+const unread = "its answer did not parse";
 
 /// What is kept of an answer: the digests of three hours of play. A game's
 /// scripts may print as much as they like while an engine plays it.
@@ -347,10 +355,39 @@ fn isDir(io: std.Io, path: []const u8) bool {
 
 // ─── Reading what 1.0.0's commands print ─────────────────────────────────
 
+/// **The JSON a command printed last**, which is its answer. A build says its
+/// words before it, and a game's own scripts whatever they like while the game
+/// is played, braces too: so it is looked for from the end, at the start of a
+/// line, where every zigame since 1.0.0 begins it.
+fn answerIn(comptime Answer: type, arena: Allocator, text: []const u8) ?Answer {
+    const opens: u8 = if (@typeInfo(Answer) == .pointer) '[' else '{';
+    var end = text.len;
+    var tries: usize = 0;
+    while (std.mem.lastIndexOfScalar(u8, text[0..end], opens)) |at| : (end = at) {
+        if (at > 0 and text[at - 1] != '\n') continue;
+        if (valueAt(Answer, arena, text[at..])) |answer| return answer;
+        tries += 1;
+        if (tries == most_lines) break;
+    }
+    // Behind a word whose line did not end.
+    const first = std.mem.indexOfScalar(u8, text, opens) orelse return null;
+    return valueAt(Answer, arena, text[first..]);
+}
+
+/// Lines behind the answer that begin as one does: more than a game prints
+/// while it ends, and few enough to read each to the end.
+const most_lines = 64;
+
+/// The value that `text` begins with, whatever is behind it.
+fn valueAt(comptime Value: type, arena: Allocator, text: []const u8) ?Value {
+    var scanner: std.json.Scanner = .initCompleteInput(arena, text);
+    return std.json.innerParse(Value, arena, &scanner, .{ .ignore_unknown_fields = true, .allocate = .alloc_always, .max_value_len = text.len }) catch null;
+}
+
 /// `screen <dir> ls --json`: the names, in its order.
 pub fn parseScreenNames(arena: Allocator, text: []const u8) ?[]const []const u8 {
     const Row = struct { name: []const u8 };
-    const rows = std.json.parseFromSliceLeaky([]const Row, arena, std.mem.trim(u8, text, " \r\n\t"), .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return null;
+    const rows = answerIn([]const Row, arena, text) orelse return null;
     const names = arena.alloc([]const u8, rows.len) catch return null;
     for (rows, names) |row, *name| name.* = row.name;
     return names;
@@ -367,7 +404,7 @@ pub fn parseLayout(arena: Allocator, text: []const u8) ?[]const upgrade.Widget {
             text: []const u8 = "",
         },
     };
-    const laid = std.json.parseFromSliceLeaky(Laid, arena, std.mem.trim(u8, text, " \r\n\t"), .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return null;
+    const laid = answerIn(Laid, arena, text) orelse return null;
     const widgets = arena.alloc(upgrade.Widget, laid.widgets.len) catch return null;
     for (laid.widgets, widgets) |from, *widget| widget.* = .{
         .entity = from.entity,
@@ -392,9 +429,7 @@ pub fn parseTests(arena: Allocator, text: []const u8) ?[]const upgrade.Case {
             message: []const u8 = "",
         },
     };
-    // Anything printed before the answer (a build's words) is skipped.
-    const start = std.mem.indexOfScalar(u8, text, '{') orelse return null;
-    const run = std.json.parseFromSliceLeaky(Run, arena, std.mem.trim(u8, text[start..], " \r\n\t"), .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return null;
+    const run = answerIn(Run, arena, text) orelse return null;
     const cases = arena.alloc(upgrade.Case, run.cases.len) catch return null;
     for (run.cases, cases) |from, *case| case.* = .{
         .name = from.name,
@@ -414,8 +449,7 @@ pub fn hasSaves(version: []const u8) bool {
 /// `saves <dir> check --json`: what each sample came to.
 pub fn parseSaves(arena: Allocator, text: []const u8) ?[]const sample.Check {
     const Answer = struct { samples: []const sample.Check };
-    const start = std.mem.indexOfScalar(u8, text, '{') orelse return null;
-    const answer = std.json.parseFromSliceLeaky(Answer, arena, std.mem.trim(u8, text[start..], " \r\n\t"), .{ .ignore_unknown_fields = true, .allocate = .alloc_always }) catch return null;
+    const answer = answerIn(Answer, arena, text) orelse return null;
     return answer.samples;
 }
 
@@ -498,9 +532,8 @@ fn leading(text: []const u8) ?u64 {
 
 /// `bench <dir> --json`.
 pub fn parseBench(arena: Allocator, text: []const u8) ?upgrade.Bench {
-    const Answer = struct { frames: u64 = 0, ms_per_frame: f64 = 0, worst_frame_ms: f64 = 0 };
-    const start = std.mem.indexOfScalar(u8, text, '{') orelse return null;
-    const answer = std.json.parseFromSliceLeaky(Answer, arena, std.mem.trim(u8, text[start..], " \r\n\t"), .{ .ignore_unknown_fields = true }) catch return null;
+    const Answer = struct { frames: u64, ms_per_frame: f64, worst_frame_ms: f64 = 0 };
+    const answer = answerIn(Answer, arena, text) orelse return null;
     return .{ .frames = answer.frames, .ms_per_frame = answer.ms_per_frame, .worst_frame_ms = answer.worst_frame_ms };
 }
 

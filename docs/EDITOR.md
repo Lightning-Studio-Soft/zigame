@@ -349,6 +349,7 @@ upgrade on a copy first, and the project stays as it was until you take it:
   it is, then lists every difference, the worst first.
 - **Take it** writes the upgrade into the project as one checkpoint, which Undo reverts.
 - **Play it again** plays the copy again, after a fix made in it.
+- **Try again** is there when a try could not go on. The card says what stopped it.
 - **Leave it**, or **Stop** while it runs, deletes the copy.
 
 When the project's version is not on this computer, nothing is downloaded, and the card says the

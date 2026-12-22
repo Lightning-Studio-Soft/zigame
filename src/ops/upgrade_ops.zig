@@ -131,7 +131,8 @@ pub const State = struct {
 
 /// What every door shows.
 pub const Answer = struct {
-    /// `started`, `running`, `reported`, `taken`, `left`, `none` or `refused`.
+    /// `started`, `running`, `reported`, `failed`, `taken`, `left`, `none` or
+    /// `refused`.
     state: []const u8,
     /// One sentence for a person, or the agent.
     note: []const u8,
@@ -484,13 +485,15 @@ fn report(host: *Host, arena: Allocator, folder: []const u8, detail: bool) api.E
 /// whole one.
 fn reported(arena: Allocator, state: State, found: upgrade.Report, shown: upgrade.Report, copy: []const u8) Allocator.Error!Answer {
     const real = found.real();
+    const missed = found.compared.missed;
     const rest = found.differences.len - shown.differences.len;
     return .{
         .state = "reported",
-        .note = try std.fmt.allocPrint(arena, "{d} difference{s}{s}, the worst first; take it, leave it, or fix the copy and play it again{s}", .{
+        .note = try std.fmt.allocPrint(arena, "{d} difference{s}{s}{s}, the worst first; take it, leave it, or fix the copy and play it again{s}", .{
             real,
             if (real == 1) "" else "s",
             if (found.one_sided) " on the new side alone (one-sided)" else "",
+            if (missed > 0) try std.fmt.allocPrint(arena, " in what was compared ({d} thing{s} could not be: the rows with severity missed say why)", .{ missed, if (missed == 1) "" else "s" }) else "",
             if (rest > 0) try std.fmt.allocPrint(arena, ". {d} more, and each file brought forward, with detail: true", .{rest}) else "",
         }),
         .from = state.from,
@@ -782,8 +785,12 @@ fn take(session: *Session, arena: Allocator, folder: []const u8) api.Error!Answe
     // Written or put back, the scene's file is as zigame left it.
     defer if (scene_changed) if (session.watcher) |watcher| watcher.confirmWrite(scene.?) catch {};
 
-    const body = try std.fmt.allocPrint(arena, "Tried on a copy first: {d} difference{s}{s}.", .{
-        found.real(), if (found.real() == 1) "" else "s", if (found.one_sided) ", the new side alone" else "",
+    const missed = found.compared.missed;
+    const body = try std.fmt.allocPrint(arena, "Tried on a copy first: {d} difference{s}{s}{s}.", .{
+        found.real(),
+        if (found.real() == 1) "" else "s",
+        if (found.one_sided) ", the new side alone" else "",
+        if (missed > 0) try std.fmt.allocPrint(arena, ", {d} thing{s} not compared", .{ missed, if (missed == 1) "" else "s" }) else "",
     });
     const stopped = if (try files.write()) |why|
         why
@@ -1090,6 +1097,10 @@ pub const Job = struct {
 
         self.enter(.old_engine);
         var old = readRecord(arena, io, options.folder, "old");
+        // What kept it from starting may be gone.
+        if (old) |record| if (record.nothingRan() != null) {
+            old = null;
+        };
         if (old == null) old_side: {
             // Its engine may be here now. It plays the project as it was
             // copied, which is the project still when nothing moved since.

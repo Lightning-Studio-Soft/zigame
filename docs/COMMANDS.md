@@ -638,7 +638,8 @@ zig-out/bin/zigame upgrade <dir> [--to <version>] [--try] [--json]
                                                # every difference is printed, the worst first; then it is taken as ONE checkpoint,
                                                # `upgrade: <old> → <new>`, that `zigame undo` reverts. --try stops before taking it.
                                                # An old engine not on this computer is not fetched: the report is one-sided
-                                               # (docs/PACKAGING.md -> "Upgrading a project"). The agent's upgrade_project asks you
+                                               # (docs/PACKAGING.md -> "Upgrading a project"). Exit 1 when the try could not go on, with
+                                               # what stopped it, or when it is refused. The agent's upgrade_project asks you
 zig-out/bin/zigame upgrade <dir> again|report|take|leave [--json]
                                                # the try's next step: again plays the copy again after a fix made in it, report
                                                # prints what it found, take writes it into the project (refused while the game plays

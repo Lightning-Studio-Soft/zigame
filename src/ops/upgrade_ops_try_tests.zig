@@ -126,6 +126,28 @@ test "upgrade project: while one zigame plays the try, another says so and leave
     try expectSays(reported, "\"state\": \"reported\"");
 }
 
+test "upgrade project: an older zigame that does not start is one side less, not no differences, and is asked again with the copy" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bench: Bench = .{};
+    try bench.init(.{});
+    defer bench.deinit();
+    try write(arena, bench.root, "fixed.txt", "every test passes\n");
+    bench.fake.dead = "1.0.0";
+    const alone = try bench.tryAndWait(.{});
+    defer allocator.free(alone);
+    try expectSays(alone, "\"one_sided\": true");
+    try expectSays(alone, "zigame 1.0.0 is on this computer, but nothing of it ran: ended by signal 4");
+    // What kept it is gone.
+    bench.fake.dead = "";
+    const both = try bench.tryAndWait(.{ .action = .again });
+    defer allocator.free(both);
+    try expectSays(both, "\"one_sided\": false");
+    try expectSays(both, "0 differences, the worst first");
+    try expectEqual(2, bench.fake.count("1.0.0"));
+}
+
 test "upgrade project: leaving a try whose copy cannot be deleted yet says so, and there is no try all the same" {
     if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(allocator);

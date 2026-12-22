@@ -14,9 +14,12 @@
 //! - **The comparison** knows nothing about engines or processes: two records
 //!   in, a `Report` out. Pictures are compared with the tolerance a project's
 //!   own pictures already have (`t.expect_golden`'s, `golden.default_tolerance`).
-//! - **One-sided.** With no old record (its engine is not on this machine)
-//!   the new side is still reported: what fails, what could not be made, and
-//!   a replay that no longer plays as it was recorded.
+//! - **One-sided.** With no old record (its engine is not on this machine, or
+//!   nothing of it ran) the new side is still reported: what fails, what could
+//!   not be made, and a replay that no longer plays as it was recorded.
+//! - **What was not compared is named too** (`.missed`): a scene neither engine
+//!   could draw, tests whose answer nobody could read. "No differences" is said
+//!   of what was compared, never of the rest.
 //!
 //! Everything is allocated in the arena the caller hands in.
 const std = @import("std");
@@ -39,8 +42,10 @@ pub const Severity = enum {
     looks,
     /// Frame time or memory grew past the noise.
     slower,
+    /// Nobody knows: one of the two could not do it, or neither.
+    missed,
     /// Worth knowing, nothing lost: a test that now passes, a file the
-    /// upgrade changed, a side that could not be compared.
+    /// upgrade changed.
     note,
 };
 
@@ -134,13 +139,36 @@ pub const Record = struct {
     /// The version that played it.
     engine: []const u8,
     pictures: []const Picture = &.{},
+    /// The scenes past the most that are pictured.
+    unpictured: []const []const u8 = &.{},
     screens: []const Screen = &.{},
+    /// Why no screen could be asked for, in the engine's words.
+    screens_problem: []const u8 = "",
     /// Null when the project has no `tests/`.
     tests: ?Tests = null,
     replays: []const Replay = &.{},
     /// Null when there is none, or the engine has no way to load one.
     saves: ?Saves = null,
     bench: ?Bench = null,
+
+    /// **Why nothing of it ran**: the first thing that stopped the engine, when
+    /// no part of the record is anything else. Null when some of it worked. Such
+    /// a record says nothing about the project.
+    pub fn nothingRan(self: Record) ?[]const u8 {
+        var first: []const u8 = "";
+        for (self.pictures) |picture| if (picture.problem.len == 0) return null else keepFirst(&first, picture.problem);
+        for (self.screens) |screen| if (screen.problem.len == 0) return null else keepFirst(&first, screen.problem);
+        keepFirst(&first, self.screens_problem);
+        if (self.tests) |tests| if (tests.problem.len == 0) return null else keepFirst(&first, tests.problem);
+        for (self.replays) |replay| if (replay.problem.len == 0) return null else keepFirst(&first, replay.problem);
+        if (self.saves) |saves| if (saves.problem.len == 0 and saves.samples.len > 0) return null else keepFirst(&first, saves.problem);
+        if (self.bench) |bench| if (bench.problem.len == 0) return null else keepFirst(&first, bench.problem);
+        return if (first.len > 0) first else null;
+    }
+
+    fn keepFirst(first: *[]const u8, problem: []const u8) void {
+        if (first.len == 0) first.* = problem;
+    }
 };
 
 /// One file a step of the upgrade changed.
@@ -185,6 +213,9 @@ pub const Compared = struct {
     saves: usize = 0,
     saves_whole: usize = 0,
     bench: bool = false,
+    /// What there was to compare and was not. The `.missed` rows say why; one
+    /// may be about several.
+    missed: usize = 0,
 };
 
 /// The two sides, side by side.
@@ -213,9 +244,9 @@ pub const Report = struct {
         return total;
     }
 
-    /// The differences that are not notes.
+    /// The differences that are neither notes nor what was not compared.
     pub fn real(self: Report) usize {
-        return self.differences.len - self.count(.note);
+        return self.differences.len - self.count(.missed) - self.count(.note);
     }
 };
 
@@ -240,18 +271,29 @@ pub const CompareOptions = struct {
 };
 
 /// **Put `new` beside `old`** and name every difference, the worst first.
-/// `old` is null when its engine did not play (one-sided). `io` reads the
-/// pictures.
-pub fn compare(arena: Allocator, io: std.Io, from: []const u8, old: ?Record, new: Record, options: CompareOptions) Allocator.Error!Report {
+/// `old` is null when its engine did not play (one-sided), and one of which
+/// nothing ran is as none. `io` reads the pictures.
+pub fn compare(arena: Allocator, io: std.Io, from: []const u8, given: ?Record, new: Record, options: CompareOptions) Allocator.Error!Report {
     var found: Found = .{ .arena = arena, .from = from, .to = new.engine };
     var compared: Compared = .{};
+    var old = given;
+    var one_sided_reason = options.one_sided_reason;
+    if (given) |record| if (record.nothingRan()) |why| {
+        old = null;
+        one_sided_reason = try found.say("zigame {s} is on this computer, but nothing of it ran: {s}. Once that is seen to, play the try again", .{ from, why });
+    };
     if (old) |before| {
         compared.pictures = try comparePictures(&found, io, before.pictures, new.pictures, options.tolerance);
-        compared.screens = try compareScreens(&found, before.screens, new.screens);
+        compared.screens = try compareScreens(&found, before, new);
         compared.tests = try compareTests(&found, before.tests, new.tests);
         compared.replays = try compareReplays(&found, before.replays, new.replays);
         compared.bench = try compareBench(&found, before.bench, new.bench);
     } else try alone(&found, new);
+    if (new.unpictured.len > 0) try found.miss(.picture, "scenes/", new.unpictured.len, try found.say("{d} scene{s} past the first {d} {s} not pictured: {s}", .{
+        new.unpictured.len,             plural(new.unpictured.len),
+        new.pictures.len,               if (new.unpictured.len == 1) "was" else "were",
+        try found.some(new.unpictured),
+    }));
     if (new.saves) |saves| {
         compared.saves = saves.samples.len;
         for (saves.samples) |one| compared.saves_whole += @intFromBool(one.whole());
@@ -264,9 +306,12 @@ pub fn compare(arena: Allocator, io: std.Io, from: []const u8, old: ?Record, new
         .from = from,
         .to = new.engine,
         .one_sided = old == null,
-        .one_sided_reason = if (old == null) options.one_sided_reason else "",
+        .one_sided_reason = if (old == null) one_sided_reason else "",
         .differences = found.list.items,
-        .compared = compared,
+        .compared = compared: {
+            compared.missed = found.missed;
+            break :compared compared;
+        },
         .steps = options.steps,
         .fixed = options.fixed,
         .kept = options.kept,
@@ -278,9 +323,23 @@ const Found = struct {
     from: []const u8,
     to: []const u8,
     list: std.ArrayList(Difference) = .empty,
+    missed: usize = 0,
 
     fn add(self: *Found, difference: Difference) Allocator.Error!void {
         try self.list.append(self.arena, difference);
+    }
+
+    /// `count` things that are not compared, in one row that says why.
+    fn miss(self: *Found, kind: Kind, name: []const u8, count: usize, what: []const u8) Allocator.Error!void {
+        self.missed += count;
+        try self.add(.{ .severity = .missed, .kind = kind, .name = name, .what = what });
+    }
+
+    /// The first five of `names`, and how many more there are.
+    fn some(self: *Found, names: []const []const u8) Allocator.Error![]const u8 {
+        const shown = names[0..@min(names.len, 5)];
+        const words = try std.mem.join(self.arena, ", ", shown);
+        return if (names.len > shown.len) self.say("{s} and {d} more", .{ words, names.len - shown.len }) else words;
     }
 
     fn say(self: *Found, comptime format: []const u8, args: anytype) Allocator.Error![]const u8 {
@@ -314,21 +373,26 @@ fn comparePictures(found: *Found, io: std.Io, old: []const Picture, new: []const
             continue;
         }
         if (before.problem.len != 0 and after.problem.len == 0) {
-            try found.add(.{ .severity = .note, .kind = .picture, .name = before.scene, .what = try found.say(
+            found.missed += 1;
+            try found.add(.{ .severity = .missed, .kind = .picture, .name = before.scene, .what = try found.say(
                 "{s} could not draw it ({s}); {s} does",
                 .{ found.from, before.problem, found.to },
             ), .new_path = after.path });
             continue;
         }
-        if (before.problem.len != 0) continue;
-        compared += 1;
+        if (before.problem.len != 0) {
+            try found.miss(.picture, before.scene, 1, try found.say("neither could draw it: {s}", .{after.problem}));
+            continue;
+        }
         const measured = measurePictures(found.arena, io, before.path, after.path, tolerance) catch |err| {
-            try found.add(.{ .severity = .note, .kind = .picture, .name = before.scene, .what = try found.say(
+            found.missed += 1;
+            try found.add(.{ .severity = .missed, .kind = .picture, .name = before.scene, .what = try found.say(
                 "the two pictures could not be compared: {s}",
                 .{@errorName(err)},
             ), .old_path = before.path, .new_path = after.path });
             continue;
         };
+        compared += 1;
         if (measured.ok) continue;
         const what = if (measured.size_mismatch)
             try found.say("the two pictures are not the same size", .{})
@@ -339,9 +403,15 @@ fn comparePictures(found: *Found, io: std.Io, old: []const Picture, new: []const
         try found.add(.{ .severity = .looks, .kind = .picture, .name = before.scene, .what = what, .old_path = before.path, .new_path = after.path });
     }
     for (new) |after| if (pictureOf(old, after.scene) == null) {
-        try found.add(.{ .severity = .note, .kind = .picture, .name = after.scene, .what = try found.say("only {s} pictured it", .{found.to}), .new_path = after.path });
+        if (after.problem.len > 0) {
+            try notDrawn(found, after);
+        } else try found.add(.{ .severity = .note, .kind = .picture, .name = after.scene, .what = try found.say("only {s} pictured it", .{found.to}), .new_path = after.path });
     };
     return compared;
+}
+
+fn notDrawn(found: *Found, picture: Picture) Allocator.Error!void {
+    try found.add(.{ .severity = .broken, .kind = .picture, .name = picture.scene, .what = try found.say("{s} could not draw it: {s}", .{ found.to, picture.problem }) });
 }
 
 fn pictureOf(pictures: []const Picture, scene: []const u8) ?Picture {
@@ -364,8 +434,24 @@ pub fn measurePictures(arena: Allocator, io: std.Io, old_path: []const u8, new_p
 
 // ─── Screens ─────────────────────────────────────────────────────────────
 
-fn compareScreens(found: *Found, old: []const Screen, new: []const Screen) Allocator.Error!usize {
+fn compareScreens(found: *Found, old_side: Record, new_side: Record) Allocator.Error!usize {
+    const old = old_side.screens;
+    const new = new_side.screens;
+    if (new_side.screens_problem.len > 0) {
+        if (old_side.screens_problem.len > 0) {
+            try found.miss(.screen, "screens", 1, try found.say("neither could say which there are: {s}", .{new_side.screens_problem}));
+        } else try found.add(.{ .severity = .broken, .kind = .screen, .name = "screens", .what = try found.say("{s} said which there are; {s} could not: {s}", .{ found.from, found.to, new_side.screens_problem }) });
+        return 0;
+    }
+    if (old_side.screens_problem.len > 0) {
+        for (new) |after| if (after.problem.len > 0) try notLaidOut(found, after);
+        try found.miss(.screen, "screens", @max(new.len, 1), try found.say("none is compared, as {s} could not say which there are: {s}", .{ found.from, old_side.screens_problem }));
+        return 0;
+    }
     var compared: usize = 0;
+    for (new) |after| if (screenOf(old, after.name) == null) {
+        if (after.problem.len > 0) try notLaidOut(found, after) else try found.add(.{ .severity = .note, .kind = .screen, .name = after.name, .what = try found.say("only {s} has it", .{found.to}) });
+    };
     for (old) |before| {
         const after = screenOf(new, before.name) orelse {
             if (before.problem.len == 0) try found.add(.{ .severity = .broken, .kind = .screen, .name = before.name, .what = try found.say("{s} laid it out; {s} has no such screen", .{ found.from, found.to }) });
@@ -375,7 +461,13 @@ fn compareScreens(found: *Found, old: []const Screen, new: []const Screen) Alloc
             try found.add(.{ .severity = .broken, .kind = .screen, .name = before.name, .what = try found.say("{s} laid it out; {s} could not: {s}", .{ found.from, found.to, after.problem }) });
             continue;
         }
-        if (before.problem.len != 0) continue;
+        if (before.problem.len != 0) {
+            try found.miss(.screen, before.name, 1, if (after.problem.len != 0)
+                try found.say("neither could lay it out: {s}", .{after.problem})
+            else
+                try found.say("{s} could not lay it out ({s}); {s} does", .{ found.from, before.problem, found.to }));
+            continue;
+        }
         compared += 1;
         var moved: usize = 0;
         var worst: f64 = 0;
@@ -420,6 +512,10 @@ fn compareScreens(found: *Found, old: []const Screen, new: []const Screen) Alloc
     return compared;
 }
 
+fn notLaidOut(found: *Found, screen: Screen) Allocator.Error!void {
+    try found.add(.{ .severity = .broken, .kind = .screen, .name = screen.name, .what = try found.say("{s} could not lay it out: {s}", .{ found.to, screen.problem }) });
+}
+
 fn screenOf(screens: []const Screen, name: []const u8) ?Screen {
     for (screens) |screen| if (std.mem.eql(u8, screen.name, name)) return screen;
     return null;
@@ -441,20 +537,27 @@ fn widgetLabel(widget: Widget) []const u8 {
 
 fn compareTests(found: *Found, old: ?Tests, new: ?Tests) Allocator.Error!usize {
     const before = old orelse {
-        if (new) |after| for (after.cases) |case| if (case.outcome == .failed) try newFailure(found, case);
+        if (new) |after| try testsAlone(found, after);
         return 0;
     };
     const after = new orelse {
-        try found.add(.{ .severity = .broken, .kind = .@"test", .name = "tests/", .what = try found.say("{s} ran the play tests; {s} found none", .{ found.from, found.to }) });
+        try found.add(.{ .severity = .broken, .kind = .@"test", .name = tests_name, .what = try found.say("{s} ran the play tests; {s} found none", .{ found.from, found.to }) });
         return 0;
     };
-    if (before.problem.len == 0 and after.problem.len != 0) {
-        try found.add(.{ .severity = .broken, .kind = .@"test", .name = "tests/", .what = try found.say("{s} ran the play tests; {s} could not: {s}", .{ found.from, found.to, after.problem }) });
+    if (after.problem.len != 0) {
+        if (before.problem.len != 0) {
+            try found.miss(.@"test", tests_name, 1, try found.say("neither ran the play tests. {s}: {s}. {s}: {s}", .{ found.from, before.problem, found.to, after.problem }));
+        } else try found.add(.{ .severity = .broken, .kind = .@"test", .name = tests_name, .what = try found.say("{s} ran the play tests; {s} could not: {s}", .{ found.from, found.to, after.problem }) });
+        return 0;
+    }
+    if (before.problem.len != 0) {
+        try testsAlone(found, after);
+        try found.miss(.@"test", tests_name, @max(after.cases.len, 1), try found.say("none is compared, as {s} could not run the play tests: {s}", .{ found.from, before.problem }));
         return 0;
     }
     var compared: usize = 0;
-    for (before.cases) |was| {
-        const now = caseOf(after.cases, was) orelse {
+    for (before.cases, 0..) |was, at| {
+        const now = caseLike(after.cases, before.cases, at) orelse {
             try found.add(.{ .severity = if (was.outcome == .passed) .broken else .note, .kind = .@"test", .name = was.name, .what = try found.say("{s} ran it ({s}); {s} did not", .{ found.from, @tagName(was.outcome), found.to }) });
             continue;
         };
@@ -468,19 +571,39 @@ fn compareTests(found: *Found, old: ?Tests, new: ?Tests) Allocator.Error!usize {
             try found.add(.{ .severity = .note, .kind = .@"test", .name = was.name, .what = try found.say("{s} on {s}, {s} on {s}", .{ pastOf(was.outcome), found.from, pastOf(now.outcome), found.to }) });
         }
     }
-    for (after.cases) |case| if (caseOf(before.cases, case) == null) {
+    for (after.cases, 0..) |case, at| if (caseLike(before.cases, after.cases, at) == null) {
         if (case.outcome == .failed) try newFailure(found, case) else try found.add(.{ .severity = .note, .kind = .@"test", .name = case.name, .what = try found.say("only {s} ran it ({s})", .{ found.to, @tagName(case.outcome) }) });
     };
     return compared;
+}
+
+const tests_name = "tests/";
+
+/// What the new side's tests say by themselves.
+fn testsAlone(found: *Found, tests: Tests) Allocator.Error!void {
+    if (tests.problem.len != 0) try found.add(.{ .severity = .broken, .kind = .@"test", .name = tests_name, .what = try found.say("{s} could not run the play tests: {s}", .{ found.to, tests.problem }) });
+    for (tests.cases) |case| if (case.outcome == .failed) try newFailure(found, case);
 }
 
 fn newFailure(found: *Found, case: Case) Allocator.Error!void {
     try found.add(.{ .severity = .broken, .kind = .@"test", .name = case.name, .what = try found.say("fails on {s}: {s}", .{ found.to, case.message }) });
 }
 
-fn caseOf(cases: []const Case, wanted: Case) ?Case {
-    for (cases) |case| if (std.mem.eql(u8, case.name, wanted.name) and std.mem.eql(u8, case.file, wanted.file)) return case;
+/// The case of `cases` that `list[at]` is on its own side. A file may give two
+/// of its tests one name: the second of it is the second there too.
+fn caseLike(cases: []const Case, list: []const Case, at: usize) ?Case {
+    var before: usize = 0;
+    for (list[0..at]) |case| before += @intFromBool(isCalled(case, list[at]));
+    for (cases) |case| {
+        if (!isCalled(case, list[at])) continue;
+        if (before == 0) return case;
+        before -= 1;
+    }
     return null;
+}
+
+fn isCalled(case: Case, wanted: Case) bool {
+    return std.mem.eql(u8, case.name, wanted.name) and std.mem.eql(u8, case.file, wanted.file);
 }
 
 fn pastOf(outcome: Outcome) []const u8 {
@@ -504,7 +627,15 @@ fn compareReplays(found: *Found, old: []const Replay, new: []const Replay) Alloc
             try found.add(.{ .severity = .broken, .kind = .replay, .name = before.name, .what = try found.say("{s} played it; {s} could not: {s}", .{ found.from, found.to, after.problem }) });
             continue;
         }
-        if (before.problem.len != 0) continue;
+        if (before.problem.len != 0) {
+            // The recording itself is still there to be compared with.
+            try found.miss(.replay, before.name, 1, if (after.problem.len != 0)
+                try found.say("neither could play it: {s}", .{after.problem})
+            else
+                try found.say("{s} could not play it: {s}", .{ found.from, before.problem }));
+            if (after.problem.len == 0) try replayAlone(found, after);
+            continue;
+        }
         compared += 1;
         if (firstDifferent(before.digests, after.digests)) |frame| {
             try found.add(.{ .severity = .diverged, .kind = .replay, .name = before.name, .frame = frame, .what = try found.say(
@@ -513,7 +644,17 @@ fn compareReplays(found: *Found, old: []const Replay, new: []const Replay) Alloc
             ) });
         }
     }
+    for (new) |after| if (replayOf(old, after.name) == null) try replayAlone(found, after);
     return compared;
+}
+
+/// What the new side says of a recording by itself.
+fn replayAlone(found: *Found, replay: Replay) Allocator.Error!void {
+    if (replay.problem.len != 0) {
+        try found.add(.{ .severity = .broken, .kind = .replay, .name = replay.name, .what = try found.say("{s} could not play it: {s}", .{ found.to, replay.problem }) });
+    } else if (replay.left_recording) |frame| {
+        try found.add(.{ .severity = .diverged, .kind = .replay, .name = replay.name, .frame = frame, .what = try found.say("no longer plays as it was recorded, from frame {d}", .{frame}) });
+    }
 }
 
 // ─── Players' saves ──────────────────────────────────────────────────────
@@ -530,6 +671,7 @@ fn compareSaves(found: *Found, old: ?Saves, new: Saves) Allocator.Error!void {
         .{ new.unkept, plural(new.unkept) },
     ) });
     if (new.problem.len > 0) try found.add(.{ .severity = .broken, .kind = .save, .name = sample.folder, .what = try found.say("{s} could not load them: {s}", .{ found.to, new.problem }) });
+    if (old) |before| if (before.problem.len > 0 and new.problem.len == 0) try found.miss(.save, sample.folder, @max(new.samples.len, 1), try found.say("only {s} loaded them, as {s} could not: {s}", .{ found.to, found.from, before.problem }));
     for (new.samples) |now| {
         const was: ?sample.Check = if (old) |before| checkOf(before.samples, now.file) else null;
         if (now.refused.len > 0) {
@@ -601,7 +743,13 @@ fn replayOf(replays: []const Replay, name: []const u8) ?Replay {
 fn compareBench(found: *Found, old: ?Bench, new: ?Bench) Allocator.Error!bool {
     const before = old orelse return false;
     const after = new orelse return false;
-    if (before.problem.len != 0) return false;
+    if (before.problem.len != 0) {
+        try found.miss(.speed, "bench", 1, if (after.problem.len != 0)
+            try found.say("neither ran it, so speed and memory are not compared: {s}", .{after.problem})
+        else
+            try found.say("{s} could not run it, so speed and memory are not compared: {s}", .{ found.from, before.problem }));
+        return false;
+    }
     if (after.problem.len != 0) {
         try found.add(.{ .severity = .broken, .kind = .speed, .name = "bench", .what = try found.say("{s} ran the bench; {s} could not: {s}", .{ found.from, found.to, after.problem }) });
         return false;
@@ -640,23 +788,11 @@ fn percent(found: *Found, before: f64, after: f64) Allocator.Error![]const u8 {
 // ─── One side alone ──────────────────────────────────────────────────────
 
 fn alone(found: *Found, new: Record) Allocator.Error!void {
-    for (new.pictures) |picture| if (picture.problem.len != 0) {
-        try found.add(.{ .severity = .broken, .kind = .picture, .name = picture.scene, .what = try found.say("{s} could not draw it: {s}", .{ found.to, picture.problem }) });
-    };
-    for (new.screens) |screen| if (screen.problem.len != 0) {
-        try found.add(.{ .severity = .broken, .kind = .screen, .name = screen.name, .what = try found.say("{s} could not lay it out: {s}", .{ found.to, screen.problem }) });
-    };
-    if (new.tests) |tests| {
-        if (tests.problem.len != 0) try found.add(.{ .severity = .broken, .kind = .@"test", .name = "tests/", .what = try found.say("{s} could not run the play tests: {s}", .{ found.to, tests.problem }) });
-        for (tests.cases) |case| if (case.outcome == .failed) try newFailure(found, case);
-    }
-    for (new.replays) |replay| {
-        if (replay.problem.len != 0) {
-            try found.add(.{ .severity = .broken, .kind = .replay, .name = replay.name, .what = try found.say("{s} could not play it: {s}", .{ found.to, replay.problem }) });
-        } else if (replay.left_recording) |frame| {
-            try found.add(.{ .severity = .diverged, .kind = .replay, .name = replay.name, .frame = frame, .what = try found.say("no longer plays as it was recorded, from frame {d}", .{frame}) });
-        }
-    }
+    for (new.pictures) |picture| if (picture.problem.len != 0) try notDrawn(found, picture);
+    for (new.screens) |screen| if (screen.problem.len != 0) try notLaidOut(found, screen);
+    if (new.screens_problem.len > 0) try found.add(.{ .severity = .broken, .kind = .screen, .name = "screens", .what = try found.say("{s} could not say which there are: {s}", .{ found.to, new.screens_problem }) });
+    if (new.tests) |tests| try testsAlone(found, tests);
+    for (new.replays) |replay| try replayAlone(found, replay);
     if (new.bench) |bench| if (bench.problem.len != 0) {
         try found.add(.{ .severity = .broken, .kind = .speed, .name = "bench", .what = try found.say("{s} could not run the bench: {s}", .{ found.to, bench.problem }) });
     };
@@ -701,30 +837,28 @@ pub fn writeWords(out: *std.Io.Writer, report: Report, limit: usize) std.Io.Writ
         try out.print("One-sided: {s} did not play it, so nothing below is compared with it. {s}\n", .{ report.from, report.one_sided_reason });
     }
     const real = report.real();
+    const missed = report.compared.missed;
     if (real == 0) {
-        try out.writeAll(if (report.one_sided) "Nothing failed on the new side.\n" else "No differences.\n");
+        try out.writeAll(if (report.one_sided) "Nothing failed on the new side.\n" else if (missed > 0) "No differences in what was compared.\n" else "No differences.\n");
     } else {
         try out.print("{d} difference{s}, the worst first:\n", .{ real, plural(real) });
     }
     var shown: usize = 0;
     for (report.differences) |difference| {
-        if (difference.severity == .note) continue;
+        if (difference.severity == .missed or difference.severity == .note) continue;
         if (shown == limit) break;
         try writeDifference(out, difference);
         shown += 1;
     }
     if (real > shown) try out.print("  … and {d} more (--json has them all)\n", .{real - shown});
+    if (missed > 0) {
+        try out.print("{d} thing{s} could not be compared:\n", .{ missed, plural(missed) });
+        try writeEvery(out, report, .missed, limit);
+    }
     const notes = report.count(.note);
     if (notes > 0) {
         try out.print("{d} note{s}:\n", .{ notes, plural(notes) });
-        var noted: usize = 0;
-        for (report.differences) |difference| {
-            if (difference.severity != .note) continue;
-            if (noted == limit) break;
-            try writeDifference(out, difference);
-            noted += 1;
-        }
-        if (notes > noted) try out.print("  … and {d} more\n", .{notes - noted});
+        try writeEvery(out, report, .note, limit);
     }
     const compared = report.compared;
     if (!report.one_sided) {
@@ -757,6 +891,19 @@ pub fn writeWords(out: *std.Io.Writer, report: Report, limit: usize) std.Io.Writ
     }
 }
 
+/// The differences of `severity`, `limit` of them at most.
+fn writeEvery(out: *std.Io.Writer, report: Report, severity: Severity, limit: usize) std.Io.Writer.Error!void {
+    var written: usize = 0;
+    for (report.differences) |difference| {
+        if (difference.severity != severity) continue;
+        if (written == limit) break;
+        try writeDifference(out, difference);
+        written += 1;
+    }
+    const every = report.count(severity);
+    if (every > written) try out.print("  … and {d} more\n", .{every - written});
+}
+
 fn writeDifference(out: *std.Io.Writer, difference: Difference) std.Io.Writer.Error!void {
     try out.print("  {s:<9} {s} {s}: {s}\n", .{ @tagName(difference.severity), @tagName(difference.kind), difference.name, difference.what });
 }
@@ -767,6 +914,7 @@ fn plural(count_of: usize) []const u8 {
 
 test {
     _ = @import("upgrade_tests.zig");
+    _ = @import("upgrade_missed_tests.zig");
     _ = @import("upgrade_migrate.zig");
     _ = @import("upgrade_files.zig");
 }

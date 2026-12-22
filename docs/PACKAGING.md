@@ -1514,7 +1514,7 @@ yes on its approval card, every time) and `upgrade_report`. All of them call one
    anything is copied, as the copy would be without that folder: put the folder itself in the link's
    place for the upgrade, and the link back after.
 2. The project's own engine, from the store above, plays the copy and records:
-   - a 640×360 picture of each scene;
+   - a 640×360 picture of each scene, of the first 40 when there are more;
    - each screen's layout at 1280×720;
    - the play tests;
    - each `.replay`, with the digest of every frame;
@@ -1551,7 +1551,11 @@ asks for `detail`.
 | diverged | A replay plays differently: the report gives the first frame that differs. A sample save the old version couldn't be asked about loses something. |
 | looks | A picture differs past the tolerance a project's own pictures have (`t.expect_golden`'s, docs/TESTING.md → "Pictures"), or a widget moved or changed size by more than 1 px. |
 | slower | A frame takes more than 20% and 0.25 ms longer, or the process holds more than 20% and 8 MB more memory. |
+| missed | It was not compared: neither version could do it, or the old one couldn't, or it was not looked at (a scene past the first 40). The report says which it is and why. |
 | note | Nothing lost: a test that now passes, a faster frame, a file brought forward, a fix made in the copy. |
+
+What was not compared is no difference, so it isn't counted as one. The report then says `No
+differences in what was compared.` and lists the rest under it, so look at those yourself.
 
 **What it keeps as it was.** Under the differences the report lists each behaviour the new version
 changed and the project keeps, with what each way does, and the command that turns it on:
@@ -1562,7 +1566,9 @@ too, with its line, and stays as it was.
 **When the project's engine is not on this computer**, nothing is downloaded. The new engine plays
 the copy alone, and the report says it is one-sided and how to get the old engine
 (`zigame engine fetch 1.0.0`, with its size). It then names what fails on the new side by itself: a
-failing test, a replay that leaves its recording, a scene that cannot be drawn.
+failing test, a replay that leaves its recording, a scene that cannot be drawn. The report is
+one-sided too when the old engine is here and nothing of it runs, because a library is missing or a
+driver refuses it, say. It gives the reason in that engine's words, and `again` asks it once more.
 
 **Closing zigame ends a try**, with the engine that plays. What that side had played is not kept, as
 half of it would read as a difference. The report then says so: `again` plays the copy anew, and

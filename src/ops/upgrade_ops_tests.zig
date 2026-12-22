@@ -46,6 +46,8 @@ pub const Fake = struct {
     saves: bool = false,
     /// It ends while another scene is pictured, which the copy then starts with.
     scenes: bool = false,
+    /// The version whose program ends at once, whatever it is asked.
+    dead: []const u8 = "",
 
     /// `save` is what `saves/auto.json` said when the side began; "" when there
     /// was none.
@@ -84,6 +86,11 @@ pub const Fake = struct {
                 .save = try allocator.dupe(u8, save),
             }) catch return error.OutOfMemory;
         }
+        if (std.mem.eql(u8, request.version, self.dead)) return .{
+            .engine = request.version,
+            .pictures = try arena.dupe(upgrade.Picture, &.{.{ .scene = "scenes/main.json", .problem = "ended by signal 4" }}),
+            .tests = .{ .problem = "ended by signal 4" },
+        };
         if (self.saves) for ([_][]const u8{ "saves/auto.json", "saves/new.json", "snapshots/start.json" }) |path| {
             write(arena, request.dir, path, "played\n") catch return error.OutOfMemory;
         };
@@ -119,7 +126,7 @@ pub const Fake = struct {
         };
     }
 
-    fn count(self: *Fake, version: []const u8) usize {
+    pub fn count(self: *Fake, version: []const u8) usize {
         var total: usize = 0;
         for (self.calls.items) |call| total += @intFromBool(std.mem.eql(u8, call.version, version));
         return total;
@@ -763,12 +770,18 @@ test "upgrade project: a file that cannot be written takes the ones before it ba
 /// What a zigame leaves that was ended while it wrote the files of a take:
 /// some of them, and its notes of them all.
 pub fn cutShort(arena: std.mem.Allocator, bench: *Bench, written: []const []const u8) !void {
-    const folder = upgrade_ops.tryFolder(bench.session, arena).?;
+    return cutShortOf(arena, bench.session, written);
+}
+
+/// `cutShort`, of the try `session`'s project has.
+pub fn cutShortOf(arena: std.mem.Allocator, session: *ops_mod.Session, written: []const []const u8) !void {
+    const folder = upgrade_ops.tryFolder(session, arena).?;
     const state = upgrade_ops.readState(arena, io, folder).?;
-    const changes = try files_mod.changes(arena, state.files, try files_mod.files(arena, io, try bench.copy()));
-    var files = try upgrade_ops.takeFiles(bench.session, arena, folder, state, changes);
+    const copy = try std.fs.path.join(arena, &.{ folder, "copy" });
+    const changes = try files_mod.changes(arena, state.files, try files_mod.files(arena, io, copy));
+    var files = try upgrade_ops.takeFiles(session, arena, folder, state, changes);
     _ = try upgrade_ops.beginTaking(&files, state, .{});
-    for (written) |path| try write(arena, bench.root, path, try read(arena, files.copy, path));
+    for (written) |path| try write(arena, session.project.root, path, try read(arena, files.copy, path));
 }
 
 test "upgrade project: what a zigame left that was ended while it wrote is put back before anything else is said or done" {

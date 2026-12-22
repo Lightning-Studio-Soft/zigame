@@ -46,6 +46,9 @@ pub const UpgradeCard = struct {
     nothing: ?[]const u8 = null,
     /// How far the try under way is, read each frame.
     phase: ?upgrade_ops.Phase = null,
+    /// When the op was last asked about a try that another zigame plays, in the
+    /// frame's time.
+    asked_ns: i128 = 0,
 
     pub fn deinit(self: *UpgradeCard) void {
         if (self.arena) |*arena| arena.deinit();
@@ -78,6 +81,8 @@ pub const UpgradeCard = struct {
         } else {
             self.answer = answer;
         }
+        // Said once, by the first of the two.
+        if (self.answer) |*now| now.put_back = now.put_back orelse answer.put_back;
         self.phase = upgrade_ops.progress(session);
         self.nothing = if (std.mem.eql(u8, self.answer.?.state, "none")) upgrade_ops.nothingFor(session, arena, session.engine_versions_host.ours) catch null else null;
     }
@@ -87,7 +92,12 @@ pub const UpgradeCard = struct {
         const answer = self.answer orelse return;
         if (!runs(answer)) return;
         self.phase = upgrade_ops.progress(session);
-        if (self.phase == null) self.click(session, .{ .action = .report, .detail = true });
+        if (self.phase != null) return;
+        // What another zigame does is on the disk: not read each frame.
+        const now = dvui.frameTimeNS();
+        if (isElsewhere(answer) and now - self.asked_ns < std.time.ns_per_s) return;
+        self.asked_ns = now;
+        self.click(session, .{ .action = .report, .detail = true });
     }
 
     pub fn draw(self: *UpgradeCard, session: *Session, scene: ds.GlassSceneHandle, rect: dvui.Rect) Outcome {
@@ -127,6 +137,7 @@ pub const UpgradeCard = struct {
         const to = if (answer.to.len > 0) answer.to else session.engine_versions_host.ours;
         const versions = if (std.mem.eql(u8, from, to)) fmt(arena, "zigame {s}", .{to}) else fmt(arena, "zigame {s} → {s}", .{ from, to });
         if (from.len > 0) dvui.labelNoFmt(@src(), versions, .{}, .{ .font = ds.fontMedium(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .padding = dvui.Rect.all(0) });
+        if (answer.put_back) |words| banner(@src(), words, theme.warning);
         if (self.problem) |why| banner(@src(), why, theme.destructive);
 
         const next: Outcome = if (runs(answer))
@@ -164,6 +175,11 @@ pub const UpgradeCard = struct {
 
     fn drawRunning(self: *UpgradeCard, session: *Session, answer: upgrade_ops.Answer) Outcome {
         const arena = self.arena.?.allocator();
+        if (isElsewhere(answer)) {
+            paragraph(@src(), "Another zigame is trying it on a copy: a second window, or a command line. What it finds is shown here once it is done.", .secondary);
+            paragraph(@src(), "The project is not touched. Stop it where it runs.", .muted);
+            return closeRow();
+        }
         const phase = if (self.phase) |known| known.words() else answer.phase;
         paragraph(@src(), sentence(arena, fmt(arena, "trying it on a copy: {s}…", .{phase})), .secondary);
         paragraph(@src(), "The project is not touched. You can close this card; the try goes on, and the card shows it again.", .muted);
@@ -181,9 +197,13 @@ pub const UpgradeCard = struct {
             fmt(arena, "{d} difference{s}, the worst first.", .{ real, plural(real) })
         else if (found.one_sided)
             fmt(arena, "Nothing failed on zigame {s}.", .{found.to})
+        else if (found.compared.missed > 0)
+            "No differences in what was compared."
         else
             fmt(arena, "No differences: it plays the same on zigame {s}.", .{found.to});
         paragraph(@src(), summary, .primary);
+        const missed = found.compared.missed;
+        if (missed > 0) banner(@src(), fmt(arena, "{d} thing{s} could not be compared. The rows \"{s}\" say why.", .{ missed, plural(missed), severityWord(.missed) }), ds.tokens.current.warning);
         if (found.one_sided) banner(@src(), sentence(arena, fmt(arena, "only zigame {s} played it, so nothing is compared with {s}. {s}", .{ found.to, found.from, found.one_sided_reason })), ds.tokens.current.warning);
         var clicked: enum { none, leave, again, take } = .none;
         {
@@ -226,7 +246,7 @@ pub const UpgradeCard = struct {
             .again => self.click(session, .{ .action = .again }),
             .leave => {
                 self.click(session, .{ .action = .leave });
-                return .close;
+                return if (self.problem == null) .close else .none;
             },
             .take => {
                 self.click(session, .{ .action = .take });
@@ -236,13 +256,19 @@ pub const UpgradeCard = struct {
         return .none;
     }
 
+    /// It stopped: why, and what goes on from here.
     fn drawFailed(self: *UpgradeCard, session: *Session, answer: upgrade_ops.Answer) Outcome {
         banner(@src(), sentence(self.arena.?.allocator(), answer.note), ds.tokens.current.destructive);
-        paragraph(@src(), "Leave it to delete the copy, then try again.", .muted);
+        paragraph(@src(), "The project is as it was.", .muted);
         var row = buttonRow();
         defer row.deinit();
         if (ds.button(@src(), "Close").variant(.ghost).size(.sm).tag(done_tag).draw()) return .close;
-        if (ds.button(@src(), "Leave it").variant(.outlined).size(.sm).tag(leave_tag).draw()) self.click(session, .{ .action = .leave });
+        if (ds.button(@src(), "Leave it").variant(.outlined).size(.sm).tag(leave_tag).draw()) {
+            self.click(session, .{ .action = .leave });
+            return .none;
+        }
+        // Without a copy there is nothing to play again: it begins anew.
+        if (ds.button(@src(), "Try again").variant(.filled).size(.sm).tag(again_tag).draw()) self.click(session, .{ .action = if (answer.copy.len > 0) .again else .start });
         return .none;
     }
 };
@@ -263,6 +289,11 @@ fn closeRow() Outcome {
 
 fn runs(answer: upgrade_ops.Answer) bool {
     return std.mem.eql(u8, answer.state, "started") or std.mem.eql(u8, answer.state, "running");
+}
+
+/// Whether another zigame plays the try.
+fn isElsewhere(answer: upgrade_ops.Answer) bool {
+    return std.mem.eql(u8, answer.phase, upgrade_ops.played_elsewhere);
 }
 
 /// One difference, as one paragraph that wraps: its severity in its colour,
@@ -301,6 +332,7 @@ pub fn severityWord(severity: upgrade.Severity) []const u8 {
         .diverged => "Diverged",
         .looks => "Looks different",
         .slower => "Slower",
+        .missed => "Not compared",
         .note => "Note",
     };
 }

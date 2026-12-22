@@ -4,7 +4,9 @@
 //! each difference worst first with the project untouched; Take it makes the
 //! one `upgrade:` checkpoint; with the project's engine not on this computer
 //! nothing is fetched and the card says the report is one-sided; Stop and
-//! Leave it delete the copy. Every button is a keyboard stop and the card
+//! Leave it delete the copy. A try that stopped says why and is tried again,
+//! one that another zigame plays is followed, and what was put back or not
+//! compared is said. Every button is a keyboard stop and the card
 //! lints clean. The engines are step 1's fakes and the player starts nothing;
 //! the pictures go to `.zig-cache/ui-review/upgrade-card-*.png`.
 const std = @import("std");
@@ -17,6 +19,7 @@ const ui_lint = @import("ui_lint.zig");
 const upgrade_card = @import("upgrade_card.zig");
 const upgrade = @import("../project/upgrade.zig");
 const upgrade_ops = @import("../ops/upgrade_ops.zig");
+const upgrade_ops_take = @import("../ops/upgrade_ops_take.zig");
 const ops_tests = @import("../ops/upgrade_ops_tests.zig");
 const store_testing = @import("../package/engine_store_testing.zig");
 const git = @import("../history/git.zig");
@@ -304,6 +307,118 @@ test "/upgrade: with the project's engine not here nothing is fetched, the card 
         try expect(!bench.card().open);
         try expect(upgrade_ops.readState(arena_state.allocator(), io, folder) == null);
         try expectEqualStrings("1.0.0", bench.fixture.session.project.manifest().engine);
+    }
+}
+
+test "/upgrade: a try that stopped says what stopped it, and Try again goes on once that is seen to" {
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var bench: Bench = undefined;
+        try bench.init(scale, .{});
+        defer bench.deinit();
+        const session = bench.fixture.session;
+        // A file where the folder of every try goes: nothing can be made there.
+        const full = try bench.releases.sandbox.join(&.{"full"});
+        defer allocator.free(full);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = full, .data = "" });
+        const nowhere = try std.fs.path.join(allocator, &.{ full, "upgrades" });
+        defer allocator.free(nowhere);
+        session.upgrade_host.folder = nowhere;
+        try bench.openCard();
+        try click(&bench.fixture, upgrade_card.try_tag);
+        try bench.waitFor("failed");
+        const why = bench.card().answer.?.note;
+        try expect(std.mem.startsWith(u8, why, "the try stopped: ") and std.mem.indexOf(u8, why, full) != null);
+        try expect(std.mem.endsWith(u8, why, "could not be written: there is a file where its folder goes"));
+        try expectEqual(@as(usize, 3), try bench.reached(&.{ upgrade_card.done_tag, upgrade_card.leave_tag, upgrade_card.again_tag }));
+
+        session.upgrade_host.folder = bench.folder;
+        try click(&bench.fixture, upgrade_card.again_tag);
+        try bench.waitFor("reported");
+
+        // One that had its copy already plays that again: a fix made in it stays.
+        var arena_state: std.heap.ArenaAllocator = .init(allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const folder = upgrade_ops.tryFolder(session, arena).?;
+        const fixed = try std.fs.path.join(arena, &.{ folder, "copy", "fixed.txt" });
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = fixed, .data = "" });
+        var state = upgrade_ops.readState(arena, io, folder).?;
+        state.failure = "the try stopped: assets/wave.wav could not be written: the disk is full";
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = try std.fs.path.join(arena, &.{ folder, upgrade_ops.state_file }), .data = try std.json.Stringify.valueAlloc(arena, state, .{}) });
+        bench.card().show(session);
+        try bench.fixture.settle(4);
+        try expectEqualStrings("failed", bench.state());
+        try bench.look("failed");
+        try click(&bench.fixture, upgrade_card.again_tag);
+        try bench.waitFor("reported");
+        try std.Io.Dir.cwd().access(io, fixed, .{});
+    }
+}
+
+test "/upgrade: a try that another zigame plays is followed, and its report shown once it is through" {
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var bench: Bench = undefined;
+        try bench.init(scale, .{});
+        defer bench.deinit();
+        var arena_state: std.heap.ArenaAllocator = .init(allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const session = bench.fixture.session;
+        try bench.openCard();
+        try click(&bench.fixture, upgrade_card.try_tag);
+        try bench.waitFor("reported");
+        try bench.fixture.chord(.escape, .none);
+
+        // The other one has the turn, and there is no report yet.
+        const folder = upgrade_ops.tryFolder(session, arena).?;
+        const path = try std.fs.path.join(arena, &.{ folder, upgrade_ops.report_file });
+        const report = try std.Io.Dir.cwd().readFileAlloc(io, path, arena, .unlimited);
+        try std.Io.Dir.cwd().deleteFile(io, path);
+        var turn = (try upgrade_ops_take.Turn.begin(io, arena, folder, .none)).?;
+        defer turn.end(io);
+        try bench.openCard();
+        try expectEqualStrings("running", bench.state());
+        try bench.look("elsewhere");
+        const tags = &bench.harness.window().tags;
+        try expect(tags.get(upgrade_card.stop_tag) == null and tags.get(upgrade_card.done_tag) != null);
+
+        // Asked for once a second, not each frame.
+        const asked = bench.card().asked_ns;
+        try bench.fixture.settle(10);
+        try expectEqual(asked, bench.card().asked_ns);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = report });
+        turn.end(io);
+        try bench.waitFor("reported");
+        try expect(tags.get(upgrade_card.take_tag) != null);
+    }
+}
+
+test "/upgrade: what was put back into the project comes first, and what could not be compared is no difference and is named" {
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var bench: Bench = undefined;
+        try bench.init(scale, .{ .git = true });
+        defer bench.deinit();
+        var arena_state: std.heap.ArenaAllocator = .init(allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        const session = bench.fixture.session;
+        try bench.openCard();
+        try click(&bench.fixture, upgrade_card.try_tag);
+        try bench.waitFor("reported");
+        try bench.fixture.chord(.escape, .none);
+        try ops_tests.cutShortOf(arena, session, &.{"project.json"});
+        try bench.openCard();
+        try expectEqualStrings("reported", bench.state());
+        try expectEqualStrings("zigame was ended while it wrote this upgrade into the project. As before the upgrade again: project.json.", bench.card().answer.?.put_back.?);
+        try bench.look("put-back");
+
+        const rows = [_]upgrade.Difference{
+            .{ .severity = .missed, .kind = .picture, .name = "scenes/cave.json", .what = "neither could draw it: the scene names a model that is not there" },
+            .{ .severity = .missed, .kind = .speed, .name = "bench", .what = "zigame 1.0.0 could not run it, so speed and memory are not compared: it took too long" },
+        };
+        bench.card().answer = .{ .state = "reported", .note = "", .from = "1.0.0", .to = "1.2.0", .differences = rows.len, .report = .{ .from = "1.0.0", .to = "1.2.0", .differences = &rows, .compared = .{ .pictures = 3, .tests = 12, .missed = rows.len } } };
+        try bench.fixture.settle(4);
+        try bench.look("not-compared");
     }
 }
 

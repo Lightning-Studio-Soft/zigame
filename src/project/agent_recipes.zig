@@ -815,8 +815,9 @@ pub const all = [_]Recipe{
         },
         .outro =
         \\Fix what the report names in the copy, then `again`: only the new side plays again.
-        \\Say the differences back to the person and let them choose: `take` (refused when a file
-        \\it writes was changed in the project since), or `leave`, which deletes the copy.
+        \\Say the differences back to the person, with what could not be compared (`missed`), and
+        \\let them choose: `take` (refused when a file it writes was changed in the project since),
+        \\or `leave`, which deletes the copy.
         ,
     },
     .{
