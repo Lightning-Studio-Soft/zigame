@@ -108,12 +108,12 @@ says "- [ ] Sign the update list, or no installed zigame updates to 1.1.0"
 says_not "The update list names"
 
 a_release "the Mac's files could not be signed" v1.1.0 "$no_mac"
-but '.mac = {result: "failure", outputs: {}} | ."try-mac".result = "skipped" | .update.result = "failure"'
+but '.mac = {result: "failure", outputs: {}} | ."try-mac".result = "skipped" | .update.result = "skipped"'
 summary
 says "| \`zigame-macos-aarch64.dmg\` | the Mac download, signed and notarized | **missing**: the job that makes it failed |"
 says "| \`zigame-macos-aarch64\` | the Mac runtime, not signed | **missing**: the job that makes it failed |"
 says "| \`zigame-update.json\` | the signed list that installed copies update from | **missing**: not signed, because a job before it failed or its own did |"
-says "**These jobs failed: sign the Mac's files, zigame-update.json.**"
+says "**These jobs failed: sign the Mac's files.**"
 says "\`gh run rerun 77 --failed --repo o/r\`"
 says_not "holds no certificate"
 says_not "Sign the update list, or"

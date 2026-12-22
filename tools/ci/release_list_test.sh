@@ -164,15 +164,25 @@ a_run "the Mac's files could not be signed" v1.1.0
 rm "$release/zigame-macos-aarch64.app.tar.gz" "$temp/update/sums/sums-macos-aarch64.txt"
 the_job ""
 check "the step fails" [ "$status" = 1 ]
-check "it names the missing download" has "$log" "v1.1.0 has no zigame-macos-aarch64.app.tar.gz, because the job that makes it failed"
-check "and the way to repair it" has "$log" "gh run rerun 77 --failed --repo o/r"
+check "it names the missing download" has "$log" "v1.1.0 has no zigame-macos-aarch64.app.tar.gz that this run vouches for"
+check "and the way to repair it" has "$log" "gh run rerun 77 --repo o/r"
+no_list
+
+# Every job was run again, and this time Apple's notary failed. The app that the first attempt
+# attached is still there, and so is its digest, but it can be one that failed its try.
+a_run "the Mac's signing failed, and an earlier attempt's app is still there" v1.1.0
+the_job ""
+check "the step fails" [ "$status" = 1 ]
+check "it names the app" has "$log" "v1.1.0 has no zigame-macos-aarch64.app.tar.gz that this run vouches for"
+check "it does not say ready=true" lacks "$at/output" "ready=true"
+check "no zigame ran" [ ! -e "$notes/arguments" ]
 no_list
 
 a_run "no Windows files" v1.1.0
 rm "$release/zigame-windows-x86_64.zip" "$release/zigame-windows-x86_64.msi" "$temp"/update/sums/sums-{windows-x86_64,msi}.txt
 the_job true
 check "the step fails" [ "$status" = 1 ]
-check "it names both in one message" has "$log" "v1.1.0 has no zigame-windows-x86_64.zip, zigame-windows-x86_64.msi, because"
+check "it names both in one message" has "$log" "v1.1.0 has no zigame-windows-x86_64.zip, zigame-windows-x86_64.msi that this run vouches for"
 check "it does not say ready=true" lacks "$at/output" "ready=true"
 no_list
 

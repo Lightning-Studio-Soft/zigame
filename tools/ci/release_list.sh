@@ -9,7 +9,7 @@
 # Three steps of the job, so that the key and the token that may change a release are never in one:
 #
 #   gather    GH_TOKEN; HAS_KEY=true|false; MAC_SIGNED, the `mac` job's answer: true, or false when
-#             there was no certificate, or empty when the job failed
+#             there was no certificate, or empty when the job failed, and then there is no list
 #   sign      ZIGAME_UPDATE_KEY, the text of the file that `zigame update new-key` wrote
 #   attach    GH_TOKEN
 #
@@ -71,15 +71,16 @@ gather() {
     downloads=(zigame-windows-x86_64.zip zigame-linux-x86_64.AppImage zigame-linux-x86_64.tar.gz)
     # Windows Installer takes numbers only, so a pre-release has no MSI.
     case "$flags" in *--prerelease*) ;; *) downloads+=(zigame-windows-x86_64.msi) ;; esac
-    if [ "${MAC_SIGNED:-}" = false ]; then
-        echo "::notice title=The update list has no Mac download::This release's is unsigned, and an installed zigame takes only a signed one. On a Mac it shows that $version is out, with a link."
-    else
-        downloads+=(zigame-macos-aarch64.app.tar.gz)
-    fi
+    case "${MAC_SIGNED:-}" in
+        true) downloads+=(zigame-macos-aarch64.app.tar.gz) ;;
+        false) echo "::notice title=The update list has no Mac download::This release's is unsigned, and an installed zigame takes only a signed one. On a Mac it shows that $version is out, with a link." ;;
+        # The app on the release, if there is one, is an earlier attempt's, and may have failed its try.
+        *) missing=zigame-macos-aarch64.app.tar.gz ;;
+    esac
     for name in "${downloads[@]}"; do
         if fetch "$name" "$files"; then echo "$name: as this run made it"; else missing="$missing${missing:+, }$name"; fi
     done
-    [ -z "$missing" ] || die "$tag has no $missing, because the job that makes it failed. Run what failed again, and the list after it: gh run rerun ${GITHUB_RUN_ID:-<run>} --failed --repo $GITHUB_REPOSITORY"
+    [ -z "$missing" ] || die "$tag has no $missing that this run vouches for: the job that makes it failed, or it was taken away since. Build the release again: gh run rerun ${GITHUB_RUN_ID:-<run>} --repo $GITHUB_REPOSITORY"
 
     fetch "$runtime" "$work" || die "$tag has no $runtime, the zigame that signs the list"
     "$gh" release download "$tag" --repo "$GITHUB_REPOSITORY" --pattern runtimes.json --dir "$work" --clobber > /dev/null 2>&1 \

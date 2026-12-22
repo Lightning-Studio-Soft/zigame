@@ -1129,16 +1129,21 @@ both use GitHub's own actions alone, each pinned by its commit.
 
 **Only a version tag reaches the secrets.** They are in the GitHub environment `release`, which is
 limited to tags named `v*`: GitHub gives them to such a tag's own run, and to no branch, pull request or
-nightly run, whatever its workflow says. So who can read them is who can push a `v*` tag, which a tag rule
-of the repository should limit. A release that is built again has to run from its tag, too:
+nightly run, whatever its workflow says. So who can make a `v*` tag can read them, and the repository's
+ruleset for these tags says who that is. A release that is built again has to run from its tag, too:
 
 ```bash
 gh workflow run release.yml --ref v1.1.0 -f tag=v1.1.0
 ```
 
 Started from a branch, the run says so and publishes an unsigned Mac runtime, without a `.dmg` or an update
-list. A release that has its update list is finished, and the workflow leaves it alone: installed copies
-trust the digests in that list.
+list. A release that has its update list is finished, and no job replaces its downloads any more,
+whichever is run again: installed copies trust the digests in that list.
+
+**What is signed is the tag's commit.** The first job settles which commit that is, and every later one
+takes that commit, never the tag's name: a branch can have the same. A run that publishes reads no cache,
+and its packages are checked against the hashes the source names (`tools/ci/packages.sh`), since Zig
+takes one that it finds in `zig-pkg/` as it is.
 
 **No program of ours runs beside the certificate.** The runtime job, which has no secret, hands the
 unsigned runtime over with the `zigame.app` it made of itself. The `mac` job checks that they belong
@@ -1152,14 +1157,16 @@ list with the public half built into it before the list leaves the job.
 and only files that are on the release as this run made them. When signing or notarizing fails, the run
 fails, and the release has no Mac files and no update list, rather than unsigned ones: `gh run rerun <run>
 --failed` tries again. The signed `.dmg` is opened and used on a Mac without a secret before the update
-list names its app. A pre-release's list goes on `channel-pre` at once; a full one's waits for a person.
+list names its app. The list waits for every job that makes one of its files: after one that failed there
+is none, even where an earlier try left the file. A pre-release's list goes on `channel-pre` at once; a
+full one's waits for a person.
 
 **In a copy of the repository** (a fork) the environment is empty. Each of the two jobs then says in one
 notice what is missing, and the release comes out with an unsigned Mac runtime, no `.dmg` and no update
 list. To sign your own, make the environment `release`, limit it to `v*` tags before you put the secrets
-in, and change what names this project: `team` and `preferred` in `tools/mac/sign_release.sh`,
-`release_repository` in `src/package/runtimes.zig`, and your key's public half in
-`src/package/update_release_key.zig`.
+in, say in a ruleset who can make such a tag, and change what names this project: `team` and `preferred`
+in `tools/mac/sign_release.sh`, `release_repository` in `src/package/runtimes.zig`, and your key's public
+half in `src/package/update_release_key.zig`.
 
 **Microsoft Defender** looks at the Windows runtime and the zip in every run, trials too, before either is
 attached (`tools/ci/defender.ps1`). GitHub's machines come with its live protection off, so the job

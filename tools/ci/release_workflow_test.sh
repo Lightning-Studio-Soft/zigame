@@ -71,7 +71,9 @@ is "the jobs in an environment" "mac update" "$(jobs_with '^    environment:')"
 for job in mac update; do
     is "$job's environment" release "$(field "$job" environment)"
     condition="$(field "$job" if)"
-    for part in "needs.release.result == 'success'" "needs.release.outputs.publish == 'true'" "needs.release.outputs.from_tag == 'true'"; do
+    # The last one: what the other jobs built is the commit that GitHub says this run is for.
+    for part in "needs.release.result == 'success'" "needs.release.outputs.publish == 'true'" "needs.release.outputs.from_tag == 'true'" \
+        "needs.release.outputs.ref == github.sha"; do
         check "$job runs only when $part" grep -qF -- "&& $part" <<< "$condition"
     done
     none "$job has no other way in" "$(grep -oE '\|\||always\(\)' <<< "$condition")"
@@ -90,6 +92,23 @@ none "a step that starts a zigame has no token that could change the release" \
 is "how many steps get Apple's secrets" 1 "$(grep -lE 'secrets\.' "$jobs"/mac.* 2> /dev/null | wc -l | tr -d ' ')"
 is "who else can start this workflow" "on: push: schedule: pull_request: workflow_dispatch:" \
     "$(awk '/^on:/ { on = 1 } on && /^[a-z]/ && !/^on:/ { exit } on && /^(  )?[a-z_]+:/ { print $1 }' "$workflow" | paste -sd' ' -)"
+
+# The first job decides the commit, and every other one takes that: a branch can be called like the tag, and
+# actions/checkout given the bare name takes the branch (tools/ci/release_runtime_test.sh runs that job's steps).
+# shellcheck disable=SC2016 # GitHub's braces
+{
+    check "the commit is the one that the first job checked out" grep -qxF '      ref: ${{ steps.commit.outputs.ref }}' "$jobs/release.head"
+    none "every checkout takes a commit, and never a name" "$(grep -l 'actions/checkout@' "$jobs"/* | while read -r file; do
+        ref="$(sed -n 's/^          ref: //p' "$file")"
+        case "${file##*/} $ref" in
+            release.*' ${{ steps.tag.outputs.ref }}' | *' ${{ needs.release.outputs.ref }}' | mac.*' ${{ github.sha }}' | update.*' ${{ github.sha }}') ;;
+            *) echo "${file##*/}: \"$ref\"" ;;
+        esac
+    done)"
+    none "no script has text in it that a person or a job wrote: it comes as a variable" "$(for file in "$jobs"/*.step*; do
+        awk '/^        run:/ { on = 1; print; next } on && /^        [^ ]/ { on = 0 } on' "$file"
+    done | grep -oE '\$\{\{[^}]*\}\}' | sort -u | grep -vE '^\$\{\{ (matrix\.[a-z_]+|needs\.[a-z-]+\.result) \}\}$')"
+}
 
 none "each action is pinned by its commit" "$(grep -E '^ *(- )?uses:' "$workflow" | grep -vE 'uses: [a-z-]+/[a-z/-]+@[0-9a-f]{40} # v[0-9]+\.[0-9]+\.[0-9]+$')"
 none "each action has one commit in all of it" "$(grep -oE 'uses: [^ ]+' "$workflow" | sort -u | sed 's/@.*//' | uniq -d)"
@@ -136,7 +155,11 @@ check "the Mac's files are signed after they are built" needs mac release runtim
 check "runtimes.json is put together after the Mac's files are signed" needs pin runtime web mac
 check "the update list comes after everything it lists" needs update runtime msi mac try-mac pin
 condition="$(field update if)"
-check "no list without the pin" grep -qF "&& needs.pin.result == 'success'" <<< "$condition"
+# One that failed now can have left the files of an earlier attempt on the release, and their digests
+# in this run: what Defender or Apple's notary refused today would be offered to every installed copy.
+for job in runtime msi mac pin; do
+    check "no list when the job $job failed" grep -qF "&& needs.$job.result == 'success'" <<< "$condition"
+done
 # It ran, or there is none to try. A try that was cancelled, or ran out of time, says neither.
 check "no list of a Mac download that was not seen to run" \
     grep -qF "&& contains(fromJSON('[\"success\", \"skipped\"]'), needs.try-mac.result)" <<< "$condition"
@@ -155,10 +178,27 @@ check "the runtime job leaves the Mac's runtime to the job that signs it, when t
 is "how many steps of the runtime job ask that" 2 "$(grep -lE "^        if: .*env\.MAC_JOB_ATTACHES != 'true'" "$jobs"/runtime.step* | wc -l | tr -d ' ')"
 is "when the signing keychain is rehearsed" "needs.release.outputs.publish != 'true'" "$(field rehearsal if)"
 
+# Two runs of one tag would replace each other's files, so they take turns: the group goes by the tag.
+# shellcheck disable=SC2016
+is "what takes turns" "group: release-\${{ github.event_name == 'pull_request' && github.ref || github.event.inputs.tag || github.ref_type == 'tag' && github.ref_name || github.run_id }}" \
+    "$(sed -n '/^concurrency:/,/^$/s/^  group: /group: /p' "$workflow")"
+
+# Zig does not hash a package it finds in zig-pkg/, so a run that publishes takes none from the cache, which
+# others write. It has them checked instead.
+none "a run that publishes reads no cache" "$(grep -l 'uses: actions/cache' "$jobs"/* | xargs -r grep -LxF "        if: needs.release.outputs.publish != 'true'" | sed 's|.*/||')"
+packages="Take a release's packages from where each one is checked"
+for job in $(jobs_with '^            (zig|  *zig) build'); do
+    file="$(step "$job" "$packages")"
+    check "$job, which compiles, has its packages checked in a run that publishes" grep -qxF "        if: needs.release.outputs.publish == 'true'" "${file:-/dev/null}"
+    check "$job has them before it compiles" [ -n "$file" -a "$file" \< "$(grep -lE '^            (  *)?zig build' "$jobs/$job".step* | head -1)" ]
+done
+
 # Defender looks at the Windows files in every run, before any of them is attached.
 defender="$(step runtime "Have Microsoft Defender look at the Windows files")"
 is "when Defender looks" "        if: matrix.target == 'windows-x86_64'" "$(grep -E '^        if:' "${defender:-/dev/null}")"
 check "Defender looks before the first upload" [ -n "$defender" -a "$defender" \< "$(grep -lE 'gh release upload|actions/upload-artifact' "$jobs"/runtime.step* | head -1)" ]
+# shellcheck disable=SC2016
+is "what is done when nobody says otherwise, as when a tag is pushed" "DEFENDER: \${{ github.event.inputs.defender || 'check' }}" "$(sed -n 's/^          DEFENDER: /DEFENDER: /p' "${defender:-/dev/null}")"
 is "a trial runs for a change to" '[".github/workflows/release.yml", "tools/ci/defender.ps1", "tools/mac/*.sh"]' "$(sed -n 's/^    paths: //p' "$workflow")"
 
 none "every script it names is there, and one it starts by its name alone may be run" \
@@ -171,6 +211,8 @@ none "every script it names is there, and one it starts by its name alone may be
 # ── Its steps, run ───────────────────────────────────────────────────────────────────────
 mkdir -p "$work/bin"
 ln -s "$root/tools/ci/release_fake_gh.sh" "$work/bin/gh"
+printf '#!/bin/sh\nexit 0\n' > "$work/bin/sudo" # nothing is installed here
+chmod +x "$work/bin/sudo"
 number=0
 scene() { # <name>: a GitHub with no release yet, and a checkout of the scripts with Apple's side played
     scene="$1"
@@ -199,7 +241,11 @@ run() { # <step name> [NAME=value...]
 good() { check "$scene: $1" "${@:2}"; }
 says() { grep -qF -- "$1" "$log"; }
 assets() { (cd "$release" 2> /dev/null && echo *); }
-put() { mkdir -p "$release" && for name in "$@"; do echo "$name of before" > "$release/$name"; done; }
+put() { mkdir -p "$release" && for file in "$@"; do echo "$file of before" > "$release/$file"; done; }
+sha() { if command -v sha256sum > /dev/null; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -d' ' -f1; }
+entry() { # <target> <asset> <file>
+    printf '{"target":"%s","asset":"%s","size":%s,"sha256":"%s"}\n' "$1" "$2" "$(wc -c < "$3" | tr -d ' ')" "$(sha "$3")" > "$at/checkout/pin/$1.json"
+}
 make_release="Make the release for this tag"
 
 scene "a new tag"
@@ -221,6 +267,14 @@ good "it stops" [ "$status" = 1 ]
 good "and says why" says "::error::v1.1.0 already has its signed update list: this release is finished"
 good "nothing changed" [ "$(assets)" = "runtimes.json zigame-macos-aarch64 zigame-update.json" ]
 
+# One call that fails says nothing about the release: only "release not found" means that there is none.
+scene "a finished release that GitHub does not show at once"
+put zigame-update.json runtimes.json zigame-macos-aarch64
+run "$make_release" FROM_TAG=true GH_FAILS="release view" GH_FAILS_ONCE=1
+good "it stops" [ "$status" = 1 ]
+good "and says what GitHub said" says "::error::GitHub did not say what v1.1.0 has, so nothing was changed: gh: HTTP 502: Bad Gateway"
+good "nothing changed" [ "$(assets)" = "runtimes.json zigame-macos-aarch64 zigame-update.json" ]
+
 scene "a run from a branch"
 run "$make_release" FROM_TAG=false
 good "it makes the release" [ -d "$release" ]
@@ -229,6 +283,86 @@ put zigame-macos-aarch64.dmg runtimes.json
 run "$make_release" FROM_TAG=false
 good "a release with its signed Mac download is left alone" [ "$status" = 1 ]
 good "all of it" [ "$(assets)" = "runtimes.json zigame-macos-aarch64.dmg" ]
+
+# `gh run rerun <run> --failed` leaves out the first job, which stops a run for a finished release. So an older
+# run's jobs would replace files under the signed list, and every step that attaches one asks for itself.
+# shellcheck disable=SC2016 # the stand-ins' own $1 and $3
+ours() { # what a run's jobs hand to these steps: all of it, on this machine
+    local name
+    mkdir -p "$at/temp/editor" "$at/temp/sums" "$at/checkout/pin" "$at/checkout/tools/release"
+    for name in zigame-windows-x86_64.exe editor/zigame-windows-x86_64.zip zigame.wasm libzigame-web.a; do echo "${name##*/} of this run" > "$at/temp/$name"; done
+    # The installer of this stand-in is the zip it is made from.
+    printf '#!/bin/sh\nmkdir -p "$3" && cp "$1" "$3/zigame-windows-x86_64.msi"\n' > "$at/checkout/tools/release/make_msi.sh"
+    printf '#!/bin/sh\ntest -f "$1"\n' > "$at/checkout/tools/release/check_msi.sh"
+    chmod +x "$at/checkout/tools/release/"*.sh
+}
+theirs() { ! grep -qv ' of before$' "$release"/*; } # nothing on the release is of this run
+attached() { # <file>: what the release holds as it
+    cat "$release/$1" 2> /dev/null
+}
+uploads=()
+while read -r file; do uploads+=("$(sed -n 's/^      - name: //p' "$file")"); done < <(grep -l 'gh release upload' "$jobs"/*.step* | grep -v '/release\.')
+is "how many steps outside the first job attach something" 5 "${#uploads[@]}"
+for name in "${uploads[@]}"; do
+    scene "\"$name\""
+    ours
+    put zigame-windows-x86_64.exe zigame-windows-x86_64.zip zigame-windows-x86_64.msi zigame.wasm libzigame-web.a runtimes.json zigame-update.json
+    echo "$(sha "$release/zigame-windows-x86_64.zip")  zigame-windows-x86_64.zip" > "$at/temp/sums/sums-windows-x86_64.txt"
+    entry windows-x86_64 zigame-windows-x86_64.exe "$release/zigame-windows-x86_64.exe"
+    run "$name" PUBLISH=true
+    good "a finished release stops it" [ "$status" = 1 ]
+    good "and it says so" says "::error::v1.1.0 already has its signed update list: this release is finished"
+    good "with nothing changed" theirs
+    run "$name" PUBLISH=true GH_FAILS="release view"
+    good "it stops when GitHub does not say" [ "$status" = 1 ]
+    good "with nothing changed then either" theirs
+    rm "$release/zigame-update.json"
+    : > "$at/releases/uploads.log"
+    run "$name" PUBLISH=true
+    good "one that is not finished gets the file" [ "$status" = 0 -a -s "$at/releases/uploads.log" ]
+done
+
+# The signed list vouches for the installer, so that is made from the zip this run's own job made.
+installer="Make the MSI from the Windows zip, check it and attach it"
+for mark in " " "*"; do # Git Bash on Windows writes the second
+    scene "the installer, from digests with \"$mark\" before the name"
+    ours
+    mkdir -p "$release" && cp "$at/temp/editor/zigame-windows-x86_64.zip" "$release/"
+    echo "$(sha "$release/zigame-windows-x86_64.zip") ${mark}zigame-windows-x86_64.zip" > "$at/temp/sums/sums-windows-x86_64.txt"
+    run "$installer"
+    good "it is made from this run's zip" [ "$status" = 0 -a "$(attached zigame-windows-x86_64.msi)" = "zigame-windows-x86_64.zip of this run" ]
+    good "and its digest is written down" grep -qx "$(sha "$release/zigame-windows-x86_64.zip")  zigame-windows-x86_64.msi" "$at/temp/sums-msi.txt"
+    rm "$release/zigame-windows-x86_64.msi" "$at/temp/sums-msi.txt"
+    echo "somebody else's program" > "$release/zigame-windows-x86_64.zip"
+    run "$installer"
+    good "a zip that was swapped stops it" [ "$status" = 1 ]
+    good "with the reason" says "::error::zigame-windows-x86_64.zip on v1.1.0 is not the file this run made: something replaced it since"
+    good "and there is no installer" [ "$(assets)" = zigame-windows-x86_64.zip -a ! -e "$at/temp/sums-msi.txt" ]
+done
+scene "the installer, when this run made no zip"
+ours
+put zigame-windows-x86_64.zip
+run "$installer"
+good "an earlier run's zip is not taken for it" [ "$status" = 0 -a "$(assets)" = zigame-windows-x86_64.zip ]
+good "and it says so" says "::warning::this run made no Windows zip: its job failed, so there is no MSI"
+echo "$(sha "$release/zigame-windows-x86_64.zip")  zigame-windows-x86_64.zip" > "$at/temp/sums/sums-windows-x86_64.txt"
+run "$installer" GH_FAILS="release download"
+good "a zip that cannot be fetched is a failure, so running what failed again makes the installer" [ "$status" = 1 ]
+run "$installer" TAG=v1.1.0-rc.1
+good "a pre-release has none" [ "$status" = 0 ]
+sums="$(grep -l 'uses: actions/download-artifact@' "$jobs"/msi.step* 2> /dev/null)"
+check "the digests are those of the Windows job, and there may be none" grep -qxF '          pattern: sums-windows-x86_64' "${sums:-/dev/null}"
+
+scene "the packages of a release"
+# shellcheck disable=SC2016 # the stand-in's own arguments and environment
+printf 'echo "packages.sh $*"\nexit "${REFUSED:-0}"\n' > "$at/checkout/tools/ci/packages.sh"
+run "$packages"
+good "each is checked" [ "$status" = 0 -a "$(cat "$log")" = "packages.sh restore" ]
+run "$packages" REFUSED=1
+good "one that is not what its hash says stops the build" [ "$status" = 1 ]
+rm "$at/checkout/tools/ci/packages.sh"
+run "$packages"
+good "a tag from before that script lets the build fetch them, which checks them too" [ "$status" = 0 ]
 
 # The runtime job's Mac files. A program of ours that is started where the certificate is leaves a trace.
 built() {
@@ -264,10 +398,6 @@ pin() { # [NAME=value...]
     cp "$at/temp/pin/"*.json "$at/checkout/pin/" 2> /dev/null
     entry windows-x86_64 zigame-windows-x86_64.exe "$release/zigame-windows-x86_64.exe"
     run "Assemble runtimes.json and attach it" PUBLISH=true "$@"
-}
-sha() { if command -v sha256sum > /dev/null; then sha256sum < "$1"; else shasum -a 256 < "$1"; fi | cut -d' ' -f1; }
-entry() { # <target> <asset> <file>
-    printf '{"target":"%s","asset":"%s","size":%s,"sha256":"%s"}\n' "$1" "$2" "$(wc -c < "$3" | tr -d ' ')" "$(sha "$3")" > "$at/checkout/pin/$1.json"
 }
 pinned() { jq -r "$1" "$release/runtimes.json" 2> /dev/null; }
 sign="Sign and notarize the runtime, zigame.app and the .dmg"

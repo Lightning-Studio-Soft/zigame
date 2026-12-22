@@ -70,8 +70,9 @@ on:
         options: [check, skip]
         default: check
 
-# A new push to a pull request cancels the trial of its old one; nothing else is ever cancelled. Two
-# runs for one tag take turns: they would replace each other's files.
+# A new push to a pull request cancels the trial of its old one, and nothing that runs is cancelled
+# otherwise. Two runs for one tag take turns: they would replace each other's files. Only one can wait,
+# so a third cancels the second.
 concurrency:
   group: release-${{ github.event_name == 'pull_request' && github.ref || github.event.inputs.tag || github.ref_type == 'tag' && github.ref_name || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -87,12 +88,14 @@ jobs:
     timeout-minutes: 180
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
-      ref: ${{ steps.tag.outputs.ref }}
+      ref: ${{ steps.commit.outputs.ref }}
       publish: ${{ steps.tag.outputs.publish }}
       from_tag: ${{ steps.tag.outputs.from_tag }}
     steps:
       # `from_tag`: this run is the tag's own, so the environment `release` lets it in. One started by
-      # hand from a branch publishes too, but nothing in it can be signed.
+      # hand from a branch publishes too, but nothing in it can be signed. `ref`: the commit this run is
+      # for, or the tag by its full name. A branch can have the tag's name, and the bare name would
+      # give it.
       - id: tag
         shell: bash
         env:
@@ -103,10 +106,13 @@ jobs:
         run: |
           case "$EVENT" in
             push | workflow_dispatch)
-              if [ "$REF" = "refs/tags/$TAG" ]; then FROM_TAG=true; else FROM_TAG=false; fi
-              printf '%s\n' "tag=$TAG" "ref=$TAG" publish=true "from_tag=$FROM_TAG" ;;
-            *) printf '%s\n' tag=trial "ref=$SHA" publish=false from_tag=false ;;
-          esac | tee -a "$GITHUB_OUTPUT"
+              # Each line below is an output of its own, and what a person gives as the tag can hold line breaks.
+              if ! [[ "$TAG" =~ ^v[0-9A-Za-z.-]+$ ]]; then echo "::error::the tag given is no version tag, like v1.2.3"; exit 1; fi
+              PUBLISH=true FROM_TAG=false AT="refs/tags/$TAG"
+              if [ "$REF" = "refs/tags/$TAG" ]; then FROM_TAG=true AT="$SHA"; fi ;;
+            *) TAG=trial PUBLISH=false FROM_TAG=false AT="$SHA" ;;
+          esac
+          printf '%s\n' "tag=$TAG" "ref=$AT" "publish=$PUBLISH" "from_tag=$FROM_TAG" | tee -a "$GITHUB_OUTPUT"
 
       # The engine's version is written once, in src/version.zig,
       # and a release is cut on `v<that version>`. A tag that names anything else
@@ -117,6 +123,14 @@ jobs:
           ref: ${{ steps.tag.outputs.ref }}
           # The commits before the tag's, which the GPU tier's check may look back over.
           fetch-depth: 30
+
+      # The one commit of this run. Every later job checks out this and never a name, which can mean
+      # another commit an hour later, or when a job is run again.
+      - id: commit
+        shell: bash
+        run: |
+          COMMIT="$(git rev-parse --verify HEAD)"
+          echo "ref=$COMMIT" | tee -a "$GITHUB_OUTPUT"
 
       - name: The tag names this engine's version
         if: steps.tag.outputs.publish == 'true'
@@ -150,8 +164,14 @@ jobs:
         run: |
           # Everything here uploads with --clobber, so a release that is finished is left alone. The
           # signed update list comes last and names files by their digest: with other files under
-          # it, no installed zigame could update.
-          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null || true)"
+          # it, no installed zigame could update. Every step below that attaches a file asks the same
+          # again: `gh run rerun <an older run> --failed` leaves this one out.
+          MADE=true
+          if ! assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>&1)"; then
+            # No other answer says that there is no release.
+            [ "$assets" = "release not found" ] || { echo "::error::GitHub did not say what $TAG has, so nothing was changed: $assets"; exit 1; }
+            MADE=false assets=""
+          fi
           if grep -qx zigame-update.json <<< "$assets"; then
             echo "::error::$TAG already has its signed update list: this release is finished"; exit 1
           fi
@@ -170,7 +190,7 @@ jobs:
           # a release that has all its files. A pre-release tag (v1.1.0-rc.1) makes a pre-release.
           FLAGS_LINE="$(tools/ci/release_flags.sh "$TAG")"
           read -ra FLAGS <<< "$FLAGS_LINE"
-          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
+          [ "$MADE" = true ] \
             || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "zigame $TAG" "${FLAGS[@]}" \
                  --notes "zigame $TAG, and its runtimes for packaging a game to every platform (docs/PACKAGING.md)."
 
@@ -266,8 +286,10 @@ jobs:
         run: tools/zig_bump.sh
 
       # ci.yml's packages, read and never saved: a cache of this workflow's own would push the
-      # build caches out of the repository's 10 GB.
+      # build caches out of the repository's 10 GB. For a trial only: Zig does not hash a package that is
+      # there already, so whoever wrote the cache would decide what a release is made of.
       - name: Restore CI's Zig packages
+        if: needs.release.outputs.publish != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -276,6 +298,15 @@ jobs:
             zig-pkg
           key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon', 'vendor/*/build.zig.zon', '.zigversion') }}
           restore-keys: zig-pkg-${{ runner.os }}-
+
+      # From this repository's release `ci-packages`, each against its hash. What is not there the build
+      # fetches from its own site, and Zig hashes what it fetches.
+      - name: Take a release's packages from where each one is checked
+        if: needs.release.outputs.publish == 'true'
+        shell: bash
+        run: |
+          # The script is the tag's own, and an older tag has none.
+          if [ -f tools/ci/packages.sh ]; then bash tools/ci/packages.sh restore; else echo "this tag is from before the script: the build fetches its packages"; fi
 
       # A plain build also makes the game template, which no release ships. zigame and the
       # template peak at about 11 GB and 10 GB in ReleaseFast and compile at the same time
@@ -297,6 +328,8 @@ jobs:
       # test: package a template with it and play the bundle headless.
       - name: Smoke-test it as a launcher
         shell: bash
+        env:
+          PUBLISH: ${{ needs.release.outputs.publish }}
         run: |
           set -euo pipefail
           ZIGAME="$PWD/zig-out/bin/${{ matrix.binary }}"
@@ -311,7 +344,7 @@ jobs:
           # The browser module this build pins, fetched from the release and checked the
           # way a downloaded editor fetches it (one platform proves the path).
           # A trial attaches no module, so there is none to fetch.
-          if [ "${{ matrix.target }}" = linux-x86_64 ] && [ "${{ needs.web.result }}" = success ] && [ "${{ needs.release.outputs.publish }}" = true ]; then
+          if [ "${{ matrix.target }}" = linux-x86_64 ] && [ "${{ needs.web.result }}" = success ] && [ "$PUBLISH" = true ]; then
             "$ZIGAME" build "$SMOKE" --web --out "$RUNNER_TEMP/smoke-web" | tee "$RUNNER_TEMP/web.log"
             grep -q "(downloaded, sha256 verified)" "$RUNNER_TEMP/web.log"
             # And the engine archive it pins: a project with its own Zig, linked for the
@@ -493,7 +526,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release.outputs.tag }}
-        run: gh release upload "$TAG" "$RUNNER_TEMP/${{ matrix.asset }}" --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
+          if grep -qx zigame-update.json <<< "$assets"; then echo "::error::$TAG already has its signed update list: this release is finished"; exit 1; fi
+          gh release upload "$TAG" "$RUNNER_TEMP/${{ matrix.asset }}" --repo "$GITHUB_REPOSITORY" --clobber
 
       # Windows' zip, Linux's tarball and AppImage. macOS has nothing here: its .dmg is
       # attached by the `mac` job once signed.
@@ -503,7 +539,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release.outputs.tag }}
-        run: gh release upload "$TAG" "$RUNNER_TEMP"/editor/* --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
+          if grep -qx zigame-update.json <<< "$assets"; then echo "::error::$TAG already has its signed update list: this release is finished"; exit 1; fi
+          gh release upload "$TAG" "$RUNNER_TEMP"/editor/* --repo "$GITHUB_REPOSITORY" --clobber
 
       - name: Keep the unsigned macOS download as this run's artifact
         if: matrix.target == 'macos-aarch64'
@@ -537,7 +576,8 @@ jobs:
     needs: [release, runtime]
     if: >-
       ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
-      && needs.release.outputs.from_tag == 'true' && needs.runtime.outputs.unsigned_mac != '' }}
+      && needs.release.outputs.from_tag == 'true' && needs.release.outputs.ref == github.sha
+      && needs.runtime.outputs.unsigned_mac != '' }}
     runs-on: macos-latest
     environment: release
     timeout-minutes: 90
@@ -693,7 +733,9 @@ jobs:
         shell: bash
         run: tools/zig_bump.sh
 
+      # As in the runtime job, and for its reason: the cache for a trial, checked packages for a release.
       - name: Restore CI's Zig packages
+        if: needs.release.outputs.publish != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -702,6 +744,13 @@ jobs:
             zig-pkg
           key: zig-pkg-${{ runner.os }}-${{ hashFiles('build.zig.zon', 'vendor/*/build.zig.zon', '.zigversion') }}
           restore-keys: zig-pkg-${{ runner.os }}-
+
+      - name: Take a release's packages from where each one is checked
+        if: needs.release.outputs.publish == 'true'
+        shell: bash
+        run: |
+          # The script is the tag's own, and an older tag has none.
+          if [ -f tools/ci/packages.sh ]; then bash tools/ci/packages.sh restore; else echo "this tag is from before the script: the build fetches its packages"; fi
 
       # `zig build web` is ReleaseSmall (-Dweb-optimize's default) with Jolt in.
       - name: Build the browser module
@@ -760,7 +809,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.release.outputs.tag }}
-        run: gh release upload "$TAG" "$RUNNER_TEMP/zigame.wasm" "$RUNNER_TEMP/libzigame-web.a" --repo "$GITHUB_REPOSITORY" --clobber
+        run: |
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
+          if grep -qx zigame-update.json <<< "$assets"; then echo "::error::$TAG already has its signed update list: this release is finished"; exit 1; fi
+          gh release upload "$TAG" "$RUNNER_TEMP/zigame.wasm" "$RUNNER_TEMP/libzigame-web.a" --repo "$GITHUB_REPOSITORY" --clobber
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -783,6 +835,13 @@ jobs:
         with:
           ref: ${{ needs.release.outputs.ref }}
 
+      # By a pattern, so having none is no error.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sums-windows-x86_64
+          merge-multiple: true
+          path: ${{ runner.temp }}/sums
+
       - name: Make the MSI from the Windows zip, check it and attach it
         shell: bash
         env:
@@ -794,8 +853,16 @@ jobs:
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::notice::$TAG is a pre-release: Windows Installer versions are numbers only, so it has no MSI"; exit 0
           fi
-          if ! gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern zigame-windows-x86_64.zip --dir "$RUNNER_TEMP"; then
-            echo "::warning::no Windows zip in this release: its job failed, so there is no MSI"; exit 0
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
+          if grep -qx zigame-update.json <<< "$assets"; then echo "::error::$TAG already has its signed update list: this release is finished"; exit 1; fi
+          # The signed list vouches for the installer, so what is in it is the zip that this run's Windows job made.
+          WANT="$(cat "$RUNNER_TEMP"/sums/*.txt 2>/dev/null | awk '{ sub(/^\*/, "", $2) } $2 == "zigame-windows-x86_64.zip" { print $1; exit }')" || true
+          if [ -z "$WANT" ]; then
+            echo "::warning::this run made no Windows zip: its job failed, so there is no MSI"; exit 0
+          fi
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --pattern zigame-windows-x86_64.zip --dir "$RUNNER_TEMP" --clobber
+          if [ "$(sha256sum < "$RUNNER_TEMP/zigame-windows-x86_64.zip" | cut -d' ' -f1)" != "$WANT" ]; then
+            echo "::error::zigame-windows-x86_64.zip on $TAG is not the file this run made: something replaced it since. Build the release again"; exit 1
           fi
           sudo apt-get update -q && sudo apt-get install -y -q msitools
           tools/release/make_msi.sh "$RUNNER_TEMP/zigame-windows-x86_64.zip" "$VERSION" "$RUNNER_TEMP/msi"
@@ -878,6 +945,8 @@ jobs:
             || echo "::warning::no engine archive in this release: its job failed, so a downloaded zigame cannot link a project's own Zig for the browser"
           # A trial has put the pin together; it attaches nothing.
           [ "$PUBLISH" = true ] || exit 0
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name')"
+          if grep -qx zigame-update.json <<< "$assets"; then echo "::error::$TAG already has its signed update list: this release is finished"; exit 1; fi
           gh release upload "$TAG" runtimes.json --repo "$GITHUB_REPOSITORY" --clobber
           if [ -n "$GONE" ]; then
             echo "::error::$TAG does not have $GONE as this run made it, so runtimes.json leaves it out. Run what failed again: gh run rerun $GITHUB_RUN_ID --failed --repo $GITHUB_REPOSITORY"; exit 1
@@ -888,12 +957,17 @@ jobs:
   # secret that a program of ours sees: this release's own Linux zigame writes the list, after its
   # SHA-256 was found to be the one runtimes.json pins (tools/ci/release_list.sh says what is
   # checked, and why these are three steps). Without the key, one notice and no list.
+  #
+  # It does not start after a job that failed: an earlier attempt's files can still be on the release,
+  # and what Defender or Apple's notary refused today is not offered to every installed copy.
   update:
     name: zigame-update.json
     needs: [release, runtime, msi, mac, try-mac, pin]
     if: >-
       ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
-      && needs.release.outputs.from_tag == 'true' && needs.pin.result == 'success'
+      && needs.release.outputs.from_tag == 'true' && needs.release.outputs.ref == github.sha
+      && needs.runtime.result == 'success' && needs.msi.result == 'success' && needs.mac.result == 'success'
+      && needs.pin.result == 'success'
       && contains(fromJSON('["success", "skipped"]'), needs.try-mac.result) }}
     # The machine that built this zigame, and has tried it.
     runs-on: ubuntu-22.04

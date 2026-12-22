@@ -5,6 +5,7 @@
 # `.created` holds the flags it was made with.
 #
 #   GH_FAILS="upload zigame-macos-aarch64.dmg"   makes the call with these words fail
+#   GH_FAILS_ONCE=1                              the first one only
 set -euo pipefail
 
 echo "$*" >> "$RELEASES/calls.log"
@@ -12,7 +13,11 @@ echo "$*" >> "$RELEASES/calls.log"
 if [ -n "${GH_FAILS:-}" ]; then
     all=1
     for word in $GH_FAILS; do case " $* " in *"$word"*) ;; *) all="" ;; esac done
-    [ -z "$all" ] || { echo "gh: HTTP 502: Bad Gateway" >&2; exit 1; }
+    if [ -n "$all" ] && { [ -z "${GH_FAILS_ONCE:-}" ] || [ ! -e "$RELEASES/failed" ]; }; then
+        touch "$RELEASES/failed"
+        echo "gh: HTTP 502: Bad Gateway" >&2
+        exit 1
+    fi
 fi
 [ "$1" = release ] || { echo "gh stand-in: $*" >&2; exit 3; }
 action="$2"
