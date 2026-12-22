@@ -62,7 +62,9 @@ const Fixture = struct {
         const root = try std.fs.path.join(allocator, &.{ buffer[0..len], "proj" });
         errdefer allocator.free(root);
         try test_project.createWithGit(root, "empty", "proj");
-        const session = try Session.open(allocator, std.testing.io, root);
+        // Nothing watches the folder: a test says itself when the refs have
+        // moved, and a watcher would sometimes have said it before.
+        const session = try Session.openWith(allocator, std.testing.io, root, .{ .watch = false });
         errdefer session.deinit();
         try session.loadDefaultScene();
         const shade = try allocator.create(Shade);
