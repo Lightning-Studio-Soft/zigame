@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# CI's benches (docs/TESTING.md -> "CI"), after tools/ci/harness.sh made ci-projects/platformer:
-# gate the COUNTS, print the CLOCK.
+# CI's benches (docs/TESTING.md -> "CI"): gate the COUNTS, print the CLOCK. They make the projects
+# they measure, in ci-projects/bench/, so they need no step before them but the zigame build.
 #
 #   bash tools/ci/bench.sh zig-out/bin/zigame [target flags for `zig build fixtures`]
 #
@@ -22,9 +22,11 @@ ZIGAME="${1:?usage: tools/ci/bench.sh <zigame binary> [target flags]}"
 shift
 
 echo "::group::the platformer"
+rm -rf ci-projects/bench && mkdir -p ci-projects/bench
+"$ZIGAME" new ci-projects/bench/platformer --template platformer > bench-new.out 2>&1 || { cat bench-new.out; exit 1; }
 bench_run() { # <label> [extra flags...]
     local label="$1"; shift
-    if ! "$ZIGAME" bench ci-projects/platformer --frames 300 --json "$@" \
+    if ! "$ZIGAME" bench ci-projects/bench/platformer --frames 300 --json "$@" \
         > "bench-$label.json" 2> "bench-$label.err"; then
         echo "::error::zigame bench ($label) failed"
         echo "--- stderr ---"; cat "bench-$label.err"
@@ -67,11 +69,11 @@ echo "::endgroup::"
 # within its half an allocation a frame: a Debug build's two runs of this scene differ by about
 # 0.2), the clock is printed. No --render: a runner has no GPU to measure.
 echo "::group::the scale scene"
-"$ZIGAME" new ci-projects/scale --template empty > scale-new.out 2>&1 || { cat scale-new.out; exit 1; }
-zig build fixtures "$@" -- --scale ci-projects/scale || exit 1
+"$ZIGAME" new ci-projects/bench/scale --template empty > scale-new.out 2>&1 || { cat scale-new.out; exit 1; }
+zig build fixtures "$@" -- --scale ci-projects/bench/scale || exit 1
 scale_run() { # <label> [extra flags...]
     local label="$1"; shift
-    if ! "$ZIGAME" bench ci-projects/scale --scene scenes/scale.json --frames 120 --json "$@" \
+    if ! "$ZIGAME" bench ci-projects/bench/scale --scene scenes/scale.json --frames 120 --json "$@" \
         > "scale-$label.json" 2> "scale-$label.err"; then
         echo "::error::zigame bench of the scale scene ($label) failed"
         echo "--- stderr ---"; cat "scale-$label.err"
