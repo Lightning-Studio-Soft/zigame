@@ -152,6 +152,8 @@ test "videos are made one at a time, the way the picture was, and are ready when
     try expectEqual(recordings.State.ready, one.state);
     try expectEqualStrings(".zigame/videos/one.avi", one.video());
     try expectEqual(@as(u64, 10), one.bytes);
+    // A short one of a still scene is far under a megabyte, and says so.
+    try expectEqualStrings("Video ready · AVI · 10 B", recording_card.statusText(&buffer, one));
     shelf.step(session);
     try expectEqual(recordings.State.making, two.state);
     try expectEqual(@as(u32, 1280), fake.width);

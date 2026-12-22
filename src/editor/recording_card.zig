@@ -10,6 +10,7 @@ const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const thumbnail = @import("thumbnail.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const assets_sheet = @import("assets_sheet.zig");
 const recordings = @import("recordings.zig");
 
 const Item = recordings.Item;
@@ -210,6 +211,7 @@ pub fn titleText(buffer: []u8, item: *const Item) []const u8 {
 
 /// How far the video is, in a sentence of its own.
 pub fn statusText(buffer: []u8, item: *const Item) []const u8 {
+    var size_buffer: [assets_sheet.max_size_text]u8 = undefined;
     return switch (item.state) {
         .none => "No video has been made of it here",
         .waiting => "Making the video…",
@@ -217,9 +219,9 @@ pub fn statusText(buffer: []u8, item: *const Item) []const u8 {
             "Making the video…"
         else
             std.fmt.bufPrint(buffer, "Making the video… {d}%", .{item.done * 100 / item.total}) catch "Making the video…",
-        .ready => std.fmt.bufPrint(buffer, "Video ready · {s} · {d:.1} MB", .{
+        .ready => std.fmt.bufPrint(buffer, "Video ready · {s} · {s}", .{
             if (std.ascii.endsWithIgnoreCase(item.video(), ".mp4")) "MP4" else "AVI",
-            @as(f64, @floatFromInt(item.bytes)) / 1_000_000,
+            assets_sheet.sizeText(&size_buffer, item.bytes),
         }) catch "Video ready",
         .failed => std.fmt.bufPrint(buffer, "No video: {s}", .{item.reason()}) catch "The video could not be made",
     };
