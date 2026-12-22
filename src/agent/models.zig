@@ -31,6 +31,7 @@ const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
 const ObjectMap = std.json.ObjectMap;
 const log = @import("../util/log.zig").scoped(.agent);
+const model_names = @import("model_names.zig");
 
 /// Claude Code's family aliases, in the order the picker lists them.
 pub const claude_aliases = [_][]const u8{ "fable", "opus", "sonnet", "haiku" };
@@ -78,6 +79,9 @@ pub const Model = struct {
     display_name: []const u8,
     /// The CLI's own one line about it, or empty.
     description: []const u8 = "",
+    /// The full slug the value stands for, when the CLI says (Claude Code's
+    /// `resolvedModel`: `opus` is `claude-opus-5-6`), else empty.
+    resolved: []const u8 = "",
     /// The effort levels it takes, in the CLI's order; empty when it takes none.
     efforts: []const []const u8 = &.{},
     /// The level it uses when none is chosen, when the CLI says.
@@ -113,6 +117,21 @@ pub const ModelList = struct {
             if (std.mem.eql(u8, model.value, name)) return model;
         }
         return null;
+    }
+
+    /// **What people call `slug`** (a `--model` value, or the slug a session
+    /// reports it runs): the CLI's own name for it, with the version when the
+    /// CLI's name leaves it out ("Opus" is "Opus 5.6"), else the slug read by
+    /// `model_names`, else the slug. In `buffer`, or borrowed from this list or
+    /// from `slug`: it lives as long as the three do.
+    pub fn nameOf(self: ModelList, buffer: []u8, slug: []const u8) []const u8 {
+        return if (self.find(slug)) |model| nameOfModel(buffer, model) else model_names.format(buffer, slug);
+    }
+
+    /// What the CLI's own default runs, when its list says; null when not.
+    pub fn defaultName(self: ModelList, buffer: []u8) ?[]const u8 {
+        const model = self.default orelse return null;
+        return if (model_names.known(model.resolved)) model_names.format(buffer, model.resolved) else null;
     }
 
     /// Whether `name` is one of these models.
@@ -166,6 +185,13 @@ pub const ModelList = struct {
         return hasLevel(self.effortsFor(choice, &scratch), effort);
     }
 };
+
+/// `ModelList.nameOf` for one of its entries.
+pub fn nameOfModel(buffer: []u8, model: Model) []const u8 {
+    if (model_names.known(model.resolved)) return model_names.format(buffer, model.resolved);
+    if (model.display_name.len > 0 and !std.mem.eql(u8, model.display_name, model.value)) return model.display_name;
+    return model_names.format(buffer, model.value);
+}
 
 fn hasLevel(levels: []const []const u8, level: []const u8) bool {
     for (levels) |entry| {
@@ -314,6 +340,7 @@ pub fn fromClaudeModels(allocator: Allocator, models: Value) Allocator.Error!Mod
             .value = value,
             .display_name = stringField(object, "displayName") orelse value,
             .description = stringField(object, "description") orelse "",
+            .resolved = stringField(object, "resolvedModel") orelse "",
             .efforts = levels[0..level_count],
         };
         if (std.mem.eql(u8, value, "default")) {
@@ -390,6 +417,7 @@ const Builder = struct {
             .value = try a.dupe(u8, model.value),
             .display_name = try a.dupe(u8, clipped(model.display_name, 64)),
             .description = try a.dupe(u8, clipped(model.description, 240)),
+            .resolved = try a.dupe(u8, clipped(model.resolved, 96)),
             .efforts = try levels.toOwnedSlice(a),
             .default_effort = default_effort,
             .hidden = model.hidden,
@@ -448,5 +476,6 @@ fn stringField(object: ObjectMap, key: []const u8) ?[]const u8 {
 }
 
 test {
+    _ = @import("model_names.zig");
     _ = @import("models_tests.zig");
 }

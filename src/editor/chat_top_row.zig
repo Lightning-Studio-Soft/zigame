@@ -11,7 +11,7 @@
 //!
 //! The agent and its model are chosen in the picker (`chat_model_picker`),
 //! from the title bar's agent caption or the composer's model pill; "Plan
-//! first" is the composer's toggle.
+//! first" is a switch in that picker.
 //!
 //! Methods of `ChatPane`, re-declared on it (`chat_pane.zig`).
 const std = @import("std");

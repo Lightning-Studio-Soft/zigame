@@ -226,8 +226,9 @@ publishing, and Codex without its sandbox), `zigame permissions <dir> bypass on`
 and that project only — a key in `project.json` does nothing — and only in a project you trust.
 While it is on, the agent runs everything without asking, the game's network request
 included; only what you always deny is still refused, an Explain or plan turn still changes
-nothing, and the trust card still shows. The chat shows a line in the danger colour the whole
-time, with a Turn off. No agent tool can read or change it.
+nothing, and the trust card still shows. The agent button under the message box is red with a
+crossed-out shield the whole time, and the agent picker it opens says what runs without asking, beside
+*Ask first*, which turns it off. No agent tool can read or change it.
 
 **Turbo mode** (no one at the keyboard) is off unless you
 turn it on for a run: `zigame editor … --turbo <policy>`, `/turbo <policy>`. Its two kinds of file

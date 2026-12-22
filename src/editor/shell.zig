@@ -11,6 +11,7 @@ const settings = @import("settings.zig");
 const update_notice = @import("update_notice.zig");
 const chat_pane = @import("chat_pane.zig");
 const chat_model_picker = @import("chat_model_picker.zig");
+const model_names = @import("../agent/model_names.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const preview_pane = @import("preview_pane.zig");
 const agent_session = @import("agent_session.zig");
@@ -336,16 +337,17 @@ pub const Shell = struct {
     }
 
     /// The actual provider and model while the host runs, else "Agent: none".
-    /// The model is the one the CLI reported, or — between a pick in the
-    /// session strip and the `init` that confirms it — the one picked
-    /// (`AgentSession.titleModel`), never the model a restart left behind.
+    /// The model by its name ("Opus 5.6", `AgentSession.modelName`): the one
+    /// the CLI reported, or — between a pick and the `init` that confirms it —
+    /// the one picked, never the model a restart left behind.
     pub fn agentCaption(self: *const Shell, buffer: []u8) []const u8 {
         const agent = self.agent orelse return "Agent: none";
         const name = agent.capabilities().display_name;
         // A folder opened without trusting says so where the agent is named.
         const trust_suffix: []const u8 = if (agent.trust == .untrusted) " · untrusted" else "";
+        var name_buffer: [model_names.max_len]u8 = undefined;
         return switch (agent.status) {
-            .starting, .ready => if (agent.titleModel()) |model|
+            .starting, .ready => if (agent.modelName(&name_buffer)) |model|
                 std.fmt.bufPrint(buffer, "Agent: {s} · {s}{s}", .{ name, model, trust_suffix }) catch name
             else
                 std.fmt.bufPrint(buffer, "Agent: {s}{s}", .{ name, trust_suffix }) catch name,

@@ -127,5 +127,6 @@ test "the tooltips and the F1 sheet print the window chords the way a keyboard r
     try expectEqualStrings(shortcuts.primary_name ++ "+P", shortcuts.chordText(&buffer, .play_pause));
     try expectEqualStrings(shortcuts.primary_name ++ "+Shift+P", shortcuts.chordText(&buffer, .stop_play));
     try expectEqualStrings(shortcuts.primary_name ++ "+K", shortcuts.chordText(&buffer, .command_line));
+    try expectEqualStrings(shortcuts.primary_name ++ "+Shift+M", shortcuts.chordText(&buffer, .agent_picker));
     try expectEqualStrings("Ctrl+`", shortcuts.chordText(&buffer, .toggle_logs));
 }

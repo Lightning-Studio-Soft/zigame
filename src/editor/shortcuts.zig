@@ -563,6 +563,7 @@ fn keyName(key: dvui.enums.Key) []const u8 {
         .f => "F",
         .i => "I",
         .k => "K",
+        .m => "M",
         .p => "P",
         .q => "Q",
         .r => "R",

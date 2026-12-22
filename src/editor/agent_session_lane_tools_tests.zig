@@ -128,6 +128,15 @@ const Fixture = struct {
         try expectEqual(std.http.Status.ok, reply.status);
     }
 
+    /// Whether the hook refuses the main agent's own tool, saying `words`.
+    fn hookRefuses(self: *Fixture, tool: []const u8, input: []const u8, words: []const u8) !bool {
+        const arena = self.arena_state.allocator();
+        const reply = try self.hooks.answer(arena, "PreToolUse", try std.fmt.allocPrint(arena, "{{\"session_id\":\"s\",\"cwd\":{f},\"permission_mode\":\"plan\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"{s}\",\"tool_input\":{s},\"tool_use_id\":\"toolu_own\"}}", .{ std.json.fmt(self.root, .{}), tool, input }));
+        if (std.mem.indexOf(u8, reply.body, "\"permissionDecision\":\"deny\"") == null) return false;
+        try expect(std.mem.indexOf(u8, reply.body, words) != null);
+        return true;
+    }
+
     /// The bridge's answer for a prompt it must answer at once (a card here
     /// would block the test, so a watcher refuses any that comes up).
     fn atOnce(self: *Fixture, tool: []const u8, input: []const u8, id: []const u8) ![]u8 {
@@ -402,4 +411,31 @@ test "a lane subagent's engine call goes on in its lane when it is allowed, from
     defer allocator.free(main_call);
     try expect(isAllow(main_call));
     try expectEqualStrings("", try laneSent(arena, main_call));
+}
+
+test "with every prompt skipped a plan or Explain turn still changes nothing: the CLI asks the bridge nothing then, so the hook refuses its own file and shell tools" {
+    const fixture = try Fixture.create();
+    defer fixture.destroy();
+    const on_main = try fixture.fileInput(try fixture.path(fixture.root, "fox.lua"));
+    const shell = "{\"command\":\"zig build\"}";
+
+    // Prompts on: the CLI asks the bridge, which refuses; the hook says
+    // nothing, so an allowed read-only command runs as ever.
+    fixture.readOnly(true);
+    try expect(!try fixture.hookRefuses("Write", on_main, ""));
+
+    // The CLI started in its no-ask mode (what a spawn with every prompt
+    // skipped sets).
+    fixture.agent.cli_asks_nothing.store(true, .release);
+    for ([_][]const u8{ "Write", "Edit" }) |tool| try expect(try fixture.hookRefuses(tool, on_main, "this is a plan turn"));
+    try expect(try fixture.hookRefuses("Bash", shell, "this is a plan turn"));
+    try expect(!try fixture.hookRefuses("Write", try fixture.fileInput("/home/someone/.claude/plans/fox.md"), ""));
+    fixture.readOnly(false);
+    try expect(try fixture.hookRefuses("Edit", on_main, "read-only turn"));
+
+    // An ordinary turn, and a plan turn once its plan is approved: open.
+    fixture.agent.read_only_turn.store(false, .release);
+    fixture.agent.plan_turn.store(false, .release);
+    try expect(!try fixture.hookRefuses("Write", on_main, ""));
+    try expect(!try fixture.hookRefuses("Bash", shell, ""));
 }

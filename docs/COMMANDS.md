@@ -112,7 +112,7 @@ zig-out/bin/zigame editor [dir] [--port N] [--agent claude|codex|gemini]   # the
                                                # (binds the port .mcp.json names, 4141 by default; a busy port falls back to a free one)
 zig-out/bin/zigame editor [dir] --demo         # the scripted conversation instead of the agent (design-system showcase)
 zig-out/bin/zigame editor [dir] --dangerously-skip-permissions   # skip every permission prompt for this run only: trusted projects only;
-                                               # what you always deny is still refused; the chat shows it in red with a Turn off
+                                               # what you always deny is still refused; the agent button under the message box is red while it is on
 zig-out/bin/zigame editor [dir] --turbo <policy>   # Turbo mode from the start: no one at the keyboard, no card; the policy
                                                # (turbo/<policy>.json in your own config folder; safe is built in) answers every
                                                # prompt, questions are left to the agent, the first message starts a run held to

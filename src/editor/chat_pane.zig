@@ -158,8 +158,6 @@ pub const history_all_tag = "chat.history.all";
 pub const history_return_tag = "chat.history.return";
 /// The timeline's rows, newest first.
 pub const history_row_tags = [_][]const u8{ "chat.history.row.0", "chat.history.row.1", "chat.history.row.2", "chat.history.row.3", "chat.history.row.4", "chat.history.row.5", "chat.history.row.6", "chat.history.row.7" };
-/// "Plan first", the composer's toggle, by tag.
-pub const plan_first_tag = "chat.plan-first";
 
 /// The caption of the person's own checkpoint made before a turn
 /// (`chat_fold.noteTurnStart`; docs/HISTORY.md -> "Your changes before a turn").
@@ -382,7 +380,7 @@ pub const Followup = union(enum) {
     suggestion: turn_summary.Action,
     /// A model or reasoning effort picked in the agent picker.
     agent_choice: chat_model_picker.Choice,
-    /// "Plan first" pressed.
+    /// "Plan first" switched in the agent picker.
     toggle_plan_first,
     question: usize,
     /// "Fix it" on the error card at this index.
@@ -730,8 +728,9 @@ pub const ChatPane = struct {
     /// The "Sign in" chip was pressed: the setup card scrolls its active
     /// provider's Sign in row into view and arms it (`drawProviderRow`).
     open_sign_in: bool = false,
-    /// **"Plan first"**: the next turn the person sends is a plan turn
-    /// (`api.Turn.plan`). Stays on until they turn it off.
+    /// **"Plan first"** (the agent picker's switch): every turn the person
+    /// sends is a plan turn (`api.Turn.plan`) until they turn it off. Read it
+    /// through `planFirstOn`: not every CLI, nor Turbo mode, has one.
     plan_first: bool = false,
     /// A plan turn is in flight: its transcript note has been shown.
     plan_turn: bool = false,
@@ -1459,11 +1458,9 @@ pub const ChatPane = struct {
             // The lines over the conversation, in a stack of their own: the
             // top row is a tool bar of their height, and as three siblings
             // ui_lint's column rule read them as rows of one grid.
-            if (self.bypassLineShown() or chat_turbo.lineShown(self) or update_notice.lineShown(self)) {
+            if (chat_turbo.lineShown(self) or update_notice.lineShown(self)) {
                 var lines = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
                 defer lines.deinit();
-                // D49: every permission prompt skipped — always on screen.
-                self.drawBypassLine();
                 // Turbo mode: no one at the keyboard, and what the policy did.
                 chat_turbo.drawLine(self);
                 // A newer zigame is out (the daily check is on), last and quiet.
@@ -1518,9 +1515,9 @@ pub const ChatPane = struct {
     // `chat_history_strip.zig`.
     const drawTopRow = chat_top_row.drawTopRow;
     const drawHistoryPopover = chat_top_row.drawHistoryPopover;
-    const drawBypassLine = @import("permissions_danger_line.zig").drawBypassLine;
-    const bypassLineShown = @import("permissions_danger_line.zig").shown;
     pub const modelPillLabel = chat_composer.modelPillLabel;
+    pub const modelPillTooltip = chat_composer.modelPillTooltip;
+    pub const planFirstOn = chat_composer.planFirstOn;
     const drawAgentPicker = chat_model_picker.drawAgentPicker;
     pub const historyIcon = chat_history_strip.historyIcon;
     const pointerOver = chat_history_strip.pointerOver;
@@ -1878,6 +1875,7 @@ test {
     _ = @import("chat_attach_tests.zig");
     _ = @import("chat_top_row_tests.zig");
     _ = @import("chat_model_picker_tests.zig");
+    _ = @import("chat_composer_tests.zig");
     _ = @import("agent_parity_tests.zig");
     // Always allow on the card, kept by the engine across a restart.
     _ = @import("permissions_card_tests.zig");

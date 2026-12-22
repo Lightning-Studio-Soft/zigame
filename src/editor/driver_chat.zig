@@ -15,7 +15,7 @@ const approval_text = @import("approval_text.zig");
 const conversation = @import("conversation.zig");
 const driver_tools = @import("../mcp/driver_tools.zig");
 const answer_budget = @import("../mcp/answer_budget.zig");
-const permissions_danger_line = @import("permissions_danger_line.zig");
+const permissions_skipped = @import("permissions_skipped.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const ChatPane = chat_pane.ChatPane;
 const Writer = std.Io.Writer;
@@ -95,7 +95,7 @@ pub fn status(out: *Writer, chat: *ChatPane) Writer.Error!void {
         try out.writeAll("card: trust — this folder is not trusted yet and the agent waits for it; only a person answers it, in the window (or `zigame trust add` in a terminal)\n");
     }
     // D49: the person's switch; no driver tool reads or changes it otherwise.
-    if (permissions_danger_line.shown(chat)) try out.writeAll("permissions: every permission prompt is skipped in this project — only the person turns it off (the chat's Turn off, Settings > Permissions)\n");
+    if (permissions_skipped.shown(chat)) try out.writeAll("permissions: every permission prompt is skipped in this project — only the person turns it off (Ask first in the agent picker, Settings > Permissions)\n");
     // Turbo mode: no card comes up, so a driver knows the policy answers.
     var turbo_buffer: [240]u8 = undefined;
     if (chat_turbo.statusText(chat, &turbo_buffer)) |line| try out.print("turbo: {s} — no card comes up: the policy answers; only the person turns it off\n", .{line});

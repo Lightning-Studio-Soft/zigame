@@ -77,15 +77,24 @@ project's files, plays the game, looks at screenshots and runs the tests through
 
 ### Choosing the agent and model
 
-Click the agent in the title bar, or the model under the message box, or press `Ctrl+Shift+M`:
+The button under the message box names the model the next turn uses (*Opus 5.6 · High*). Click it, or
+the agent in the title bar, or press `Ctrl+Shift+M`. Typing searches the models, and
+`Tab` moves to everything else in it:
 
 - **The agent**: Claude Code, Codex or Gemini CLI. One you haven't installed shows how to install it.
-- **The model**: the ones your CLI offers. Type to search; *Show more* lists the ones it hides.
+- **The model**: the ones your CLI offers. Type to search; *Show more* lists the ones it hides. Rest
+  the pointer on one for its exact name, as `zigame agent-model` and the CLI's own `--model` take it.
 - **Reasoning**: how hard the model thinks, for the models that let you choose.
-- **Ask first** or **Skip prompts**: skipping asks you to confirm it first, in Settings.
+- **Ask first** or **Skip prompts**: skipping asks you to confirm it first, in Settings. While every
+  prompt is skipped the button under the message box is red with a crossed-out shield, and the picker
+  says what runs without asking. *Ask first* turns it off.
+- **Plan first**: the agent plans each message you send and shows the plan on a card. Nothing changes
+  until you press *Approve*, with prompts skipped too. It stays on until you switch it off, and the
+  button says *Plan first* while it is on. You can switch it during a turn, for the messages after it.
+  Only Claude Code has a plan step, and in Turbo mode it waits: nobody is there to approve a plan.
 
-A change applies from the next turn, on the same conversation. It is saved for the project in
-`.zigame/agent.json`, and `zigame agent-model` sets it from a terminal
+A change of agent, model or reasoning applies from the next turn, on the same conversation. It is
+saved for the project in `.zigame/agent.json`, and `zigame agent-model` sets it from a terminal
 ([commands](COMMANDS.md)).
 
 ## The preview

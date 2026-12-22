@@ -38,6 +38,8 @@ const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
 const ops_mod = @import("../ops/ops.zig");
 const permissions = @import("../project/permissions.zig");
 const permission_ops = @import("../ops/permission_ops.zig");
+const agent_mod = @import("../agent/agent.zig");
+const model_names = @import("../agent/model_names.zig");
 
 const Allocator = std.mem.Allocator;
 const Session = ops_mod.Session;
@@ -1708,7 +1710,9 @@ fn runTool(arena: Allocator, session: *Session, command: *const Command, tool_na
         error.WriteFailed => return error.OutOfMemory,
     };
     const answer = try readAnswer(arena, document.written());
-    var done: Done = .{ .failed = answer.failed, .text = try row(arena, shown, answer.text) };
+    // The tool answers a program with the slug; the person reads the name.
+    const said = if (!answer.failed and std.mem.eql(u8, tool_name, "set_agent_model")) try agentModelWords(arena, session) orelse answer.text else answer.text;
+    var done: Done = .{ .failed = answer.failed, .text = try row(arena, shown, said) };
     const tool = toolOf(command);
     const wants = switch (command.checkpoint) {
         .never => false,
@@ -1721,6 +1725,19 @@ fn runTool(arena: Allocator, session: *Session, command: *const Command, tool_na
     if (changed and !answer.failed) edit_trail_ops.recordPerson(session, .{ .caption = clip(shown, caption_max_len) });
     if (wants and !answer.failed) try commitEdit(arena, session, shown, &done);
     return .{ .done = done };
+}
+
+/// What the project's agent starts with, as the chat says it: "Claude Code
+/// starts with Opus 5.6, reasoning high." Null when it cannot be read back.
+fn agentModelWords(arena: Allocator, session: *Session) error{OutOfMemory}!?[]const u8 {
+    const choice = session.ops().setAgentModel(arena, .{}) catch |err| return if (err == error.OutOfMemory) error.OutOfMemory else null;
+    const provider = std.meta.stringToEnum(agent_mod.Provider, choice.provider) orelse return null;
+    var buffer: [model_names.max_len]u8 = undefined;
+    return try std.fmt.allocPrint(arena, "{s} starts with {s}, reasoning {s}.", .{
+        agent_mod.capabilitiesOf(provider).display_name,
+        if (choice.model) |slug| model_names.format(&buffer, slug) else "its own default model",
+        choice.effort orelse "as the CLI sets it",
+    });
 }
 
 /// One `edit:` checkpoint captioned with what was typed — stopped only: while
