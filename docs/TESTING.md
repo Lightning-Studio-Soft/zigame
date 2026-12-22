@@ -629,7 +629,9 @@ A `screenshot` (and `probe_pixels`, and a `bench` that renders) needs a `Rendere
 to the session with `Session.setRenderer`: the editor gives it its live preview renderer,
 `zigame screenshot` and `zigame mcp` a headless one (`gpu/headless.SessionRenderer`). A
 Session without one answers `error.NotSupported`. The file is a PNG written by
-`image/png.zig`, at `.zigame/screenshots/<UTC>.png` unless a path is given.
+`image/png.zig`, at `.zigame/screenshots/<UTC>.png` unless a path is given. While the game plays or
+is paused, the tool's answer also has `"frame"`, the frame the picture shows; the chat puts it under
+the picture.
 
 ### Seeing a collider in a screenshot
 
@@ -2695,6 +2697,9 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   `close`), as a window's present does with two frames in flight: on a software adapter nothing
   else holds a test back, and a test that recorded frames faster than they were drawn kept every
   frame's capture targets alive until the runner ran out of memory.
+- A pane test that asks where things are and never reads a pixel sets `Harness.drawn = false`: the
+  frame is laid out and answers its input as ever, and its drawing never reaches the GPU. The
+  chat's scroll tests, thousands of frames each, do.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
   The two window-icon tests and the window-surface test skip under it, since it has no window

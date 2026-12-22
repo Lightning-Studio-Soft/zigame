@@ -91,6 +91,12 @@ pub const Harness = struct {
     /// leaves motion on for the next; a test of a transition sets this, and
     /// `fixed_clock` so frame N is always the same point of it.
     motion: bool = false,
+    /// **Drawn (true, the default) or only measured.** A test that asks where
+    /// things are and never reads a pixel sets it false: a frame is laid out and
+    /// answers its input as ever, and its drawing is let go before the queue takes
+    /// it. A scroll test of a thousand frames spends most of its time on the
+    /// drawing, and where the GPU is the CPU it spends everybody's.
+    drawn: bool = true,
     /// The queue's indices of the last two frames this harness submitted, the
     /// older first: `close` waits for the older (pacing, as a present does).
     in_flight: [2]?wgpu.WGPUSubmissionIndex = .{ null, null },
@@ -316,6 +322,14 @@ pub const Harness = struct {
             wgpu.wgpuRenderPassEncoderRelease(self.pass);
         }
         self.overlay.renderer.command_encoder = null;
+        if (!self.drawn) {
+            // An empty one in its place: what the frame uploaded still goes with it.
+            wgpu.wgpuCommandEncoderRelease(self.encoder);
+            self.encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device.device, &wgpu.WGPUCommandEncoderDescriptor{
+                .nextInChain = null,
+                .label = .{ .data = "pane-test", .length = 9 },
+            }) orelse return error.FrameFailed;
+        }
         const submitted = submit.submitEncoderForIndex(self.device.queue, self.encoder, "pane-test");
         self.pass = null;
         self.encoder = null;

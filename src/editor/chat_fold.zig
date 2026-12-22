@@ -26,6 +26,7 @@ const Stringify = std.json.Stringify;
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
 const chat_documents = @import("chat_documents.zig");
+const chat_pictures = @import("chat_pictures.zig");
 const chat_subagents = @import("chat_subagents.zig");
 const ChatPane = chat_pane.ChatPane;
 const summary_max_len = chat_pane.summary_max_len;
@@ -147,14 +148,20 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
                 if (tool.path.len == 0) tool.path = chat_documents.resultPath(self, result.content);
                 self.noteToolResult(tool.raw_name, result.content);
             }
-            // A picture the result carried, as a card the person can open.
-            // Last: appending moves the entries `tool` points into.
+            // The pictures the result carried, as cards the person can open:
+            // several are a strip (`chat_pictures.zig`). Last: appending moves
+            // the entries `tool` points into.
             const caption = if (tool.path.len > 0) tool.path else tool.name;
             if (result.image.len > 0) {
-                chat_documents.notePicture(self, caption, result.image);
-            } else if (!result.is_error and tool.path.len > 0 and self.isEngineTool(tool.raw_name, "screenshot")) {
-                // Codex's MCP results arrive as text: the saved file instead.
-                chat_documents.notePictureFile(self, caption, tool.path);
+                chat_pictures.noteResult(self, caption, result.image_caption, result.content, result.image);
+                for (result.more_images) |more| chat_pictures.noteResult(self, caption, more.caption, "", more.image);
+            } else if (!result.is_error) {
+                // Codex's MCP results arrive as text: the saved files instead.
+                if (tool.path.len > 0 and self.isEngineTool(tool.raw_name, "screenshot")) {
+                    chat_documents.notePictureFile(self, caption, chat_pictures.label(self, caption, "", result.content), tool.path);
+                } else if (self.isEngineTool(tool.raw_name, "play_look")) {
+                    chat_pictures.noteNamedFiles(self, result.content);
+                }
             }
         },
         .permission_request => |request| {

@@ -509,7 +509,11 @@ pub fn drawConsoleCard(self: *ChatPane, console: *conversation.Console, index: u
     }
 
     {
-        var scroll = dvui.scrollArea(@src(), .{}, .{
+        // Copy under the lock, draw outside it: the reader threads must not
+        // wait on this card's layout, and an early return inside the loop
+        // must not be able to leave the mutex held.
+        const copy = console.process.copyLines(&self.console_bytes, &self.console_spans);
+        var output = dvui.box(@src(), .{}, .{
             .expand = .horizontal,
             .min_size_content = .{ .h = 160 },
             .max_size_content = .{ .w = dvui.max_float_safe, .h = 160 },
@@ -519,13 +523,15 @@ pub fn drawConsoleCard(self: *ChatPane, console: *conversation.Console, index: u
             .padding = ds.padding(theme.space_xs),
             .tag = if (self.newest_console == index) console_output_tag else null,
         });
+        defer output.deinit();
+        // Its lines are numbered from the first the command ever wrote, so a
+        // place in them holds while the oldest are dropped.
+        const oldest = copy.dropped + copy.skipped;
+        const line_src = @src();
+        var scroll = console.follow.open(@src(), index, console.follow.lost(line_src, oldest));
         defer scroll.deinit();
-        console.follow.begin(scroll.si);
         var lines_box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-        // Copy under the lock, draw outside it: the reader threads must not
-        // wait on this card's layout, and an early return inside the loop
-        // must not be able to leave the mutex held.
-        const copy = console.process.copyLines(&self.console_bytes, &self.console_spans);
+        console.follow.drew(lines_box.data().id, oldest);
         if (copy.skipped > 0) {
             var earlier_buffer: [48]u8 = undefined;
             const earlier = std.fmt.bufPrint(&earlier_buffer, "... {d} earlier lines", .{copy.skipped}) catch "... earlier lines";
@@ -541,8 +547,8 @@ pub fn drawConsoleCard(self: *ChatPane, console: *conversation.Console, index: u
             // a sign-in's link are longer than the card is wide, and the
             // live gate could read neither (`20-check-again.png`,
             // `27-chat-bottom.png`).
-            var line = dvui.textLayout(@src(), .{ .break_lines = true }, .{
-                .id_extra = line_index,
+            var line = dvui.textLayout(line_src, .{ .break_lines = true }, .{
+                .id_extra = @intCast(oldest + line_index),
                 .expand = .horizontal,
                 .background = false,
                 .font = ds.fontMono(theme.font_size_sm),

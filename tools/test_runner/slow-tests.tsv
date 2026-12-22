@@ -5,11 +5,13 @@
 #   grep -hv '^#' <dir>/*.tsv | awk -F'\t' '{f=$2; i=index(f,".test."); if (!i) i=index(f,".decltest."); if (i) f=substr(f,1,i-1); s[f]+=$1} END {for (f in s) if (s[f]>=1e8) print s[f]"\t"f}' | sort -rn
 280435627500	gpu.gate22_tests
 213298742800	blender.made_art_tests
+144700000000	editor.chat_scroll_cases_tests
 132848861900	gpu.d3d12_fxc_pipelines_tests
 114388186700	editor.publish_sheet_tests
 110079323100	editor.gate7_tests
 100393570900	project.art_styles_tests
 93889510700	editor.gate16_tests
+87400000000	editor.chat_scroll_tests
 74761543200	net.gate28_tests
 74080102500	ops.gate14_tests
 72397810500	editor.gate14_tests
@@ -24,6 +26,7 @@
 47404317000	editor.drawer_width_tests
 47117566500	editor.gate10_tests
 45221297600	ops.publish_ops_tests
+42600000000	editor.chat_scroll_hand_tests
 38738133800	editor.gate13_tests
 37708031700	editor.chrome_tests
 36326002800	editor.settings_buses_tests
@@ -44,6 +47,7 @@
 28561665400	editor.setup_card_tests
 28522753400	editor.ui_lint_gate_tests
 28156950300	editor.drawer_sections_tests
+27700000000	editor.chat_pictures_tests
 26842808100	history.history_tests
 26809372300	editor.drawer_multi_tests
 26018022100	editor.chat_subagents_tests

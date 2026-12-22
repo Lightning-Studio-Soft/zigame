@@ -177,7 +177,9 @@ test "a maximised transcript lays out the screen it shows and two wheel notches,
     harness.scale = scale;
     var fixture = try Fixture.init();
     defer fixture.deinit();
-    try harness.settle(&fixture, 6);
+    // Long enough for every row that arrived at once to be measured out of sight
+    // (`Heights.plan`, some a pass).
+    try harness.settle(&fixture, 40);
 
     var frame = try Frame.capture(&harness, &fixture);
     defer frame.deinit();

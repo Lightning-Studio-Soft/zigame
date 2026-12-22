@@ -406,6 +406,96 @@ test "the log drawer stays where the person scrolled while new lines arrive, and
     try expectLogLine(&harness, body, "follow line 149", true);
 }
 
+/// Where the log line that says exactly `text` is, and the bar of the list it
+/// is in: physical px down the screen.
+const LogPlace = struct { line: f32, bar_x: f32, track: f32, track_height: f32, thumb: f32 };
+
+fn logPlace(harness: *Harness, body: *Body, text: []const u8) !LogPlace {
+    var dump = try ui_dump.captureUi(allocator, harness, body, .{ .pane = .preview, .scale = harness.scale });
+    defer dump.deinit();
+    const widgets = dump.frame.widgets;
+    var line: ?f32 = null;
+    var list: ui_lint.Rect = .{};
+    var above: ?usize = null;
+    for (widgets) |widget| {
+        if (std.mem.eql(u8, widget.text, text)) line = widget.physical.y;
+        if (!std.mem.eql(u8, widget.tag, preview_pane.log_list_tag)) continue;
+        list = widget.physical;
+        above = widget.parent;
+    }
+    // The box its lines go past in: the nearest scroll container above them.
+    while (above) |index| : (above = widgets[index].parent) {
+        if (std.mem.startsWith(u8, widgets[index].name, "ScrollContainer")) break;
+    }
+    const view = widgets[above orelse return error.NoLogList].physical;
+    const height = @max(20 * harness.scale, view.h * view.h / list.h);
+    return .{
+        .line = line orelse return error.NoSuchLogLine,
+        .bar_x = view.x + view.w - 5 * harness.scale,
+        .track = view.y,
+        .track_height = view.h,
+        .thumb = view.y + (view.h - height) * (view.y - list.y) / @max(list.h - view.h, 1) + height / 2,
+    };
+}
+
+/// One frame with the pointer at `(x, y)`, `press`ed or `release`d in it.
+fn hand(harness: *Harness, body: *Body, x: f32, y: f32, what: enum { move, press, release }) !void {
+    try harness.open();
+    try harness.moveTo(x, y);
+    switch (what) {
+        .move => {},
+        .press => try harness.press(),
+        .release => try harness.release(),
+    }
+    body.draw();
+    try harness.close();
+    try harness.frame(body);
+}
+
+test "the log drawer holds still under a reader and under a hand on its thumb, while old lines leave and new ones arrive" {
+    for ([_]f32{ 1, 1.25, 1.75 }) |scale| {
+        var harness = try harness_mod.openShared(allocator, @intFromFloat(@round(1100 * scale)), @intFromFloat(@round(640 * scale)));
+        defer harness.deinit();
+        harness.scale = scale;
+        harness.fixed_clock = true;
+        harness.drawn = false;
+        log_buffer.clear();
+        const body = try Body.init(&harness);
+        defer body.deinit();
+        // As many lines as the log keeps: each new one takes the oldest away.
+        pushLines(0, log_buffer.capacity);
+        body.pane.show_logs = true;
+        try harness.settle(body, 6);
+
+        // The thumb dragged up the track, and held there by a hand that
+        // trembles by a pixel.
+        const start = try logPlace(&harness, body, "follow line 199");
+        const x = start.bar_x;
+        try hand(&harness, body, x, start.thumb, .press);
+        const goal = start.track + start.track_height * 0.6;
+        for (1..9) |step| try hand(&harness, body, x, start.thumb + (goal - start.thumb) * @as(f32, @floatFromInt(step)) / 8, .move);
+        const held = try logPlace(&harness, body, "follow line 110");
+        try std.testing.expect(!body.pane.log_follow.following);
+        for (0..31) |index| {
+            pushLines(200 + index, 201 + index);
+            try hand(&harness, body, x, goal + @as(f32, @floatFromInt(index % 2)), .move);
+        }
+        const after_hand = try logPlace(&harness, body, "follow line 110");
+        // Let go, and read on: still the same place.
+        try hand(&harness, body, x, goal, .release);
+        const reading = try logPlace(&harness, body, "follow line 110");
+        pushLines(231, 251);
+        try harness.settle(body, 3);
+        const after_lines = try logPlace(&harness, body, "follow line 110");
+        // The hand is back on the pixel it held.
+        const trembled = @abs(after_hand.line - held.line);
+        const slid = @abs(after_lines.line - reading.line);
+        if (trembled < 1.5 and slid < 1.5) continue;
+        std.debug.print("@{d}: line 110 moved by {d:.1} px under the hand, and by {d:.1} px while it was read\n", .{ scale, trembled, slid });
+        return error.LogMoved;
+    }
+}
+
 /// The status strip's frame-rate text this frame: the label that says "fps".
 fn fpsText(harness: *Harness, body: *Body, out: []u8) ![]const u8 {
     var dump = try ui_dump.captureUi(allocator, harness, body, .{ .pane = .preview, .scale = harness.scale });

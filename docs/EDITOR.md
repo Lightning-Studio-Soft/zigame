@@ -68,12 +68,20 @@ project's files, plays the game, looks at screenshots and runs the tests through
   for your answer*. Both go away when the turn ends.
 - **The chat moves, it never jumps.** New messages fade in, a reply appears a few words at a time
   (a whole reply within half a second), the chat glides to its end, and an answered card shrinks to
-  its one line. If you scroll up to read, the chat stays where you are and a *New messages* button
-  takes you back down. Under reduced motion everything stops at its end at once and the bar stands
-  still.
+  its one line. Under reduced motion everything stops at its end at once and the bar stands still.
+- **It follows the newest line only while you are at its end.** Scroll up by the wheel, the scroll
+  bar, `Page Up` or `Home`, and the line you are reading stays where it is on the screen, whatever
+  arrives, grows, folds or loads above and below it, and when you resize the window or drag the panes.
+  While you hold the scroll bar, only your hand moves the chat. Go back to the end, press `End` or
+  click *New messages*, and it follows again.
 - **Many calls to one tool in a row are one card**, such as *set_component ×452 · 140 entities*: its
   status is the worst of the calls, and it shows a working sign while the newest one runs. Click
-  it to see every call.
+  it to see every call. The calls that play the game and look at it (`step`, `screenshot` and the like)
+  share one card, *playtest ×30*.
+- **Pictures stand side by side**: the screenshots of such a run, several pictures in one answer of a
+  tool, and the ones a reply shows. They are equally tall, wrap when the chat is narrow, and each has a
+  few words under it, such as the frame of the game it shows. Click one to enlarge it; the left and
+  right arrow keys go to the next, and `Esc` closes it.
 
 ### Choosing the agent and model
 
@@ -186,7 +194,7 @@ doesn't see that press; switching to another window or stopping gives it back to
 
 The strip under the picture shows the frame rate averaged over the last second, the entities and this
 run's errors. `` Ctrl+` `` opens the log drawer. It follows new lines while you are at the bottom;
-scroll up and it stays where you are, and **Jump to latest** follows again.
+scroll up or hold its scroll bar and it stays where you are, and **Jump to latest** follows again.
 
 ### Record a video
 

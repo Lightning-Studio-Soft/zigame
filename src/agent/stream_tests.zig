@@ -151,6 +151,22 @@ test "a tool_result's image block is carried as its file's bytes, not only as \"
     try expect(std.mem.endsWith(u8, result.content, "\n[image]"));
 }
 
+test "a tool_result with several pictures carries each, with the line of text right before it" {
+    var parsed = try parse(
+        \\{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_12","type":"tool_result","content":[{"type":"text","text":"3 moments\nall fine"},{"type":"image","data":"iVBORw0KGgo=","mimeType":"image/png"},{"type":"text","text":"2 jump, frame 60"},{"type":"image","data":"broken!","mimeType":"image/png"},{"type":"text","text":"3 land, frame 90"},{"type":"image","data":"AAAA","mimeType":"image/png"},{"type":"image","data":"AQID","mimeType":"image/png"}]}]},"session_id":"s"}
+    );
+    defer parsed.deinit();
+    const result = parsed.items()[0].tool_result;
+    // A report is no caption, and a picture that cannot be read is left out.
+    try expectEqualStrings("\x89PNG\r\n\x1a\n", result.image);
+    try expectEqualStrings("", result.image_caption);
+    try expectEqual(@as(usize, 2), result.more_images.len);
+    try expectEqualStrings("\x00\x00\x00", result.more_images[0].image);
+    try expectEqualStrings("3 land, frame 90", result.more_images[0].caption);
+    try expectEqualStrings("\x01\x02\x03", result.more_images[1].image);
+    try expectEqualStrings("", result.more_images[1].caption);
+}
+
 test "an MCP-shaped image block (data beside its mimeType) is carried too, and bad base64 is no image" {
     var mcp_shape = try parse(
         \\{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_10","type":"tool_result","content":[{"type":"image","data":"iVBORw0KGgo=","mimeType":"image/png"}]}]},"session_id":"s"}

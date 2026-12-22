@@ -645,6 +645,19 @@ test "tools/call screenshot returns a text block and an image block with the PNG
     try std.testing.expectEqualStrings("\x89PNG\r\n\x1a\n", decoded[0..8]);
 }
 
+test "a screenshot taken while the game is played says which frame it shows, and one of a stopped scene does not" {
+    var harness = try Harness.start();
+    defer harness.stop();
+    const path = try harness.tmpPath("played.png");
+    const arguments = try std.fmt.allocPrint(harness.arena(), "{{\"path\":\"{s}\"}}", .{path});
+    const stopped = try harness.resultTextJson(try harness.callTool("screenshot", arguments));
+    try std.testing.expect(stopped.object.get("frame") == null);
+    try harness.stub.ops().setPlayState(.playing);
+    const played = try harness.resultTextJson(try harness.callTool("screenshot", arguments));
+    const state = try harness.stub.ops().getState(harness.arena(), .{});
+    try std.testing.expectEqual(@as(i64, @intCast(state.frame)), played.object.get("frame").?.integer);
+}
+
 test "tools/call play_sound reports what it started and refuses an unknown bus" {
     var harness = try Harness.start();
     defer harness.stop();

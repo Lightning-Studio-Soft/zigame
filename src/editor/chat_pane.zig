@@ -76,6 +76,7 @@ const settings_mod = @import("settings.zig");
 const interrupted_text = @import("../agent/stream.zig").interrupted_text;
 const checkpoint_summary = @import("checkpoint_summary.zig");
 const transcript_window = @import("transcript_window.zig");
+const transcript_scroll = @import("transcript_scroll.zig");
 const Session = @import("../ops/ops.zig").Session;
 const context_mod = @import("context.zig");
 const Context = @import("context.zig").Context;
@@ -106,6 +107,7 @@ const chat_mentions = @import("chat_mentions.zig");
 const chat_documents = @import("chat_documents.zig");
 const chat_subagents = @import("chat_subagents.zig");
 const chat_motion = @import("chat_motion.zig");
+const chat_pictures = @import("chat_pictures.zig");
 const chat_runs = @import("chat_runs.zig");
 
 /// Every file the chat pane's code lives in: this one and the siblings its methods
@@ -130,6 +132,7 @@ pub const source_files = [_][]const u8{
     "chat_activity.zig",
     "chat_motion.zig",
     "chat_runs.zig",
+    "chat_pictures.zig",
 };
 
 /// Whether `src_file` (a widget's or a lint finding's) is one of `source_files`.
@@ -675,7 +678,8 @@ pub const ChatPane = struct {
     /// The chat column's top edge (window logical coordinates): where the
     /// picker hangs when nothing else names a place.
     top_anchor: dvui.Rect = .{},
-    /// Follow the newest entry; a wheel-up lets the reader scroll back.
+    /// Follow the newest entry; the person's own moves turn it off and on
+    /// (`transcript_scroll.zig`), and setting it is "take them to the end".
     stick_to_bottom: bool = true,
     /// The keyboard was on a widget in the transcript last frame (Phase 16):
     /// following the stream pauses while it is, and resumes when it leaves.
@@ -836,6 +840,8 @@ pub const ChatPane = struct {
     /// Which words of the replies are project files, remembered between
     /// frames (`chat_links.Cache`).
     links_cache: chat_links.Cache = .{},
+    /// The pictures the replies show (`chat_pictures.zig`).
+    reply_pictures: chat_pictures.ReplyPictures = .{},
     /// The view has been opened on its own once this play session (the first
     /// runtime error opens it; the rest only add cards).
     script_sheet_shown: bool = false,
@@ -852,6 +858,21 @@ pub const ChatPane = struct {
     /// (`transcript_window.zig`): its measured height, so an entry out of
     /// sight is a spacer of that height instead of its widgets.
     transcript_heights: transcript_window.Heights = .{},
+    /// The heights could be kept on this pass (memory), and the two boxes the rows
+    /// were in on the last one: their ids, so they can be read before they are made,
+    /// and the width a row has.
+    transcript_kept: bool = false,
+    transcript_column: ?dvui.Id = null,
+    transcript_list: ?dvui.Id = null,
+    transcript_room: f32 = 0,
+    /// Where its first row started on the last pass, logical px from the top of
+    /// what scrolls.
+    transcript_top: f32 = 0,
+    /// **Who moves the transcript** (`transcript_scroll.zig`), the scroll it
+    /// writes and the one its bar shows.
+    scroll: transcript_scroll.Scroll = .{},
+    scroll_info: dvui.ScrollInfo = .{},
+    scroll_bar: dvui.ScrollInfo = .{},
     /// Lay out every entry on every pass, as the chat did before it drew only
     /// what is in view. The reference a test holds the windowed layout to;
     /// also what the pane falls back to when the heights cannot be kept.
@@ -1105,6 +1126,7 @@ pub const ChatPane = struct {
         self.side_arena.deinit();
         self.transcript_heights.deinit(self.allocator);
         self.runs.deinit(self.allocator);
+        self.reply_pictures.deinit(self.allocator);
         for (self.late_answers.items) |late| {
             self.allocator.free(late.shown);
             self.allocator.free(late.text);
@@ -1922,10 +1944,14 @@ test {
     _ = @import("turn_limit_tests.zig");
     // A long turn costs what is on screen: the transcript draws what is in view.
     _ = @import("transcript_window_tests.zig");
+    _ = @import("transcript_scroll_tests.zig");
     // The transcript holds still: answers, streams, bursts, resizes.
     _ = @import("chat_scroll_tests.zig");
+    _ = @import("chat_scroll_hand_tests.zig");
+    _ = @import("chat_scroll_cases_tests.zig");
     _ = @import("chat_motion_tests.zig");
     _ = @import("chat_runs_tests.zig");
+    _ = @import("chat_pictures_tests.zig");
 }
 
 test {

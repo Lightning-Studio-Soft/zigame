@@ -244,6 +244,8 @@ pub fn freeEvent(allocator: Allocator, event: api.Event) void {
             allocator.free(tool_result.tool_use_id);
             allocator.free(tool_result.content);
             allocator.free(tool_result.image);
+            allocator.free(tool_result.image_caption);
+            freeImages(allocator, tool_result.more_images);
             allocator.free(tool_result.parent_id);
         },
         .permission_request => |request| {
@@ -422,12 +424,20 @@ fn parseUser(allocator: Allocator, arena: Allocator, object: ObjectMap, parent_i
         errdefer allocator.free(tool_use_id);
         const result_content = try resultContentText(allocator, arena, block.get("content"));
         errdefer allocator.free(result_content);
-        const image = try resultImage(allocator, block.get("content"));
-        errdefer allocator.free(image);
+        var images = try resultImages(allocator, block.get("content"));
+        errdefer {
+            for (images.items) |one| freeImage(allocator, one);
+            images.deinit(allocator);
+        }
+        // The first is the result's own `image`; the rest follow it.
+        const first: api.ResultImage = if (images.items.len > 0) images.orderedRemove(0) else .{ .image = &.{} };
+        errdefer freeImage(allocator, first);
+        const more = try images.toOwnedSlice(allocator);
+        errdefer freeImages(allocator, more);
         const is_error = if (block.get("is_error")) |flag| flag == .bool and flag.bool else false;
         const parent = try allocator.dupe(u8, parent_id);
         errdefer allocator.free(parent);
-        try out.append(allocator, .{ .tool_result = .{ .tool_use_id = tool_use_id, .content = result_content, .is_error = is_error, .image = image, .parent_id = parent, .async_launched = launched } });
+        try out.append(allocator, .{ .tool_result = .{ .tool_use_id = tool_use_id, .content = result_content, .is_error = is_error, .image = first.image, .image_caption = first.caption, .more_images = more, .parent_id = parent, .async_launched = launched } });
     }
 }
 
@@ -463,35 +473,77 @@ fn resultContentText(allocator: Allocator, arena: Allocator, content: ?Value) Pa
     }
 }
 
-/// The most bytes of base64 a tool result's picture may carry (a 4K PNG is
-/// a few MiB); a bigger one is shown as the text "[image]" only.
+/// The most bytes of base64 a tool result's pictures may carry together (a 4K
+/// PNG is a few MiB); one past it is shown as the text "[image]" only.
 pub const max_result_image_base64: usize = 48 * 1024 * 1024;
 
-/// The first image block of a tool result's `content`, as its file's bytes
-/// (caller frees; empty when there is none, or it is not valid base64). Claude
-/// writes `{"type":"image","source":{"type":"base64","data":…}}`; an MCP
-/// server's own shape is `{"type":"image","data":…,"mimeType":…}`.
-fn resultImage(allocator: Allocator, content: ?Value) ParseError![]u8 {
-    const value = content orelse return &.{};
-    if (value != .array) return &.{};
+/// The most pictures one tool result may carry into the chat.
+pub const max_result_images: usize = 64;
+/// The longest line of text before a picture that is its caption.
+const max_image_caption: usize = 400;
+
+/// Every image block of a tool result's `content`, in order, each as its
+/// file's bytes with the line of text right before it (caller frees each and
+/// the list; empty when there is none; one that is not valid base64 is left
+/// out). Claude writes
+/// `{"type":"image","source":{"type":"base64","data":…}}`; an MCP server's own
+/// shape is `{"type":"image","data":…,"mimeType":…}`.
+fn resultImages(allocator: Allocator, content: ?Value) ParseError!std.ArrayList(api.ResultImage) {
+    var out: std.ArrayList(api.ResultImage) = .empty;
+    errdefer {
+        for (out.items) |one| freeImage(allocator, one);
+        out.deinit(allocator);
+    }
+    const value = content orelse return out;
+    if (value != .array) return out;
+    var room: usize = max_result_image_base64;
+    var before: []const u8 = "";
     for (value.array.items) |block_value| {
         if (block_value != .object) continue;
         const block = block_value.object;
         const block_type = getString(block, "type") orelse continue;
+        const caption = before;
+        before = "";
+        if (std.mem.eql(u8, block_type, "text")) {
+            before = imageCaption(getString(block, "text") orelse "");
+            continue;
+        }
         if (!std.mem.eql(u8, block_type, "image")) continue;
         const data = if (getObject(block, "source")) |source| getString(source, "data") else getString(block, "data");
-        const encoded = data orelse return &.{};
-        if (encoded.len == 0 or encoded.len > max_result_image_base64) return &.{};
+        const encoded = data orelse continue;
+        if (encoded.len == 0 or encoded.len > room or out.items.len == max_result_images) continue;
+        room -= encoded.len;
         const decoder = std.base64.standard.Decoder;
-        const size = decoder.calcSizeForSlice(encoded) catch return &.{};
+        const size = decoder.calcSizeForSlice(encoded) catch continue;
         const bytes = try allocator.alloc(u8, size);
+        errdefer allocator.free(bytes);
         decoder.decode(bytes, encoded) catch {
             allocator.free(bytes);
-            return &.{};
+            continue;
         };
-        return bytes;
+        const words = try allocator.dupe(u8, caption);
+        errdefer allocator.free(words);
+        try out.append(allocator, .{ .image = bytes, .caption = words });
     }
-    return &.{};
+    return out;
+}
+
+/// The text block before a picture when it says what the picture is: one short
+/// line of words, not a report or a tool's JSON. "" otherwise.
+fn imageCaption(text: []const u8) []const u8 {
+    const line = std.mem.trim(u8, text, " \t\r\n");
+    if (line.len == 0 or line.len > max_image_caption or line[0] == '{' or line[0] == '[') return "";
+    return if (std.mem.findScalar(u8, line, '\n') == null) line else "";
+}
+
+fn freeImage(allocator: Allocator, one: api.ResultImage) void {
+    allocator.free(one.image);
+    allocator.free(one.caption);
+}
+
+fn freeImages(allocator: Allocator, images: []const api.ResultImage) void {
+    for (images) |one| freeImage(allocator, one);
+    allocator.free(images);
 }
 
 fn parseResult(allocator: Allocator, object: ObjectMap, out: *std.ArrayList(api.Event)) ParseError!void {
