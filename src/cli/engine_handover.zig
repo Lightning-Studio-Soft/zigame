@@ -170,6 +170,7 @@ pub fn handOver(hand: HandOver, dir: []const u8, say: *Writer) !?u8 {
         },
         .damaged => |damaged| {
             try say.print("zigame: this project runs on zigame {s}, and the copy on this computer is not the one that was released, so it was not started\n  {s}\n", .{ damaged.release.version, damaged.path });
+            if (try engine_start.standInNote(hand.arena, damaged.named, damaged.release.version)) |text| try say.print("  {s}\n", .{text});
             if (damaged.release.entry) |entry| try say.print("  get it again ({d} MB):  zigame engine fetch {s}\n", .{ megabytes(entry.size), damaged.release.version });
             try sayThisTime(hand, say);
             return 1;

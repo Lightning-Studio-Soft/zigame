@@ -86,7 +86,8 @@ pub const Decision = union(enum) {
     start: store_mod.Engine,
     missing: Missing,
     /// It is on this machine, and is not what its release published.
-    damaged: struct { release: store_mod.Release, path: []const u8 },
+    /// `named` as in `Missing`.
+    damaged: struct { named: []const u8, release: store_mod.Release, path: []const u8 },
 };
 
 pub const Request = struct {
@@ -116,10 +117,12 @@ pub fn decide(arena: Allocator, store: *const store_mod.Store, request: Request)
     if (request.started) return .{ .here = .{ .reason = .started, .named = named } };
     if (request.this_engine) return .{ .here = .{ .reason = .asked, .named = named } };
     if (!request.released) return .{ .here = .{ .reason = .development, .named = named } };
+    // The one that stands in for it is the one running.
+    if (try store.release(arena, named)) |runs_on| if (std.mem.eql(u8, runs_on.version, request.ours)) return .{ .here = here };
     return switch (try store.locate(arena, try absolute(arena, store.io, request.dir), named)) {
         .ready => |engine| .{ .start = engine },
         .missing => |release| .{ .missing = .{ .named = named, .release = release, .patch = try store.patchFor(arena, release.version) } },
-        .damaged => |found| .{ .damaged = .{ .release = found.release, .path = found.path } },
+        .damaged => |found| .{ .damaged = .{ .named = named, .release = found.release, .path = found.path } },
         .no_build => .{ .here = .{ .reason = .no_build, .named = named } },
         .unknown => .{ .here = .{ .reason = .never_released, .named = named } },
     };

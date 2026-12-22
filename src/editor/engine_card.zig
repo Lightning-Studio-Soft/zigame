@@ -112,15 +112,20 @@ pub const Versions = struct {
                 .version = missing.release.version,
                 .bytes = missing.bytes(),
                 .patch = if (missing.patch) |patch| patch.version else null,
-                .named = if (std.mem.eql(u8, missing.named, missing.release.version)) null else missing.named,
+                .named = another(missing.named, missing.release.version),
             } },
             .damaged => |damaged| return .{ .ask = .{
                 .project = project,
                 .version = damaged.release.version,
                 .bytes = if (damaged.release.entry) |entry| entry.size else 0,
+                .named = another(damaged.named, damaged.release.version),
                 .damaged = true,
             } },
         }
+    }
+
+    fn another(named: []const u8, runs_on: []const u8) ?[]const u8 {
+        return if (std.mem.eql(u8, named, runs_on)) null else named;
     }
 };
 
@@ -130,6 +135,8 @@ pub const Card = struct {
     title: []const u8,
     body: []const u8,
     here_note: []const u8,
+    /// Why it runs on another version than the one it names.
+    stand_in_note: ?[]const u8,
     patch_note: ?[]const u8,
     get_caption: []const u8,
     here_caption: []const u8,
@@ -161,7 +168,8 @@ pub const Card = struct {
             else
                 try std.fmt.allocPrint(arena, "This is zigame {s}, and {s} is not on this computer yet. It is kept beside this one and checked each time before it starts, so the project goes on working as it was made.", .{ ours, named }),
             .here_note = try std.fmt.allocPrint(arena, "You can also open it in zigame {s} this time. The project still names {s} afterwards, and the next open asks again.", .{ ours, question.named orelse named }),
-            .patch_note = if (question.named) |before| try engine_start.standInNote(arena, before, named) else if (question.patch) |patch| try std.fmt.allocPrint(arena, "zigame {s} fixes {s}. To use it, set \"engine\" to \"{s}\" in project.json.", .{ patch, named, patch }) else null,
+            .stand_in_note = if (question.named) |before| try engine_start.standInNote(arena, before, named) else null,
+            .patch_note = if (question.patch) |patch| try std.fmt.allocPrint(arena, "zigame {s} fixes {s}. To use it, set \"engine\" to \"{s}\" in project.json.", .{ patch, named, patch }) else null,
             .get_caption = try std.fmt.allocPrint(arena, "Get zigame {s} ({d} MB)", .{ named, megabytes(question.bytes) }),
             .here_caption = try std.fmt.allocPrint(arena, "Open in zigame {s} this time", .{ours}),
         };
@@ -242,6 +250,7 @@ pub const Card = struct {
         ds.label(@src(), self.title).style(.title).padding(0).draw();
         paragraph(@src(), self.question.project, theme.text_muted, ds.fontMono(theme.font_size_sm));
         paragraph(@src(), self.body, theme.text_secondary, body_font);
+        if (self.stand_in_note) |note| paragraph(@src(), note, theme.text_secondary, body_font);
         if (self.patch_note) |note| paragraph(@src(), note, theme.text_secondary, body_font);
         paragraph(@src(), self.here_note, theme.text_muted, body_font);
         if (self.failure) |why| _ = welcome.drawBanner(why, true, null);

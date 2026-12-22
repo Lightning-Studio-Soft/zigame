@@ -1409,8 +1409,11 @@ and `engine fetch` replaces it. The digests come from two places:
 A fix on the project's line (1.0.1 for a project on 1.0.0) is named beside it, and is never taken
 by itself: the version that runs is the one `project.json` names. There is one exception, for a release
 whose program does not start on every PC (`stand_ins` in `engine_store_pins.zig`): 1.0.0's Linux program
-needs a CPU with AVX-512, so on Linux a 1.0.0 project runs on 1.0.1, which is 1.0.0 built for any
-x86-64 PC. `project.json` still names 1.0.0.
+needs a recent CPU with AVX-512, so on Linux a 1.0.0 project runs on 1.0.1, which is 1.0.0 built for any
+x86-64 PC. `project.json` still names 1.0.0, and what says or fetches a version says 1.0.1, and why. A
+copy of 1.0.0 that is already on the PC or in the project still opens it until 1.0.1 is here, on a CPU
+with everything its program needs (`needs`, read from `/proc/cpuinfo`): what opened with no network
+still does.
 
 **Keeping one in the project.** `zigame engine keep <dir>` (the agent's `keep_engine`, after your
 yes) copies the version a project runs on from this computer into the project's `.zigame/engine/`,

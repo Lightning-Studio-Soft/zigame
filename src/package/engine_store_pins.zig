@@ -31,10 +31,18 @@ pub const StandIn = struct {
     version: []const u8,
     target: @import("runtimes.zig").Target,
     by: []const u8,
+    /// What `version`'s program needs of the CPU, as Linux names it in
+    /// /proc/cpuinfo. A PC with all of it still opens a project in a copy of
+    /// `version` until `by` is on it.
+    needs: []const []const u8,
 };
 
 pub const stand_ins = [_]StandIn{
-    // 1.0.0's Linux program was built for a CPU with AVX-512, and stops at
-    // once on one without it.
-    .{ .version = "1.0.0", .target = .linux_x86_64, .by = "1.0.1" },
+    // 1.0.0's Linux program was built for the CPU of the machine that built
+    // it: it stops at once on one without AVX-512, and holds instructions of
+    // each of these.
+    .{ .version = "1.0.0", .target = .linux_x86_64, .by = "1.0.1", .needs = &.{
+        "avx512f",      "avx512bw",    "avx512dq",         "avx512vl", "avx512ifma", "avx512vbmi",
+        "avx512_vbmi2", "avx512_vnni", "avx512_vpopcntdq", "gfni",
+    } },
 };

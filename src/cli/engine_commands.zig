@@ -7,6 +7,7 @@ const args_mod = @import("args.zig");
 const update = @import("../package/update.zig");
 const engine_store = @import("../package/engine_store.zig");
 const engine_keep = @import("../package/engine_store_keep.zig");
+const engine_start = @import("../package/engine_store_start.zig");
 const engine_versions_ops = @import("../ops/engine_versions_ops.zig");
 const version = @import("../version.zig");
 
@@ -75,6 +76,7 @@ pub fn runWith(arena: std.mem.Allocator, store: *const Store, fetcher: update.Fe
             const done = try engine_keep.keep(store, arena, dir);
             try out.print("{s}: {s}{s}{s}\n", .{ dir, if (done.version.len > 0) "zigame " else "", done.version, if (done.version.len > 0) " " else "" });
             try out.print("  {s}\n", .{done.outcome.describe()});
+            if (try engine_start.standInNote(arena, done.named, done.version)) |text| try out.print("  {s}\n", .{text});
             if (done.outcome.ok()) {
                 try out.print("  {d} bytes ({d} MB) in {s}/, in no checkpoint and no packaged game\n", .{ done.bytes, engine_versions_ops.megabytes(done.bytes), engine_store.project_dir });
                 return exit_ok;

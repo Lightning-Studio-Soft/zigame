@@ -154,8 +154,15 @@ pub fn writeReport(out: *std.Io.Writer, found: Report) std.Io.Writer.Error!void 
         }
         try out.writeByte('\n');
     }
+    if (found.stand_in) |other| if (stateOf(found, other) == .not_here and stateOf(found, found.project.?) == .kept)
+        try out.print("until {s} is here, the {s} on this machine opens it if this PC can start it\n", .{ other, found.project.? });
     if (found.patch) |patch| try out.print("zigame {s} fixes {s}. Nothing takes it by itself: to use it, set \"engine\" to \"{s}\" in project.json\n", .{ patch, found.project.?, patch });
     if (found.folder) |folder| try out.print("kept in {s}; nothing there is ever deleted by zigame\n", .{folder});
+}
+
+fn stateOf(found: Report, name: []const u8) ?State {
+    for (found.engines) |row| if (std.mem.eql(u8, row.version, name)) return row.state;
+    return null;
 }
 
 /// What the editor says when an older project opened in this zigame after all,
@@ -252,8 +259,15 @@ fn startFetch(session: *Session, host: *Host, arena: Allocator, wanted: []const 
         answer.note = "this host cannot keep engines";
         return answer;
     }
-    if (std.mem.eql(u8, wanted, host.ours)) {
-        answer.note = "that is the zigame running now";
+    const store = storeOf(session, arena);
+    if (try store.release(arena, wanted)) |release| {
+        answer.version = release.version;
+        answer.bytes = if (release.entry) |entry| entry.size else 0;
+    }
+    // Which version comes, and why another than the one asked for.
+    const why = if (try engine_start.standInNote(arena, wanted, answer.version)) |text| try std.fmt.allocPrint(arena, "{s} ", .{text}) else "";
+    if (std.mem.eql(u8, answer.version, host.ours)) {
+        answer.note = try std.fmt.allocPrint(arena, "{s}that is the zigame running now", .{why});
         return answer;
     }
     if (host.job) |job| {
@@ -264,11 +278,10 @@ fn startFetch(session: *Session, host: *Host, arena: Allocator, wanted: []const 
         job.destroy();
         host.job = null;
     }
-    const store = storeOf(session, arena);
-    const known = try store.release(arena, wanted);
-    if (known) |release| answer.bytes = if (release.entry) |entry| entry.size else 0;
     switch (try store.locate(arena, null, wanted)) {
-        .ready => {
+        .ready => |engine| {
+            answer.version = engine.version;
+            answer.bytes = engine.bytes;
             answer.note = engine_store.Outcome.already.describe();
             return answer;
         },
@@ -279,7 +292,7 @@ fn startFetch(session: *Session, host: *Host, arena: Allocator, wanted: []const 
         .missing, .damaged, .unknown => {},
     }
     host.job = engine_job.Job.start(session.allocator, store, .{
-        .version = wanted,
+        .version = answer.version,
         .bytes = answer.bytes,
         .fetcher = host.fetcher,
         .now_seconds = host.now_seconds,
@@ -291,11 +304,11 @@ fn startFetch(session: *Session, host: *Host, arena: Allocator, wanted: []const 
         },
     };
     answer.started = true;
-    answer.note = "downloading; list_engines says when it is here. It is checked against what its release published before it is kept";
+    answer.note = try std.fmt.allocPrint(arena, "{s}downloading; list_engines says when it is here. It is checked against what its release published before it is kept", .{why});
     return answer;
 }
 
-/// What `keep_engine` and `zigame engine keep` answer.
+/// What `keep_engine` answers.
 pub const KeepAnswer = struct {
     kept: bool,
     version: []const u8,
@@ -306,13 +319,14 @@ pub const KeepAnswer = struct {
     note: []const u8,
 };
 
-pub fn keepAnswer(done: engine_keep.Kept) KeepAnswer {
+fn keepAnswer(arena: Allocator, done: engine_keep.Kept) Allocator.Error!KeepAnswer {
+    const why = try engine_start.standInNote(arena, done.named, done.version);
     return .{
         .kept = done.outcome.ok(),
         .version = done.version,
         .bytes = done.bytes,
         .folder = if (done.outcome.ok()) engine_store.project_dir else "",
-        .note = done.outcome.describe(),
+        .note = if (why) |text| try std.fmt.allocPrint(arena, "{s}. {s}", .{ done.outcome.describe(), text }) else done.outcome.describe(),
     };
 }
 
@@ -323,7 +337,7 @@ pub fn opKeepEngine(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     const store = storeOf(session, arena);
-    return reportJson(allocator, keepAnswer(try engine_keep.keep(&store, arena, session.project.root)));
+    return reportJson(allocator, try keepAnswer(arena, try engine_keep.keep(&store, arena, session.project.root)));
 }
 
 test {

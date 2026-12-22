@@ -123,6 +123,8 @@ pub const Store = struct {
     stand_ins: []const pins_mod.StandIn = &pins_mod.stand_ins,
     /// The platform engines are kept for; null on one nothing is released for.
     target: ?runtimes.Target = runtimes.Target.host(),
+    /// Tests: what this PC's CPU has (`StandIn.needs`); null asks the PC.
+    cpu: ?[]const u8 = null,
 
     /// Every release known here, oldest first: the pins, then what the list
     /// the store keeps adds.
@@ -153,12 +155,17 @@ pub const Store = struct {
     /// called that, except where another stands in for it (`stand_ins`).
     pub fn release(self: *const Store, arena: Allocator, version: []const u8) Allocator.Error!?Release {
         const all = try self.releases(arena);
-        for (self.stand_ins) |stand_in| {
-            if (self.target != stand_in.target or !std.mem.eql(u8, stand_in.version, version)) continue;
-            const index = indexOf(all, stand_in.by) orelse continue;
+        if (self.standInFor(version)) |stand_in| if (indexOf(all, stand_in.by)) |index| {
             if (all[index].entry != null) return all[index];
-        }
+        };
         return if (indexOf(all, version)) |index| all[index] else null;
+    }
+
+    fn standInFor(self: *const Store, version: []const u8) ?pins_mod.StandIn {
+        for (self.stand_ins) |stand_in| {
+            if (self.target == stand_in.target and std.mem.eql(u8, stand_in.version, version)) return stand_in;
+        }
+        return null;
     }
 
     /// The newest fix known for `version`'s own line: 1.0.2 for a 1.0.0
@@ -199,10 +206,22 @@ pub const Store = struct {
 
     /// Where the release `version` runs on is: the person's store, then the project's at
     /// `project_root`. Every engine found is hashed here, and the first that
-    /// is what its release published is the answer.
+    /// is what its release published is the answer. Where another release
+    /// stands in for `version` and is not here, a copy of `version` itself is,
+    /// on a CPU it starts on: a project that opened with no network still does.
     pub fn locate(self: *const Store, arena: Allocator, project_root: ?[]const u8, version: []const u8) Allocator.Error!Located {
         if (!engine_release.validVersion(version)) return .unknown;
         const known = try self.release(arena, version);
+        const found = try self.search(arena, project_root, version, known);
+        if (found == .ready) return found;
+        const stand_in = self.standInFor(version) orelse return found;
+        if (!hasAll(self.cpu orelse try cpuOf(arena, self.io), stand_in.needs)) return found;
+        const all = try self.releases(arena);
+        const own = try self.search(arena, project_root, version, all[indexOf(all, version) orelse return found]);
+        return if (own == .ready) own else found;
+    }
+
+    fn search(self: *const Store, arena: Allocator, project_root: ?[]const u8, version: []const u8, known: ?Release) Allocator.Error!Located {
         if (known) |found| if (found.entry == null) return .{ .no_build = found };
         var damaged: ?Located = null;
         for ([_]Where{ .person, .project }) |where| {
@@ -546,6 +565,37 @@ fn olderFirst(_: void, left: Release, right: Release) bool {
 fn keptOlderFirst(_: void, left: Kept, right: Kept) bool {
     const order = versionOrder(left.version, right.version);
     return order == .lt or (order == .eq and left.where == .person and right.where == .project);
+}
+
+/// What this PC's CPU has, by the names Linux gives it; "" on another system.
+fn cpuOf(arena: Allocator, io: std.Io) Allocator.Error![]const u8 {
+    if (comptime builtin.os.tag != .linux) return "";
+    const file = Dir.openFileAbsolute(io, "/proc/cpuinfo", .{}) catch return "";
+    defer file.close(io);
+    // The first CPU's lines come first.
+    const head = try arena.alloc(u8, 16 * 1024);
+    return cpuFlags(head[0 .. file.readPositionalAll(io, head, 0) catch return ""]);
+}
+
+/// The words of the first `flags` line of /proc/cpuinfo; "" without one.
+pub fn cpuFlags(text: []const u8) []const u8 {
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const colon = std.mem.indexOfScalar(u8, line, ':') orelse continue;
+        if (std.mem.eql(u8, std.mem.trim(u8, line[0..colon], " \t"), "flags")) return std.mem.trim(u8, line[colon + 1 ..], " \t");
+    }
+    return "";
+}
+
+/// Whether every word of `needs` is one of `flags`.
+pub fn hasAll(flags: []const u8, needs: []const []const u8) bool {
+    for (needs) |need| {
+        var words = std.mem.tokenizeScalar(u8, flags, ' ');
+        while (words.next()) |word| {
+            if (std.mem.eql(u8, word, need)) break;
+        } else return false;
+    }
+    return true;
 }
 
 /// Semantic order; text that is no version sorts first.

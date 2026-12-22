@@ -119,11 +119,8 @@ test "engine start: a project whose version does not start on every PC says why 
     try bench.fixture.init();
     defer bench.fixture.deinit();
     const arena = bench.fixture.arena.allocator();
-    const program = try testing.programOf("1.0.1", testing.target);
-    defer allocator.free(program);
-    var store = bench.fixture.store();
-    store.stand_ins = &.{.{ .version = "1.0.0", .target = testing.target, .by = "1.0.1" }};
-    store.pins = &.{ bench.fixture.pins[0], try testing.pinFor(arena, "1.0.1", testing.target, program) };
+    try bench.fixture.standIn();
+    const store = bench.fixture.store();
     const root = try bench.project("1.0.0");
     const before = try testing.treeDigest(root);
     const request: start_mod.Request = .{ .dir = root, .ours = "1.2.0", .released = true };
@@ -217,4 +214,23 @@ test "engine start: an engine that cannot be started says so" {
     const nothing = try std.fs.path.join(arena, &.{ fixture.sandbox.path(), "zigame" });
     const started = start_mod.startEngine(.{ .allocator = allocator, .io = io, .program = nothing, .argv = &.{ "zigame", "check" }, .environ = &environ, .how = .wait });
     try std.testing.expectError(error.NotStarted, started);
+}
+
+test "engine start: the zigame that stands in for the project's version opens it itself" {
+    var fixture: testing.Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    try fixture.standIn();
+    const arena = fixture.arena.allocator();
+    const root = try std.fs.path.join(arena, &.{ fixture.sandbox.path(), "game" });
+    try testing.writeFile(try std.fs.path.join(arena, &.{ root, "project.json" }), "{\"name\":\"Game\",\"engine\":\"1.0.0\"}");
+    const store = fixture.store();
+    const here = (try start_mod.decide(arena, &store, .{ .dir = root, .ours = "1.0.1", .released = true })).here;
+    try expectEqual(start_mod.Reason.same, here.reason);
+    // A newer one does not start a damaged one, and still knows the name.
+    const entry = (try store.release(arena, "1.0.0")).?.entry.?;
+    try testing.writeProgram(try store_mod.programPath(arena, fixture.dir, "1.0.1", entry, testing.target), "\x7fELF something else");
+    const damaged = (try start_mod.decide(arena, &store, .{ .dir = root, .ours = "1.2.0", .released = true })).damaged;
+    try expectEqualStrings("1.0.1", damaged.release.version);
+    try expectEqualStrings("1.0.0", damaged.named);
 }
