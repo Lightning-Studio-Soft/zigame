@@ -64,6 +64,9 @@ pub const Harness = struct {
     /// `start + N x 1/60 s`. Off by default so an existing test keeps the
     /// timing it was written against; `ui_dump.Run` turns it on.
     fixed_clock: bool = false,
+    /// What that clock moves by from one pass to the next: another screen's
+    /// frame time, set before the first frame.
+    step_ns: i128 = frame_step_ns,
     /// The fixed clock's origin, taken from the platform on the first frame
     /// (dvui promises its frame time never goes backwards).
     clock_start: i128 = 0,
@@ -91,6 +94,12 @@ pub const Harness = struct {
     /// leaves motion on for the next; a test of a transition sets this, and
     /// `fixed_clock` so frame N is always the same point of it.
     motion: bool = false,
+    /// **Drawn (true, the default) or only measured.** A test that asks where
+    /// things are and never reads a pixel sets it false: a frame is laid out and
+    /// answers its input as ever, and its drawing is let go before the queue takes
+    /// it. A scroll test of a thousand frames spends most of its time on the
+    /// drawing, and where the GPU is the CPU it spends everybody's.
+    drawn: bool = true,
     /// The queue's indices of the last two frames this harness submitted, the
     /// older first: `close` waits for the older (pacing, as a present does).
     in_flight: [2]?wgpu.WGPUSubmissionIndex = .{ null, null },
@@ -211,7 +220,11 @@ pub const Harness = struct {
         });
         self.overlay.renderer.setRenderPass(self.pass);
         self.overlay.renderer.setCommandEncoder(self.encoder, self.target.view);
+        try self.beginWindow();
+    }
 
+    /// `dvui.Window.begin`, and the window told what the target is.
+    fn beginWindow(self: *Harness) Error!void {
         ds.motion.setReduced(!self.motion);
         self.overlay.win.begin(self.frameTime()) catch return error.FrameFailed;
         // The window describes the TARGET, not the hidden 64×64 SDL window
@@ -248,6 +261,48 @@ pub const Harness = struct {
             base.rect = self.overlay.win.data().rect;
             base.rect_pixels = rect;
         }
+        if (self.frame_number == 1) try self.forgetLastInput();
+    }
+
+    /// **Nothing was pressed yet.** Whether the last input was a key is a
+    /// process global too (`ds.focusVisible`), read from the frame's events and
+    /// from nowhere else: after a test that ended on a key, the next one's
+    /// picture had a focus ring that it lacks when it runs alone. One press,
+    /// read and taken back before any widget sees it.
+    fn forgetLastInput(self: *Harness) Error!void {
+        const win = &self.overlay.win;
+        const before = win.events.items.len;
+        win.events.append(win.arena(), .{ .evt = .{ .mouse = .{
+            .action = .press,
+            .button = .left,
+            .mod = .none,
+            .p = .{},
+            .floating_win = win.data().id,
+        } } }) catch return error.FrameFailed;
+        _ = ds.focusVisible();
+        win.events.shrinkRetainingCapacity(before);
+    }
+
+    /// **Start the editor's LAYOUT pass**: a frame with no render target, which
+    /// is how the editor's own loop draws every frame first (`game.zig` →
+    /// "Layout-settle pass"). Layout, input and glyph uploads run; every draw
+    /// call is a no-op. Events injected after this land in it, as a person's
+    /// do. Close it with `closeSettle`, then draw the visible pass with
+    /// `open` / `close`.
+    ///
+    /// A test that only ever draws the visible pass cannot see what the layout
+    /// pass does to anything cached between the two: a backdrop captured in it
+    /// is blank (`glass_capture.zig`).
+    pub fn openSettle(self: *Harness) Error!void {
+        self.frame_number += 1;
+        self.overlay.renderer.current_pass = null;
+        self.overlay.renderer.command_encoder = null;
+        try self.beginWindow();
+    }
+
+    /// Finish the layout pass: nothing was recorded, so nothing is submitted.
+    pub fn closeSettle(self: *Harness) Error!void {
+        _ = self.overlay.win.end(.{ .manage_backend = false }) catch return error.FrameFailed;
     }
 
     /// The timestamp this frame is drawn at: the platform's clock, or the
@@ -255,7 +310,7 @@ pub const Harness = struct {
     fn frameTime(self: *Harness) i128 {
         if (!self.fixed_clock) return self.overlay.platform.nanoTime();
         if (self.clock_start == 0) self.clock_start = self.overlay.platform.nanoTime();
-        return self.clock_start + @as(i128, @intCast(self.frame_number)) * frame_step_ns;
+        return self.clock_start + @as(i128, @intCast(self.frame_number)) * self.step_ns;
     }
 
     /// Finish the frame: dvui renders, the pass ends, the queue takes it.
@@ -270,6 +325,14 @@ pub const Harness = struct {
             wgpu.wgpuRenderPassEncoderRelease(self.pass);
         }
         self.overlay.renderer.command_encoder = null;
+        if (!self.drawn) {
+            // An empty one in its place: what the frame uploaded still goes with it.
+            wgpu.wgpuCommandEncoderRelease(self.encoder);
+            self.encoder = wgpu.wgpuDeviceCreateCommandEncoder(self.device.device, &wgpu.WGPUCommandEncoderDescriptor{
+                .nextInChain = null,
+                .label = .{ .data = "pane-test", .length = 9 },
+            }) orelse return error.FrameFailed;
+        }
         const submitted = submit.submitEncoderForIndex(self.device.queue, self.encoder, "pane-test");
         self.pass = null;
         self.encoder = null;

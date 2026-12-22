@@ -41,6 +41,8 @@ pub const Command = enum {
     replay,
     /// `zigame history [dir]` — the checkpoint list (docs/HISTORY.md).
     history,
+    /// `zigame checkpoint <dir> <summary>` — save the project's work as one.
+    checkpoint,
     /// `zigame trail <dir>` — what the person changed in this copy, the agent's
     /// `edit_trail` (docs/HISTORY.md → "The edit trail").
     trail,
@@ -791,6 +793,11 @@ pub const Invocation = struct {
     fps: ?u32 = null,
     /// `capture --no-video`: leave ffmpeg out even when it is on PATH.
     no_video: bool = false,
+    /// `capture --progress`: a `progress <done>/<total>` line per picture.
+    progress: bool = false,
+    /// `checkpoint --picture <path|game|editor|view>`: what the History list
+    /// shows for it.
+    picture: ?[]const u8 = null,
     /// `run --trace <path>`: write every event as a JSON line.
     trace: ?[]const u8 = null,
     /// `bench|run --chrome-trace <path>`: also write every frame, split by
@@ -863,7 +870,7 @@ pub const Invocation = struct {
     /// means "not said": 1 for `dump` and `lint`, every scale for `shots`.
     scale: ?f32 = null,
     /// `ui --ui-scale 1.25`: the person's interface size on top of `--scale`
-    /// (Settings → General → Appearance, 0.8 to 2). The render target keeps
+    /// (Settings → Appearance, 0.8 to 2). The render target keeps
     /// its physical size, so a bigger interface is a SMALLER logical window —
     /// what a person who turned it up actually lays out in. Null means 1, or,
     /// for a whole-editor run, the sizes the ratchet measures as well.
@@ -1158,6 +1165,10 @@ pub fn parseWords(args: []const []const u8) ParseError!Invocation {
             invocation.no_video = true;
             continue;
         }
+        if (std.mem.eql(u8, arg, "--progress")) {
+            invocation.progress = true;
+            continue;
+        }
         // `--keep-world` is the default; naming it is allowed so a script can
         // be explicit, and `--local` is how you turn it off.
         if (std.mem.eql(u8, arg, "--keep-world")) {
@@ -1348,6 +1359,12 @@ fn dispatch(words: Invocation) ParseError!Invocation {
         // The question is the rest of the line, quoted or not.
         .how_to => {
             if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            invocation.rest_start = 2;
+        },
+        .checkpoint => {
+            if (found.len < 3) return error.MissingArgument;
+            if (found.len > 3) return error.TooManyArguments;
             invocation.dir = found[1];
             invocation.rest_start = 2;
         },
@@ -2273,6 +2290,8 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.record = value;
     } else if (std.mem.eql(u8, key, "replay")) {
         invocation.replay = value;
+    } else if (std.mem.eql(u8, key, "picture")) {
+        invocation.picture = value;
     } else if (std.mem.eql(u8, key, "fps")) {
         invocation.fps = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
         if (invocation.fps.? == 0 or invocation.fps.? > 240) return error.InvalidOptionValue;
@@ -2496,7 +2515,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame publish <dir> [--bump none|patch|minor|major|<version>] [--upload] [--butler <path>] [--json]", .text = "Build a release (docs/PACKAGING.md -> \"Publishing from the editor\"): bump project.json's version, prepend the changelog of checkpoint captions since the last release to CHANGELOG.md, make ONE `edit: Release <version>` checkpoint, build every target in project.json publish.targets into <dir>/dist/releases/<version>/ (the Windows single .exe with the icon and version, a .zip for a share, for the web target the browser build zipped with index.html at its root for itch.io's HTML5 player (its channel is html5; the web game module is found like `zigame build --web` finds it), the signed latest.json when publish.update_url and the update key are set), and tag it v<version> (what GitHub and `zigame publish-workflow`'s workflow build on). Prints every artefact with its size and sha256. --upload then pushes each target's build to the itch.io page in publish.itch with butler (found on PATH or ZIGAME_BUTLER, logged in with `butler login`); nothing is ever uploaded without it." },
     .{ .syntax = "zigame publish <dir> ls|set <json-object>|plan|upload [version]|connect", .text = "ls prints the publish settings with their defaults; set patches them (targets, itch, channels, update_url; null resets a field); plan says what a publish would do and what would refuse it, and whether butler is ready; upload pushes an already built release (default: the current version) to itch.io and prints each channel's build number; connect installs butler when none is found (from itch.io's broth, its signature or checksum checked, into zigame's per-user tools folder, never onto PATH) and runs `butler login` in this terminal — upload and connect are the person's commands, with no MCP tool." },
     .{ .syntax = "zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<bookmark>] [--debug colliders,triggers,...|all]", .tool = "screenshot" },
-    .{ .syntax = "zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
+    .{ .syntax = "zigame capture <dir> [--out p.png|folder|clip.mp4|clip.avi] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). With --replay and an --out ending in .avi or .mp4 the recording becomes that one video, with sound (1280x720 unless --size says, 30 a second unless --fps does): the .avi is written by the engine itself, the .mp4 by ffmpeg when it is on PATH, else an .avi is left in its place; --progress prints how far it is. An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
     .{ .syntax = "zigame sound <dir> <clip> [--volume V] [--pitch P] [--bus B] [--seconds N]", .tool = "play_sound" },
     .{ .syntax = "zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--json]", .tool = "net_simulate" },
     .{ .syntax = "zigame net host <dir> [--port N] [--ws-port N] [--model lockstep|rollback|state_sync] [--players N] [--delay N] [--headless] [--seconds N]", .text = "Host a match of this project over UDP on this machine (docs/NETWORKING.md): the window (or --headless) waits until --players (2) have joined, then the game runs in lockstep, or what --model names (rollback; or state sync: the host simulates, the clients draw its snapshots and predict their own players); a joiner plays the host's model, so a join line or link names none. --port picks the port (4242; 0 for any free one; the address is printed). --ws-port N also takes WebSocket joiners on TCP port N in the same match (a browser page opened with ?join=ws://<host>:N, or zigame net join ws://<host>:N; 0 for any free one; the ws:// address is printed); plain ws:// only, so an https page needs a proxy that ends the TLS in front (wss://). --seconds N ends it after N seconds. Sends datagrams to the peers that joined and to nobody else (docs/PRIVACY.md)." },
@@ -2520,6 +2539,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame schema <dir> [component]", .tool = "get_schema" },
     .{ .syntax = "zigame eval <dir> <expression>", .tool = "eval" },
     .{ .syntax = "zigame lua <dir> <chunk> [--json]", .tool = "run_lua" },
+    .{ .syntax = "zigame checkpoint <dir> \"<summary>\" [--picture <png>|game|editor|<bookmark>] [--json]", .tool = "checkpoint" },
     .{ .syntax = "zigame undo <dir>", .text = "Undo one checkpoint: revert the newest agent turn or direct edit that is not already undone (a `git revert`, so history stays linear and nothing is rewritten) and reload the scene. Repeatable down to the project's first checkpoint; a rollback ends the run." },
     .{ .syntax = "zigame redo <dir>", .text = "Put back what `zigame undo` took away, one checkpoint at a time: reverts the newest undo that has not been reapplied and reloads the scene. Refuses once the redo run has ended (nothing was undone, or a new checkpoint after the undos ended it), or when the working tree has uncommitted changes." },
     .{ .syntax = "zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit <path>] [--update-golden] [--no-pictures] [--no-native]", .tool = "run_tests" },
@@ -2596,7 +2616,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame window <dir> ls | set <json-object>", .text = "Read or save game window title, width, height, fullscreen and vsync. Set overlays only the named fields; null resets a field. Changes apply on the next run and in packaged games." },
     .{ .syntax = "zigame audio <dir> ls | set <json-object>", .text = "Read or save bus names and starting gains. Partial buses maps preserve other values; null resets a built-in or removes a custom bus. Apply requires stopped play. Runtime set_bus_volume remains temporary." },
     .{ .syntax = "zigame rendering <dir> ls | set <json-object>", .text = "Read or save rendering defaults. Partial post_process fields preserve other values; null resets a field or removes the global fallback. Camera PostProcess components keep priority, including explicit disable. Applies during play and pause too." },
-    .{ .syntax = "zigame trust ls | add <dir> | rm <dir>", .text = "The folders you trust to run their own code on this computer (your own trusted.json, never a project's; the editor's trust card and Settings > General > Privacy keep the same list). A command that opens a folder you have not trusted and that could run something of its own (.claude/ hooks, extra .mcp.json servers, native code in src/ or .native/, tools/*.lua, packages) lists it and asks at the terminal; nobody at a terminal (a script, CI) is never asked and the folder stays untrusted: no native code built or loaded, no project tools. `add` trusts a folder as it is now (a change to what it could run asks again), `rm` forgets it, `ls` lists them. --trust on any command, or ZIGAME_TRUST=1, answers yes ahead (docs/PRIVACY.md -> \"Trusting a project\")." },
+    .{ .syntax = "zigame trust ls | add <dir> | rm <dir>", .text = "The folders you trust to run their own code on this computer (your own trusted.json, never a project's; the editor's trust card and Settings > Privacy keep the same list). A command that opens a folder you have not trusted and that could run something of its own (.claude/ hooks, extra .mcp.json servers, native code in src/ or .native/, tools/*.lua, packages) lists it and asks at the terminal; nobody at a terminal (a script, CI) is never asked and the folder stays untrusted: no native code built or loaded, no project tools. `add` trusts a folder as it is now (a change to what it could run asks again), `rm` forgets it, `ls` lists them. --trust on any command, or ZIGAME_TRUST=1, answers yes ahead (docs/PRIVACY.md -> \"Trusting a project\")." },
     .{ .syntax = "zigame turbo ls | check <policy> | log [run-id] | new <policy>", .text = "Turbo mode's own files: `ls` lists the policies (safe is built in; yours are turbo/<policy>.json in your own config folder, %APPDATA%\\zigame\\turbo, ~/.config/zigame/turbo) and why one does not load; `check` prints what a run under a policy may do, its limits and the never-list, exit 1 when it does not load; `log` lists the runs in your state folder (%LOCALAPPDATA%\\zigame\\turbo, ~/.local/state/zigame/turbo) with how each ended, and `log <run-id>` prints one run's log, one JSON line per answer; `new` writes turbo/<policy>.json as a copy of safe for you to edit, never over a file that is there. Turbo mode itself is turned on in the editor (Settings > Permissions, --turbo, /turbo); no agent tool reads or changes any of it." },
     .{ .syntax = "zigame lanes <dir> [ls] [--json]", .tool = "lane_ls" },
     .{ .syntax = "zigame lanes <dir> new [name] [--agent-id ID] [--label TEXT] [--json]", .tool = "lane_new" },
@@ -2605,7 +2625,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame lanes <dir> rm <name> [--force] [--discard] [--json]", .text = "Take a lane away: its worker stopped, its folder .claude/worktrees/<name> removed, its branch kept as fork/<name> (--discard deletes it), uploaded with your Upload setting; past your limit of kept lane copies the oldest are deleted and named, never your own forks. A lane with files not in a checkpoint is refused unless --force. Yours alone: no agent tool does it." },
     .{ .syntax = "zigame lanes <dir> keep [--max-kept N] [--upload | --no-upload] [--json]", .text = "Your kept lane copies: how many lanes' forks are kept after rm (20 unless you change it, 0 to 1000; past it the oldest are deleted when the next is kept, never your own forks) and whether each is pushed to the project's git remote (off unless you turn it on). Yours, for every project, beside signing.json; with no option it says what they are, the remote and the copies kept now. Yours alone: no agent tool does it." },
     .{ .syntax = "zigame worker <lane dir>", .text = "A lane's headless worker: the editor and `zigame mcp` start one per lane, and you never need to. It holds the lane's own session and renderer, serves MCP on 127.0.0.1 behind a token it reads from standard input (never the command line), writes {\"port\":P,\"pid\":N} on standard output once it serves, and exits on a stop line or when standard input closes (its editor is gone)." },
-    .{ .syntax = "zigame signing ls [--json] | set <json-object> | test [--json]", .text = "Code signing on THIS machine, never in a project: the setup lives in your own config directory (%APPDATA%\\zigame\\signing.json, ~/.config/zigame/signing.json). `set` merges {\"windows\":{\"thumbprint\":\"<40 hex>\"}} (a certificate in your store), or {\"windows\":{\"pfx\":\"C:\\\\certs\\\\studio.pfx\",\"pfx_password_env\":\"STUDIO_PFX_PASSWORD\"}} (the password stays in that variable), and/or {\"macos\":{\"identity\":\"Developer ID Application: ...\",\"notary_profile\":\"<xcrun notarytool store-credentials profile>\"}}; null resets a field or removes a platform. `zigame build` then signs what it makes, after the single file's payload is appended; unset, the build says what players will see instead. `ls` shows what is set up, whether a build would sign now, and what SmartScreen and Gatekeeper do to unsigned games; `test` signs a scratch program with the setup and verifies it (signtool verify /pa, codesign --verify): passed, untrusted (a certificate this computer does not trust), failed with the tool's words, not_set_up or not_here; exit 1 unless it passed (docs/PACKAGING.md -> \"Signing and what players see\"). The Settings sheet's General > Code signing page is the same setup and Test." },
+    .{ .syntax = "zigame signing ls [--json] | set <json-object> | test [--json]", .text = "Code signing on THIS machine, never in a project: the setup lives in your own config directory (%APPDATA%\\zigame\\signing.json, ~/.config/zigame/signing.json). `set` merges {\"windows\":{\"thumbprint\":\"<40 hex>\"}} (a certificate in your store), or {\"windows\":{\"pfx\":\"C:\\\\certs\\\\studio.pfx\",\"pfx_password_env\":\"STUDIO_PFX_PASSWORD\"}} (the password stays in that variable), and/or {\"macos\":{\"identity\":\"Developer ID Application: ...\",\"notary_profile\":\"<xcrun notarytool store-credentials profile>\"}}; null resets a field or removes a platform. `zigame build` then signs what it makes, after the single file's payload is appended; unset, the build says what players will see instead. `ls` shows what is set up, whether a build would sign now, and what SmartScreen and Gatekeeper do to unsigned games; `test` signs a scratch program with the setup and verifies it (signtool verify /pa, codesign --verify): passed, untrusted (a certificate this computer does not trust), failed with the tool's words, not_set_up or not_here; exit 1 unless it passed (docs/PACKAGING.md -> \"Signing and what players see\"). The Settings sheet's Code signing page is the same setup and Test." },
     .{ .syntax = "zigame perf <dir> ls | set <json-object>", .text = "Read or save the budgets (project.json perf): budget_ms, the milliseconds one frame (tick plus render) may take before the editor's perf overlay draws its budget line red and a sustained breach (45 of the last 60 frames) becomes a warning in the chat (16.6, 60 Hz, when unset; null resets), and memory_budget_mb, the megabytes GPU textures, meshes, the ECS, the Lua heap and decoded audio may hold together, warned about the same way (none when unset; null removes it). The live numbers and the warnings have no command: a CLI process has no live session, so they are the editor's overlay and the get_perf tool." },
     .{ .syntax = "zigame network <dir> ls | set <json-object>", .text = "Read or save how the game plays over the network (project.json net): tick_rate, how many times a second lockstep exchanges input frames and steps the match (60, every fixed step, when unset; 30, 20 or 15 send fewer frames and digests while the game still steps at 60 Hz; null resets). Every peer must agree, and the game identity covers project.json, so peers on different rates never meet; refused while a match is live. Rollback and state sync do not read it." },
     .{ .syntax = "zigame metadata <dir> ls | set <json-object>", .text = "Read or save game version, author and icon. Partial patches preserve unrelated fields; null resets. Icons are square PNG files under assets/, 16 to 4096 pixels, validated before saving. Saved metadata applies to the next game launch and package." },

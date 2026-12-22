@@ -499,7 +499,7 @@ than one:
 | Tool prefix | `mcp__zigame__` | `zigame__` | `zigame__` |
 | Cost | `total_cost_usd` — the conversation's RUNNING total; a turn's cost is the step (`turn_usage.Meter`) | tokens only: `thread/tokenUsage/updated`, its `last` counted once per new `total` (`turn.completed.usage` through exec) | tokens only |
 | Read-only turn (Explain) | `set_permission_mode` → `plan`, back after the `result` | that turn in `--sandbox read-only` | `session/set_mode` → `plan`, back before the next turn |
-| Plan turn ("Plan first") | as Explain, until `ExitPlanMode` reaches `approve` → the plan card | not offered (`plan_turns = false`) | not offered |
+| Plan turn ("Plan first") | as Explain, until `ExitPlanMode` reaches `approve` → the plan card; a CLI started with every prompt skipped does not ask the bridge, so the `PreToolUse` hook refuses its own file and shell tools (`Hooks.turn_gate`) | not offered (`plan_turns = false`) | not offered |
 | Models (the picker) | family aliases → `--model` | `debug models --bundled` catalog → `-m` | the CLI's default only |
 
 Every host writes its child's stdin through `agent/stdin_writer.zig`: a thread per child writes in

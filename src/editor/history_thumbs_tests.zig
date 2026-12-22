@@ -1,15 +1,16 @@
 //! Checkpoint thumbnails against a real project on disk, with a stub renderer
 //! standing in for the editor's live one — the same shape `zigame screenshot`
 //! uses, minus the GPU. What is proved here is the part the pure model cannot:
-//! that a checkpoint leaves a file named after its short sha, that the cache
-//! finds it, that a checkpoint with no renderer is silent rather than an error,
-//! and that the folder stays bounded.
+//! that the agent's own checkpoint tool leaves a file named after its short
+//! sha, that the cache finds it, and that it follows what the session writes.
+//! Who gets a picture and what it shows: `ops/checkpoint_pictures_tests.zig`.
 const std = @import("std");
 const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
 const cards = @import("history_cards.zig");
 const thumbs = @import("history_thumbs.zig");
 const World = @import("../ecs/world.zig").World;
+const tools = @import("../mcp/tools.zig");
 
 const Session = ops_mod.Session;
 const Project = ops_mod.Project;
@@ -119,19 +120,19 @@ test "a checkpoint leaves a thumbnail named by its short sha, and the cache find
     defer allocator.free(sha);
     try expect(sha.len >= 7);
 
-    thumbs.capture(fixture.session, allocator, sha);
+    // The list is drawn before the picture is taken: absent, for one frame.
+    var cache: thumbs.Cache = .init(allocator);
+    defer cache.deinit();
+    try expect(cache.get(fixture.session, sha[0..7]) == null);
+    _ = fixture.session.pump();
     try expectEqual(@as(u32, 1), fixture.renderer.calls);
-    try expectEqual(cards.thumb_width, fixture.renderer.last_width);
-    try expectEqual(cards.thumb_height, fixture.renderer.last_height);
-    // The person's own view of what they changed, not the game camera's.
-    try expectEqual(api.CameraChoice.editor, fixture.renderer.last_camera);
+    // Drawn larger than it is kept, in the same shape.
+    try expectEqual(cards.thumb_width * fixture.renderer.last_height, cards.thumb_height * fixture.renderer.last_width);
 
     var path_buffer: [64]u8 = undefined;
     const relative = cards.thumbPath(&path_buffer, sha);
     try expect(fixture.exists(relative));
 
-    var cache: thumbs.Cache = .init(allocator);
-    defer cache.deinit();
     const bytes = cache.get(fixture.session, sha[0..7]) orelse return error.NoThumbnail;
     try expect(bytes.len > 8);
     try expect(std.mem.eql(u8, bytes[1..4], "PNG"));
@@ -141,9 +142,19 @@ test "a checkpoint leaves a thumbnail named by its short sha, and the cache find
     const again = cache.get(fixture.session, sha[0..7]) orelse return error.NoThumbnail;
     try expect(bytes.ptr == again.ptr);
 
-    // A checkpoint nobody captured is "absent", not an error: the row draws a
-    // placeholder and asks again only after `forget`.
+    // A checkpoint nobody pictured is "absent", not an error: the row draws its
+    // plate and asks again only when the session wrote one.
     try expect(cache.get(fixture.session, "0000000") == null);
+
+    // The agent names a better picture for the same checkpoint: the row shows
+    // it, and the first one's bytes stay where dvui may still know them.
+    var shot_path: [64]u8 = undefined;
+    const result = try fixture.session.ops().checkpoint(allocator, .{ .summary = "", .picture = cards.thumbPath(&shot_path, sha) });
+    defer allocator.free(result.commit);
+    try expectEqual(api.CheckpointPicture.used, result.picture);
+    const replaced = cache.get(fixture.session, sha[0..7]) orelse return error.NoThumbnail;
+    try expect(replaced.ptr != bytes.ptr);
+    try expect(std.mem.eql(u8, bytes[1..4], "PNG"));
 }
 
 test "a session with no renderer captures nothing and says nothing" {
@@ -153,7 +164,7 @@ test "a session with no renderer captures nothing and says nothing" {
 
     const sha = try fixture.checkpoint("no renderer here");
     defer allocator.free(sha);
-    thumbs.capture(fixture.session, allocator, sha);
+    _ = fixture.session.pump();
 
     var path_buffer: [64]u8 = undefined;
     try expect(!fixture.exists(cards.thumbPath(&path_buffer, sha)));
@@ -163,33 +174,30 @@ test "a session with no renderer captures nothing and says nothing" {
     try expect(cache.get(fixture.session, sha[0..7]) == null);
 }
 
-test "the thumbnail folder is pruned to the newest max_thumbs" {
+test "a checkpoint made with the agent's tool leaves a picture, from the game's own camera" {
     if (!hasGit()) return error.SkipZigTest;
     var fixture = try Fixture.init(true);
     defer fixture.deinit();
+    _ = try fixture.session.ops().spawn(.{ .name = "Crate", .components_json = "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\"}}" });
 
-    const folder = try fixture.session.project.resolve(allocator, cards.thumb_dir);
-    defer allocator.free(folder);
-    try std.Io.Dir.cwd().createDirPath(std.testing.io, folder);
-    var dir = try std.Io.Dir.cwd().openDir(std.testing.io, folder, .{ .iterate = true });
-    defer dir.close(std.testing.io);
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var out: std.Io.Writer.Allocating = .init(arena);
+    var json: std.json.Stringify = .{ .writer = &out.writer };
+    var problem: []const u8 = "";
+    const arguments = try std.json.parseFromSliceLeaky(std.json.Value, arena, "{\"summary\":\"add a crate\"}", .{});
+    try tools.call(.{ .arena = arena, .io = std.testing.io, .ops = fixture.session.ops() }, "checkpoint", arguments.object, &json, &problem);
+    // The editor's next frame.
+    _ = fixture.session.pump();
 
-    // Three more than the cap, so one capture has to remove four.
-    var index: usize = 0;
-    while (index < cards.max_thumbs + 3) : (index += 1) {
-        var name_buffer: [32]u8 = undefined;
-        const name = try std.fmt.bufPrint(&name_buffer, "{d:0>7}.png", .{index});
-        try dir.writeFile(std.testing.io, .{ .sub_path = name, .data = "not really a png" });
+    const log = try fixture.session.ops().history(allocator, .{ .limit = 1 });
+    defer log.deinit();
+    var path_buffer: [64]u8 = undefined;
+    const relative = cards.thumbPath(&path_buffer, log.checkpoints[0].id);
+    if (!fixture.exists(relative)) {
+        std.debug.print("no {s} after the checkpoint tool\n", .{relative});
+        return error.NoPicture;
     }
-
-    const sha = try fixture.checkpoint("one too many");
-    defer allocator.free(sha);
-    thumbs.capture(fixture.session, allocator, sha);
-
-    var remaining: usize = 0;
-    var walker = dir.iterate();
-    while (try walker.next(std.testing.io)) |entry| {
-        if (entry.kind == .file) remaining += 1;
-    }
-    try expectEqual(cards.max_thumbs, remaining);
+    try expectEqual(api.CameraChoice.game, fixture.renderer.last_camera);
 }

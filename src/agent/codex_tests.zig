@@ -1813,6 +1813,19 @@ test "Stop ends a turn with everything it started, at once" {
     try expect(!survived(&turn.tmp));
 }
 
+test "an editor that closes ends a turn with everything it started, in the grace it is given" {
+    // The host's own grace never passes: only the editor's ends this.
+    var turn = try StandInTurn.start("closing-codex", comptime sh_opening ++ sh_outlive, comptime ps_opening ++ ps_outlive, .{ .stop_grace_ms = never_ms });
+    defer turn.deinit();
+    try pollUntil(turn.host, turnTaken);
+    turn.host.askToStop(true);
+    turn.host.stopBy(.startWith(testing.io, 50, 200));
+    try expect(turn.host.child == null);
+    try turn.release();
+    awaitOrphans(turn.host);
+    try expect(!survived(&turn.tmp));
+}
+
 test "a process the kill cannot reach is left to a thread of its own, and the turn still ends at once" {
     // `kill_whole_tree = false` kills only the process the host started, as
     // a kill would that something the turn started had escaped. What escaped

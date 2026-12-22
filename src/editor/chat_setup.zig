@@ -412,7 +412,7 @@ pub fn startConsole(self: *ChatPane, argv: []const []const u8, display: []const 
     // code flow, when no browser opened): its stdin is a pipe the card's
     // code field writes to. Nothing else gets one.
     const stdin: console_card.StdinMode = if (purpose == .sign_in) .pipe else .ignore;
-    const process = console_card.ConsoleProcess.startWith(self.allocator, argv, self.session.project.root, display, .{ .stdin = stdin }) catch |err| {
+    const process = console_card.ConsoleProcess.startWith(self.allocator, argv, self.session.project.root, display, .{ .stdin = stdin, .whole_tree = purpose != .sign_in }) catch |err| {
         self.convo.appendSystemFmt("could not start `{s}`: {s}", .{ display, @errorName(err) }) catch {};
         return;
     };
@@ -509,7 +509,11 @@ pub fn drawConsoleCard(self: *ChatPane, console: *conversation.Console, index: u
     }
 
     {
-        var scroll = dvui.scrollArea(@src(), .{}, .{
+        // Copy under the lock, draw outside it: the reader threads must not
+        // wait on this card's layout, and an early return inside the loop
+        // must not be able to leave the mutex held.
+        const copy = console.process.copyLines(&self.console_bytes, &self.console_spans);
+        var output = dvui.box(@src(), .{}, .{
             .expand = .horizontal,
             .min_size_content = .{ .h = 160 },
             .max_size_content = .{ .w = dvui.max_float_safe, .h = 160 },
@@ -519,13 +523,15 @@ pub fn drawConsoleCard(self: *ChatPane, console: *conversation.Console, index: u
             .padding = ds.padding(theme.space_xs),
             .tag = if (self.newest_console == index) console_output_tag else null,
         });
+        defer output.deinit();
+        // Its lines are numbered from the first the command ever wrote, so a
+        // place in them holds while the oldest are dropped.
+        const oldest = copy.dropped + copy.skipped;
+        const line_src = @src();
+        var scroll = console.follow.open(@src(), index, console.follow.lost(line_src, oldest));
         defer scroll.deinit();
-        console.follow.begin(scroll.si);
         var lines_box = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-        // Copy under the lock, draw outside it: the reader threads must not
-        // wait on this card's layout, and an early return inside the loop
-        // must not be able to leave the mutex held.
-        const copy = console.process.copyLines(&self.console_bytes, &self.console_spans);
+        console.follow.drew(lines_box.data().id, oldest);
         if (copy.skipped > 0) {
             var earlier_buffer: [48]u8 = undefined;
             const earlier = std.fmt.bufPrint(&earlier_buffer, "... {d} earlier lines", .{copy.skipped}) catch "... earlier lines";
@@ -541,8 +547,8 @@ pub fn drawConsoleCard(self: *ChatPane, console: *conversation.Console, index: u
             // a sign-in's link are longer than the card is wide, and the
             // live gate could read neither (`20-check-again.png`,
             // `27-chat-bottom.png`).
-            var line = dvui.textLayout(@src(), .{ .break_lines = true }, .{
-                .id_extra = line_index,
+            var line = dvui.textLayout(line_src, .{ .break_lines = true }, .{
+                .id_extra = @intCast(oldest + line_index),
                 .expand = .horizontal,
                 .background = false,
                 .font = ds.fontMono(theme.font_size_sm),
@@ -864,7 +870,7 @@ pub fn checkSignInAtStart(self: *ChatPane, agent: *AgentSession) void {
 }
 
 /// **Sign the agent in again, on purpose** — `/login` (`/signin`) and
-/// Settings → General → Agent → "Sign in again…":
+/// Settings → Agent → "Sign in again…":
 /// the setup card's own sign-in, with no error first. Typing or
 /// clicking it is the deliberate act, so no arming click: the CLI's sign-in
 /// starts in a console card at once and the card stays up for Check again.

@@ -8,7 +8,7 @@
 //! default, turned on only through a confirmation that says what will run
 //! without asking; last, **Turbo mode**'s switch (`permissions_turbo.zig`:
 //! the policies with Turn on, the state, a copy of safe). The chat's
-//! `/permissions` opens it; General's last section, Permissions, is its door.
+//! `/permissions` opens it.
 //!
 //! `zigame permissions <dir> ls|add|deny|rm|reset|bypass` and the `/` commands
 //! are the same ops (`list_permissions`, `add_permission`,
@@ -21,8 +21,8 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
-const fitText = @import("chat_mentions.zig").fitText;
 const chrome = @import("theme_dvui.zig");
+const rows = @import("settings_rows.zig");
 const recent = @import("recent.zig");
 const catalog = @import("permissions_catalog.zig");
 pub const turbo_section = @import("permissions_turbo.zig");
@@ -35,7 +35,6 @@ const Allocator = std.mem.Allocator;
 /// What a frame of the page asked the sheet to do.
 pub const Outcome = union(enum) {
     none,
-    back,
     /// A list or the switch changed; the caption is for the strip.
     changed: []const u8,
 };
@@ -43,7 +42,6 @@ pub const Outcome = union(enum) {
 /// The tags a test clicks and looks for.
 pub const open_tag = "settings.permissions.open";
 pub const reset_tag = "permissions.reset";
-pub const back_tag = "permissions.back";
 pub const message_tag = "permissions.message";
 pub const field_tag = "permissions.add.name";
 pub const all_projects_tag = "permissions.add.all-projects";
@@ -317,7 +315,7 @@ pub const Page = struct {
         return self.message();
     }
 
-    pub fn draw(self: *Page, session: *Session, allocator: Allocator, rect: dvui.Rect) Outcome {
+    pub fn draw(self: *Page, session: *Session, allocator: Allocator, height: f32) Outcome {
         const theme = ds.tokens.current;
         var outcome: Outcome = .none;
         var clicked: ?struct { list: ops_api.PermissionKind, index: usize } = null;
@@ -325,76 +323,57 @@ pub const Page = struct {
         var bypass_to: ?bool = null;
         var turbo_click: ?turbo_section.Click = null;
         {
-            const height = layout.snapDown(@max(40, rect.h - 2 * layout.snap(theme.space_lg) - 2 * layout.snap(layout.control_height) - layout.snap(68)));
-            var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .min_size_content = .{ .h = height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = height }, .tag = viewport_tag });
-            defer viewport.deinit();
-            var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &self.scroll, .frame_viewport = .{ .x = 0, .y = layout.snapDown(self.scroll.viewport.y) }, .vertical_bar = .auto_overlay }, .{ .expand = .both, .background = false, .color_text = .{ .color = chrome.onGlass(.weak) } });
-            defer scroll.deinit();
-            var list = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .{ .w = layout.snap(theme.space_lg) } });
-            defer list.deinit();
-
-            heading(@src(), 200, "Permissions");
-            words(@src(), 0, "What the agent runs here without asking you, and what it may never run, whichever CLI asks. Kept for you on this computer, never in the project.", chrome.onGlass(.weak));
+            const body = rows.body(@src(), &self.scroll, height - rows.footerHeight(), viewport_tag);
+            defer body.end();
             if (self.read_ok and !self.kept) {
-                words(@src(), 1, "This computer names no config folder, so nothing is kept: an Always allow lasts one editor session.", chrome.onGlass(.primary));
+                rows.paragraph(@src(), 1, "This computer names no config folder, so nothing is kept: an Always allow lasts one editor session.", chrome.onGlass(.primary), null);
             }
             if (self.skipping()) {
-                words(@src(), 2, "Every permission prompt is skipped in this project: the agent runs everything without asking, except what you always deny.", theme.destructive);
-            }
-
-            heading(@src(), 201, "Always allowed");
-            if (self.read_ok and self.kept and self.rows.len == 0) {
-                words(@src(), 3, "Nothing yet. Always allow on the chat's approval card adds a tool here, and so does Add below.", chrome.onGlass(.primary));
+                rows.paragraph(@src(), 2, "Every permission prompt is skipped in this project: the agent runs everything without asking, except what you always deny.", theme.destructive, null);
             }
             const now = recent.nowSeconds(session.io);
-            for (self.rows, 0..) |*entry, index| {
-                if (drawRow(entry, index, now, remove_tags[index])) clicked = .{ .list = .allow, .index = index };
+            // With no file to keep them in there is no list to head: the words
+            // above say so.
+            if (self.rows.len > 0 or (self.read_ok and self.kept)) {
+                var card = rows.card(@src(), 201, "Always allowed");
+                defer card.end();
+                card.setting = .always_allowed;
+                if (self.read_ok and self.kept and self.rows.len == 0) {
+                    card.note(@src(), 3, "Nothing yet. Always allow on the chat's approval card adds a tool here, and so does Add below.", chrome.onGlass(.weak), null);
+                }
+                for (self.rows, 0..) |*entry, index| {
+                    if (drawRow(&card, entry, index, now, remove_tags[index])) clicked = .{ .list = .allow, .index = index };
+                }
+                if (self.total > self.rows.len) more(&card, 4, self.total - self.rows.len);
+                for (self.rows) |*entry| {
+                    if (!entry.project_tool) continue;
+                    card.note(@src(), 5, "A project tool (project_…) is allowed for its tools file as it was then: edit the file and it asks again.", chrome.onGlass(.weak), null);
+                    break;
+                }
             }
-            if (self.total > self.rows.len) more(@src(), 4, self.total - self.rows.len);
-            for (self.rows) |*entry| {
-                if (!entry.project_tool) continue;
-                words(@src(), 5, "A project tool (project_…) is allowed for its tools file as it was then: edit the file and it asks again.", chrome.onGlass(.weak));
-                break;
+            {
+                var card = rows.card(@src(), 202, "Always denied");
+                defer card.end();
+                card.setting = .always_denied;
+                if (self.read_ok and self.denied_rows.len == 0) {
+                    card.note(@src(), 6, "Nothing. A tool you deny is refused with no card, even while every prompt is skipped, and the agent is told why.", chrome.onGlass(.weak), null);
+                }
+                for (self.denied_rows, 0..) |*entry, index| {
+                    if (drawRow(&card, entry, max_rows + index, now, remove_denied_tags[index])) clicked = .{ .list = .deny, .index = index };
+                }
+                if (self.denied_total > self.denied_rows.len) more(&card, 7, self.denied_total - self.denied_rows.len);
             }
-
-            heading(@src(), 202, "Always denied");
-            if (self.read_ok and self.denied_rows.len == 0) {
-                words(@src(), 6, "Nothing. A tool you deny is refused with no card, even while every prompt is skipped, and the agent is told why.", chrome.onGlass(.primary));
-            }
-            for (self.denied_rows, 0..) |*entry, index| {
-                if (drawRow(entry, max_rows + index, now, remove_denied_tags[index])) clicked = .{ .list = .deny, .index = index };
-            }
-            if (self.denied_total > self.denied_rows.len) more(@src(), 7, self.denied_total - self.denied_rows.len);
-
-            heading(@src(), 203, "Add");
             add_kind = self.drawAdd();
-            words(@src(), 8, "Always asks, whatever these lists say: the plan card, the agent's questions to you, and the card that trusts a project. An Explain or plan turn changes nothing.", chrome.onGlass(.weak));
-
-            heading(@src(), 204, "Skip every permission prompt (dangerous)");
             bypass_to = self.drawBypass();
-
             turbo_click = self.turbo.draw(session.project.root);
         }
         {
-            var status = row(@src(), 100, 28);
-            defer status.deinit();
-            dvui.labelNoFmt(@src(), if (self.message_len > 0) self.message() else "A Remove or an Add counts from the agent's next call.", .{ .ellipsize = true }, .{
-                .expand = .horizontal,
-                .gravity_y = 0.5,
-                .font = ds.font(theme.font_size_md),
-                .color_text = .{ .color = if (self.message_len > 0 and self.message_is_problem) theme.destructive else chrome.onGlass(.weak) },
-                .tag = if (self.message_len > 0) message_tag else null,
-            });
+            const footer = rows.footerSaying(@src(), if (self.message_len > 0) self.message() else "A Remove or an Add counts from the agent's next call.", self.message_len > 0 and self.message_is_problem, if (self.message_len > 0) message_tag else null);
+            defer footer.end();
+            if (ds.button(@src(), "Ask again for everything").tag(reset_tag).disabled(!self.read_ok or self.total == 0).variant(.outlined).size(.sm).draw()) {
+                if (self.reset(session, allocator)) |said| outcome = .{ .changed = said };
+            }
         }
-        var footer = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-        defer footer.deinit();
-        var buttons = row(@src(), 101, layout.control_height);
-        defer buttons.deinit();
-        if (ds.button(@src(), "Ask again for everything").tag(reset_tag).disabled(!self.read_ok or self.total == 0).size(.sm).draw()) {
-            if (self.reset(session, allocator)) |said| outcome = .{ .changed = said };
-        }
-        ds.spacer(@src());
-        if (ds.button(@src(), "Back").tag(back_tag).size(.sm).draw()) return .back;
         if (clicked) |hit| {
             const entry = if (hit.list == .allow) &self.rows[hit.index] else &self.denied_rows[hit.index];
             if (self.remove(session, allocator, entry, hit.list)) |said| outcome = .{ .changed = said };
@@ -418,11 +397,14 @@ pub const Page = struct {
     fn drawAdd(self: *Page) ?ops_api.PermissionKind {
         const theme = ds.tokens.current;
         var pressed: ?ops_api.PermissionKind = null;
+        var card = rows.card(@src(), 203, "Add");
+        defer card.end();
+        card.setting = .add_permission;
         {
             // Each kind of row in its own group: a field with two buttons, the
             // suggestions and a checkbox are not one property table
             // (`ui_lint` → column).
-            var group = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+            const group = card.open(@src(), 0);
             defer group.deinit();
             var line = row(@src(), 300, layout.control_height);
             defer line.deinit();
@@ -444,7 +426,7 @@ pub const Page = struct {
                 picks[count] = name;
                 count += 1;
             }
-            var group = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+            const group = card.open(@src(), 1);
             defer group.deinit();
             const gap = layout.snap(theme.space_sm);
             var index: usize = 0;
@@ -460,14 +442,11 @@ pub const Page = struct {
             }
         }
         {
-            var group = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-            defer group.deinit();
-            var line = row(@src(), 330, layout.control_height);
-            defer line.deinit();
-            var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .min_size_content = .{ .w = 0, .h = layout.control_height }, .gravity_y = 0.5, .tag = all_projects_tag });
-            _ = ds.checkbox(@src(), &self.all_projects).size(.sm).label("For every project").draw();
-            cell.deinit();
+            var line = card.rowAt(@src(), 2, null, .{ .name = "For every project" });
+            defer line.end();
+            _ = rows.switchCell(all_projects_tag, &self.all_projects);
         }
+        card.note(@src(), 8, "Always asks, whatever these lists say: the plan card, the agent's questions to you, and the card that trusts a project. An Explain or plan turn changes nothing.", chrome.onGlass(.weak), null);
         return pressed;
     }
 
@@ -515,24 +494,26 @@ pub const Page = struct {
     /// Turn off. Answers what the person chose.
     fn drawBypass(self: *Page) ?bool {
         const theme = ds.tokens.current;
+        var card = rows.card(@src(), 204, "Skip every permission prompt (dangerous)");
+        defer card.end();
+        card.setting = .skip_prompts;
         if (self.skipping()) {
-            words(@src(), 20, "On. Shell commands, file edits, downloads, the network, spending credits and publishing run without asking here.", theme.destructive);
-            var line = row(@src(), 400, layout.control_height);
-            defer line.deinit();
-            if (ds.button(@src(), "Turn off").tag(bypass_off_tag).variant(.danger).size(.sm).gravityY(0.5).draw()) return false;
-            return null;
+            var line = card.rowAt(@src(), 0, null, .{ .name = "On. Shell commands, file edits, downloads, the network, spending credits and publishing run without asking here.", .name_color = theme.destructive });
+            defer line.end();
+            return if (ds.button(@src(), "Turn off").tag(bypass_off_tag).variant(.danger).size(.sm).draw()) false else null;
         }
         if (!self.trusted) {
-            words(@src(), 21, "Off. This project is not trusted on this computer, so prompts cannot be skipped in it: trust it first (General > Privacy).", chrome.onGlass(.primary));
+            card.note(@src(), 21, "Off. This project is not trusted on this computer, so prompts cannot be skipped in it: trust it first (Privacy).", chrome.onGlass(.primary), null);
             return null;
         }
         if (!self.confirming) {
-            words(@src(), 22, "Off. On, the agent runs everything here without asking you: only what you always deny is still refused.", chrome.onGlass(.primary));
-            var line = row(@src(), 401, layout.control_height);
-            defer line.deinit();
-            if (ds.button(@src(), "Skip every prompt…").tag(bypass_tag).variant(.outlined).size(.sm).gravityY(0.5).disabled(!self.read_ok or !self.kept).draw()) self.confirming = true;
+            var line = card.rowAt(@src(), 1, null, .{ .name = "Off. On, the agent runs everything here without asking you: only what you always deny is still refused.", .control = .wide });
+            defer line.end();
+            if (ds.button(@src(), "Skip every prompt…").tag(bypass_tag).variant(.outlined).size(.sm).disabled(!self.read_ok or !self.kept).draw()) self.confirming = true;
             return null;
         }
+        const group = card.open(@src(), 2);
+        defer group.deinit();
         // No gap: a sentence's height is not on the 4 px grid, so a gap after
         // one is not either at 175 % (`ui_lint` → grid).
         var panel = dvui.box(@src(), .{ .dir = .vertical }, .{
@@ -560,49 +541,16 @@ pub const Page = struct {
     }
 };
 
-/// A row's two lines, on whole pixels so the rows under it stay on the grid.
-const two_lines: f32 = 40;
-
 /// One remembered answer: its name over its scope and when, and a Remove.
-/// Answers whether Remove was pressed.
-///
-/// Two lines, so the name has the row's width less Remove's: with scope and
-/// when in lanes beside it, a 480 px sheet left a tool's name eight
-/// characters ("build_na…"). Each part has a width set here, so Remove lines
-/// up row after row whatever the texts are (`ui_lint` → column); a name
-/// longer than its room is cut with "…" (a label asks for its whole text).
-fn drawRow(entry: *const Row, index: usize, now: i64, tag: []const u8) bool {
-    const theme = ds.tokens.current;
-    const gap = layout.snap(theme.space_sm);
-    var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = gap }, .{ .id_extra = index, .expand = .horizontal, .min_size_content = .{ .h = layout.snap(layout.control_height) } });
-    defer line.deinit();
-    const name_font = ds.fontMono(theme.font_size_sm);
-    const meta_font = ds.font(theme.font_size_sm);
-    const label_pad: f32 = 12; // dvui's label padding, both sides
-    // The button's own face and padding (`ds.button` .sm), with a little to spare.
-    const remove_room = ds.fontBold(theme.font_size_sm).textSize("Remove").w + 2 * layout.snap(theme.space_md) + layout.snap(theme.space_xs);
-    const text_w = layout.snapDown(@max(0, line.data().contentRect().w - remove_room - 2 * gap - label_pad));
-    {
-        var text = dvui.box(@src(), .{ .dir = .vertical }, .{ .gravity_y = 0.5, .min_size_content = .{ .w = text_w + label_pad, .h = layout.snap(two_lines) }, .max_size_content = .{ .w = text_w + label_pad, .h = dvui.max_float_safe } });
-        defer text.deinit();
-        var name_buffer: [max_tool_bytes + 8]u8 = undefined;
-        dvui.labelNoFmt(@src(), fitText(name_font, entry.name(), text_w, &name_buffer), .{}, .{
-            .padding = .{ .x = label_pad / 2, .y = layout.snap(theme.space_2xs), .w = label_pad / 2, .h = 0 },
-            .font = name_font,
-            .color_text = .{ .color = chrome.onGlass(.primary) },
-        });
-        var age_buffer: [48]u8 = undefined;
-        var meta_buffer: [96]u8 = undefined;
-        const meta = std.fmt.bufPrint(&meta_buffer, "{s} · {s}", .{ if (entry.all_projects) "every project" else "this project", recent.describeAge(&age_buffer, entry.at, now) }) catch "";
-        var fitted_buffer: [104]u8 = undefined;
-        dvui.labelNoFmt(@src(), fitText(meta_font, meta, text_w, &fitted_buffer), .{}, .{
-            .padding = .{ .x = label_pad / 2, .y = 0, .w = label_pad / 2, .h = layout.snap(theme.space_2xs) },
-            .font = meta_font,
-            .color_text = .{ .color = chrome.onGlass(.weak) },
-        });
-    }
-    ds.spacer(@src());
-    return ds.button(@src(), "Remove").size(.sm).idExtra(index).tag(tag).gravityY(0.5).draw();
+/// Answers whether Remove was pressed. A name longer than its room is cut
+/// with "…", so Remove stays on the row.
+fn drawRow(card: *rows.Card, entry: *const Row, index: usize, now: i64, tag: []const u8) bool {
+    var age_buffer: [48]u8 = undefined;
+    var meta_buffer: [96]u8 = undefined;
+    const meta = std.fmt.bufPrint(&meta_buffer, "{s} · {s}", .{ if (entry.all_projects) "every project" else "this project", recent.describeAge(&age_buffer, entry.at, now) }) catch "";
+    var line = card.rowAt(@src(), index, null, .{ .name = entry.name(), .name_is_path = true, .name_mono = true, .help = meta });
+    defer line.end();
+    return ds.button(@src(), "Remove").size(.sm).variant(.outlined).tag(tag).draw();
 }
 
 /// Whether `haystack` holds `needle`, ASCII letters in either case.
@@ -615,21 +563,12 @@ fn containsIgnoreCase(haystack: []const u8, needle: []const u8) bool {
     return false;
 }
 
-fn more(src: std.builtin.SourceLocation, id_extra: usize, count: usize) void {
+fn more(card: *rows.Card, id_extra: usize, count: usize) void {
     var more_buffer: [96]u8 = undefined;
-    words(src, id_extra, std.fmt.bufPrint(&more_buffer, "and {d} more (`zigame permissions . ls` lists them all)", .{count}) catch "and more", chrome.onGlass(.weak));
+    card.note(@src(), id_extra, std.fmt.bufPrint(&more_buffer, "and {d} more (`zigame permissions . ls` lists them all)", .{count}) catch "and more", chrome.onGlass(.weak), null);
 }
 
-/// A section's title, in the accent like General's sections, on a row of
-/// whole-pixel height so the rows under it stay on the physical grid.
-pub fn heading(src: std.builtin.SourceLocation, id_extra: usize, title: []const u8) void {
-    const theme = ds.tokens.current;
-    var line = row(src, id_extra, 28);
-    defer line.deinit();
-    dvui.labelNoFmt(@src(), title, .{}, .{ .id_extra = id_extra, .gravity_y = 0.5, .font = ds.fontMedium(theme.font_size_md), .color_text = .{ .color = theme.accent } });
-}
-
-/// The line General's Permissions section shows beside its button.
+/// How many tools are allowed and denied, in words.
 pub fn summary(buffer: []u8, page: *const Page) []const u8 {
     if (!page.read_ok) return "";
     if (page.skipping()) return "Every prompt skipped";
@@ -642,19 +581,9 @@ pub fn row(src: std.builtin.SourceLocation, id_extra: usize, height: f32) *dvui.
     return dvui.box(src, .{ .dir = .horizontal, .gap = layout.snap(ds.tokens.current.space_sm) }, .{ .id_extra = id_extra, .expand = .horizontal, .min_size_content = .{ .h = layout.snap(height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(height) } });
 }
 
-/// Words that wrap to the page's width (dvui's label padding, so they start
-/// on the sheet's text column).
+/// Words that wrap to the page's width.
 pub fn words(src: std.builtin.SourceLocation, id_extra: usize, value: []const u8, color: dvui.Color) void {
-    var layout_words = dvui.textLayout(src, .{ .break_lines = true }, .{
-        .id_extra = id_extra,
-        .expand = .horizontal,
-        .background = false,
-        .margin = dvui.Rect.all(0),
-        .font = ds.font(ds.tokens.current.font_size_md),
-        .color_text = .{ .color = color },
-    });
-    defer layout_words.deinit();
-    layout_words.addText(value, .{});
+    rows.words(src, id_extra, value, color, null);
 }
 
 test {

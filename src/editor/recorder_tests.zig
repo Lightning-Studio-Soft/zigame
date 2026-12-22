@@ -369,6 +369,25 @@ test "a recording finished after Stop carries no digest of the restored world" {
     for (parsed.entries.items) |row| try expect(row.digest == null);
 }
 
+test "a recording stopped from elsewhere is as long as it was played" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    var recorder: Recorder = .{};
+    defer recorder.cancel();
+    try recorder.start(allocator, fixture.session);
+    var held = heldWith(&.{"Space"});
+    for (0..90) |_| {
+        recorder.note(fixture.session, &held, &.{});
+        fixture.session.tick(Session.fixed_dt);
+    }
+    // The agent's `stop`, `/stop`: the session's frame is back at 0 before the
+    // recorder hears of it.
+    try fixture.session.ops().setPlayState(.stopped);
+    const finished = try recorder.finish(allocator, fixture.session, 0);
+    defer allocator.free(finished.path);
+    try expectEqual(@as(u64, 90), finished.frames);
+}
+
 test "finish without a recording refuses instead of writing an empty file" {
     var fixture = try Fixture.init();
     defer fixture.deinit();

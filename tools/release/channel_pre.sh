@@ -4,8 +4,8 @@
 #
 #   tools/release/channel_pre.sh <tag> [--repo <owner/name>]
 #
-# zigame's pre-release channel (`zigame update channel pre-release`, Settings -> General ->
-# Privacy) reads the files of one fixed release, `channel-pre` (src/package/engine_release.zig,
+# zigame's pre-release channel (`zigame update channel pre-release`, Settings ->
+# Updates) reads the files of one fixed release, `channel-pre` (src/package/engine_release.zig,
 # `pre_release_tag`). This copies <tag>'s signed zigame-update.json there, then its runtimes.json,
 # so a pre-release install's check and update see that release. Run it for every release, full
 # ones too, once its signed list is attached (and again after a list is signed anew). It makes

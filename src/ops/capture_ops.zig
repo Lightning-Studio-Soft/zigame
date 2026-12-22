@@ -12,7 +12,9 @@
 //! recording's checkpoints hold, so a frame's picture is what the game state
 //! at that frame is, and the run says at which frame (if any) it diverged.
 //! When ffmpeg is on PATH the frames are joined into `capture.mp4`; when it is
-//! not, the result says so and the frames are kept.
+//! not, the result says so and the frames are kept. With `out` ending in `.avi`
+//! or `.mp4` a replay becomes that one file instead, with its sound
+//! (`video_capture.zig`): what the editor's Record button makes.
 //!
 //! A still costs a render and a PNG encode; a 4K frame of the sequence is
 //! encoded at deflate's fastest level (33 MB of pixels a frame, the point is
@@ -25,6 +27,8 @@ const harness = @import("../harness/harness.zig");
 const editor_settings = @import("../project/editor_settings.zig");
 const program_path = @import("../util/program_path.zig");
 const asset_path = @import("../assets/asset_path.zig");
+const gameflow_ops = @import("gameflow_ops.zig");
+const video_capture = @import("video_capture.zig");
 
 const Session = ops_mod.Session;
 const Allocator = std.mem.Allocator;
@@ -63,13 +67,16 @@ pub fn capture(session: *Session, allocator: Allocator, request: api.CaptureRequ
         log.err("capture: fps must be 1..240", .{});
         return error.InvalidField;
     }
-    if (request.replay) |replay_path| return sequence(session, allocator, renderer, request, replay_path);
+    if (request.replay) |replay_path| {
+        if (video_capture.isVideoPath(request.out)) return video_capture.capture(session, allocator, renderer, request, replay_path);
+        return sequence(session, allocator, renderer, request, replay_path);
+    }
     return still(session, allocator, renderer, request);
 }
 
 /// Where `request.out` lands: inside the project unless the command line
 /// asked for an absolute path anywhere. The still's path must be a `.png`.
-fn resolveOut(session: *Session, allocator: Allocator, request: api.CaptureRequest, want_png: bool) api.Error![]u8 {
+pub fn resolveOut(session: *Session, allocator: Allocator, request: api.CaptureRequest, want_png: bool) api.Error![]u8 {
     if (request.out.len == 0) {
         log.err("capture: no output path", .{});
         return error.InvalidField;
@@ -105,7 +112,7 @@ fn bookmarkPose(session: *Session, key: []const u8) api.Error!api.CameraPose {
 }
 
 /// Render `target` (a session) through `renderer` as the request asks.
-fn renderFrame(renderer: ops_mod.Renderer, allocator: Allocator, target: *Session, request: api.CaptureRequest, pose: ?api.CameraPose) api.Error![]u8 {
+pub fn renderFrame(renderer: ops_mod.Renderer, allocator: Allocator, target: *Session, request: api.CaptureRequest, pose: ?api.CameraPose) api.Error![]u8 {
     const rendered = if (pose) |view|
         renderer.renderPose(allocator, target, view, request.width, request.height)
     else
@@ -164,11 +171,112 @@ fn still(session: *Session, allocator: Allocator, renderer: ops_mod.Renderer, re
     return .{ .path = path, .frames = 1, .digests = &.{}, .diverged_frame = null, .expected_digest = null, .video = .not_asked, .video_path = video_path };
 }
 
-/// A replay rendered frame by frame into `out/` (see the file comment).
-fn sequence(session: *Session, allocator: Allocator, renderer: ops_mod.Renderer, request: api.CaptureRequest, replay_path: []const u8) api.Error!api.CaptureResult {
-    const folder = try resolveOut(session, allocator, request, false);
-    errdefer allocator.free(folder);
-    // The recording, resolved like a scene path (or anywhere, from the command line).
+/// **A replay re-run for its pictures**: a second `Session` stepped with the
+/// recording's own input, the live world untouched. `feed` before a frame is
+/// drawn, `step` after it.
+pub const Run = struct {
+    recording: harness.replay.Replay,
+    runner: *Session,
+    pose: ?api.CameraPose,
+    /// Fixed steps a second.
+    step_rate: f64,
+    /// Every `stride`th step is a picture.
+    stride: u64,
+    last_frame: u64,
+    diverged_frame: ?u64 = null,
+    expected_digest: ?u64 = null,
+
+    pub fn open(session: *Session, allocator: Allocator, request: api.CaptureRequest, replay_path: []const u8) api.Error!Run {
+        var recording = try readRecording(session, allocator, request, replay_path);
+        errdefer recording.deinit();
+        // The second session: the same project, this session's native library
+        // and trust, never a fresh build (the rule `replay` keeps).
+        const runner = Session.openWith(session.host_allocator, session.io, session.project.root, .{
+            .native = .off,
+            .native_library = if (session.native) |native| native.library_path else null,
+            .trusted = session.trusted,
+            .fonts = .add,
+        }) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            else => {
+                log.err("capture: second session ({s})", .{@errorName(err)});
+                return error.IoFailed;
+            },
+        };
+        errdefer runner.deinit();
+        runner.event_log.sink = session.event_log.sink;
+        // As `replay` plays it: from no progress, and none of it kept. A run
+        // for its pictures never touches the player's own save.
+        _ = gameflow_ops.beginScratch(runner);
+        if (recording.header.scene.len != 0) {
+            try runner.ops().loadScene(recording.header.scene);
+        } else {
+            runner.loadDefaultScene() catch |err| {
+                log.err("capture: the recording names no scene and the default one did not load ({s})", .{@errorName(err)});
+                return error.NotFound;
+            };
+        }
+        try runner.ops().setPlayState(.playing);
+        runner.ui_width = recording.header.viewport[0];
+        runner.ui_height = recording.header.viewport[1];
+        for (recording.header.screens) |name| if (name.len != 0) try runner.showScreenNamed(name, false);
+        if (recording.header.local_players != 0) runner.controllers.setPlayers(recording.header.local_players);
+        const pose: ?api.CameraPose = if (request.bookmark) |key| try bookmarkPose(session, key) else null;
+        const step_rate: f64 = if (recording.header.step > 0) 1.0 / recording.header.step else 60.0;
+        return .{
+            .recording = recording,
+            .runner = runner,
+            .pose = pose,
+            .step_rate = step_rate,
+            .stride = @max(1, @as(u64, @intFromFloat(@round(step_rate / @as(f64, @floatFromInt(request.fps)))))),
+            .last_frame = @min(request.until orelse recording.lastFrame(), max_frames),
+        };
+    }
+
+    pub fn close(self: *Run) void {
+        self.runner.deinit();
+        self.recording.deinit();
+    }
+
+    /// Pictures the whole run gives.
+    pub fn pictures(self: *const Run) u64 {
+        return self.last_frame / self.stride + 1;
+    }
+
+    /// Hand the runner what the recording holds for `frame`; answers the state
+    /// digest the frame starts from, compared with the recording's.
+    pub fn feed(self: *Run, frame: u64) u64 {
+        const digest = self.runner.stateDigest();
+        for (self.recording.entries.items) |row| {
+            if (row.frame != frame) continue;
+            if (row.viewport) |size| {
+                self.runner.ui_width = size[0];
+                self.runner.ui_height = size[1];
+            }
+            if (row.has_input) {
+                self.runner.submitInjection(row.request()) catch |err| {
+                    log.warn("capture: frame {d}: \"{s}\" could not be injected ({s})", .{ frame, row.name(), @errorName(err) });
+                };
+            }
+            if (row.digest) |expected| {
+                if (digest != expected and self.diverged_frame == null) {
+                    self.diverged_frame = frame;
+                    self.expected_digest = expected;
+                    log.warn("capture: frame {d}: digest {x:0>16}, the recording says {x:0>16}", .{ frame, digest, expected });
+                }
+            }
+        }
+        return digest;
+    }
+
+    pub fn step(self: *Run) api.Error!void {
+        try self.runner.ops().step(1);
+    }
+};
+
+/// The `.replay` at `replay_path`, resolved like a scene path (or anywhere,
+/// from the command line).
+fn readRecording(session: *Session, allocator: Allocator, request: api.CaptureRequest, replay_path: []const u8) api.Error!harness.replay.Replay {
     const recording_path = if (request.allow_outside_project and std.fs.path.isAbsolute(replay_path))
         (allocator.dupe(u8, replay_path) catch return error.OutOfMemory)
     else blk: {
@@ -197,99 +305,51 @@ fn sequence(session: *Session, allocator: Allocator, renderer: ops_mod.Renderer,
         },
     };
     defer allocator.free(text);
-    var recording = harness.replay.parse(allocator, text) catch |err| switch (err) {
+    return harness.replay.parse(allocator, text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => {
             log.err("capture: {s} is not a replay this engine reads ({s})", .{ replay_path, @errorName(err) });
             return error.InvalidJson;
         },
     };
-    defer recording.deinit();
+}
 
-    // The second session: the same project, this session's native library
-    // and trust, never a fresh build (the rule `replay` keeps).
-    const runner = Session.openWith(session.host_allocator, session.io, session.project.root, .{
-        .native = .off,
-        .native_library = if (session.native) |native| native.library_path else null,
-        .trusted = session.trusted,
-        .fonts = .add,
-    }) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        else => {
-            log.err("capture: second session ({s})", .{@errorName(err)});
-            return error.IoFailed;
-        },
-    };
-    defer runner.deinit();
-    runner.event_log.sink = session.event_log.sink;
-    if (recording.header.scene.len != 0) {
-        try runner.ops().loadScene(recording.header.scene);
-    } else {
-        runner.loadDefaultScene() catch |err| {
-            log.err("capture: the recording names no scene and the default one did not load ({s})", .{@errorName(err)});
-            return error.NotFound;
-        };
-    }
-    try runner.ops().setPlayState(.playing);
-    runner.ui_width = recording.header.viewport[0];
-    runner.ui_height = recording.header.viewport[1];
-    for (recording.header.screens) |name| if (name.len != 0) try runner.showScreenNamed(name, false);
-    if (recording.header.local_players != 0) runner.controllers.setPlayers(recording.header.local_players);
-    const pose: ?api.CameraPose = if (request.bookmark) |key| try bookmarkPose(session, key) else null;
-
-    // Every `stride`th fixed step is a frame of the sequence.
-    const step_rate: f64 = if (recording.header.step > 0) 1.0 / recording.header.step else 60.0;
-    const stride: u64 = @max(1, @as(u64, @intFromFloat(@round(step_rate / @as(f64, @floatFromInt(request.fps))))));
-    const last_frame = @min(request.until orelse recording.lastFrame(), max_frames);
+/// A replay rendered frame by frame into `out/` (see the file comment).
+fn sequence(session: *Session, allocator: Allocator, renderer: ops_mod.Renderer, request: api.CaptureRequest, replay_path: []const u8) api.Error!api.CaptureResult {
+    const folder = try resolveOut(session, allocator, request, false);
+    errdefer allocator.free(folder);
+    var run: Run = try .open(session, allocator, request, replay_path);
+    defer run.close();
     var digests: std.ArrayList(u64) = .empty;
     errdefer digests.deinit(allocator);
-    var result = api.CaptureResult{
-        .path = folder,
-        .frames = 0,
-        .digests = &.{},
-        .diverged_frame = null,
-        .expected_digest = null,
-        .video = .not_asked,
-        .video_path = &.{},
-    };
     var frame: u64 = 0;
     var written: u32 = 0;
-    while (frame <= last_frame) : (frame += 1) {
-        const digest = runner.stateDigest();
-        for (recording.entries.items) |row| {
-            if (row.frame != frame) continue;
-            if (row.viewport) |size| {
-                runner.ui_width = size[0];
-                runner.ui_height = size[1];
-            }
-            if (row.has_input) {
-                runner.submitInjection(row.request()) catch |err| {
-                    log.warn("capture: frame {d}: \"{s}\" could not be injected ({s})", .{ frame, row.name(), @errorName(err) });
-                };
-            }
-            if (row.digest) |expected| {
-                if (digest != expected and result.diverged_frame == null) {
-                    result.diverged_frame = frame;
-                    result.expected_digest = expected;
-                    log.warn("capture: frame {d}: digest {x:0>16}, the recording says {x:0>16}", .{ frame, digest, expected });
-                }
-            }
-        }
-        if (frame % stride == 0) {
+    while (frame <= run.last_frame) : (frame += 1) {
+        const digest = run.feed(frame);
+        if (frame % run.stride == 0) {
             written += 1;
             var name_buffer: [32]u8 = undefined;
             const name = std.fmt.bufPrint(&name_buffer, "frame_{d:0>5}.png", .{written}) catch unreachable;
             const path = std.fs.path.join(allocator, &.{ folder, name }) catch return error.OutOfMemory;
             defer allocator.free(path);
-            runner.resolveBindings();
-            const pixels = try renderFrame(renderer, session.allocator, runner, request, pose);
+            run.runner.resolveBindings();
+            const pixels = try renderFrame(renderer, session.allocator, run.runner, request, run.pose);
             defer session.allocator.free(pixels);
             try writePng(session, allocator, path, request.width, request.height, pixels, true);
             digests.append(allocator, digest) catch return error.OutOfMemory;
+            if (request.progress) |progress| progress.report(written, run.pictures());
         }
-        try runner.ops().step(1);
+        try run.step();
     }
-    result.frames = written;
+    var result = api.CaptureResult{
+        .path = folder,
+        .frames = written,
+        .digests = &.{},
+        .diverged_frame = run.diverged_frame,
+        .expected_digest = run.expected_digest,
+        .video = .not_asked,
+        .video_path = &.{},
+    };
     result.digests = digests.toOwnedSlice(allocator) catch return error.OutOfMemory;
     result.video_path = allocator.dupe(u8, "") catch return error.OutOfMemory;
     log.info("capture: {d} frames of {d}x{d} in {s}{s}", .{ written, request.width, request.height, folder, if (result.diverged_frame == null) "" else " (DIVERGED)" });
@@ -459,4 +519,5 @@ pub fn opScreenshot(ctx: *anyopaque, request: api.ScreenshotRequest) api.Error!v
 
 test {
     _ = @import("capture_ops_tests.zig");
+    _ = @import("video_capture.zig");
 }

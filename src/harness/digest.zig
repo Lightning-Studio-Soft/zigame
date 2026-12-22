@@ -68,16 +68,36 @@ pub fn worldDigest(world: *const World, registry: *const ComponentRegistry) u64 
 /// Components are folded in commutatively too, because the store order is an
 /// implementation detail of the ECS, not part of the game's state.
 pub fn entityDigest(world: *const World, registry: *const ComponentRegistry, entity: Entity) u64 {
+    return entityHash(world, registry, entity, .state);
+}
+
+/// `entityDigest` with the draw-only fields in it and the entity numbers left
+/// out, so a scene read again from its file hashes as it did. For what asks
+/// "which entities changed" (`ops/checkpoint_pictures.zig`), never for state.
+pub fn entityLook(world: *const World, registry: *const ComponentRegistry, entity: Entity) u64 {
+    return entityHash(world, registry, entity, .look);
+}
+
+/// Which fields a hash reads: the state alone, or everything that is drawn.
+const Reading = enum { state, look };
+
+fn entityHash(world: *const World, registry: *const ComponentRegistry, entity: Entity, reading: Reading) u64 {
     var head: std.hash.Wyhash = .init(seed);
-    head.update(std.mem.asBytes(&entity));
+    if (reading == .state) head.update(std.mem.asBytes(&entity));
     head.update(world.getName(entity) orelse "");
-    const parent: u64 = if (world.getParent(entity)) |value| value else std.math.maxInt(u64);
-    head.update(std.mem.asBytes(&parent));
+    switch (reading) {
+        .state => {
+            const parent: u64 = if (world.getParent(entity)) |value| value else std.math.maxInt(u64);
+            head.update(std.mem.asBytes(&parent));
+        },
+        // A reload numbers the entities anew: by name, one that did not change still reads as itself.
+        .look => if (world.getParent(entity)) |value| head.update(world.getName(value) orelse ""),
+    }
 
     var components: u64 = 0;
     for (registry.allMetas()) |*meta| {
         const ptr = world.getComponentByMeta(entity, meta) orelse continue;
-        components +%= componentDigest(meta, ptr);
+        components +%= componentHash(meta, ptr, reading);
     }
     var final: std.hash.Wyhash = .init(head.final());
     final.update(std.mem.asBytes(&components));
@@ -88,12 +108,16 @@ pub fn entityDigest(world: *const World, registry: *const ComponentRegistry, ent
 /// every row of its row tables (`Reactions`, `Variables`) in order — the rows
 /// ARE state, so two runs that disagree on a variable disagree on the digest.
 pub fn componentDigest(meta: *const ComponentMeta, ptr: [*]const u8) u64 {
+    return componentHash(meta, ptr, .state);
+}
+
+fn componentHash(meta: *const ComponentMeta, ptr: [*]const u8, reading: Reading) u64 {
     var hasher: std.hash.Wyhash = .init(seed);
     hasher.update(meta.name);
     for (meta.fields) |*descriptor| {
         // A draw-only field (`FieldDescriptor.presentation`) is not state:
         // two machines that draw a crowd differently still agree.
-        if (descriptor.presentation) continue;
+        if (descriptor.presentation and reading == .state) continue;
         // A field a later release added says nothing until it is used, so a
         // replay an older zigame recorded still verifies.
         if (descriptor.since.len != 0) if (meta.default_bytes) |defaults| {

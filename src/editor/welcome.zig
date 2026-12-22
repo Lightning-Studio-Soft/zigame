@@ -56,6 +56,7 @@ const recent = @import("recent.zig");
 const welcome_recent = @import("welcome_recent.zig");
 const welcome_pages = @import("welcome_pages.zig");
 const engine_card = @import("engine_card.zig");
+const welcome_settings = @import("welcome_settings.zig");
 const trusted_projects = @import("trusted_projects.zig");
 const user_paths = @import("user_paths.zig");
 const title_bar = @import("title_bar.zig");
@@ -405,6 +406,11 @@ pub const Welcome = struct {
     /// title bar: what `roomFor` measures against.
     page_id: dvui.Id = .zero,
     sheet_height: f32 = 0,
+    /// The title bar with no OS window behind it, for a test's frame
+    /// (`drawSheet` with `chrome` false draws none).
+    title_bar: bool = false,
+    /// Settings over this screen (the title bar's gear, `Ctrl+,`).
+    settings: welcome_settings.Settings = .{},
 
     /// Build the sheet: load the recent list, check every remembered folder
     /// once, fill the location field with the default projects folder and pick
@@ -458,6 +464,7 @@ pub const Welcome = struct {
 
     pub fn deinit(self: *Welcome) void {
         if (self.engine) |*card| card.deinit();
+        self.settings.deinit(self.allocator);
         self.recent.deinit();
         self.arena.deinit();
     }
@@ -1112,11 +1119,14 @@ pub const Welcome = struct {
             .color_fill = .{ .color = theme.surface_0 },
         });
         defer root.deinit();
-        if (chrome) title_bar.draw(ctx, "Welcome", &.{});
+        if (chrome or self.title_bar) title_bar.draw(ctx, "Welcome", &.{});
+        self.settings.takeKeys(self.allocator);
+        if (title_bar.takeSettingsPress()) self.settings.toggle(self.allocator);
 
         // Esc goes back to the first page, taken before any widget draws
         // because a focused field would eat it. Tab is never taken.
-        if (self.page != .home or self.engine != null) {
+        // Settings has it first while it is up.
+        if (!self.settings.sheet.open and (self.page != .home or self.engine != null)) {
             for (dvui.events()) |*event| {
                 if (event.handled or event.evt != .key) continue;
                 const key = event.evt.key;
@@ -1131,6 +1141,9 @@ pub const Welcome = struct {
             }
         }
 
+        const below = dvui.windowRectScale().rectFromPhysical(root.data().contentRectScale().r);
+        const bar = if (chrome or self.title_bar) title_bar.declared.drag.h else 0;
+        const settings_frame = self.settings.begin(.{ .x = below.x, .y = below.y + bar, .w = below.w, .h = @max(0, below.h - bar) }, self.look());
         const viewport = dvui.parentGet().data().contentRect();
         // A short window keeps more of itself for the list.
         const outer_padding = layout.snap(if (viewport.h < tagline_min_height) theme.space_lg else theme.space_xl);
@@ -1169,7 +1182,21 @@ pub const Welcome = struct {
             if (self.engine) |*card| self.drawEngine(card) else self.drawPages(column_width);
         }
         scroll.deinit();
+        self.settings.end(settings_frame, self.allocator, self.io);
         self.pollPick();
+    }
+
+    /// What the screen shows, in one number: the blur behind Settings is
+    /// captured again when it changes.
+    fn look(self: *const Welcome) u64 {
+        const theme = ds.tokens.current;
+        var hash = std.hash.Wyhash.init(@backingInt(self.page));
+        hash.update(std.mem.asBytes(&theme.surface_0));
+        hash.update(std.mem.asBytes(&theme.text_primary));
+        hash.update(self.notice orelse "");
+        hash.update(if (self.status) |status| status.text else "");
+        hash.update(&.{ @intFromBool(self.engine != null), @intFromBool(self.show_gone), @intFromBool(self.show_path_field) });
+        return hash.final();
     }
 
     /// The actions, then the page they chose.
@@ -1650,6 +1677,7 @@ pub const templatesPerRow = welcome_pages.templatesPerRow;
 pub const templateCardWidth = welcome_pages.templateCardWidth;
 
 test {
+    _ = welcome_settings;
     _ = @import("welcome_tests.zig");
     _ = @import("welcome_fit_tests.zig");
     _ = @import("recent_tests.zig");

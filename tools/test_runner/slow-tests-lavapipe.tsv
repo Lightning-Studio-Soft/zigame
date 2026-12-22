@@ -34,6 +34,7 @@
 157469195414	crowd.gate25c_tests
 154250333020	gpu.climb_render_tests
 144994195366	editor.snapshot_buttons_tests
+144700000000	editor.chat_scroll_cases_tests
 143768764641	package.notices_icons_tests
 130638490248	net.gate26_tests
 130574120981	editor.chat_scroll_tests
@@ -66,6 +67,7 @@
 61872036116	editor.appearance_tests
 61629599638	editor.state_graph_inspector_tests
 60442056483	editor.chat_subagents_tests
+60000000000	editor.chat_pictures_tests
 59862890298	gpu.height_terrain_tests
 59830176641	ops.gate14_tests
 59251717216	editor.chat_viewers_tests
@@ -86,6 +88,7 @@
 46295130962	assets.mesh_simplify_tests
 44924137513	terrain.height_tiles_tests
 44128023913	net.bandwidth_tests
+42600000000	editor.chat_scroll_hand_tests
 42233113988	crowd.render_tests
 41683299698	editor.settings_scroll_tests
 41658639620	editor.console_tests

@@ -25,6 +25,7 @@ const manifest_mod = @import("../project/manifest.zig");
 const engine_store = @import("../package/engine_store.zig");
 const engine_start = @import("../package/engine_store_start.zig");
 const program_path = @import("../util/program_path.zig");
+const child_run = @import("../util/child_run.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -210,7 +211,8 @@ const Engine = struct {
 /// A program that does not start, or is ended for taking too long, is a
 /// `problem`, never an error.
 pub fn runProgram(arena: Allocator, io: std.Io, argv: []const []const u8, cwd: []const u8, environ: *const std.process.Environ.Map, seconds: i64) Allocator.Error!Ran {
-    var child = std.process.spawn(io, .{
+    // Ended with the editor when it closes (`util/child_run.zig`).
+    var started = child_run.spawn(io, .{
         .argv = argv,
         .cwd = .{ .path = cwd },
         .environ_map = environ,
@@ -220,10 +222,10 @@ pub fn runProgram(arena: Allocator, io: std.Io, argv: []const []const u8, cwd: [
         .create_no_window = true,
         .request_resource_usage_statistics = true,
     }) catch |err| return .{ .ok = false, .problem = try std.fmt.allocPrint(arena, "{s} did not start: {s}", .{ std.fs.path.basename(argv[0]), @errorName(err) }) };
-    defer child.kill(io);
+    defer started.kill(io);
     var buffer: std.Io.File.MultiReader.Buffer(2) = undefined;
     var reader: std.Io.File.MultiReader = undefined;
-    reader.init(arena, io, buffer.toStreams(), &.{ child.stdout.?, child.stderr.? });
+    reader.init(arena, io, buffer.toStreams(), &.{ started.child.stdout.?, started.child.stderr.? });
     defer reader.deinit();
     const timeout: std.Io.Timeout = (std.Io.Timeout{ .duration = .{ .raw = .fromSeconds(seconds), .clock = .awake } }).toDeadline(io);
     while (reader.fill(64, timeout)) |_| {} else |err| switch (err) {
@@ -231,10 +233,10 @@ pub fn runProgram(arena: Allocator, io: std.Io, argv: []const []const u8, cwd: [
         error.Timeout => return .{ .ok = false, .problem = try std.fmt.allocPrint(arena, "it took longer than {d} s and was stopped", .{seconds}) },
         else => return .{ .ok = false, .problem = try std.fmt.allocPrint(arena, "its output could not be read: {s}", .{@errorName(err)}) },
     }
-    const term = child.wait(io) catch |err| return .{ .ok = false, .problem = try std.fmt.allocPrint(arena, "it could not be waited for: {s}", .{@errorName(err)}) };
+    const term = started.wait(io) catch |err| return .{ .ok = false, .problem = try std.fmt.allocPrint(arena, "it could not be waited for: {s}", .{@errorName(err)}) };
     const stdout = reader.toOwnedSlice(0) catch return error.OutOfMemory;
     const stderr = reader.toOwnedSlice(1) catch return error.OutOfMemory;
-    const peak: u64 = child.resource_usage_statistics.getMaxRss() orelse 0;
+    const peak: u64 = started.child.resource_usage_statistics.getMaxRss() orelse 0;
     const ok = term == .exited and term.exited == 0;
     return .{
         .ok = ok,

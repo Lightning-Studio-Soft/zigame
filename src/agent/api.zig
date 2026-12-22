@@ -192,6 +192,10 @@ pub const Usage = struct {
     }
 };
 
+/// One more picture of a tool result (`Event.tool_result.more_images`): its
+/// file's bytes, and the line of text before it ("" when there is none).
+pub const ResultImage = struct { image: []const u8, caption: []const u8 = "" };
+
 /// One event from the agent stream. Text slices are owned by the event and freed
 /// with `freeEvents`.
 pub const Event = union(enum) {
@@ -216,13 +220,17 @@ pub const Event = union(enum) {
     tool_use: struct { id: []const u8, name: []const u8, input_json: []const u8, parent_id: []const u8 = "" },
     /// A tool finished. `image` is the first picture the result carried (the
     /// engine's `screenshot`, a PNG the agent read) as its file's bytes, decoded
-    /// from the stream's base64 — empty when it carried none; owned like the
-    /// strings. The chat shows it as a card.
+    /// from the stream's base64 — empty when it carried none — and
+    /// `image_caption` the line of text right before it, when there is one;
+    /// `more_images` are the pictures after it, in their order. All owned like
+    /// the strings. The chat shows them side by side.
     tool_result: struct {
         tool_use_id: []const u8,
         content: []const u8,
         is_error: bool,
         image: []const u8 = "",
+        image_caption: []const u8 = "",
+        more_images: []const ResultImage = &.{},
         parent_id: []const u8 = "",
         /// The `Agent` call's own result when its subagent went on in the
         /// background (Claude Code's `tool_use_result.status:

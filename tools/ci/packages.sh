@@ -135,7 +135,7 @@ cmd_pack() {
         return 1
     fi
     # No user or group name of the machine that packed it.
-    tar --version 2> /dev/null | grep -q GNU && owner=(--owner=0 --group=0 --numeric-owner)
+    case "$(tar --version 2> /dev/null)" in *GNU*) owner=(--owner=0 --group=0 --numeric-owner) ;; esac
     # The notices go last, from the root: $root is absolute, and a relative -C would count from the
     # one before it.
     # shellcheck disable=SC2086 # one hash per word

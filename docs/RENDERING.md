@@ -3233,7 +3233,7 @@ fallback preserves existing projects' behavior. `/settings` → **Rendering** an
 `zigame rendering <dir> ls|set <json-object>` edit it through the shared operations
 (`get_rendering_settings` / `set_rendering_settings` over `project/rendering_settings.zig`),
 which validate the whole patched manifest before one atomic save and work while playing or
-paused; see docs/PROJECT_FORMAT.md for patch/reset semantics and validation. The Rendering tab
+paused; see docs/PROJECT_FORMAT.md for patch/reset semantics and validation. The Rendering page
 drafts its values and records a direct edit only on Apply, starting from the saved values so
 fields it has no row for survive.
 
@@ -3394,7 +3394,7 @@ are made per frame and released after the submit — their inputs are other obje
 recreated on every resize, and a cached group keyed by view pointer is the "released view
 comes back at the same address" trap below. Fields are in the component table
 (docs/PROJECT_FORMAT.md); the project fallback (`rendering.post_process`) carries the same
-names, and the editor's Rendering tab drafts the rows it shows while keeping the rest.
+names, and the editor's Rendering page drafts the rows it shows while keeping the rest.
 
 **SSAO** (`ssao` 0–1, `ssao_radius` metres, default 0.5). `fs_ssao` rebuilds the view-space
 position from depth (the camera's projection, inverted) and the normal from the nearer
@@ -3893,6 +3893,17 @@ frames, every digest the recording's. Tests: `ops/capture_ops_tests.zig` (the re
 `gpu/capture_render_tests.zig` (a still at size from each camera door; six frames of twelve at
 fps 30 with the recording's digests; a video exactly when ffmpeg is there; the first diverging frame
 named).
+
+**A recording as one video.** An `out` that ends in `.avi` or `.mp4` writes that file and no frames
+(`ops/video_capture.zig`), at 1280×720 and 30 pictures a second unless told: what the editor's Record
+makes (docs/EDITOR.md → "Record a video"), in a process of its own beside the editor
+(`editor/video_maker.zig`). The engine writes the AVI itself, with nothing installed: each picture a
+JPEG (`image/jpeg_encode.zig`, 4:2:0, quality 82), the sound the run mixed as 16-bit stereo beside it
+(`video/avi.zig`, which stops short of the format's 2 GB). With ffmpeg on `PATH`, an `.mp4` is made
+from it (H.264 and AAC) and the AVI goes; without, the `.avi` is the answer. The file has its name only once
+it is whole (`.part` until then). `--progress` prints a line per picture. Tests:
+`image/jpeg_encode_tests.zig` and `video/avi_tests.zig` (read back by a decoder of our own),
+`ops/video_capture_tests.zig`.
 
 ## Art styles
 

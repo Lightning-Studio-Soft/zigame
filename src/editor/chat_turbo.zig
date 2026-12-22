@@ -33,7 +33,7 @@ const ChatPane = chat_pane.ChatPane;
 const api = agent_mod.api;
 const turbo = agent_mod.turbo;
 const turbo_run = agent_mod.turbo_run;
-const interrupted_text = @import("../agent/stream.zig").interrupted_text;
+const isInterrupted = @import("chat_fold.zig").isInterrupted;
 
 /// The line's tag, and its Turn off's.
 pub const line_tag = "chat.turbo";
@@ -280,7 +280,7 @@ fn afterResult(self: *ChatPane, mode: *turbo_run.Mode, result: anytype) void {
         .ok = result.ok,
         .turn_limit = result.turn_limit,
         .budget_limit = result.budget_limit,
-        .interrupted = std.mem.eql(u8, result.text, interrupted_text),
+        .interrupted = isInterrupted(result.text),
         .cost_usd = result.turn_cost_usd orelse 0,
         .tokens = if (result.usage) |usage| usage.total() else 0,
         .subagents = result.subagents,

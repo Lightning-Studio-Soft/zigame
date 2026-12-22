@@ -1,13 +1,10 @@
-//! **Settings → Permissions**,
-//! through the real preview pane with a real synthetic mouse and keyboard:
-//! General's Permissions section says how many tools this project always allows
-//! and denies and opens the page; the page lists each with its scope, when,
-//! and a Remove; Add puts a picked or typed tool on either list, here or for
-//! every project; Skip every permission prompt asks first and Cancel leaves it
-//! off; Remove makes that
-//! one ask again (the agent's next prompt for it is a card), "Ask again for
-//! everything" makes them all; Back returns to General; `/permissions`' hand-
-//! over opens the page directly. Lint clean at 1.0 and 1.75, and photographed
+//! **Settings → Permissions**, through the real preview pane with a real
+//! synthetic mouse and keyboard: the side list opens the page; the page lists
+//! each tool with its scope, when, and a Remove; Add puts a picked or typed
+//! tool on either list, here or for every project; Skip every permission
+//! prompt asks first and Cancel leaves it off; Remove makes that one ask again
+//! (the agent's next prompt for it is a card), "Ask again for everything"
+//! makes them all; `/permissions`' hand-over opens the page. Lint clean at 1.0 and 1.75, and photographed
 //! at 1.75. The store is a file in the test's sandbox, never the person's own.
 const std = @import("std");
 const ds = @import("dvui_ds");
@@ -107,7 +104,7 @@ const Fixture = struct {
         }
     }
 
-    /// Wheel the sheet down until `tag` is on screen (Privacy is General's last section).
+    /// Wheel the sheet down until `tag` is on screen.
     fn reveal(self: *Fixture, tag: []const u8) !void {
         return self.wheelUntil(tag, -100);
     }
@@ -158,8 +155,7 @@ const Fixture = struct {
         defer lint.dump.deinit();
         var ours: usize = 0;
         for (lint.findings.items) |finding| {
-            const mine = std.mem.endsWith(u8, finding.src_file, "settings_sheet.zig") or std.mem.endsWith(u8, finding.src_file, "permissions_settings_page.zig");
-            if (!mine) continue;
+            if (!settings_sheet.isOwnSource(finding.src_file)) continue;
             std.debug.print("{s} @{d}: {s}:{d} {s}: {s}\n", .{ label, self.harness.scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
             ours += 1;
         }
@@ -180,17 +176,6 @@ test "Settings > Permissions lists each tool with when, Remove makes one ask aga
         fixture.preview.openSettings();
         try fixture.settle(6);
 
-        // General's last section, Permissions, says how many.
-        try fixture.reveal(page_mod.open_tag);
-        try fixture.settle(4);
-        var summary_buffer: [48]u8 = undefined;
-        try expectEqualStrings("3 allowed · 0 denied", page_mod.summary(&summary_buffer, fixture.page()));
-        try expectEqual(@as(usize, 0), try fixture.ownFindings("General > Permissions"));
-        if (scale == 1.75) {
-            try fixture.settle(24);
-            try fixtures.blessTagged(&harness, &fixture, "settings_always_allowed@1.75", settings_sheet.sheet_tag, 8, &.{"settings_sheet.zig"}, 0);
-        }
-
         // The page: newest first, each with when and a Remove.
         try fixture.click(page_mod.open_tag);
         try expect(fixture.preview.settings_sheet.page == .permissions);
@@ -200,15 +185,14 @@ test "Settings > Permissions lists each tool with when, Remove makes one ask aga
         try expect(fixture.harness.window().tags.get(page_mod.remove_tags[2]) != null);
         try expectEqual(@as(usize, 0), try fixture.ownFindings("Permissions page"));
         if (scale == 1.75) {
-            // The pointer stays where "Permissions…" was, which lands on a
-            // Remove once General grows (its Lanes section did): park it, so
-            // the picture is the page and not wherever the click was.
+            // Off the side list, whose entry it clicked: the picture is the
+            // page and not wherever the click was.
             try fixture.harness.open();
             try fixture.harness.moveTo(1, 1);
             fixture.draw();
             try fixture.harness.close();
             try fixture.settle(24);
-            try fixtures.blessTagged(&harness, &fixture, "settings_permissions@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "permissions_settings_page.zig" }, 0);
+            try fixtures.blessTagged(&harness, &fixture, "settings_permissions@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
         }
 
         // Remove the first: it asks again, the others still do not.
@@ -227,10 +211,6 @@ test "Settings > Permissions lists each tool with when, Remove makes one ask aga
         try expectEqual(@as(usize, 0), fixture.page().slice().len);
         try expectEqual(@as(usize, 0), try fixture.ownFindings("Permissions page, empty"));
 
-        // Back to General, which now says so.
-        try fixture.click(page_mod.back_tag);
-        try expect(fixture.preview.settings_sheet.page == .general);
-        try expectEqualStrings("Nothing yet", page_mod.summary(&summary_buffer, fixture.page()));
         // Nothing of it is a project change: no edit to record, no file in the project.
         try expectEqual(@as(usize, 0), fixture.preview.direct_edits.count());
         try expect(!fixture.session.project.exists("permissions.json"));
@@ -252,7 +232,7 @@ test "/permissions' hand-over opens Settings straight on the page" {
     try expect(fixture.preview.settings_sheet.open);
     try expect(fixture.preview.settings_sheet.page == .permissions);
     try expectEqual(@as(usize, 3), fixture.page().slice().len);
-    try expect(fixture.harness.window().tags.get(page_mod.back_tag) != null);
+    try expect(fixture.harness.window().tags.get(page_mod.remove_tags[2]) != null);
 }
 
 /// Whether the keyboard is on the widget tagged `tag`.
@@ -310,7 +290,7 @@ test "D49: Settings > Permissions adds a picked tool to Always denied and a type
         fixture.preview.openSettings();
         try fixture.settle(6);
 
-        // The door is General's last section, Permissions.
+        // The door is the side list's Permissions row.
         try fixture.reveal(page_mod.open_tag);
         try fixture.click(page_mod.open_tag);
         try expect(fixture.preview.settings_sheet.page == .permissions);
@@ -349,15 +329,15 @@ test "D49: Settings > Permissions adds a picked tool to Always denied and a type
             // Both lists in the picture: the top of Always allowed in view.
             try fixture.revealAbove(page_mod.remove_tags[0]);
             try fixture.settle(24);
-            try fixtures.blessTagged(&harness, &fixture, "settings_permissions_lists@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "permissions_settings_page.zig" }, 0);
+            try fixtures.blessTagged(&harness, &fixture, "settings_permissions_lists@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
         }
 
         // Every control is on the keyboard: Remove on both lists, a
-        // suggestion, Allow and Deny (with a name typed), the switch and Back.
+        // suggestion, Allow and Deny (with a name typed), the switch and the close button.
         // "Web" leaves suggestions (WebFetch, WebSearch) and a name to add.
         fixture.page().setTyped("Web");
         try fixture.settle(2);
-        try tabReaches(&fixture, &.{ page_mod.remove_tags[0], page_mod.remove_denied_tags[0], page_mod.suggestion_tags[0], page_mod.allow_tag, page_mod.deny_tag, page_mod.bypass_tag, page_mod.back_tag });
+        try tabReaches(&fixture, &.{ page_mod.remove_tags[0], page_mod.remove_denied_tags[0], page_mod.suggestion_tags[0], page_mod.allow_tag, page_mod.deny_tag, page_mod.bypass_tag, settings_sheet.close_tag });
 
         // Remove on Always denied: Bash asks again.
         try fixture.click(page_mod.remove_denied_tags[0]);
@@ -388,7 +368,7 @@ test "D49: Skip every permission prompt asks first — Cancel leaves it off, Ski
     try fixture.settle(4);
     try expectEqual(@as(usize, 0), try fixture.ownFindings("the confirmation"));
     try fixture.settle(24);
-    try fixtures.blessTagged(&harness, &fixture, "settings_permissions_confirm@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "permissions_settings_page.zig" }, 0);
+    try fixtures.blessTagged(&harness, &fixture, "settings_permissions_confirm@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
 
     // Cancel: still off.
     try fixture.click(page_mod.bypass_cancel_tag);

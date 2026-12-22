@@ -314,7 +314,7 @@ fn refusal(arena: Allocator, status: u16, code: ?i64, message: ?[]const u8, sugg
     const said = try tripoSays(arena, code, message, suggestion);
     if (status == 401 or code == @as(?i64, 1002) or code == @as(?i64, 2)) return .{
         .kind = .bad_key,
-        .sentence = try std.fmt.allocPrint(arena, "Tripo does not accept the key (it is wrong, expired or revoked){s}: the person sets it again in Settings → General → Tripo account, or with `zigame tripo key set` in a terminal", .{said}),
+        .sentence = try std.fmt.allocPrint(arena, "Tripo does not accept the key (it is wrong, expired or revoked){s}: the person sets it again in Settings → Art tools, or with `zigame tripo key set` in a terminal", .{said}),
     };
     if (code == @as(?i64, 2010)) return .{
         .kind = .no_credits,

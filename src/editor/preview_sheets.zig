@@ -64,21 +64,80 @@ pub fn closeSheets(self: *PreviewPane) void {
     self.state_graph_sheet.open = false;
     if (self.publish_sheet.open) self.publish_sheet.close();
     self.upgrade_card.open = false;
+    self.show_shortcuts = false;
     self.show_snapshots = false;
     self.merge_sheet.close();
+}
+
+/// **The shortcuts sheet opened, or closed when it is up**: `F1` and the
+/// keyboard button in the status bar.
+pub fn toggleShortcuts(self: *PreviewPane) void {
+    const opening = !self.show_shortcuts;
+    self.closeSheets();
+    self.show_shortcuts = opening;
+}
+
+/// **The snapshots sheet opened, or closed when it is up**: the tool bar's
+/// folder and its row in the "..." menu.
+pub fn toggleSnapshots(self: *PreviewPane) void {
+    const opening = !self.show_snapshots;
+    self.closeSheets();
+    self.show_snapshots = opening;
+    if (opening) self.refreshSnapshotList();
 }
 
 /// The tag of the frosted scrim under whichever sheet is up.
 pub const scrim_tag = "sheet-scrim";
 
-/// **Whether a sheet is up over the picture** — what the scrim under the
-/// sheets fades toward (`PreviewPane.drawPanels`).
+/// **Every sheet over the picture**, by the name `PreviewPane.drawPanels` shows
+/// it under (`motion.present`). A sheet that is not here has no scrim:
+/// `sheet_blur_tests.zig` reads that function for one, and opens each of these
+/// to see that what it covers is blurred.
+pub const Sheet = enum {
+    shortcuts,
+    snapshots,
+    assets,
+    input,
+    settings,
+    theme,
+    style,
+    camera,
+    prefabs,
+    sound,
+    @"state-graph",
+    screens,
+    scenes,
+    publish,
+    upgrade,
+
+    pub fn isOpen(self: Sheet, pane: *const PreviewPane) bool {
+        return switch (self) {
+            .shortcuts => pane.show_shortcuts,
+            .snapshots => pane.show_snapshots,
+            .assets => pane.assets.open,
+            .input => pane.input.open,
+            .settings => pane.settings_sheet.open,
+            .theme => pane.theme_sheet.open,
+            .style => pane.style_sheet.open,
+            .camera => pane.camera_sheet.open,
+            .prefabs => pane.prefabs_sheet.open,
+            .sound => pane.sound_sheet.open,
+            .@"state-graph" => pane.state_graph_sheet.open,
+            .screens => pane.screens_sheet.open,
+            .scenes => pane.scenes_sheet.open,
+            .publish => pane.publish_sheet.open,
+            .upgrade => pane.upgrade_card.open,
+        };
+    }
+};
+
+/// **Whether a sheet is up over the picture**: what the scrim under the sheets
+/// fades toward (`PreviewPane.drawPanels`).
 pub fn sheetOpen(self: *const PreviewPane) bool {
-    return self.show_shortcuts or self.show_snapshots or self.assets.open or self.input.open or
-        self.settings_sheet.open or self.theme_sheet.open or self.style_sheet.open or
-        self.camera_sheet.open or self.prefabs_sheet.open or self.sound_sheet.open or self.state_graph_sheet.open or
-        self.screens_sheet.open or self.scenes_sheet.open or self.publish_sheet.open or
-        self.upgrade_card.open;
+    for (std.enums.values(Sheet)) |sheet| {
+        if (sheet.isOpen(self)) return true;
+    }
+    return false;
 }
 
 /// **Open the `/input` sheet** — the chat's `/input` command and the F1
@@ -98,11 +157,23 @@ pub fn openSettings(self: *PreviewPane) void {
     self.still_revision +%= 1;
 }
 
-/// **Open `/settings` on General → Privacy → Always allowed…** — the
-/// chat's `/permissions`.
+/// **Settings opened, or closed when it is up**: the title bar's gear and
+/// `Ctrl+,`.
+pub fn toggleSettings(self: *PreviewPane) void {
+    if (!self.settings_sheet.open) return self.openSettings();
+    closeSettings(self);
+    self.still_revision +%= 1;
+}
+
+fn closeSettings(self: *PreviewPane) void {
+    self.settings_sheet.open = false;
+    self.input.listening = null;
+}
+
+/// **Open Settings on Permissions** — the chat's `/permissions`.
 pub fn openPermissions(self: *PreviewPane) void {
     self.openSettings();
-    self.settings_sheet.openPermissions(self.scene.session, self.allocator);
+    self.settings_sheet.go(.permissions, self.scene.session, self.allocator);
 }
 
 pub fn openTheme(self: *PreviewPane) void {
@@ -459,14 +530,18 @@ pub fn drawInputSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneH
 pub fn drawSettingsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSceneHandle) void {
     const rect = sheetRect(free, settings_sheet_mod.sheet_width, settings_sheet_mod.sheet_height);
     if (self.settings_sheet.page == .input) {
-        if (self.input.prepareInput(self.scene.session, self.allocator, self.settings_sheet.capture_cancel_rect)) |caption| self.recordDirectEdit(caption);
+        if (self.input.prepareInput(self.scene.session, self.allocator, &self.settings_sheet.navigation_rects)) |caption| self.recordDirectEdit(caption);
     }
-    switch (self.settings_sheet.draw(self.scene.session, self.allocator, self.settings_store, scene, rect, &self.input)) {
+    switch (self.settings_sheet.draw(.{
+        .session = self.scene.session,
+        .allocator = self.allocator,
+        .store = self.settings_store,
+        .scene = scene,
+        .rect = rect,
+        .input = &self.input,
+    })) {
         .none => {},
-        .close => {
-            self.settings_sheet.open = false;
-            self.input.listening = null;
-        },
+        .close => closeSettings(self),
         // A preference is the editor's, not the project's: it belongs in
         // `editor.json` and in no checkpoint.
         .preference => self.still_revision +%= 1,
@@ -491,14 +566,12 @@ pub fn drawSettingsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassSce
         // come here.
         .open_blender_card => {
             self.blender_card_request = true;
-            self.settings_sheet.open = false;
-            self.input.listening = null;
+            closeSettings(self);
         },
         // The sign-in is the chat's too: the same hand-over.
         .sign_in_again => {
             self.sign_in_request = true;
-            self.settings_sheet.open = false;
-            self.input.listening = null;
+            closeSettings(self);
         },
     }
 }

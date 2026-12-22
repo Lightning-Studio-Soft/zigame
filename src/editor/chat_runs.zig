@@ -9,16 +9,49 @@
 //! (`transcript_window.zig`) draws only the rows in sight, so a run of five
 //! hundred costs one card closed, and what is on screen open.
 //!
+//! **Playing the game and looking at it is one run too**, whatever the calls
+//! (`play_tools`): play, step, screenshot, step, screenshot, get_perf is one
+//! thing the agent does, "playtest ×6", not six cards.
+//!
+//! **Pictures stand side by side** (`stripAt`). The pictures a turn's calls
+//! brought are one strip in the first one's row, as long as nothing with a row
+//! of its own stands between two of them: the calls folded into the card above
+//! do not. So fifteen steps and screenshots are one card and one strip. With
+//! the run opened, each picture is under its own call again.
+//!
 //! The entries stay as they are (the saved chat, the turn's facts, a result
 //! finding its call by id): the fold is how they are drawn.
 const std = @import("std");
 const conversation = @import("conversation.zig");
 
-/// One run: entries `first ..< first + count`.
+/// One run of calls, or one strip of pictures: `count` entries, from `first` to
+/// `last`. Entries of the other kind may lie between them (`Runs.next`).
 pub const Run = struct {
     first: usize,
     count: usize,
+    last: usize,
 };
+
+/// The engine's tools that play the game or look at it and change nothing in
+/// the project.
+const play_tools = [_][]const u8{
+    "play",
+    "play_from_here",
+    "play_look",
+    "pause",
+    "stop",
+    "step",
+    "inject_input",
+    "set_time_controls",
+    "screenshot",
+    "get_perf",
+    "get_state",
+    "events",
+    "probe_pixels",
+};
+
+/// What a run of several of `play_tools` is called.
+pub const play_name = "playtest";
 
 /// What a folded card says of its run.
 pub const Tally = struct {
@@ -26,12 +59,13 @@ pub const Tally = struct {
     failed: usize,
     /// Distinct `entity` arguments the run's calls named (0: none named one).
     entities: usize,
+    /// The run is of several tools (`play_tools`).
+    mixed: bool = false,
 };
 
 pub const Runs = struct {
-    /// For each entry, the first entry of its run (itself when it starts one,
-    /// or is no tool call).
-    heads: std.ArrayListUnmanaged(u32) = .empty,
+    /// How each entry is drawn.
+    rows: std.ArrayListUnmanaged(Row) = .empty,
     /// The runs a person opened, by their first entry.
     open: std.AutoHashMapUnmanaged(u32, void) = .empty,
     /// Distinct entities per run, counted once per call as the run grows.
@@ -39,14 +73,26 @@ pub const Runs = struct {
     /// The entry count of the last `sync`: fewer means the chat was cleared.
     last_count: usize = 0,
 
+    const Row = struct {
+        /// The first entry of this one's run or strip (itself when it starts
+        /// one, or is in none).
+        head: u32,
+        /// How many entries the run or strip it starts has, and its last.
+        count: u32 = 1,
+        last: u32,
+        picture: bool = false,
+        /// `count` when `changed` was last asked.
+        noted: u32 = 0,
+    };
+
     const Entities = struct {
-        /// Calls of the run already read.
-        counted: u32 = 0,
+        /// The next entry of the run to read.
+        next: u32 = 0,
         seen: std.AutoHashMapUnmanaged(u64, void) = .empty,
     };
 
     pub fn deinit(self: *Runs, allocator: std.mem.Allocator) void {
-        self.heads.deinit(allocator);
+        self.rows.deinit(allocator);
         self.open.deinit(allocator);
         self.forgetEntities(allocator);
         self.entities.deinit(allocator);
@@ -58,47 +104,94 @@ pub const Runs = struct {
         self.entities.clearRetainingCapacity();
     }
 
-    /// Find the runs of `entries`; `folds(entry)` says whether a tool call
-    /// may join a run (a lane's group card stands alone).
+    /// Find the runs of `entries` and their strips; `folds(entry)` says whether
+    /// a tool call may join a run (a lane's group card stands alone).
     pub fn sync(self: *Runs, allocator: std.mem.Allocator, entries: []const conversation.Entry, folds: anytype) !void {
         if (entries.len < self.last_count) {
             // Cleared or cut back: the runs begin again.
             self.open.clearRetainingCapacity();
             self.forgetEntities(allocator);
+            self.rows.clearRetainingCapacity();
         }
         self.last_count = entries.len;
-        try self.heads.resize(allocator, entries.len);
+        const known = self.rows.items.len;
+        try self.rows.resize(allocator, entries.len);
+        // The call the next one may join, with nothing but pictures since, and
+        // the strip the next picture joins.
+        var call: ?usize = null;
+        var strip: ?u32 = null;
         for (entries, 0..) |*entry, index| {
-            self.heads.items[index] = @intCast(index);
-            if (index == 0) continue;
-            const tool = switch (entry.*) {
-                .tool => |*tool| tool,
-                else => continue,
-            };
-            const before = switch (entries[index - 1]) {
-                .tool => |*before| before,
-                else => continue,
-            };
-            if (!sameTool(tool, before) or !folds.folds(index) or !folds.folds(index - 1)) continue;
-            self.heads.items[index] = self.heads.items[index - 1];
+            const at: u32 = @intCast(index);
+            const row = &self.rows.items[index];
+            row.* = .{ .head = at, .last = at, .noted = if (index < known) row.noted else 0 };
+            switch (entry.*) {
+                .tool => |*tool| {
+                    if (call) |before| {
+                        if (joins(tool, &entries[before].tool) and folds.folds(index) and folds.folds(before)) row.head = self.rows.items[before].head;
+                    }
+                    call = index;
+                    if (row.head == at or self.open.contains(row.head)) strip = null;
+                },
+                .screenshot => {
+                    row.picture = true;
+                    if (strip) |first| row.head = first else strip = at;
+                },
+                else => {
+                    call = null;
+                    strip = null;
+                },
+            }
+            if (row.head != at) {
+                const head = &self.rows.items[row.head];
+                head.count += 1;
+                head.last = at;
+            }
         }
     }
 
-    /// Whether entry `index` is a call folded into an earlier one's closed card.
+    /// Whether entry `index` is a call folded into an earlier one's closed
+    /// card, or a picture in an earlier one's strip.
     pub fn hidden(self: *const Runs, index: usize) bool {
-        if (index >= self.heads.items.len) return false;
-        const head = self.heads.items[index];
-        return head != index and !self.open.contains(head);
+        if (index >= self.rows.items.len) return false;
+        const row = self.rows.items[index];
+        return row.head != index and (row.picture or !self.open.contains(row.head));
     }
 
     /// The run entry `index` starts, when it starts one of two calls or more.
     pub fn runAt(self: *const Runs, index: usize) ?Run {
-        const heads = self.heads.items;
-        if (index >= heads.len or heads[index] != index) return null;
-        var end = index + 1;
-        while (end < heads.len and heads[end] == index) end += 1;
-        if (end - index < 2) return null;
-        return .{ .first = index, .count = end - index };
+        return self.startedAt(index, false);
+    }
+
+    /// The strip entry `index` starts, when it is a picture with others beside it.
+    pub fn stripAt(self: *const Runs, index: usize) ?Run {
+        return self.startedAt(index, true);
+    }
+
+    fn startedAt(self: *const Runs, index: usize, picture: bool) ?Run {
+        if (index >= self.rows.items.len) return null;
+        const row = self.rows.items[index];
+        if (row.head != index or row.picture != picture or row.count < 2) return null;
+        return .{ .first = index, .count = row.count, .last = row.last };
+    }
+
+    /// The entry of `run` after `index`; null past its last.
+    pub fn next(self: *const Runs, run: Run, index: usize) ?usize {
+        var at = index + 1;
+        while (at <= run.last) : (at += 1) {
+            if (self.rows.items[at].head == run.first) return at;
+        }
+        return null;
+    }
+
+    /// How many pictures the strip entry `index` starts had when this was last
+    /// asked, when it has another number now; null when it has not, or it
+    /// starts none.
+    pub fn changed(self: *Runs, index: usize) ?usize {
+        if (index >= self.rows.items.len) return null;
+        const row = &self.rows.items[index];
+        if (!row.picture or row.head != index or row.count == row.noted) return null;
+        defer row.noted = row.count;
+        return row.noted;
     }
 
     /// Whether the run that starts at `first` is open.
@@ -117,27 +210,79 @@ pub const Runs = struct {
     pub fn tally(self: *Runs, allocator: std.mem.Allocator, entries: []const conversation.Entry, run: Run) Tally {
         var failed: usize = 0;
         var denied = false;
-        for (entries[run.first..][0..run.count]) |entry| switch (entry.tool.status) {
-            .failed => failed += 1,
-            .denied => denied = true,
-            .ok, .running => {},
-        };
-        const newest = entries[run.first + run.count - 1].tool.status;
+        var mixed = false;
+        const first = &entries[run.first].tool;
+        var member: ?usize = run.first;
+        while (member) |index| : (member = self.next(run, index)) {
+            const tool = &entries[index].tool;
+            switch (tool.status) {
+                .failed => failed += 1,
+                .denied => denied = true,
+                .ok, .running => {},
+            }
+            if (!sameTool(tool, first)) mixed = true;
+        }
+        const newest = entries[run.last].tool.status;
         const status: conversation.ToolStatus = if (newest == .running) .running else if (failed > 0) .failed else if (denied) .denied else .ok;
-        return .{ .status = status, .failed = failed, .entities = self.countEntities(allocator, entries, run) };
+        return .{ .status = status, .failed = failed, .entities = if (mixed) 0 else self.countEntities(allocator, entries, run), .mixed = mixed };
     }
 
     fn countEntities(self: *Runs, allocator: std.mem.Allocator, entries: []const conversation.Entry, run: Run) usize {
         const slot = self.entities.getOrPut(allocator, @intCast(run.first)) catch return 0;
-        if (!slot.found_existing) slot.value_ptr.* = .{};
+        if (!slot.found_existing) slot.value_ptr.* = .{ .next = @intCast(run.first) };
         const counted = slot.value_ptr;
-        while (counted.counted < run.count) : (counted.counted += 1) {
-            const entry = entries[run.first + counted.counted];
-            if (entityKey(entry.tool.details)) |key| counted.seen.put(allocator, key, {}) catch {};
+        while (counted.next <= run.last) : (counted.next += 1) {
+            if (self.rows.items[counted.next].head != run.first) continue;
+            if (entityKey(entries[counted.next].tool.details)) |key| counted.seen.put(allocator, key, {}) catch {};
         }
         return counted.seen.count();
     }
+
+    /// What a run of several tools is made of, the most called first:
+    /// "step ×7, screenshot ×7, get_perf", in `buffer`.
+    pub fn parts(self: *const Runs, entries: []const conversation.Entry, run: Run, buffer: []u8) []const u8 {
+        const Part = struct { name: []const u8, count: usize };
+        var found: [play_tools.len]Part = undefined;
+        var count: usize = 0;
+        var member: ?usize = run.first;
+        while (member) |index| : (member = self.next(run, index)) {
+            const name = entries[index].tool.name;
+            for (found[0..count]) |*part| {
+                if (!std.mem.eql(u8, part.name, name)) continue;
+                part.count += 1;
+                break;
+            } else if (count < found.len) {
+                found[count] = .{ .name = name, .count = 1 };
+                count += 1;
+            }
+        }
+        // In the order they came where the counts are the same.
+        std.mem.sort(Part, found[0..count], {}, struct {
+            fn before(_: void, left: Part, right: Part) bool {
+                return left.count > right.count;
+            }
+        }.before);
+        var writer: std.Io.Writer = .fixed(buffer);
+        for (found[0..count], 0..) |part, index| {
+            if (index > 0) writer.writeAll(", ") catch break;
+            writer.writeAll(part.name) catch break;
+            if (part.count > 1) writer.print(" \u{d7}{d}", .{part.count}) catch break;
+        }
+        return writer.buffered();
+    }
 };
+
+/// Whether `tool` goes on with the run `before` is in.
+fn joins(tool: *const conversation.Tool, before: *const conversation.Tool) bool {
+    return sameTool(tool, before) or (plays(tool) and plays(before));
+}
+
+fn plays(tool: *const conversation.Tool) bool {
+    for (play_tools) |name| {
+        if (std.mem.eql(u8, tool.name, name)) return true;
+    }
+    return false;
+}
 
 /// Two calls to the same tool: the provider's name when both have one.
 fn sameTool(tool: *const conversation.Tool, before: *const conversation.Tool) bool {

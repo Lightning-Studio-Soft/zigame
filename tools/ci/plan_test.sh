@@ -52,7 +52,7 @@ check() { # <name> <condition result>
         failed=$((failed + 1))
     fi
 }
-line() { printf '%s\n' "$out" | grep -qxF -- "$1"; }
+line() { grep -qxF -- "$1" <<< "$out"; }
 
 two_shards='{"everything":true,"shards":[{"tests":3,"files":2,"filters":["a_tests","net.wire_tests.test"]},{"tests":2,"files":1,"filters":["b_tests"]}],"fuzz_targets":["x"],"fuzz_total":1,"unfindable":[]}'
 

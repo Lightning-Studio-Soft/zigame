@@ -1,6 +1,6 @@
-//! **Settings → General → Lanes** — the person's kept lane copies.
+//! **Settings → Lanes** — the person's kept lane copies.
 //! A lane
-//! taken away keeps its work as a fork (`lane_rm`); this section says how
+//! taken away keeps its work as a fork (`lane_rm`); this page says how
 //! many such forks are kept, the oldest past it deleted when the next is kept
 //! and the person's own forks never, and whether each is pushed to the
 //! project's git remote.
@@ -16,8 +16,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const api = @import("../ops/api.zig");
-const layout = @import("layout.zig");
-const theme_dvui = @import("theme_dvui.zig");
+const rows = @import("settings_rows.zig");
 const keep = @import("../lanes/keep.zig");
 const Session = @import("../ops/ops.zig").Session;
 const log = @import("../util/log.zig").scoped(.settings);
@@ -43,6 +42,7 @@ pub const Section = struct {
     remote_len: usize = 0,
     note_buffer: [200]u8 = @splat(0),
     note_len: usize = 0,
+    scroll: dvui.ScrollInfo = .{},
 
     /// Read the settings, the remote and the kept count (`lane_keep` with
     /// nothing to change): the sheet's `show`, and after each change.
@@ -69,21 +69,20 @@ pub const Section = struct {
         return self.remote_buffer[0..self.remote_len];
     }
 
-    /// The section's rows. Answers the status strip's words when the person
-    /// changed something (or was refused).
-    pub fn draw(self: *Section, session: *Session, allocator: Allocator) ?[]const u8 {
-        const theme = ds.tokens.current;
+    /// The page. Answers the status strip's words when the person changed
+    /// something (or was refused).
+    pub fn draw(self: *Section, session: *Session, allocator: Allocator, height: f32) ?[]const u8 {
         var picked: ?usize = null;
+        var toggled = false;
+        var upload = self.upload;
         {
-            // Its own group, like the Agent's compaction row: words and a row
-            // of choices are not a property row (`ui_lint` → column).
-            var group = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-            defer group.deinit();
-            var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal, .margin = .{ .y = gridPad(group) } });
-            defer line.deinit();
+            const body = rows.body(@src(), &self.scroll, height, "lanes.viewport");
+            defer body.end();
+            var card = rows.card(@src(), 0, null);
+            defer card.end();
             {
-                var choices = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .gravity_x = 1, .gravity_y = 0.5 });
-                defer choices.deinit();
+                var line = card.row(@src(), .lanes_kept, .{ .control = .wide, .help = kept_help });
+                defer line.end();
                 for (limit_choices, 0..) |choice, index| {
                     const chosen = self.max_kept == choice;
                     if (ds.button(@src(), limit_labels[index]).tag(limit_tags[index]).idExtra(index).variant(if (chosen) .filled else .outlined).size(.sm).draw()) {
@@ -91,33 +90,11 @@ pub const Section = struct {
                     }
                 }
             }
-            theme_dvui.words(@src(), "Lane copies kept", .{
-                .font = ds.font(theme.font_size_md),
-                .color_text = .{ .color = theme_dvui.onGlass(.primary) },
-                .gravity_y = 0.5,
-            });
+            var buffer: [240]u8 = undefined;
+            var line = card.row(@src(), .lanes_upload, .{ .help = captionText(&buffer, self) });
+            defer line.end();
+            toggled = rows.switchCell(upload_tag, &upload);
         }
-        var toggled = false;
-        var upload = self.upload;
-        {
-            var line = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                .expand = .horizontal,
-                .min_size_content = .{ .w = 0, .h = layout.control_height },
-            });
-            defer line.deinit();
-            // `ds.checkbox` has no `tag` door: the tag goes on a wrapper of one
-            // control height, as the sheet's Reduced transparency does.
-            var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
-                .min_size_content = .{ .w = 0, .h = layout.control_height },
-                .gravity_y = 0.5,
-                .tag = upload_tag,
-            });
-            toggled = ds.checkbox(@src(), &upload).size(.sm).label("Upload each to the project's git remote").draw();
-            cell.deinit();
-        }
-        var caption_buffer: [240]u8 = undefined;
-        caption(@src(), 0, captionText(&caption_buffer, self));
-
         if (picked) |index| return self.change(session, allocator, .{ .max_kept = limit_choices[index] });
         if (toggled) return self.change(session, allocator, .{ .upload = upload });
         return null;
@@ -147,36 +124,16 @@ pub const Section = struct {
     }
 };
 
-/// The words under the rows: what the limit does, and where an upload goes.
+const kept_help = "A lane taken away is kept as a fork; past this many the oldest lane copies are deleted, never your own forks.";
+
+/// The words under the upload switch: where an upload goes.
 pub fn captionText(buffer: []u8, section: *const Section) []const u8 {
-    const remote_words = if (section.remote_len > 0)
-        std.fmt.bufPrint(buffer[160..], "Uploads go to {s}.", .{section.remote()}) catch "Uploads go to the project's remote."
+    const nowhere = if (section.has_file or !section.read) "" else " This build keeps no settings file, so these stay as they are.";
+    if (section.remote_len == 0) return if (nowhere.len > 0)
+        "The project has no git remote, so nothing is uploaded. This build keeps no settings file, so these stay as they are."
     else
         "The project has no git remote, so nothing is uploaded.";
-    const nowhere = if (section.has_file or !section.read) "" else " This build keeps no settings file, so they stay as they are.";
-    return std.fmt.bufPrint(buffer[0..160], "A lane taken away is kept as a fork; past this many the oldest lane copies are deleted, never your own forks. {s}{s}", .{ remote_words, nowhere }) catch
-        "A lane taken away is kept as a fork; past this many the oldest lane copies are deleted, never your own forks.";
-}
-
-/// Words of explanation under a control, wrapped at the sheet's width, as
-/// the sheet's own captions are.
-fn caption(src: std.builtin.SourceLocation, index: usize, text: []const u8) void {
-    const theme = ds.tokens.current;
-    theme_dvui.words(src, text, .{
-        .id_extra = index,
-        .font = ds.font(theme.font_size_md),
-        .color_text = .{ .color = theme_dvui.onGlass(.weak) },
-    });
-}
-
-/// The top margin that puts `box`'s first child on a whole physical pixel:
-/// the sheet's `gridPad`, for a row under a font-tall heading.
-fn gridPad(box: *dvui.BoxWidget) f32 {
-    const scale = dvui.windowNaturalScale();
-    if (!(scale > 0)) return 0;
-    const top = box.data().contentRectScale().r.y;
-    const up = @ceil(top - 0.01) - top;
-    return if (up > 0.01) up / scale else 0;
+    return std.fmt.bufPrint(buffer, "Uploads go to {s}.{s}", .{ section.remote(), nowhere }) catch "Uploads go to the project's remote.";
 }
 
 test {

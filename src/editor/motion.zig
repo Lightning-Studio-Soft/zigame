@@ -7,7 +7,7 @@
 //!
 //! The durations are the design system's tokens (`ds.motion`): `fast` (100 ms)
 //! for a menu or a pill, `normal` (200 ms) for a sheet or a page, eased with
-//! the `default` curve. Under reduced motion (Settings → General →
+//! the `default` curve. Under reduced motion (Settings →
 //! Appearance, `editor.json`'s `reduced_motion`) every one of them shows its
 //! last state on the first frame. Nothing here asks for a frame unless
 //! something is moving.

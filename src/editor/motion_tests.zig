@@ -424,7 +424,7 @@ const SettingsFixture = struct {
     }
 };
 
-test "Settings → General → Appearance: the Reduced motion box saves the preference and stills the editor" {
+test "Settings → Appearance: the Reduced motion switch saves the preference and stills the editor" {
     var harness = try harness_mod.openShared(allocator, 1100, 900);
     defer harness.deinit();
     var fixture = try SettingsFixture.init(&harness);

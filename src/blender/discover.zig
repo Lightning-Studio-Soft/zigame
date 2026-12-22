@@ -22,6 +22,7 @@
 const std = @import("std");
 const builtin = @import("builtin");
 const program_path = @import("../util/program_path.zig");
+const child_run = @import("../util/child_run.zig");
 const butler_install = @import("../package/butler_install.zig");
 const api = @import("../ops/api.zig");
 
@@ -282,7 +283,7 @@ fn newestUnderProgramFiles(allocator: Allocator, io: std.Io, program_files: ?[]c
 pub fn readVersion(allocator: Allocator, io: std.Io, executable: []const u8) ?Version {
     var environ = program_path.childEnviron(allocator) catch null;
     defer if (environ) |*map| map.deinit();
-    const result = std.process.run(allocator, io, .{
+    const result = child_run.run(allocator, io, .{
         .argv = &.{ executable, "--version" },
         .environ_map = if (environ) |*map| map else null,
         .create_no_window = true,

@@ -23,8 +23,11 @@ const session_mod = @import("agent_session.zig");
 const ops = @import("../ops/ops.zig");
 const ops_api = @import("../ops/api.zig");
 const log_buffer = @import("../ops/log_buffer.zig");
+const hooks_mod = @import("../lanes/hooks.zig");
+const permissions = @import("../project/permissions.zig");
 const chat_pane = @import("chat_pane.zig");
 const picker = @import("chat_model_picker.zig");
+const chat_composer = @import("chat_composer.zig");
 const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_lint = @import("ui_lint.zig");
@@ -375,14 +378,14 @@ test "the agent picker lists the CLI's models and efforts, takes picks by real c
         // Pick the third row: Default, fable, OPUS, …
         try fixture.clickTag(&harness, picker.model_tags[2]);
         try expectEqualStrings("opus", fixture.agent.model_choice orelse return error.NothingPicked);
-        try expect(fixture.hasNote("Model: opus"));
+        try expect(fixture.hasNote("Model: Opus"));
         // Saved for the provider, and named in the title bar until the CLI's
         // own `init` says what "opus" resolved to.
         try expect(fixture.session.project.exists(".zigame/agent-claude.json"));
         var shell: @import("shell.zig").Shell = undefined;
         shell.agent = fixture.agent;
         var caption: [160]u8 = undefined;
-        try expectEqualStrings("Agent: Claude Code · opus", shell.agentCaption(&caption));
+        try expectEqualStrings("Agent: Claude Code · Opus", shell.agentCaption(&caption));
 
         // Its reasoning: Default, low, medium, HIGH, …
         try fixture.clickTag(&harness, picker.effort_tags[3]);
@@ -408,33 +411,51 @@ test "the agent picker lists the CLI's models and efforts, takes picks by real c
     }
 }
 
-test "Plan first toggles by a click, changes what the composer invites, and is not offered where the CLI has no plan step" {
+test "Plan first is the agent picker's switch: on by a click, during a turn too, said by the pill, and not offered where the CLI has no plan step" {
     for (scales) |scale| {
-        var harness = try openHarness(scale, 560, 720);
+        var harness = try openHarness(scale, 1140, 800);
         defer harness.deinit();
         const fixture = try Fixture.create(null);
         defer fixture.destroy();
         fixture.agent.status = .ready;
-        try fixture.clickTag(&harness, chat_pane.plan_first_tag);
-        try expect(fixture.pane.plan_first);
-        try expect(fixture.hasNote("Plan first: the next message is planned first"));
-        try fixture.expectLintClean(&harness, "plan first on");
-        try fixture.clickTag(&harness, chat_pane.plan_first_tag);
-        try expect(!fixture.pane.plan_first);
-
-        // Codex has no plan step: the button is not there, and a pick of it
-        // left on from Claude does not follow the person over.
-        try fixture.clickTag(&harness, chat_pane.plan_first_tag);
-        fixture.pane.toggleAgentPicker(null);
+        var label_buffer: [chat_composer.pill_max_len]u8 = undefined;
+        // It is not in the composer: the picker has it, under the permission
+        // modes, with a line saying what it does.
+        try fixture.settle(&harness, 4);
+        try expect(!try fixture.tagged(&harness, picker.plan_first_tag));
+        try expectEqualStrings("Default model", fixture.pane.modelPillLabel(&label_buffer).?);
+        try fixture.clickTag(&harness, chat_pane.model_pill_tag);
         try fixture.settle(&harness, 3);
+        try fixture.clickTag(&harness, picker.plan_first_tag);
+        try expect(fixture.pane.planFirstOn());
+        try expect(fixture.hasNote("Plan first is on: the agent plans each message you send"));
+        // The pill says so, and so does its tooltip.
+        try expectEqualStrings("Plan first · Default model", fixture.pane.modelPillLabel(&label_buffer).?);
+        var tooltip_buffer: [512]u8 = undefined;
+        try expect(std.mem.indexOf(u8, fixture.pane.modelPillTooltip(&tooltip_buffer), "nothing changes until you approve") != null);
+        try fixture.expectLintClean(&harness, "plan first on");
+
+        // A click while a turn runs counts too: it is about the next message
+        // (it was dropped without a word).
+        fixture.pane.busy = true;
+        try fixture.clickTag(&harness, picker.plan_first_tag);
+        try expect(!fixture.pane.planFirstOn());
+        try expect(fixture.hasNote("Plan first is off"));
+        try fixture.clickTag(&harness, picker.plan_first_tag);
+        try expect(fixture.pane.planFirstOn());
+        fixture.pane.busy = false;
+
+        // Codex has no plan step: the switch is not there, and one left on
+        // from Claude does not follow the person over.
         try fixture.clickTag(&harness, picker.provider_tags[1]);
-        fixture.pane.toggleAgentPicker(null);
+        try fixture.settle(&harness, 3);
         try expectEqual(agent_mod.Provider.codex, fixture.agent.provider);
         fixture.agent.status = .ready;
+        if (!fixture.pane.picker.open) fixture.pane.toggleAgentPicker(null);
         try fixture.settle(&harness, 4);
         try expect(!fixture.pane.plan_first);
-        try expect(!try fixture.tagged(&harness, chat_pane.plan_first_tag));
-        try fixture.expectLintClean(&harness, "codex strip");
+        try expect(!try fixture.tagged(&harness, picker.plan_first_tag));
+        try fixture.expectLintClean(&harness, "codex picker");
     }
 }
 
@@ -530,7 +551,7 @@ test "a turn ends in its own cost caption and next steps that run a free door or
         try fixture.clickTag(&harness, picker.model_tags[3]);
         try fixture.pressKey(&harness, .escape);
         try expectEqualStrings("sonnet", fixture.agent.model_choice orelse return error.NothingPicked);
-        try expect(fixture.hasNote("Model: sonnet — from the next turn"));
+        try expect(fixture.hasNote("Model: Sonnet — from the next turn"));
         try fixture.waitFor(&harness, "the restarted CLI's init", isReady);
         try fixture.settle(&harness, 10);
         try expect(!fixture.hasNote("agent exited"));
@@ -566,6 +587,17 @@ const BridgeCall = struct {
     }
 };
 
+/// Whether the `PreToolUse` hook refuses the main agent's own tool because
+/// the turn is a plan turn.
+fn hookRefuses(hooks: *hooks_mod.Hooks, tool: []const u8, input: []const u8) !bool {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const reply = try hooks.answer(arena, "PreToolUse", try std.fmt.allocPrint(arena, "{{\"session_id\":\"s\",\"hook_event_name\":\"PreToolUse\",\"tool_name\":\"{s}\",\"tool_input\":{s},\"tool_use_id\":\"toolu_own\"}}", .{ tool, input }));
+    try expectEqual(std.http.Status.ok, reply.status);
+    return std.mem.indexOf(u8, reply.body, "\"permissionDecision\":\"deny\"") != null and std.mem.indexOf(u8, reply.body, "this is a plan turn") != null;
+}
+
 /// Every `STDIN …` line the stand-in echoed, oldest first.
 fn stdinEchoes(out: *std.ArrayList([]u8)) !void {
     const snapshot = log_buffer.lock();
@@ -586,8 +618,9 @@ const plan_input =
     \\{"plan":"# Bouncing red ball\n1. Spawn a red sphere above the floor.\n2. Give it a RigidBody with restitution 0.8.","planFilePath":"C:/plans/ball.md"}
 ;
 
-test "a plan turn end to end: plan mode first, the plan card, Reject changes nothing, Approve opens the gate" {
-    for (scales) |scale| {
+test "a plan turn end to end, with prompts on and with every prompt skipped: plan mode first, the plan card, Reject changes nothing, Approve opens the gate" {
+    for (scales) |scale| for ([_]bool{ false, true }) |skipped| {
+        log_buffer.clear();
         var harness = try openHarness(scale, 1000, 900);
         defer harness.deinit();
         var scratch = std.testing.tmpDir(.{});
@@ -608,6 +641,21 @@ test "a plan turn end to end: plan mode first, the plan card, Reject changes not
         defer allocator.free(cli);
         const fixture = try Fixture.create(cli);
         defer fixture.destroy();
+        // The hooks as the editor wires them: with every prompt skipped the
+        // CLI asks the bridge nothing, and only they can refuse its own tools.
+        const hooks = try hooks_mod.Hooks.create(allocator, std.testing.io, .{ .project_root = fixture.session.project.root, .ops = fixture.session.ops(), .router = null });
+        defer hooks.destroy();
+        fixture.agent.useLaneHooks(hooks);
+        defer fixture.agent.useLaneHooks(null);
+        const store_file = try std.fs.path.join(allocator, &.{ fixture.dir_path, "config", "permissions.json" });
+        defer allocator.free(store_file);
+        try fixture.agent.setPermissionsFile(store_file);
+        if (skipped) {
+            try permissions.setBypassIn(allocator, std.testing.io, store_file, fixture.session.project.root, true);
+            fixture.agent.followPermissions(false);
+        }
+        try expectEqual(skipped, fixture.agent.bypassOn());
+        const started_in = if (skipped) "bypassPermissions" else "default";
         // Whatever happens below, the stand-in is let go before the session
         // stops: one left waiting for its file would outlive the test (a
         // `.cmd` launcher's PowerShell is not killed with it).
@@ -622,8 +670,12 @@ test "a plan turn end to end: plan mode first, the plan card, Reject changes not
         defer allocator.free(scene_before);
         const entities_before = fixture.session.world.entityCount();
 
-        // Plan first, then the message — typed and sent like any other.
-        try fixture.clickTag(&harness, chat_pane.plan_first_tag);
+        // Plan first in the agent picker, then the message — typed and
+        // sent like any other.
+        try fixture.clickTag(&harness, chat_pane.model_pill_tag);
+        try fixture.clickTag(&harness, picker.plan_first_tag);
+        try fixture.pressKey(&harness, .escape);
+        try expect(!fixture.pane.picker.open);
         try fixture.send(&harness, "make a red ball bounce");
         try expect(fixture.hasNote("Plan first — the agent plans"));
         try expect(fixture.agent.planPending());
@@ -640,6 +692,12 @@ test "a plan turn end to end: plan mode first, the plan card, Reject changes not
         try expect(std.mem.startsWith(u8, early, "{\"behavior\":\"deny\""));
         try fixture.settle(&harness, 3);
         for (fixture.pane.convo.entries.items) |entry| try expect(entry != .approval);
+        // With every prompt skipped the CLI does not even ask: its own files
+        // and shells are refused at the hook.
+        try expectEqual(skipped, try hookRefuses(hooks, "Write", "{\"file_path\":\"scripts/ball.lua\",\"content\":\"x\"}"));
+        try expectEqual(skipped, try hookRefuses(hooks, "Edit", "{\"file_path\":\"scripts/ball.lua\"}"));
+        try expectEqual(skipped, try hookRefuses(hooks, "Bash", "{\"command\":\"rm -rf scripts\"}"));
+        try expect(!try hookRefuses(hooks, "Write", "{\"file_path\":\"/home/someone/.claude/plans/ball.md\",\"content\":\"x\"}"));
 
         // The plan arrives as the plan card: its heading is the title.
         var first: BridgeCall = .{ .agent = fixture.agent, .tool_name = api.plan_tool_name, .input_json = plan_input };
@@ -687,11 +745,13 @@ test "a plan turn end to end: plan mode first, the plan card, Reject changes not
         const approved = second.reply orelse return error.NoReply;
         try expect(std.mem.indexOf(u8, approved, "\"behavior\":\"allow\"") != null);
         // …and the CLI is told to leave plan mode for the one it started in.
-        try expect(std.mem.indexOf(u8, approved, "{\"type\":\"setMode\",\"mode\":\"default\",\"destination\":\"session\"}") != null);
+        var mode_buffer: [128]u8 = undefined;
+        try expect(std.mem.indexOf(u8, approved, try std.fmt.bufPrint(&mode_buffer, "{{\"type\":\"setMode\",\"mode\":\"{s}\",\"destination\":\"session\"}}", .{started_in})) != null);
         try expect(fixture.hasNote("Plan approved — \"Bouncing red ball\""));
         // The gate is open for the rest of the turn.
         try expect(!fixture.agent.planPending());
         try expect(!gate.refuses(gate.ctx, "spawn"));
+        try expect(!try hookRefuses(hooks, "Write", "{\"file_path\":\"scripts/ball.lua\",\"content\":\"x\"}"));
 
         // The turn ends; the session goes back to the mode it was spawned in.
         try scratch.dir.writeFile(std.testing.io, .{ .sub_path = "plan-go", .data = "go" });
@@ -717,10 +777,10 @@ test "a plan turn end to end: plan mode first, the plan card, Reject changes not
         try expect(std.mem.indexOf(u8, lines.items[0], "\"plan\"") != null);
         try expect(std.mem.indexOf(u8, lines.items[1], "\"type\":\"user\"") != null);
         try expect(std.mem.indexOf(u8, lines.items[2], "set_permission_mode") != null);
-        try expect(std.mem.indexOf(u8, lines.items[2], "\"default\"") != null);
+        try expect(std.mem.indexOf(u8, lines.items[2], started_in) != null);
         try expect(fixture.hasNote("$0.02 · 5.0 s · no tools"));
         try fixture.expectLintClean(&harness, "after the plan turn");
-    }
+    };
 }
 
 // ─── Your edits get their own checkpoint ────────────────────────────────────

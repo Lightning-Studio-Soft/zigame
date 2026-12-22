@@ -11,7 +11,7 @@
 //! It is never printed and never logged: the status says set or not set,
 //! nothing of the value. The person sets and clears it (`zigame tripo key
 //! set|clear`, which reads the key from standard input so it never stands in
-//! a shell's history, or Settings → General → Tripo account…,
+//! a shell's history, or Settings → Art tools,
 //! `editor/tripo_settings_page.zig`, whose field shows a dot per character);
 //! no MCP tool reads or writes it, and the agent never sees it. On POSIX the
 //! file is its user's alone (mode 0600).

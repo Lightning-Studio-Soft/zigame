@@ -7,7 +7,9 @@
 //! `HudOverlay` and draws the world's `Label`s over the target before reading
 //! it back, so the agent's own screenshots show what a player would see.
 const std = @import("std");
+const builtin = @import("builtin");
 const wgpu = @import("wgpu");
+const device_mod = @import("device.zig");
 const sdl3 = @import("sdl3");
 const platform = @import("../platform/window_sdl3.zig");
 const World = @import("../ecs/world.zig").World;
@@ -63,6 +65,21 @@ pub const AdapterChoice = enum {
     }
 };
 
+/// One request for an adapter.
+pub const Ask = struct { backend: wgpu.WGPUBackendType, fallback: bool };
+
+/// **What `HeadlessDevice.init` asks wgpu for, in order**: the drivers the window asks for
+/// (`device.adapterPreference`), so a picture is drawn by the one that draws the window. Asked
+/// for "any", wgpu takes a card's OpenGL before Mesa's software Vulkan, and draws no 3D scene.
+pub fn asks(choice: AdapterChoice, preference: device_mod.AdapterPreference, buffer: *[4]Ask) []const Ask {
+    var count: usize = 0;
+    for (choice.fallbacks()) |fallback| for (preference.slice()) |backend| {
+        buffer[count] = .{ .backend = backend, .fallback = fallback };
+        count += 1;
+    };
+    return buffer[0..count];
+}
+
 fn adapterEnv() ?[]const u8 {
     const env = std.c.getenv("ZIGAME_ADAPTER") orelse return null;
     return std.mem.sliceTo(env, 0);
@@ -92,8 +109,10 @@ pub const HeadlessDevice = struct {
         const instance = wgpu.wgpuCreateInstance(&instance_desc) orelse return error.FailedToCreateInstance;
         errdefer wgpu.wgpuInstanceRelease(instance);
 
-        const adapter = for (choice.fallbacks()) |fallback| {
-            if (requestAdapter(instance, fallback)) |found| break found;
+        var ask_buffer: [4]Ask = undefined;
+        const wanted = asks(choice, device_mod.adapterPreference(builtin.os.tag, device_mod.backendEnv()), &ask_buffer);
+        const adapter = for (wanted) |ask| {
+            if (requestAdapter(instance, ask)) |found| break found;
         } else return error.NoGpuAdapter;
         errdefer wgpu.wgpuAdapterRelease(adapter);
 
@@ -108,6 +127,7 @@ pub const HeadlessDevice = struct {
                 info.backendType,
                 if (software) ", software" else "",
             });
+            if (device_mod.backendWarning(info.backendType)) |words| log.warn("{s}", .{words});
         }
 
         const device = requestDevice(instance, adapter) orelse return error.FailedToGetDevice;
@@ -348,25 +368,17 @@ fn pinSdlVideo() void {
     };
 }
 
-fn backendFromEnv() wgpu.WGPUBackendType {
-    const env = std.c.getenv("ZIGAME_BACKEND") orelse return wgpu.WGPUBackendType_Undefined;
-    const name = std.mem.sliceTo(env, 0);
-    if (std.mem.eql(u8, name, "vulkan")) return wgpu.WGPUBackendType_Vulkan;
-    if (std.mem.eql(u8, name, "d3d12")) return wgpu.WGPUBackendType_D3D12;
-    return wgpu.WGPUBackendType_Undefined;
-}
-
 const max_polls: u32 = 100_000;
 
-fn requestAdapter(instance: wgpu.WGPUInstance, fallback: bool) wgpu.WGPUAdapter {
+fn requestAdapter(instance: wgpu.WGPUInstance, ask: Ask) wgpu.WGPUAdapter {
     var adapter: wgpu.WGPUAdapter = null;
     var settled = false;
     const options = wgpu.WGPURequestAdapterOptions{
         .nextInChain = null,
         .compatibleSurface = null,
         .powerPreference = wgpu.WGPUPowerPreference_HighPerformance,
-        .backendType = backendFromEnv(),
-        .forceFallbackAdapter = @intFromBool(fallback),
+        .backendType = ask.backend,
+        .forceFallbackAdapter = @intFromBool(ask.fallback),
     };
     const Reply = struct { adapter: *wgpu.WGPUAdapter, settled: *bool };
     var reply = Reply{ .adapter = &adapter, .settled = &settled };

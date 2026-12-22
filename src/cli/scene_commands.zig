@@ -9,6 +9,7 @@ const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const headless = @import("../gpu/headless.zig");
 const rows_input = @import("rows_input.zig");
+const video_capture = @import("../ops/video_capture.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -62,6 +63,23 @@ pub fn runScreenshot(init: std.process.Init, invocation: Invocation, out: *Write
     return exit_ok;
 }
 
+/// `capture --progress`: one line per picture, so a program that started the
+/// capture (the editor's `video_maker.zig`) can say how far it is.
+const ProgressPrinter = struct {
+    out: *Writer,
+
+    fn progress(self: *ProgressPrinter) api.CaptureProgress {
+        return .{ .ctx = @ptrCast(self), .reportFn = report };
+    }
+
+    fn report(ctx: *anyopaque, done: u64, total: u64) void {
+        const self: *ProgressPrinter = @ptrCast(@alignCast(ctx));
+        // Nobody reads it any more: the capture goes on.
+        self.out.print(api.CaptureProgress.line_prefix ++ "{d}/{d}\n", .{ done, total }) catch return;
+        self.out.flush() catch {};
+    }
+};
+
 /// `zigame capture <dir> ...` (docs/RENDERING.md → "Capture"): the `capture`
 /// op with a headless renderer — a still, or `--replay` as a sequence and,
 /// with ffmpeg on PATH, a video. Exit 1 when the replay diverged.
@@ -82,18 +100,22 @@ pub fn runCapture(init: std.process.Init, invocation: Invocation, out: *Writer) 
         try std.fmt.allocPrint(arena, ".zigame/captures/{d}", .{now_ms})
     else
         try std.fmt.allocPrint(arena, ".zigame/captures/{d}.png", .{now_ms});
+    // One video file is watched, not printed: a size and a rate it plays at.
+    const is_video = invocation.replay != null and video_capture.isVideoPath(invocation.out orelse "");
+    var printer: ProgressPrinter = .{ .out = out };
     const request = api.CaptureRequest{
         .out = invocation.out orelse default_out,
         // `--out` and `--replay` are the person's own paths: anywhere.
         .allow_outside_project = true,
-        .width = invocation.width orelse 3840,
-        .height = invocation.height orelse 2160,
+        .width = invocation.width orelse if (is_video) 1280 else 3840,
+        .height = invocation.height orelse if (is_video) 720 else 2160,
         .camera = invocation.camera,
         .bookmark = invocation.camera_bookmark,
         .replay = invocation.replay,
-        .fps = invocation.fps orelse 60,
+        .fps = invocation.fps orelse if (is_video) 30 else 60,
         .until = invocation.until,
         .video = !invocation.no_video,
+        .progress = if (invocation.progress) printer.progress() else null,
     };
     const result = session.ops().capture(arena, request) catch |err| switch (err) {
         error.NotFound => {
@@ -116,6 +138,9 @@ pub fn runCapture(init: std.process.Init, invocation: Invocation, out: *Writer) 
         return exit_ok;
     }
     try out.print("{d} frames of {d}x{d} in {s}\n", .{ result.frames, request.width, request.height, result.path });
+    if (is_video and !invocation.no_video and std.ascii.endsWithIgnoreCase(request.out, video_capture.mp4_extension) and !std.ascii.endsWithIgnoreCase(result.path, video_capture.mp4_extension)) {
+        try out.writeAll("no .mp4 (ffmpeg is not on PATH, or it failed: see the log above); the .avi plays as it is\n");
+    }
     switch (result.video) {
         .written => try out.print("video: {s}\n", .{result.video_path}),
         .no_ffmpeg => try out.writeAll("no ffmpeg on PATH: the frames are kept, no video\n"),

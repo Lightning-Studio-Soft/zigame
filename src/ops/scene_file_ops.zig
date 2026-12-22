@@ -264,7 +264,10 @@ pub fn opSaveScene(ctx: *anyopaque, path: []const u8) api.Error!void {
     defer notes.deinit();
     const text = try prefab_mod.writeDocument(self.allocator, &self.prefabs, world, &notes);
     defer self.allocator.free(text);
-    prefab_ops.writeSceneBytes(self.io, absolute, text) catch |err| return fail("save_scene", @errorName(err), error.IoFailed);
+    prefab_ops.writeSceneBytes(self.io, absolute, text) catch |err| {
+        scene_guard.noteFailedWrite(self, path, err);
+        return fail("save_scene", @errorName(err), error.IoFailed);
+    };
     self.scene_files.noteGood(path, text);
     prefab_ops.logPrefabNotes(path, &notes);
     if (self.watcher) |watcher| watcher.confirmWrite(path) catch {};

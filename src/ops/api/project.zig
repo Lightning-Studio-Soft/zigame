@@ -36,12 +36,48 @@ pub const CheckpointRequest = struct {
     /// Who is checkpointing. The default keeps every existing caller writing
     /// `agent: <summary>` byte for byte.
     kind: CheckpointKind = .agent_turn,
+    /// The picture the History list shows for it: a picture file in the project
+    /// (a screenshot already taken), `game`, `editor`, or a saved camera view's
+    /// name or slot. Empty: the engine takes one (docs/HISTORY.md → "Pictures").
+    /// With nothing left to commit it becomes the last checkpoint's.
+    picture: []const u8 = "",
+};
+
+/// What became of `CheckpointRequest.picture`. A checkpoint never fails over
+/// its picture.
+pub const CheckpointPicture = enum {
+    /// None was named: the engine takes its own, where there is a GPU.
+    automatic,
+    /// The named one is the checkpoint's.
+    used,
+    /// No such file in the project.
+    missing,
+    /// The file is not a picture this engine reads.
+    unreadable,
+    /// Neither a picture file nor a saved camera view.
+    unknown_view,
+    /// A camera was named, and this session has no GPU to draw it.
+    no_renderer,
+
+    /// Why the named one was not used, as a sentence for whoever named it;
+    /// empty when there is nothing to say. It promises no other picture: the
+    /// engine takes its own only where there is a GPU.
+    pub fn sentence(self: CheckpointPicture) []const u8 {
+        return switch (self) {
+            .automatic, .used => "",
+            .missing => "no such file in the project, so it was not used",
+            .unreadable => "not a PNG or JPEG the engine reads, so it was not used",
+            .unknown_view => "not used: name a picture file in the project, game, editor or a saved camera view",
+            .no_renderer => "no GPU in this session to draw a camera; name a picture file instead",
+        };
+    }
 };
 
 pub const CheckpointResult = struct {
     /// Full commit sha, or empty when there was nothing to commit.
     commit: []const u8,
     files_changed: u32,
+    picture: CheckpointPicture = .automatic,
 };
 
 // ─── Keep what you tuned while playing ─────────────────────

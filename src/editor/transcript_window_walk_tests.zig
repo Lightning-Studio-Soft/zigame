@@ -157,27 +157,112 @@ test "a viewport with no height yet draws nothing it has measured outside it, an
     try expect(std.mem.indexOfScalar(usize, result.drawn.items, 3) != null);
 }
 
-test "another width or a cleared chat forgets every height; a longer chat keeps them" {
+test "another width keeps every height as a guess to measure again; a cleared chat forgets them; a longer one keeps them" {
     const allocator = std.testing.allocator;
     var heights: Heights = .{};
     defer heights.deinit(allocator);
-    try expect(heights.sync(allocator, 3, 300));
-    heights.note(0, 40);
-    heights.note(2, 60);
-    try expect(heights.sync(allocator, 5, 300));
+    try expect(heights.sync(allocator, 3, 300, 1));
+    try expectEqual(@as(usize, 0), heights.first_new);
+    measured(&heights, 0, 40);
+    measured(&heights, 2, 60);
+    try expect(heights.sync(allocator, 5, 300, 1));
+    try expectEqual(@as(usize, 3), heights.first_new);
     try expectEqual(@as(f32, 40), heights.slice()[0]);
     try expectEqual(@as(f32, 60), heights.slice()[2]);
     try expectEqual(@as(f32, 0), heights.slice()[4]);
-    // The pane was dragged wider: the replies wrap differently.
-    try expect(heights.sync(allocator, 5, 420));
-    for (heights.slice()) |height| try expectEqual(@as(f32, 0), height);
-    heights.note(1, 30);
+    try expect(heights.sure(0) and !heights.sure(1) and heights.sure(2));
+    // The pane was dragged wider: the replies wrap differently, but a column
+    // that forgot its heights would be a screen tall for a pass.
+    const epoch = heights.epoch;
+    try expect(heights.sync(allocator, 5, 420, 1));
+    try expect(heights.epoch != epoch);
+    try expectEqual(@as(f32, 40), heights.slice()[0]);
+    try expect(!heights.sure(0) and !heights.sure(2));
+    // Another scale: the same.
+    measured(&heights, 0, 44);
+    try expect(heights.sync(allocator, 5, 420, 1.75));
+    try expect(!heights.sure(0));
     // `/clear`: fewer entries than remembered.
-    try expect(heights.sync(allocator, 2, 420));
+    try expect(heights.sync(allocator, 2, 420, 1.75));
     for (heights.slice()) |height| try expectEqual(@as(f32, 0), height);
     try expectEqual(@as(usize, 2), heights.slice().len);
     // A note past the end is ignored, never written out of bounds.
     heights.note(9, 10);
+    heights.drew(9, true, 0);
+}
+
+/// Row `index` drawn on two passes running and measured `height`.
+fn measured(heights: *Heights, index: usize, height: f32) void {
+    heights.drew(index, true, 0);
+    heights.note(index, 0);
+    heights.drew(index, false, 0);
+    heights.note(index, height);
+}
+
+test "guessed rows are measured a few a pass, the nearest above the reader first, and each stays picked until it is" {
+    const allocator = std.testing.allocator;
+    var heights: Heights = .{};
+    defer heights.deinit(allocator);
+    const rows: Rows = .{};
+    try expect(heights.sync(allocator, 100, 300, 1));
+    for (0..100) |index| heights.guess(index, 30);
+    heights.plan(60, rows);
+    for (0..100) |index| try expectEqual(index >= 60 - Heights.batch_rows and index < 60, heights.planned(index));
+    // One pass drawn is not measured yet: the same rows again.
+    for (0..100) |index| if (heights.planned(index)) heights.drew(index, true, 0);
+    for (0..100) |index| if (heights.planned(index)) heights.note(index, 30);
+    heights.plan(60, rows);
+    try expect(heights.planned(59) and heights.planned(60 - Heights.batch_rows) and heights.guessing);
+    // Every pass after that: all of them measured in a bounded number.
+    var passes: usize = 0;
+    while (heights.guessing) : (passes += 1) {
+        for (0..100) |index| if (heights.planned(index)) {
+            heights.drew(index, false, 0);
+            heights.note(index, 42);
+        };
+        heights.plan(60, rows);
+    }
+    try expect(passes <= 2 * (100 / Heights.batch_rows + 1));
+    for (heights.slice()) |height| try expectEqual(@as(f32, 42), height);
+}
+
+test "a row that holds other things than it was measured with is a guess again, and is measured again" {
+    var heights: Heights = .{};
+    defer heights.deinit(std.testing.allocator);
+    try expect(heights.sync(std.testing.allocator, 2, 400, 1));
+    try expect(!heights.shownBefore(0));
+    measured(&heights, 0, 90);
+    measured(&heights, 1, 40);
+    try expect(heights.sure(0) and heights.sure(1));
+    // A strip that gained a row of pictures: as tall as they make it, at once.
+    heights.guess(0, 200);
+    try expectEqual(@as(f32, 90), heights.slice()[0]);
+    heights.stale(0);
+    heights.guess(0, 200);
+    try expectEqual(@as(f32, 200), heights.slice()[0]);
+    try expect(!heights.sure(0) and heights.sure(1));
+    // Drawn on the last pass, and not since.
+    try expect(heights.sync(std.testing.allocator, 2, 400, 1));
+    heights.drew(1, false, 12);
+    try expect(heights.sync(std.testing.allocator, 2, 400, 1));
+    try expect(heights.shownBefore(1) and !heights.shownBefore(0));
+    try expect(heights.sync(std.testing.allocator, 2, 400, 1));
+    try expect(!heights.shownBefore(1));
+}
+
+test "rows are laid one under the other, a folded one takes no room, and the row at an offset is the first that ends below it" {
+    const allocator = std.testing.allocator;
+    var heights: Heights = .{};
+    defer heights.deinit(allocator);
+    try expect(heights.sync(allocator, 4, 300, 1));
+    for (0..4) |index| heights.guess(index, 40);
+    const rows: FoldedRows = .{ .from = 1, .to = 2 };
+    try expectEqual(@as(f32, 152), heights.lay(16, 8, rows));
+    try std.testing.expectEqualSlices(f32, &.{ 16, 64, 64, 112 }, heights.tops.items);
+    try expectEqual(@as(?usize, 0), heights.rowAt(0, 8, rows));
+    try expectEqual(@as(?usize, 0), heights.rowAt(60, 8, rows));
+    try expectEqual(@as(?usize, 2), heights.rowAt(64, 8, rows));
+    try expectEqual(@as(?usize, 3), heights.rowAt(5000, 8, rows));
 }
 
 /// Every entry may be skipped; the ones from `from` to `to` have no row.

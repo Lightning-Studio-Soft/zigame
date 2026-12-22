@@ -58,41 +58,236 @@ pub const Band = struct {
 };
 
 /// What the transcript remembers of each entry between passes: the height its
-/// row measured (logical pixels; 0 = never measured), at the column width
-/// those heights were measured at.
+/// row has (logical pixels; 0 = never drawn), whether that height is
+/// **measured** or still a guess, and where the row is laid out.
+///
+/// A height is a guess when the row was never drawn (a long chat reopened:
+/// `guess`) or was last drawn in a column of another width or at another
+/// scale, where its words wrapped differently. A guess is kept until the row
+/// is measured, never thrown away: a column that forgot its heights is a
+/// screen tall for one pass, and whoever was reading it is thrown to its end.
+/// `plan` picks a few guessed rows a pass to be drawn out of sight and
+/// measured, the nearest to the reader first, so a long chat settles within a
+/// second of a resize and no pass draws all of it.
 pub const Heights = struct {
     values: std.ArrayListUnmanaged(f32) = .empty,
-    /// The column's logical width the heights belong to.
+    marks: std.ArrayListUnmanaged(Mark) = .empty,
+    /// Each row's top on this pass, logical pixels from the content's top
+    /// (`lay`). A row that is not there (folded) has the next one's.
+    tops: std.ArrayListUnmanaged(f32) = .empty,
+    /// The same on the pass before (`rise`).
+    before: std.ArrayListUnmanaged(f32) = .empty,
+    /// The column's logical width and the scale the heights belong to.
     width: f32 = 0,
+    scale: f32 = 0,
+    /// Another width or scale so far: a height that changes since is the same
+    /// row laid out anew, not a row that grew.
+    epoch: u32 = 0,
+    /// The first entry the last `sync` added (the count, when it added none).
+    first_new: usize = 0,
+    /// Whether any row's height was still a guess at the last `plan`.
+    guessing: bool = false,
+    /// Passes so far, and where each row was last drawn on screen and on which
+    /// of them (`shownAt`).
+    pass: u32 = 0,
+    shown: std.ArrayListUnmanaged(Shown) = .empty,
+
+    const Shown = struct { pass: u32 = 0, y: f32 = 0 };
+
+    const Mark = packed struct(u8) {
+        /// Measured at this width and scale.
+        sure: bool = false,
+        /// Passes in a row this row was drawn at this width: dvui lays a row
+        /// out before it knows its insides, so the second one measures it.
+        passes: u2 = 0,
+        /// Drawn out of sight on this pass, to be measured (`plan`).
+        planned: bool = false,
+        _: u4 = 0,
+    };
+
+    /// Rows measured out of sight per pass, at most.
+    pub const batch_rows = 24;
 
     pub fn deinit(self: *Heights, allocator: std.mem.Allocator) void {
         self.values.deinit(allocator);
+        self.marks.deinit(allocator);
+        self.tops.deinit(allocator);
+        self.before.deinit(allocator);
+        self.shown.deinit(allocator);
         self.* = .{};
     }
 
-    /// Room for `count` entries in a column `width` logical pixels wide.
-    /// **Another width forgets every height** — a reply's text wraps
-    /// differently, so a remembered height would be a lie the spacer keeps
-    /// telling until the row scrolls into view — and so does a SHORTER
-    /// conversation than remembered (the chat was cleared): those rows are
-    /// drawn and measured afresh on this pass. False when the memory is not
-    /// there; the caller then draws every entry, as before.
-    pub fn sync(self: *Heights, allocator: std.mem.Allocator, count: usize, width: f32) bool {
-        if (count < self.values.items.len or @abs(width - self.width) > 0.25) {
+    /// Room for `count` entries in a column `width` logical pixels wide at
+    /// `scale`. Another width or scale makes every height a guess (above); a
+    /// SHORTER conversation than remembered (the chat was cleared) forgets
+    /// them. False when the memory is not there; the caller then draws every
+    /// entry.
+    pub fn sync(self: *Heights, allocator: std.mem.Allocator, count: usize, width: f32, scale: f32) bool {
+        self.pass +%= 1;
+        if (count < self.values.items.len) {
             self.values.clearRetainingCapacity();
+            self.marks.clearRetainingCapacity();
+            self.shown.clearRetainingCapacity();
+            self.tops.clearRetainingCapacity();
+            self.epoch +%= 1;
+        }
+        if (@abs(width - self.width) > 0.25 or scale != self.scale) {
             self.width = width;
+            self.scale = scale;
+            self.epoch +%= 1;
+            for (self.marks.items) |*mark| mark.* = .{};
+            for (self.values.items) |*height| height.* = self.onGrid(height.*);
         }
         const before = self.values.items.len;
-        if (count > before) {
-            self.values.resize(allocator, count) catch return false;
-            @memset(self.values.items[before..], 0);
-        }
+        self.first_new = before;
+        self.values.ensureTotalCapacity(allocator, count) catch return false;
+        self.marks.ensureTotalCapacity(allocator, count) catch return false;
+        self.shown.ensureTotalCapacity(allocator, count) catch return false;
+        self.tops.ensureTotalCapacity(allocator, count) catch return false;
+        self.before.ensureTotalCapacity(allocator, count) catch return false;
+        self.values.appendNTimesAssumeCapacity(0, count - before);
+        self.marks.appendNTimesAssumeCapacity(.{}, count - before);
+        self.shown.appendNTimesAssumeCapacity(.{}, count - before);
+        // The new ones have no place yet (`lay`).
+        self.before.clearRetainingCapacity();
+        self.before.appendSliceAssumeCapacity(self.tops.items);
+        self.tops.appendNTimesAssumeCapacity(0, count - before);
         return true;
     }
 
-    /// Row `index` measured `height` logical pixels on the last pass.
+    /// Row `index` is about as tall as `height`: what it is laid out at until
+    /// it is drawn. A row left at 0 is drawn on the next pass instead.
+    pub fn guess(self: *Heights, index: usize, height: f32) void {
+        if (index >= self.values.items.len or self.marks.items[index].sure) return;
+        self.values.items[index] = self.onGrid(height);
+    }
+
+    /// A guess on the pixel grid, as every measured row is: the rows under it
+    /// start on a whole pixel, and stay on theirs when another is measured.
+    fn onGrid(self: *const Heights, height: f32) f32 {
+        if (!(self.scale > 0)) return height;
+        return @ceil(height * self.scale - 0.01) / self.scale;
+    }
+
+    /// Row `index` measured `height` logical pixels on the last pass, so that
+    /// is what it is laid out at on this one.
     pub fn note(self: *Heights, index: usize, height: f32) void {
-        if (index < self.values.items.len) self.values.items[index] = height;
+        if (index >= self.values.items.len) return;
+        self.values.items[index] = height;
+        const mark = &self.marks.items[index];
+        if (mark.passes >= 2) {
+            mark.sure = true;
+            mark.planned = false;
+        }
+    }
+
+    /// Row `index` is being drawn, its top `y` physical pixels down the
+    /// screen; `first` when dvui did not know it (it was not drawn on the pass
+    /// before).
+    pub fn drew(self: *Heights, index: usize, first: bool, y: f32) void {
+        if (index >= self.marks.items.len) return;
+        self.shown.items[index] = .{ .pass = self.pass, .y = y };
+        const mark = &self.marks.items[index];
+        mark.passes = if (first) 1 else @min(mark.passes +| 1, 2);
+    }
+
+    /// Row `index` holds other things than it was measured with: its height is a
+    /// guess again.
+    pub fn stale(self: *Heights, index: usize) void {
+        if (index < self.marks.items.len) self.marks.items[index] = .{};
+    }
+
+    /// Whether row `index` was drawn on the pass before this one.
+    pub fn shownBefore(self: *const Heights, index: usize) bool {
+        return index < self.shown.items.len and self.shown.items[index].pass != 0 and self.shown.items[index].pass +% 1 == self.pass;
+    }
+
+    /// Where row `index` was drawn on this pass, physical pixels down the
+    /// screen; null when it was not drawn.
+    pub fn shownAt(self: *const Heights, index: usize) ?f32 {
+        if (index >= self.shown.items.len or self.shown.items[index].pass != self.pass) return null;
+        return self.shown.items[index].y;
+    }
+
+    /// Whether row `index`'s height was measured at this width and scale.
+    pub fn sure(self: *const Heights, index: usize) bool {
+        return index < self.marks.items.len and self.marks.items[index].sure;
+    }
+
+    /// Whether row `index` is drawn on this pass though it is out of sight.
+    pub fn planned(self: *const Heights, index: usize) bool {
+        return index < self.marks.items.len and self.marks.items[index].planned;
+    }
+
+    /// Pick the guessed rows this pass draws out of sight: up to
+    /// `batch_rows`, above entry `near` first, then below it. A row picked
+    /// stays picked until it is measured (two passes).
+    pub fn plan(self: *Heights, near: usize, rows: anytype) void {
+        self.guessing = false;
+        var room: usize = batch_rows;
+        for (self.marks.items) |mark| {
+            if (mark.planned) room -|= 1;
+        }
+        const count = self.marks.items.len;
+        const from = @min(near, count);
+        for (0..count) |step| {
+            const index = if (step < from) from - 1 - step else step;
+            const mark = &self.marks.items[index];
+            if (mark.sure or isHidden(rows, index)) {
+                mark.planned = false;
+                continue;
+            }
+            self.guessing = true;
+            if (mark.planned or room == 0) continue;
+            mark.planned = true;
+            room -= 1;
+        }
+    }
+
+    /// Where every row is on this pass: the first one's top at `top`, `gap`
+    /// between two, logical pixels from the content's top. Returns where the
+    /// last one ends.
+    pub fn lay(self: *Heights, top: f32, gap: f32, rows: anytype) f32 {
+        var y = top;
+        var end = top;
+        for (self.values.items, self.tops.items, 0..) |height, *at, index| {
+            at.* = y;
+            if (isHidden(rows, index)) continue;
+            end = y + height;
+            y = end + gap;
+        }
+        return end;
+    }
+
+    /// How far down this pass's layout takes the rows the pass before had between
+    /// `from` and `to`, at the most of any of them (less than 0: all of them go
+    /// up). A row that covers the whole of it, from over `from` to under `to`, counts
+    /// when none starts in it; null when there is no row at all.
+    pub fn rise(self: *const Heights, from: f32, to: f32, rows: anytype) ?f32 {
+        var most: ?f32 = null;
+        var over: ?f32 = null;
+        for (self.before.items, 0..) |was, index| {
+            if (was >= to or isHidden(rows, index)) continue;
+            const down = self.tops.items[index] - was;
+            if (was < from) {
+                over = down;
+                continue;
+            }
+            most = if (most) |other| @max(other, down) else down;
+        }
+        return most orelse over;
+    }
+
+    /// The first row that ends below `offset` (its gap counted), or the last
+    /// one there is; null when no entry has a row.
+    pub fn rowAt(self: *const Heights, offset: f32, gap: f32, rows: anytype) ?usize {
+        var last: ?usize = null;
+        for (self.values.items, self.tops.items, 0..) |height, top, index| {
+            if (isHidden(rows, index)) continue;
+            last = index;
+            if (top + height + gap > offset) return index;
+        }
+        return last;
     }
 
     /// Every remembered height, by entry.
@@ -178,7 +373,8 @@ pub const Walker = struct {
     }
 };
 
-fn isHidden(rows: anytype, index: usize) bool {
+/// Whether entry `index` has no row (`Walker.next`).
+pub fn isHidden(rows: anytype, index: usize) bool {
     if (comptime !@hasDecl(@TypeOf(rows), "hidden")) return false;
     return rows.hidden(index);
 }

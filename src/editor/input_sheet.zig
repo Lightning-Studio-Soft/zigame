@@ -43,6 +43,7 @@ const haptics = @import("../runtime/haptics.zig");
 const HostInput = @import("../runtime/input_map.zig").HostInput;
 const drawer = @import("inspect_drawer.zig");
 const local_play = @import("input_sheet_local_play.zig");
+const settings_rows = @import("settings_rows.zig");
 const Session = @import("../ops/ops.zig").Session;
 const log = @import("../util/log.zig").scoped(.input);
 
@@ -651,11 +652,12 @@ pub const InputSheet = struct {
     // ─── The draw ───────────────────────────────────────────────────────────
 
     /// Claim a pending binding before its host draws navigation or controls.
-    pub fn prepareInput(self: *InputSheet, session: *Session, allocator: Allocator, host_navigation: ?dvui.Rect.Physical) ?[]const u8 {
+    pub fn prepareInput(self: *InputSheet, session: *Session, allocator: Allocator, host_navigation: []const ?dvui.Rect.Physical) ?[]const u8 {
         // Search, Reset, close and host navigation cancel capture. Keep the
         // press available for those controls, including during mouse capture.
-        for ([_]?dvui.Rect.Physical{ self.filter_rect, self.header_rect, host_navigation }) |area| {
-            if (area) |rect| {
+        for ([_][]const ?dvui.Rect.Physical{ &.{ self.filter_rect, self.header_rect }, host_navigation }) |areas| {
+            for (areas) |area| {
+                const rect = area orelse continue;
                 for (dvui.events()) |event| {
                     if (!event.handled and event.evt == .mouse and event.evt.mouse.action == .press and rect.contains(event.evt.mouse.p)) self.listening = null;
                 }
@@ -705,7 +707,7 @@ pub const InputSheet = struct {
     ) Outcome {
         _ = free;
         const theme = ds.tokens.current;
-        const captured = self.prepareInput(session, allocator, null);
+        const captured = self.prepareInput(session, allocator, &.{});
 
         var sheet = ds.glass(@src())
             .rect(sheet_rect)
@@ -743,6 +745,11 @@ pub const InputSheet = struct {
         if (self.listening == null and session.settingsRevision() != self.seen_revision) self.refresh(session, allocator);
         self.refreshValues(session);
         var outcome: Outcome = if (captured) |caption| .{ .rebound = caption } else .none;
+        // As a page of Settings it keeps that page's column: words start where
+        // its title does, and nothing is wider than another page's cards.
+        const hosted = !show_close;
+        const words_x: f32 = if (hosted) settings_rows.textColumn() - settings_rows.text_inset else 0;
+        const right: f32 = if (hosted) settings_rows.gutter() else 0;
         {
             // ⚠ **A cell of last frame's height, rounded up.** A row whose
             // height comes from a FONT cannot be on the pixel grid, and every
@@ -760,6 +767,7 @@ pub const InputSheet = struct {
                 .expand = .horizontal,
                 .min_size_content = .{ .w = 0, .h = layout.control_height },
                 .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height },
+                .padding = .{ .x = words_x, .w = right },
             });
             defer header.deinit();
             self.header_rect = header.data().rectScale().r;
@@ -798,12 +806,13 @@ pub const InputSheet = struct {
                 .expand = .horizontal,
                 .min_size_content = .{ .h = layout.snap(40) },
                 .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(40) },
+                .margin = .{ .w = right },
                 .tag = filter_tag,
             });
             defer field.deinit();
             self.filter_rect = field.data().rectScale().r;
             const before = self.filter;
-            _ = drawer.textFieldEx(@src(), 0xc00, &self.filter, .{ .fill_cell = true, .placeholder = "Find an action or binding" });
+            _ = drawer.textFieldEx(@src(), 0xc00, &self.filter, .{ .fill_cell = true, .flush_cell = hosted, .placeholder = "Find an action or binding" });
             if (!std.mem.eql(u8, &before, &self.filter)) {
                 self.listening = null;
                 self.scroll.scrollToOffset(.vertical, 0);
@@ -844,7 +853,7 @@ pub const InputSheet = struct {
         // `ui_lint.snapped`).
         var list = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{
             .expand = .horizontal,
-            .padding = ds.paddingEach(0, layout.snap(theme.space_sm), layout.snap(theme.space_sm), 0),
+            .padding = ds.paddingEach(0, if (hosted) right else layout.snap(theme.space_sm), layout.snap(theme.space_sm), 0),
         });
         defer list.deinit();
 

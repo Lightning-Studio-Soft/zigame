@@ -1554,8 +1554,16 @@ test "the inspect drawer blurs the picture it is docked over" {
     const resting = spread(flat.column).low;
     var bare = try std.ArrayList(f32).initCapacity(allocator, flat.column.len);
     defer bare.deinit(allocator);
+    // The largest step from one pixel of bare glass to the next.
+    var steepest: f32 = 0;
+    var above: ?f32 = null;
     for (lit.column, flat.column) |through, wash| {
-        if (@abs(wash - resting) > 1) continue;
+        if (@abs(wash - resting) > 1) {
+            above = null;
+            continue;
+        }
+        if (above) |before| steepest = @max(steepest, @abs(through - before));
+        above = through;
         try bare.append(allocator, through);
     }
 
@@ -1563,8 +1571,8 @@ test "the inspect drawer blurs the picture it is docked over" {
     const without = spread(flat.column);
     const revealed = spread(bare.items);
     std.debug.print(
-        "drawer glass over a live scene: whole column {d:.1} blurred vs {d:.1} opaque over {d} px; on the {d} px of BARE glass the blur reveals {d:.1} ({d:.1}..{d:.1})\n",
-        .{ with.range(), without.range(), lit.column.len, bare.items.len, revealed.range(), revealed.low, revealed.high },
+        "drawer glass over a live scene: whole column {d:.1} blurred vs {d:.1} opaque over {d} px; on the {d} px of BARE glass the blur reveals {d:.1} ({d:.1}..{d:.1}), {d:.2} at most from one pixel to the next\n",
+        .{ with.range(), without.range(), lit.column.len, bare.items.len, revealed.range(), revealed.low, revealed.high, steepest },
     );
 
     // The probe has to be looking at real bare glass for any of this to mean
@@ -1581,7 +1589,10 @@ test "the inspect drawer blurs the picture it is docked over" {
     // 2. And what differs is the SCENE: where the opaque arm is flat, the
     //    blurred one carries the picture's own light.
     try std.testing.expect(revealed.range() > 10);
-    try std.testing.expect(revealed.range() > without.range());
+
+    // 3. BLURRED: the light changes over many pixels. A panel that shows an old
+    //    or a sharp scene steps by about two at the scene's edges.
+    try std.testing.expect(steepest < 1);
 }
 
 test "every glass surface in the editor is open at once without exhausting the uniform ring" {
@@ -2052,7 +2063,7 @@ test "the chrome's icon buttons say what they do and their key on hover: the sce
     const Case = struct { tag: []const u8, words: []const u8, action: ?shortcuts.Action };
     const cases = [_]Case{
         .{ .tag = preview_pane.scene_title_tag, .words = "Scene: main · click to switch", .action = null },
-        .{ .tag = preview_pane.Tool.record.tagName().?, .words = "Record a .replay", .action = .toggle_record },
+        .{ .tag = preview_pane.Tool.record.tagName().?, .words = "Record a video of play", .action = .toggle_record },
         .{ .tag = preview_pane.Tool.snapshot.tagName().?, .words = "Snapshot the live world", .action = .snapshot },
         .{ .tag = preview_pane.logs_toggle_tag, .words = "Logs", .action = .toggle_logs },
         .{ .tag = inspect_drawer.header_add_tag, .words = "Add an entity", .action = .add_entity },

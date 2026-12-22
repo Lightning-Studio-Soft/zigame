@@ -1,4 +1,4 @@
-//! Settings → General → Lanes, driven through the preview pane in the
+//! Settings → Lanes, driven through the preview pane in the
 //! headless harness: the limit's buttons and the upload box change the
 //! person's `lanes.json` (a scratch one, `Host.settings_file`) through
 //! `lane_keep`, the caption names the remote, nothing in the project changes,
@@ -27,7 +27,7 @@ const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 const expectEqualStrings = std.testing.expectEqualStrings;
 
-test "Settings > General > Lanes sets how many lane copies are kept and their upload, in the person's own file, and names the remote, at 1.0 and 1.75" {
+test "Settings > Lanes sets how many lane copies are kept and their upload, in the person's own file, and names the remote, at 1.0 and 1.75" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(1280 * scale), @intFromFloat(900 * scale));
         defer harness.deinit();
@@ -37,6 +37,7 @@ test "Settings > General > Lanes sets how many lane copies are kept and their up
         defer fixture.deinit();
         try fixture.settle(4);
         fixture.preview.openSettings();
+        fixture.preview.settings_sheet.go(.lanes, fixture.session, allocator);
         try fixture.settle(6);
 
         // Read when the sheet opened: the defaults, the remote, no file yet.
@@ -158,7 +159,7 @@ const Fixture = struct {
         return self.harness.window().tags.get(name);
     }
 
-    /// Wheel General down until `tag` is on screen (Lanes is its last section).
+    /// Wheel the page down until `tag` is on screen.
     fn reveal(self: *Fixture, tag: []const u8) !void {
         for (0..60) |_| {
             if (self.tagged(tag)) |found| if (found.visible) return;

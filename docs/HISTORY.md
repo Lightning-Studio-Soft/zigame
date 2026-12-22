@@ -622,6 +622,7 @@ branch"); `history`, `list_versions`, `list_forks`, the two `plan` calls and
 
 | `ops` function | MCP tool | CLI |
 | --- | --- | --- |
+| `checkpoint(allocator, .{ summary, picture })` | `checkpoint` | `zigame checkpoint <dir> <summary> [--picture <p.png>\|game\|editor\|<view>]` |
 | `history(allocator, .{ .limit })` | `history` | `zigame history [dir] [--limit N] [--json]` |
 | `planRollback(allocator, id)` | `plan_rollback` | (printed by `zigame rollback`) |
 | `rollback(allocator, .{ id, choices })` | — **human** | `zigame rollback <dir> <id> …` |
@@ -752,10 +753,39 @@ constants, not copies of them, and `Session.commitDirection` accepts both, so
 Ctrl+Z undoes a direct edit exactly as it undoes a turn. Tests in
 `history_tests.zig` and `history_ops_tests.zig` pin the strings.
 
+## Pictures
+
+A checkpoint's picture is how a person finds the one they want. It is
+`.zigame/thumbs/<short sha>.png`, 352×198, and `ops/checkpoint_pictures.zig` takes
+it: the Session looks at HEAD once a frame, so a checkpoint has a picture whether a
+person, the agent's `checkpoint`, an edit's own `edit:` commit, an undo or another
+process made it; the ones closing the editor makes get theirs before it ends. `zigame
+mcp` takes them too on a machine with a GPU, and `zigame checkpoint` when it is given
+one or told which camera. Without a GPU there are none, and nothing says so; a lane's
+worker takes none either.
+
+**What it shows.** While the game plays, the moment on screen. Stopped, the view of
+the game's own camera; the whole scene when it has none. An edit out of that view is
+framed on what changed: the session keeps a hash of how each entity looks at the
+last picture (`digest.entityLook`), and when only a few differ and none of them is in
+view, the camera goes to them.
+
+**What it costs.** One picture a frame at most, whatever number of checkpoints
+arrived, and all that wait share it; the same pixels write the same bytes again
+without encoding them. The folder keeps the newest 200, and the picture of a named
+version for as long as the version.
+
+**Choosing it.** `checkpoint` takes an optional `picture` (`zigame checkpoint
+<dir> <summary> --picture …`): the path of a screenshot already taken, `game`,
+`editor`, or a saved camera view's name or slot. The agent is told to name the
+screenshot that shows the change best. A picture that cannot be used never stops the
+checkpoint: the answer's `picture` says why, and the automatic one is taken. With
+nothing left to commit, the picture named becomes the last checkpoint's.
+
 ## In the editor
 
 The chat column is the whole door (`src/editor/history_cards.zig` is the pure
-model, `history_thumbs.zig` its one impure half, `chat_pane.zig` draws it;
+model, `history_thumbs.zig` reads the pictures, `chat_pane.zig` draws it;
 docs/EDITOR.md has the
 reference). What it adds to this module:
 
@@ -796,14 +826,9 @@ reference). What it adds to this module:
    clean-account live gate sent a person who had never opened a
    terminal to one (`history_sheet_tests.zig` rolls back through the card and
    reads both).
-4. **Thumbnails.** Every checkpoint the editor makes renders the preview into
-   `.zigame/thumbs/<short sha>.png` through `ops.screenshot` (192×108, editor
-   camera), pruned to the newest 200. They are never load-bearing: a checkpoint
-   made by the CLI or on another machine has none, and the row draws a
-   placeholder — which is also what a rollback, an undo and a redo row show,
-   since none of them is a checkpoint the editor made (verified live: the two
-   rollback rows and the three `Revert`/`Reapply` rows all drew placeholders
-   while the `edit:` rows above and below them drew pictures).
+4. **Pictures.** Every checkpoint made while the editor is open has one, whoever
+   made it ("Pictures", above). A checkpoint without (made on another machine, or
+   with no GPU) shows the icon of its kind on a plate.
 5. **When the strip is told.** Nothing is pushed: the pane compares
    `Session.historyRevision()` once per frame. A rollback rewrites the working
    tree and reloads the scene on the owner thread, so the strip catches up on

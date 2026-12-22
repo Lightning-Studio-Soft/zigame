@@ -8,6 +8,7 @@ const dvui = @import("dvui");
 const api = @import("../ops/api.zig");
 const Session = @import("../ops/ops.zig").Session;
 const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
+const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const inspect_drawer = @import("inspect_drawer.zig");
 const gizmo_mod = @import("gizmo.zig");
 const editor_settings = @import("../project/editor_settings.zig");
@@ -85,6 +86,19 @@ pub fn flushCheckpoint(self: *PreviewPane) void {
     var buffer: [notice_bytes]u8 = undefined;
     const caption = self.pending.take(&buffer) orelse return;
     self.checkpoint(caption);
+}
+
+/// The burst's checkpoint once the editor's window is gone; the scene is in its
+/// file already (`closing_question.zig`).
+pub fn commitLastEdit(self: *PreviewPane) void {
+    var buffer: [notice_bytes]u8 = undefined;
+    const caption = self.pending.take(&buffer) orelse return;
+    const session = self.scene.session;
+    const result = checkpoint_ops.commitFiles(session, self.allocator, .{ .summary = caption, .kind = .direct_edit }, "") catch |err| {
+        log.err("checkpoint: {s}", .{@errorName(err)});
+        return;
+    };
+    Session.freeCheckpointResult(self.allocator, result);
 }
 
 pub fn checkpoint(self: *PreviewPane, caption: []const u8) void {

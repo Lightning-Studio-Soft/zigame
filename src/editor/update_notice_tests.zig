@@ -17,6 +17,7 @@ const ops = @import("../ops/ops.zig");
 const chat_pane = @import("chat_pane.zig");
 const trust_card = @import("trust_card.zig");
 const update_notice = @import("update_notice.zig");
+const settings_rows = @import("settings_rows.zig");
 const engine_release = @import("../package/engine_release.zig");
 const release_tests = @import("../package/engine_release_tests.zig");
 const Context = @import("context.zig").Context;
@@ -105,7 +106,7 @@ const Fixture = struct {
     }
 };
 
-/// Settings → General → Privacy's rows alone, on a sheet-wide column.
+/// Settings → Updates alone, on a sheet-wide column.
 const SettingsRows = struct {
     state: engine_release.State,
     changed: usize = 0,
@@ -113,6 +114,7 @@ const SettingsRows = struct {
     pub fn draw(self: *SettingsRows) void {
         var column = dvui.box(@src(), .{ .dir = .vertical, .gap = 8 }, .{ .expand = .both, .padding = dvui.Rect.all(16) });
         defer column.deinit();
+        settings_rows.beginPage(column.data().contentRect().w, false);
         if (update_notice.drawSettings(&self.state)) self.changed += 1;
     }
 };

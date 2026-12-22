@@ -101,6 +101,7 @@ const Fixture = struct {
     }
 
     fn click(self: *Fixture, tag: []const u8) !void {
+        try @import("settings_pages_tests.zig").reachPage(self.harness, self, tag);
         try self.harness.open();
         errdefer if (self.harness.encoder != null) self.harness.close() catch {};
         try self.harness.moveToTag(tag);
@@ -149,7 +150,7 @@ const Fixture = struct {
     }
 
     fn windowTitle(self: *Fixture) []const u8 {
-        return std.mem.sliceTo(&self.preview.settings_sheet.window_title, 0);
+        return std.mem.sliceTo(&self.preview.settings_sheet.window_page.title, 0);
     }
 
     fn gravityY(self: *Fixture) []const u8 {
@@ -178,7 +179,7 @@ test "an open /settings follows a hand edit of project.json, and keeps the draft
     try fixture.editByHand("gravity", "[0,-3,0]");
     try fixture.settle(2);
     try expectEqualStrings("Edited by hand", fixture.windowTitle());
-    try expectEqualStrings("800", std.mem.sliceTo(&fixture.preview.settings_sheet.window_width, 0));
+    try expectEqualStrings("800", std.mem.sliceTo(&fixture.preview.settings_sheet.window_page.width, 0));
     try expectEqualStrings("-3", fixture.gravityY());
 
     // The person starts editing gravity on the Physics tab and has not

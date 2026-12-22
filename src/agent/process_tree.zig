@@ -35,6 +35,34 @@ pub const start_suspended = is_windows;
 /// leaves the child to a thread of its own (`Orphan`).
 pub const kill_drain_ms: i64 = 300;
 
+/// **What everything the editor stops as it closes gets, together** (docs/
+/// EDITOR.md -> "Closing the editor"): all of it is asked at once, then
+/// waited for until the same two moments, so ten programs take no longer
+/// than one. The window is gone by then: the grace is for a CLI to write
+/// what it keeps, not something a person waits through.
+pub const Grace = struct {
+    /// When a program that still runs is asked again, by a signal
+    /// (`ProcessTree.ask`).
+    ask: std.Io.Timeout,
+    /// When what still runs is killed.
+    kill: std.Io.Timeout,
+
+    pub const ask_ms: i64 = 500;
+    pub const kill_ms: i64 = 1500;
+
+    pub fn start(io: std.Io) Grace {
+        return startWith(io, ask_ms, kill_ms);
+    }
+
+    pub fn startWith(io: std.Io, ask_after_ms: i64, kill_after_ms: i64) Grace {
+        return .{ .ask = after(io, ask_after_ms), .kill = after(io, kill_after_ms) };
+    }
+
+    fn after(io: std.Io, ms: i64) std.Io.Timeout {
+        return (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } }).toDeadline(io);
+    }
+};
+
 /// A child's tree: on Windows its job object.
 pub const ProcessTree = struct {
     job: if (is_windows) ?std.os.windows.HANDLE else void = if (is_windows) null else {},
@@ -76,6 +104,17 @@ pub const ProcessTree = struct {
             if (whole) std.posix.kill(-id, .KILL) catch |err| log.debug("a process group was gone: {s}", .{@errorName(err)});
             std.posix.kill(id, .KILL) catch |err| log.debug("a process was gone: {s}", .{@errorName(err)});
         }
+    }
+
+    /// Asks the child, and only it, to end (SIGTERM), so that it ends what it
+    /// started itself: an agent CLI's shells lead sessions of their own, which
+    /// a kill of its group does not reach. Windows has no such signal, and its
+    /// job object holds them all.
+    pub fn ask(self: *const ProcessTree, child: *const std.process.Child) void {
+        _ = self;
+        if (is_windows) return;
+        const id = child.id orelse return;
+        std.posix.kill(id, .TERM) catch |err| log.debug("a process was gone: {s}", .{@errorName(err)});
     }
 
     /// Closes the job object (Windows) once the child is reaped, or given up

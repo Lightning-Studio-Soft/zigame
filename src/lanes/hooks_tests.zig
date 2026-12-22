@@ -585,3 +585,65 @@ fn fetch(arena: std.mem.Allocator, url: []const u8, method: std.http.Method, tok
     });
     return .{ .status = fetched.status, .body = response.written() };
 }
+
+/// A turn that refuses the CLI's own tools, or does not.
+const FakeTurn = struct {
+    reason: ?[]const u8 = null,
+
+    fn gate(self: *FakeTurn) hooks_mod.TurnGate {
+        return .{ .ctx = self, .refuses = refuses };
+    }
+    fn refuses(ctx: *anyopaque) ?[]const u8 {
+        const self: *FakeTurn = @ptrCast(@alignCast(ctx));
+        return self.reason;
+    }
+};
+
+test "a turn that refuses changes is refused at the hook for the CLI's own files and shells on the main copy; its plan file, the web and reading go on" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    try fixture.makeLane();
+    const arena = fixture.arena_state.allocator();
+    const folder = try std.fs.path.join(arena, &.{ fixture.root, ".claude", "worktrees", lane_name });
+    const on_main = try pathInput(arena, "file_path", try std.fs.path.join(arena, &.{ fixture.root, "scripts", "fox.lua" }));
+    const in_lane = try pathInput(arena, "file_path", try std.fs.path.join(arena, &.{ folder, "fox.lua" }));
+    const plan_file = try pathInput(arena, "file_path", "/home/someone/.claude/plans/quiet-fox.md");
+    const shell = "{\"command\":\"zig build\"}";
+
+    var turn: FakeTurn = .{ .reason = "this is a plan turn" };
+    fixture.hooks.turn_gate = turn.gate();
+    const Call = struct { id: []const u8, kind: []const u8, cwd: []const u8, tool: []const u8, input: []const u8, refused: bool };
+    const calls = [_]Call{
+        .{ .id = "", .kind = "", .cwd = fixture.root, .tool = "Write", .input = on_main, .refused = true },
+        .{ .id = "", .kind = "", .cwd = fixture.root, .tool = "Edit", .input = on_main, .refused = true },
+        .{ .id = "", .kind = "", .cwd = fixture.root, .tool = "Bash", .input = shell, .refused = true },
+        // Another subagent, and a lane's reaching out of its copy.
+        .{ .id = "b00000000000000000", .kind = "Explore", .cwd = fixture.root, .tool = "Edit", .input = on_main, .refused = true },
+        .{ .id = agent_id, .kind = "lane", .cwd = folder, .tool = "Edit", .input = on_main, .refused = true },
+        // A lane works in its own copy; the plan file is planning; the web and
+        // reading change nothing.
+        .{ .id = agent_id, .kind = "lane", .cwd = folder, .tool = "Edit", .input = in_lane, .refused = false },
+        .{ .id = "", .kind = "", .cwd = fixture.root, .tool = "Write", .input = plan_file, .refused = false },
+        .{ .id = "", .kind = "", .cwd = fixture.root, .tool = "WebFetch", .input = "{\"url\":\"https://example.com\"}", .refused = false },
+        .{ .id = "", .kind = "", .cwd = fixture.root, .tool = "Read", .input = on_main, .refused = false },
+    };
+    for (calls, 0..) |call, index| {
+        const reply = try ownCall(&fixture, call.id, call.kind, call.cwd, call.tool, call.input, try std.fmt.allocPrint(arena, "toolu_gate_{d}", .{index}));
+        const refused = std.mem.indexOf(u8, reply.body, "\"permissionDecision\":\"deny\"") != null;
+        if (refused != call.refused) std.debug.print("{s} by \"{s}\": {s}\n", .{ call.tool, call.kind, reply.body });
+        try expectEqual(call.refused, refused);
+        if (refused) try expect(std.mem.indexOf(u8, reply.body, "this is a plan turn") != null) else try expectEqualStrings("{}", reply.body);
+    }
+
+    // Approved, or any other turn: no decision, as with no gate at all.
+    turn.reason = null;
+    try expectEqualStrings("{}", (try ownCall(&fixture, "", "", fixture.root, "Write", on_main, "toolu_after")).body);
+    fixture.hooks.turn_gate = null;
+    try expectEqualStrings("{}", (try ownCall(&fixture, "", "", fixture.root, "Write", on_main, "toolu_none")).body);
+}
+
+test "the plan file is a .md straight in a folder named plans, nothing else" {
+    for ([_][]const u8{ "/home/someone/.claude/plans/quiet-fox.md", "C:\\Users\\someone\\.claude\\plans\\quiet-fox.md" }) |path| try expect(hooks_mod.isPlanFile(path));
+    for ([_][]const u8{ "", "quiet-fox.md", "/game/plans/run.lua", "/game/plans/deep/a.md", "/game/myplans/a.md", "/game/scripts/fox.lua" }) |path| try expect(!hooks_mod.isPlanFile(path));
+}

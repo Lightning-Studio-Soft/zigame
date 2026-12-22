@@ -21,7 +21,9 @@ const Context = @import("context.zig").Context;
 const chat_pane = @import("chat_pane.zig");
 const chat_subagents = @import("chat_subagents.zig");
 const chat_activity = @import("chat_activity.zig");
+const chat_pictures = @import("chat_pictures.zig");
 const chat_runs = @import("chat_runs.zig");
+const transcript_scroll = @import("transcript_scroll.zig");
 const ChatPane = chat_pane.ChatPane;
 const thinking_tag = chat_pane.thinking_tag;
 const messages_tag = chat_pane.messages_tag;
@@ -35,7 +37,7 @@ const drawMentionChips = ChatPane.drawMentionChips;
 
 pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
     const theme = ds.tokens.current;
-    chat_activity.syncMotion(self, ctx);
+    const fresh = chat_activity.syncMotion(self, ctx);
     // dvui's scroll container reports its whole content height as its minimum
     // size; this box caps what the column sees so the composer keeps its room.
     var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{
@@ -50,10 +52,17 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
         .expand = .both,
         .max_size_content = .{ .w = dvui.max_float_safe, .h = 25 },
     });
-    var scroll = ds.scrollArea(@src()).expand(.both).draw();
+    // The area is the transcript's own to move (`transcript_scroll.zig`): the
+    // bar, the wheel and the keys ask, `placeTranscript` writes.
+    self.scroll_bar.viewport = .{ .y = self.scroll.bar_wrote, .h = self.scroll.bar.viewport };
+    self.scroll_bar.virtual_size = .{ .h = self.scroll.bar.height };
+    var scroll = ds.scrollArea(@src()).expand(.both).owned(&self.scroll_info, &self.scroll_bar).draw();
     const info = scroll.sa.si;
+    const container = &scroll.sa.scroll.?;
     const area = scroll.sa.data().rectScale().r;
 
+    // A wheel turned up over the transcript is a person reading, even where it
+    // turns a list inside a card and not the transcript itself.
     for (dvui.events()) |*event| {
         if (event.evt != .mouse) continue;
         const mouse = event.evt.mouse;
@@ -65,35 +74,13 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
             else => {},
         }
     }
-    // â  **Snapped.** Everything in a scroll area is drawn at
-    // `position - offset`, so a fractional offset takes every card, row and
-    // border in the transcript off the physical pixel grid at once â one
-    // number, 0.29 of a pixel, and the whole column is soft at 175 %.
-    // DOWN, not to the nearest: the container clamps the offset to the
-    // content's own maximum on the way out, so rounding up would be clamped
-    // straight back to the fraction it started from.
-    // …except under the trust card, which is read from its top: at 175 %
-    // the bottom of a long card is its buttons, and the list above them is
-    // what the person must see before choosing.
-    // **It glides** (`chat_motion.Glide`): a new end is reached over the
-    // design system's normal duration, never in one frame.
-    // While the New messages button leaves, the transcript's end rises by
-    // what is left of it: an offset short of that end aims at where the end
-    // will be, so the end never comes back down past it.
-    if (self.stick_to_bottom and self.trust_prompt == null) {
-        const current = info.offset(.vertical);
-        const end = info.scrollMax(.vertical);
-        const after = end - chat_activity.pillHeight(self);
-        const target = layout.snapDown(if (current <= after) after else end);
-        const next = self.motion.follow(current, target, chat_activity.reduced(self));
-        info.scrollToOffset(.vertical, if (next >= target) target else @max(current, layout.snapDown(next)));
-    } else self.motion.glide.running = false;
-    self.motion.unmeasured = false;
-    self.motion.scroll = .{ .offset = info.offset(.vertical), .max = info.scrollMax(.vertical), .viewport = info.viewport.h };
 
     const focused_before = dvui.lastFocusedIdInFrame();
+    // What stands over the conversation, in a box of its own: how tall it is
+    // on this pass says where the first row starts (`placeTranscript`).
+    var above_drawn = false;
     {
-        var list = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{
+        var above = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{
             .expand = .horizontal,
             // ⚠ `ds.padding`, never a raw `dvui.Rect.all` — an inset is
             // what positions everything after it, and a value that is a
@@ -102,9 +89,10 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
             // `12198d5` pins that as a test: the same button inside a box
             // padded `Rect.all(5)` reports `snapped`, inside `ds.padding(5)`
             // it does not).
-            .padding = ds.padding(theme.space_md),
+            .padding = ds.paddingEach(theme.space_md, theme.space_md, 0, theme.space_md),
         });
-        defer list.deinit();
+        defer above.deinit();
+        defer above_drawn = above.packed_children > 0;
         // The trust card comes first: nothing of the folder's runs, the
         // agent included, until it is answered.
         if (self.trust_prompt) |prompt| {
@@ -135,6 +123,13 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
         if (self.trust_prompt == null and !self.setupCardShown() and prompt_chips.shouldShow(self.example_prompts.count, self.hasUserMessage(), self.composerIsEmpty())) {
             if (prompt_chips.draw(&self.example_prompts)) |index| self.fillComposer(self.example_prompts.get(index));
         }
+    }
+    const padding = ds.paddingEach(if (above_drawn) theme.space_sm else 0, theme.space_md, theme.space_md, theme.space_md);
+    placeTranscript(self, info, container, container.nextVirtualSize.h + padding.y, scroll.bar_held, fresh);
+    {
+        var list = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{ .expand = .horizontal, .padding = padding });
+        defer list.deinit();
+        self.transcript_list = list.data().id;
         // The newest console and sign-in cards carry the tags (unique in a
         // frame).
         self.newest_console = null;
@@ -171,13 +166,182 @@ pub fn drawMessages(self: *ChatPane, ctx: *Context) void {
         self.stick_to_bottom = true;
     }
     self.keyboard_in_transcript = keyboard_here;
-    const at_bottom = info.scrollMax(.vertical) - info.offset(.vertical) < 2.0;
-    if (!self.stick_to_bottom and at_bottom and ctx.now >= self.unstuck_until) self.stick_to_bottom = true;
+    answerHomeEnd(self, container);
     scroll.deinit();
     holder.deinit();
     chat_activity.drawNewMessages(self);
-    // A chat in motion asks for the next frame; a still one for nothing.
-    if (self.motion.animating(self.isBusy())) dvui.refresh(null, @src(), null);
+    // A chat in motion asks for the next frame; a still one for nothing. Nor
+    // is it still while rows out of sight are being measured, or the bar's
+    // thumb is on its way.
+    if (self.motion.animating(self.isBusy()) or self.transcript_heights.guessing or self.scroll.bar.moving) dvui.refresh(null, @src(), null);
+}
+
+/// **Put the transcript where it goes on this pass**, before its rows are
+/// laid out (`transcript_scroll.zig`): the rows' heights as dvui measured them
+/// on the pass before, where each is now, and the offset that keeps what is
+/// read in place or follows the end. `top` is where the first row starts,
+/// logical px from the content's top, and `held` whether a hand is on the bar.
+///
+/// The offset is **on the pixel grid**: everything in a scroll area is drawn
+/// at `position - offset`, so a fractional one takes every card, row and
+/// border in the transcript off the physical pixels at once (0.29 of a pixel,
+/// and the whole column is soft at 175 %).
+fn placeTranscript(self: *ChatPane, info: *dvui.ScrollInfo, container: *dvui.ScrollContainerWidget, top: f32, held: bool, fresh: bool) void {
+    const scale = dvui.windowNaturalScale();
+    const gap = ds.tokens.current.space_sm;
+    const entries = self.convo.entries.items;
+    const rows: TranscriptRows = .{ .pane = self };
+    const heights = &self.transcript_heights;
+    // Calls to one tool in a row are one card (`chat_runs.zig`).
+    self.runs.sync(self.allocator, entries, rows) catch {};
+    self.transcript_kept = heights.sync(self.allocator, entries.len, info.viewport.w, scale);
+    // What every row measured on the pass before; a row that was not drawn
+    // keeps the height it measured when it last was.
+    if (self.transcript_column) |column| for (0..heights.slice().len) |index| {
+        if (dvui.minSizeGet(column.extendId(entryRowSrc(), index))) |size| heights.note(index, size.h);
+    };
+    holdReplies(self);
+    // A long chat reopened: all but its newest rows are guessed, and measured
+    // a few at a time (`Heights.plan`).
+    if (entries.len - heights.first_new > drawn_at_once) {
+        for (entries[heights.first_new .. entries.len - drawn_at_once], heights.first_new..) |*entry, index| {
+            heights.guess(index, guessedHeight(entry, info.viewport.w));
+        }
+    }
+    // A strip that gained a picture (or lost some to an opened run) is as tall
+    // as its pictures make it, drawn or not; a card that becomes a strip
+    // shrinks to it (`chat_motion.Collapse`).
+    for (0..heights.slice().len) |index| {
+        const had = self.runs.changed(index) orelse continue;
+        const strip = self.runs.stripAt(index) orelse continue;
+        if (had == 1 and heights.shownBefore(index)) chat_activity.collapseRow(self, index);
+        heights.stale(index);
+        if (self.transcript_room > 0) heights.guess(index, chat_pictures.stripHeight(self, strip, self.transcript_room));
+    }
+    // What is under the rows (the steps under way) is as tall as it was on the pass
+    // before; the rows, and the line that says what the turn is doing, are as tall
+    // as they are on this one. dvui only knows the whole of the pass before, and an end that is a pass
+    // late is a view past the end of rows that just got shorter.
+    const rows_end = heights.lay(top, gap, rows);
+    var content = info.virtual_size.h;
+    if (self.transcript_column) |column| if (dvui.minSizeGet(column)) |rows_before| {
+        const under = content - self.transcript_top - rows_before.h;
+        const line = chat_activity.lineHeight(self) - self.motion.line_laid;
+        const whole = rows_end + @max(0, under + line);
+        // Less than a pixel is rounding: dvui's own number, which it clamps to.
+        if (@abs(whole - content) * scale >= 1) content = whole;
+    };
+    self.transcript_top = top;
+    // dvui takes an offset past the end it knows back up, a little a pass, which
+    // would read as the person scrolling.
+    info.virtual_size.h = content;
+    // dvui lays a box out by what was in it on the pass before. Told what is in
+    // these two on this one, it squeezes no row that just came or grew, and what
+    // is under rows that got shorter comes up with them.
+    if (self.transcript_kept) {
+        if (self.transcript_column) |column| rememberHeight(column, rows_end - top);
+        if (self.transcript_list) |list| rememberHeight(list, content - container.nextVirtualSize.h);
+    }
+    const input: transcript_scroll.Input = .{
+        .offset = info.offset(.vertical),
+        .max = @max(0, content - info.viewport.h),
+        .viewport = info.viewport.h,
+        .heights = heights,
+        .returning = chat_activity.leaving(self),
+        // The trust card is read from its top: the bottom of a long one is its
+        // buttons, and the list above them is what the person must see before
+        // choosing.
+        .may_follow = self.trust_prompt == null,
+        .reduced = chat_activity.reduced(self),
+        .scale = scale,
+    };
+    const offset = self.scroll.place(input, rows, &self.motion, &self.stick_to_bottom, &self.unstuck_until, self.scroll_bar.viewport.y, held);
+    if (heights.rowAt(offset, gap, rows)) |near| heights.plan(near, rows);
+    self.scroll.showBar(input, self.stick_to_bottom, if (fresh) self.motion.dt() else 0);
+    info.viewport.y = offset;
+    // Where dvui draws the rows from: it took the offset when the area was
+    // made, before it was placed.
+    container.frame_viewport.y = offset;
+    self.motion.unmeasured = false;
+    self.motion.scroll = .{ .offset = offset, .max = input.max, .viewport = input.viewport };
+}
+
+/// The height dvui gives widget `id` when it is made again.
+fn rememberHeight(id: dvui.Id, height: f32) void {
+    if (dvui.currentWindow().min_sizes.getPtr(id)) |size| size.h = @max(0, height);
+}
+
+/// A reply whose words still arrive takes what it measured on two passes running
+/// (`chat_motion.Ratchet`), which its row's own measure does not say. Asked
+/// before the rows are laid out: a row that takes a line more than the layout
+/// has takes everything under it down for a pass.
+fn holdReplies(self: *ChatPane) void {
+    const column = self.transcript_column orelse return;
+    const ratchet = &self.motion.ratchet;
+    for (self.convo.entries.items, 0..) |*entry, index| {
+        if (entry.* != .assistant) continue;
+        const live = entry.assistant.streaming or self.motion.reveal.revealing(index);
+        if (!live and ratchet.index != index) continue;
+        const row_id = column.extendId(entryRowSrc(), index);
+        const measured: ?f32 = if (dvui.minSizeGet(row_id.extendId(replySrc(), index))) |size| size.h else null;
+        ratchet.note(index, live, self.transcript_room, measured);
+        if (dvui.minSizeGet(row_id) == null) continue;
+        if (ratchet.held(index)) |height| self.transcript_heights.note(index, height);
+    }
+}
+
+/// Whether an entry's card is open, for the kinds a person opens.
+fn isOpen(entry: *const conversation.Entry) bool {
+    return switch (entry.*) {
+        .tool => |tool| tool.expanded,
+        .thinking => |thinking| thinking.expanded,
+        .err => |failure| failure.expanded,
+        .checkpoint => |checkpoint| checkpoint.expanded,
+        else => false,
+    };
+}
+
+/// How many rows that arrive in one pass are drawn on it, the newest ones:
+/// more than a tall window shows.
+const drawn_at_once = 64;
+
+/// About how tall an entry's row will be, before it was ever drawn: only the
+/// scroll bar's length shows it, until the row is measured.
+fn guessedHeight(entry: *const conversation.Entry, width: f32) f32 {
+    const theme = ds.tokens.current;
+    const line = @as(f32, @floatFromInt(theme.font_size_md)) * 1.5;
+    return switch (entry.*) {
+        .user => |user| line * wrappedLines(user.text, width) + 2 * theme.space_sm,
+        .assistant => |*assistant| line * wrappedLines(assistant.shown(), width),
+        .system => |system| line * wrappedLines(system.text, width),
+        .screenshot => |*shot| chat_pictures.cardHeight(shot, width),
+        else => layout.control_height + theme.space_sm,
+    };
+}
+
+/// About how many lines `text` takes in a column `width` wide.
+fn wrappedLines(text: []const u8, width: f32) f32 {
+    // A letter of the body font is about half as wide as it is tall.
+    const letters = @max(8, width / (@as(f32, @floatFromInt(ds.tokens.current.font_size_md)) * 0.5));
+    var count: f32 = 0;
+    var lines = std.mem.splitScalar(u8, text, '\n');
+    while (lines.next()) |one| count += @max(1, @ceil(@as(f32, @floatFromInt(one.len)) / letters));
+    return count;
+}
+
+/// Home and End, for a person in the transcript: its top, and its end, which
+/// it follows again. After the cards, whose own fields use both keys.
+fn answerHomeEnd(self: *ChatPane, container: *dvui.ScrollContainerWidget) void {
+    const focus = dvui.lastFocusedIdInFrameSince(container.last_focus);
+    for (dvui.events()) |*event| {
+        if (event.handled or event.evt != .key) continue;
+        const key = event.evt.key;
+        if (key.action != .down or (key.code != .home and key.code != .end)) continue;
+        if (!dvui.eventMatch(event, .{ .id = container.data().id, .focus_id = focus, .r = container.data().borderRectScale().r })) continue;
+        event.handle(@src(), container.data());
+        self.scroll.asked = if (key.code == .home) .top else .end;
+        dvui.refresh(null, @src(), container.data().id);
+    }
 }
 
 /// One entry of the transcript, in a row of its own.
@@ -237,25 +401,18 @@ pub fn drawEntries(self: *ChatPane, viewport: dvui.Rect.Physical) void {
     const theme = ds.tokens.current;
     var column = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_sm }, .{ .expand = .horizontal });
     defer column.deinit();
+    self.transcript_column = column.data().id;
+    self.transcript_room = column.data().contentRect().w;
+    self.reply_pictures.follow(self);
     const content = column.data().contentRectScale();
     const scale = if (content.s > 0) content.s else 1;
-    const windowed = !self.draw_whole_transcript and
-        self.transcript_heights.sync(self.allocator, entries.len, content.r.w / scale);
-    // Calls to one tool in a row are one card (`chat_runs.zig`).
-    self.runs.sync(self.allocator, entries, TranscriptRows{ .pane = self }) catch {};
-    if (!windowed) {
+    if (self.draw_whole_transcript or !self.transcript_kept) {
         for (entries, 0..) |*entry, index| {
             if (self.runs.hidden(index)) continue;
             self.drawEntry(entry, index);
             self.transcript_drawn += 1;
         }
         return;
-    }
-    // What every row measured on the pass before; a row that was not
-    // drawn keeps the height it measured when it last was.
-    const column_id = column.data().id;
-    for (0..entries.len) |index| {
-        if (dvui.minSizeGet(column_id.extendId(entryRowSrc(), index))) |size| self.transcript_heights.note(index, size.h);
     }
     var walker: transcript_window.Walker = .{
         .heights = self.transcript_heights.slice(),
@@ -271,8 +428,14 @@ pub fn drawEntries(self: *ChatPane, viewport: dvui.Rect.Physical) void {
             self.transcript_drawn += 1;
         },
         .spacer => |run| {
+            // dvui lays a box out at the larger of the size it is given and the
+            // one it had: a spacer known by its place alone kept its old height
+            // for a pass whenever it shrank (the reader scrolled up, a card above
+            // folded), and everything under it dropped and came back. Another
+            // height is another spacer.
+            const height_bits: u32 = @bitCast(run.height);
             var spacer = dvui.box(@src(), .{}, .{
-                .id_extra = run.first,
+                .id_extra = run.first *% 0x10001 +% height_bits,
                 .expand = .horizontal,
                 .min_size_content = .{ .w = 0, .h = run.height },
             });
@@ -291,6 +454,8 @@ pub const TranscriptRows = struct {
 
     pub fn canSkip(self: TranscriptRows, index: usize) bool {
         const pane = self.pane;
+        // One of the rows measured out of sight on this pass.
+        if (pane.transcript_heights.planned(index)) return false;
         return switch (pane.convo.entries.items[index]) {
             .user, .system, .tool, .screenshot, .todo, .events, .comparison => true,
             .assistant => |assistant| !assistant.streaming,
@@ -301,7 +466,8 @@ pub const TranscriptRows = struct {
         };
     }
 
-    /// A call folded into an earlier call's closed card has no row.
+    /// A call folded into an earlier call's closed card has no row, nor has a
+    /// picture in an earlier one's strip.
     pub fn hidden(self: TranscriptRows, index: usize) bool {
         return self.pane.runs.hidden(index);
     }
@@ -399,21 +565,24 @@ fn drawToolCard(self: *ChatPane, tool: *conversation.Tool, index: usize) void {
 
 /// **A run of calls to one tool, folded** (`chat_runs.zig`): one card,
 /// "set_component ×452 · 140 entities", its dot working while the newest
-/// call runs. A click opens the run: each call is a row of its own again,
+/// call runs. Several tools that play and look are "playtest ×14 · step ×6,
+/// screenshot ×6, …". A click opens the run: each call is a row of its own again,
 /// under this card, and the transcript's window draws the ones in sight.
 /// Opening it stops the follow, so the rows it opens stay where they are.
 fn drawRunCard(self: *ChatPane, run: chat_runs.Run) void {
     const entries = self.convo.entries.items;
     const first = &entries[run.first].tool;
-    const newest = &entries[run.first + run.count - 1].tool;
+    const newest = &entries[run.last].tool;
     const tally = self.runs.tally(self.allocator, entries, run);
+    var parts_buffer: [160]u8 = undefined;
+    const about = if (tally.mixed) self.runs.parts(entries, run, &parts_buffer) else newest.summary;
     var title_buffer: [128]u8 = undefined;
     var summary_buffer: [160]u8 = undefined;
     var details_buffer: [64]u8 = undefined;
     const details = std.fmt.bufPrint(&details_buffer, "{d} calls, the newest last", .{run.count}) catch "";
     var open = self.runs.isOpen(run.first);
     const was_open = open;
-    ds.chat.toolCard(@src(), chat_runs.title(first.name, run.count, &title_buffer), chat_runs.summary(tally, newest.summary, &summary_buffer), tally.status)
+    ds.chat.toolCard(@src(), chat_runs.title(if (tally.mixed) chat_runs.play_name else first.name, run.count, &title_buffer), chat_runs.summary(tally, about, &summary_buffer), tally.status)
         .details(details)
         .expanded(&open)
         .idExtra(run.first)
@@ -484,26 +653,19 @@ pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void
     const fade = if (chat_activity.reduced(self)) 1 else self.motion.fades.alpha(index, self.motion.now);
     const alpha_before: ?f32 = if (fade < 1) dvui.alpha(fade) else null;
     defer if (alpha_before) |alpha| dvui.alphaSet(alpha);
-    // A reply whose words still arrive takes what it measured on two passes
-    // running (`chat_motion.Ratchet`): what the reply itself measured, which
-    // its row may not show.
-    if (entry.* == .assistant) {
-        const column = dvui.parentGet().data();
-        const reply_id = column.id.extendId(entryRowSrc(), index).extendId(replySrc(), index);
-        const measured: ?f32 = if (dvui.minSizeGet(reply_id)) |size| size.h else null;
-        const live = entry.assistant.streaming or self.motion.reveal.revealing(index);
-        self.motion.ratchet.note(index, live, column.contentRect().w, measured);
-    }
     var row = self.entryRow(index);
     defer row.deinit();
     // A row laid out at a height it did not measure (`entryRow`) shows only
     // that much of itself; one not measured yet makes the transcript's end
     // provisional (`chat_motion.Motion.unmeasured`).
     const first_pass = dvui.minSizeGet(row.data().id) == null;
+    self.transcript_heights.drew(index, first_pass, row.data().rectScale().r.y);
     const held = self.motion.ratchet.held(index);
     if (first_pass or held == @as(f32, 0)) self.motion.unmeasured = true;
     const clip_before: ?dvui.Rect.Physical = if ((first_pass and hidesFirstPass(self)) or held != null) dvui.clip(row.data().borderRectScale().r) else null;
     defer if (clip_before) |clip| dvui.clipSet(clip);
+    const open_before = isOpen(entry);
+    defer if (!open_before and isOpen(entry)) self.scroll.personOpened();
     switch (entry.*) {
         .user => |user| {
             ds.chat.message(@src(), .user, user.text).idExtra(index).draw();
@@ -520,6 +682,7 @@ pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void
             // transcript jumped back by it; the activity line says "Writing…".
             ds.chat.message(replySrc(), .assistant, self.motion.reveal.cut(index, assistant.shown()))
                 .paths(links.filter())
+                .images(chat_pictures.resolver(self))
                 .clicked(&clicked)
                 .idExtra(index)
                 .draw();
@@ -574,7 +737,9 @@ pub fn drawEntry(self: *ChatPane, entry: *conversation.Entry, index: usize) void
             // Never wider than the row: a picture at its natural size is
             // narrowed to the column, never drawn past it.
             const room = dvui.parentGet().data().contentRect().w;
-            if (ds.chat.screenshotCard(@src(), screenshot.caption, screenshot.image).maxWidth(chat_documents.cardWidth(room)).idExtra(index).draw()) {
+            if (self.runs.stripAt(index)) |strip| {
+                chat_pictures.drawStrip(self, strip, room);
+            } else if (ds.chat.screenshotCard(@src(), chat_pictures.title(&screenshot), screenshot.image).maxWidth(chat_documents.cardWidth(room)).idExtra(index).draw()) {
                 self.queue(.{ .screenshot = index });
             }
         },

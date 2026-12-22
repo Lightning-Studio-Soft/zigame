@@ -20,6 +20,11 @@ const Project = @import("../project/project.zig").Project;
 
 /// The sheet's close button.
 pub const close_tag = "document-sheet-close";
+/// The buttons to the chat's picture before and after an open one, and the
+/// words that say which it is.
+pub const previous_tag = "document-sheet-previous";
+pub const next_tag = "document-sheet-next";
+pub const place_tag = "document-sheet-place";
 /// The sheet's body (the scrolling page, or the picture's frame).
 pub const viewport_tag = "document-sheet-viewport";
 /// The picture, when the sheet shows one.
@@ -46,7 +51,14 @@ pub const Action = union(enum) {
     /// A link in the document: its target as written (a path, or a web
     /// address), borrowed from the sheet until the pane copies it.
     open: []const u8,
+    /// The chat's picture before this one, and after it.
+    previous,
+    next,
 };
+
+/// Which of the chat's pictures an open one is (`chat_pictures.zig`): entry
+/// `entry`'s (a reply's `nth`), the `number`th of `count`.
+pub const Place = struct { entry: usize, nth: usize = 0, number: usize, count: usize };
 
 /// One open document.
 pub const Sheet = struct {
@@ -64,6 +76,12 @@ pub const Sheet = struct {
     lines: []const []const u8 = &.{},
     /// How many lines the file has in all.
     line_count: usize = 0,
+    /// Where an open picture is among the chat's, when the chat shows it: the
+    /// arrows go on from there.
+    place: ?Place = null,
+    /// The sheet's own window, once drawn: the arrow keys are its own only
+    /// while it has the keyboard.
+    subwindow: ?dvui.Id = null,
     /// A decoded picture the sheet owns (with `allocator`).
     picture: ?chat_images.Picture = null,
     /// A picture the caller owns and outlives the sheet (the demo's pixels).
@@ -368,6 +386,7 @@ pub fn draw(sheet: *Sheet, column: dvui.Rect.Physical, scene: ds.GlassSceneHandl
     defer panel.deinit();
     if (panel.floater) |floating| {
         const id = floating.data().id;
+        sheet.subwindow = id;
         if (dvui.firstFrame(id) and sheet.focus_on_open) dvui.focusSubwindow(id, null);
         const bounds = floating.data().rectScale().r;
         for (dvui.events()) |*event| {
@@ -390,6 +409,17 @@ pub fn draw(sheet: *Sheet, column: dvui.Rect.Physical, scene: ds.GlassSceneHandl
             .gravity_y = 0.5,
             .expand = .horizontal,
         });
+        if (sheet.place) |place| if (place.count > 1) {
+            var buffer: [48]u8 = undefined;
+            dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buffer, "{d} of {d}", .{ place.number, place.count }) catch "", .{}, .{
+                .font = ds.font(theme.font_size_sm),
+                .color_text = .{ .color = theme.text_muted },
+                .gravity_y = 0.5,
+                .tag = place_tag,
+            });
+            if (ds.iconButton(@src(), "previous_picture", ds.icons.chevron_left).variant(.ghost).size(.sm).disabled(place.number == 1).tag(previous_tag).draw()) action = .previous;
+            if (ds.iconButton(@src(), "next_picture", ds.icons.chevron_right).variant(.ghost).size(.sm).disabled(place.number == place.count).tag(next_tag).draw()) action = .next;
+        };
         if (ds.iconButton(@src(), "close_document", ds.icons.x).variant(.ghost).size(.sm).tag(close_tag).draw()) action = .close;
     }
 

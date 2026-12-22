@@ -65,6 +65,9 @@ pub const ScreenshotRequest = struct {
 pub const CaptureRequest = struct {
     /// A `.png` for a still, a folder for a sequence; inside the project
     /// (relative, or absolute under its root) unless the command line says.
+    /// With `replay`, a path ending in `.avi` or `.mp4` is the video alone,
+    /// with sound: the `.avi` is the engine's own, the `.mp4` needs ffmpeg on
+    /// PATH and is left as an `.avi` without it (docs/RENDERING.md → "Capture").
     out: []const u8,
     /// The command line's `--out`: an absolute path anywhere.
     allow_outside_project: bool = false,
@@ -83,6 +86,21 @@ pub const CaptureRequest = struct {
     until: ?u64 = null,
     /// Run ffmpeg over the sequence when it is on PATH (`capture.mp4` in `out/`).
     video: bool = true,
+    /// Told after each picture of a replay how far it is.
+    progress: ?CaptureProgress = null,
+};
+
+/// Who hears how far a capture is (`zigame capture --progress`).
+pub const CaptureProgress = struct {
+    /// How a line of `zigame capture --progress` starts: `progress 120/300`.
+    pub const line_prefix = "progress ";
+
+    ctx: *anyopaque,
+    reportFn: *const fn (ctx: *anyopaque, done: u64, total: u64) void,
+
+    pub fn report(self: CaptureProgress, done: u64, total: u64) void {
+        self.reportFn(self.ctx, done, total);
+    }
 };
 
 /// What became of the video a sequence capture asked for.
@@ -98,7 +116,7 @@ pub const VideoStatus = enum {
 
 /// What a capture wrote. Free with `Session.freeCaptureResult`.
 pub const CaptureResult = struct {
-    /// The still's absolute path, or the sequence's folder.
+    /// The still's absolute path, the sequence's folder, or the video file.
     path: []u8,
     /// Frames written: 1 for a still.
     frames: u32,
@@ -112,7 +130,8 @@ pub const CaptureResult = struct {
     /// What the recording said at `diverged_frame`.
     expected_digest: ?u64,
     video: VideoStatus,
-    /// The video's absolute path when `video == .written`, else "".
+    /// The video's absolute path when `video == .written`, else "". Asked for
+    /// an `.mp4` with no ffmpeg to make it, this one ends in `.avi`.
     video_path: []u8,
 };
 

@@ -8,6 +8,8 @@ const commands = @import("commands.zig");
 const command_session = @import("command_session.zig");
 const history_json = @import("../ops/history_json.zig");
 const edit_trail = @import("../ops/edit_trail.zig");
+const headless = @import("../gpu/headless.zig");
+const picture_mod = @import("../image/picture.zig");
 
 const Invocation = args_mod.Invocation;
 const Writer = std.Io.Writer;
@@ -18,6 +20,41 @@ const openSession = command_session.openSession;
 const openLoaded = command_session.openLoaded;
 const describeOpsError = command_session.describeOpsError;
 const shortSha = command_session.shortSha;
+
+/// `zigame checkpoint <dir> "<summary>" [--picture ...]`: the `checkpoint` op.
+/// No scene is loaded for it: what is on disk is what there is to save.
+pub fn runCheckpoint(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
+    const session = (try openSession(init, invocation.dir.?, out)) orelse return exit_failure;
+    defer session.deinit();
+    const arena = init.arena.allocator();
+    const picture = invocation.picture orelse "";
+    // A camera needs a GPU; a picture file, or none named, does not start one.
+    const from_camera = picture.len > 0 and !picture_mod.isPicturePath(picture);
+    var renderer: ?headless.SessionRenderer = if (from_camera) headless.SessionRenderer.init(init.gpa, session.project.root) catch null else null;
+    defer if (renderer) |*live| live.deinit();
+    if (renderer) |*live| session.setRenderer(live.renderer());
+
+    const result = session.ops().checkpoint(arena, .{ .summary = invocation.rest()[0], .picture = picture }) catch |err|
+        return describeOpsError(err, out);
+    const why = result.picture.sentence();
+    if (from_camera and why.len == 0) {
+        session.loadDefaultScene() catch {}; // Said in the log; the picture is then of an empty scene.
+        _ = session.pump();
+    }
+    if (invocation.json) {
+        try out.print("{{\"commit\":\"{s}\",\"files_changed\":{d}", .{ result.commit, result.files_changed });
+        if (picture.len > 0) try out.print(",\"picture\":{f}", .{std.json.fmt(if (why.len > 0) why else "used", .{})});
+        try out.writeAll("}\n");
+        return exit_ok;
+    }
+    if (result.commit.len == 0) {
+        try out.writeAll("nothing to save: every change is in a checkpoint already\n");
+    } else {
+        try out.print("checkpoint {s}: {d} file(s)\n", .{ shortSha(result.commit), result.files_changed });
+    }
+    if (why.len > 0) try out.print("picture: {s}\n", .{why});
+    return exit_ok;
+}
 
 /// `zigame undo`.
 pub fn runUndo(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {

@@ -326,7 +326,7 @@ test "every label the editor draws is given at least one whole line of its text"
 }
 
 test "every sentence the editor writes and every button's caption is shown whole, at the interface sizes the lint runs" {
-    // At 13 px a note under a control, an empty state and the General page's
+    // At 13 px a note under a control, an empty state and Settings'
     // "Set up Blender…" no longer fitted the row a 12 px label had fitted, and
     // a dvui label cuts what does not fit with "…" — no layout rule saw it,
     // because a label that expands across its row is left out of `elided`.

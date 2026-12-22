@@ -23,7 +23,8 @@ const describeOpsError = tools.describeOpsError;
 /// The `checkpoint` tool.
 pub fn checkpoint(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const summary = try args.requiredString("summary");
-    const result = ctx.ops.checkpoint(ctx.arena, .{ .summary = summary }) catch |err| return writeOpsError(out, err);
+    const picture = (try args.optionalString("picture")) orelse "";
+    const result = ctx.ops.checkpoint(ctx.arena, .{ .summary = summary, .picture = picture }) catch |err| return writeOpsError(out, err);
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
     try json.beginObject();
@@ -31,6 +32,12 @@ pub fn checkpoint(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try json.write(result.commit);
     try json.objectField("files_changed");
     try json.write(result.files_changed);
+    // Said only to a caller that named one: an agent that did not has nothing to learn.
+    if (picture.len > 0) {
+        try json.objectField("picture");
+        const why = result.picture.sentence();
+        try json.write(if (why.len > 0) why else "used");
+    }
     try json.endObject();
     try writeTextResult(out, document.written());
 }

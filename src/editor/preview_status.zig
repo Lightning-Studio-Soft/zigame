@@ -156,7 +156,7 @@ pub fn drawStatusStrip(self: *PreviewPane, ctx: *Context) void {
         var key_buffer: [16]u8 = undefined;
         const key = shortcuts.chordText(&key_buffer, .show_shortcuts);
         ds.tooltip(@src(), wrap_rect).text(std.fmt.bufPrint(&tip_buffer, "Shortcuts ({s})", .{key}) catch "Shortcuts").draw();
-        if (clicked) self.show_shortcuts = !self.show_shortcuts;
+        if (clicked) self.toggleShortcuts();
     }
 
     // **A lane is being merged into main** (docs/HISTORY.md → "Merging"): git
@@ -557,9 +557,11 @@ pub fn drawLogDrawer(self: *PreviewPane) void {
             .draw()) self.log_follow.jump();
     };
 
-    var scroll = ds.scrollArea(@src()).expand(.both).draw();
+    // The log keeps its newest lines only: what left at the top since the last
+    // frame takes the place being read up with it.
+    const line_src = @src();
+    var scroll = self.log_follow.open(@src(), 0, self.log_follow.lost(line_src, oldestLogLine()));
     defer scroll.deinit();
-    self.log_follow.begin(scroll.sa.si);
 
     // No gap: a label's own padding spaces the lines, and a 1 px gap put
     // every line after the first off the 4 px grid (`ui_lint.grid`) — seen
@@ -575,6 +577,7 @@ pub fn drawLogDrawer(self: *PreviewPane) void {
     const from = self.scene.session.log_mark.seq;
     const snapshot = log_buffer.lock();
     defer snapshot.unlock();
+    self.log_follow.drew(list.data().id, if (snapshot.len() > 0) snapshot.get(0).seq else 0);
     if (snapshot.len() == 0) {
         dvui.labelNoFmt(@src(), "no log lines yet", .{}, .{ .color_text = .{ .color = theme.text_ghost }, .font = ds.font(theme.font_size_md) });
         return;
@@ -598,12 +601,19 @@ pub fn drawLogDrawer(self: *PreviewPane) void {
             entry.slice()
         else
             std.fmt.bufPrint(&line_buf, "({s}) {s}", .{ scope, entry.slice() }) catch entry.slice();
-        dvui.labelNoFmt(@src(), line, .{}, .{
+        dvui.labelNoFmt(line_src, line, .{}, .{
             .id_extra = @intCast(entry.seq),
             .font = ds.font(theme.font_size_md),
             .color_text = .{ .color = color },
         });
     }
+}
+
+/// The number of the oldest line the log still has.
+fn oldestLogLine() u64 {
+    const snapshot = log_buffer.lock();
+    defer snapshot.unlock();
+    return if (snapshot.len() > 0) snapshot.get(0).seq else 0;
 }
 
 /// **The head of the drawer's error list** (`LogView.run_errors`, opened by a

@@ -32,6 +32,7 @@ const scripts = @import("scripts.zig");
 const report = @import("report.zig");
 const discover = @import("discover.zig");
 const program_path = @import("../util/program_path.zig");
+const child_run = @import("../util/child_run.zig");
 
 const Allocator = std.mem.Allocator;
 const Dir = std.Io.Dir;
@@ -73,6 +74,9 @@ pub const Job = struct {
     /// The project root, absolute (`zigame.project`).
     project_root: []const u8,
     budget_ms: u32 = default_budget_ms,
+    /// Closing the editor waits for this run, which writes what the project
+    /// needs, instead of ending it (`util/child_run.zig`).
+    waited_on_close: bool = false,
 };
 
 /// What a job did. Strings are the arena's.
@@ -156,7 +160,7 @@ pub fn runBackground(arena: Allocator, io: std.Io, executable: []const u8, job: 
     // must skip the working directory (`program_path.childEnviron`).
     var environ = try program_path.childEnviron(arena);
     defer if (environ) |*map| map.deinit();
-    const result = std.process.run(arena, io, .{
+    const options: std.process.RunOptions = .{
         .argv = argv,
         .cwd = .{ .path = job.project_root },
         .environ_map = if (environ) |*map| map else null,
@@ -164,7 +168,8 @@ pub fn runBackground(arena: Allocator, io: std.Io, executable: []const u8, job: 
         .stdout_limit = .limited(max_output_bytes),
         .stderr_limit = .limited(max_output_bytes),
         .timeout = .{ .duration = .{ .raw = .fromMilliseconds(job.budget_ms), .clock = .awake } },
-    }) catch |err| {
+    };
+    const result = (if (job.waited_on_close) std.process.run(arena, io, options) else child_run.run(arena, io, options)) catch |err| {
         log.err("blender did not run ({s}): {s}", .{ @errorName(err), executable });
         return err;
     };

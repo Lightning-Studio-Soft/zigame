@@ -58,10 +58,35 @@ pub fn logPrefabNotes(path: []const u8, notes: *const prefab_mod.Notes) void {
     for (notes.items()) |item| log.warn("{s}: {s}", .{ path, item.message });
 }
 
-/// Write a scene file's bytes, creating its folder.
+/// Write a scene file's bytes, creating its folder. They are written beside the
+/// file and take its place whole: a disk that fills up on the way leaves the
+/// scene that was there.
 pub fn writeSceneBytes(io: std.Io, absolute: []const u8, bytes: []const u8) !void {
-    if (std.fs.path.dirname(absolute)) |dir| try std.Io.Dir.cwd().createDirPath(io, dir);
-    try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = absolute, .data = bytes });
+    const cwd = std.Io.Dir.cwd();
+    if (std.fs.path.dirname(absolute)) |dir| try cwd.createDirPath(io, dir);
+    const plain = plain: {
+        const there = cwd.statFile(io, absolute, .{ .follow_symlinks = false }) catch break :plain true;
+        // A link is written through, as it always was.
+        if (there.kind != .file) break :plain true;
+        replaceFile(io, absolute, bytes, there.permissions) catch |err| switch (err) {
+            // A folder that takes no new file may hold one that can be
+            // written, and so may Windows while another program reads it.
+            error.AccessDenied, error.PermissionDenied, error.FileBusy => break :plain true,
+            else => return err,
+        };
+        break :plain false;
+    };
+    if (plain) try cwd.writeFile(io, .{ .sub_path = absolute, .data = bytes });
+}
+
+fn replaceFile(io: std.Io, absolute: []const u8, bytes: []const u8, permissions: std.Io.File.Permissions) !void {
+    var staged = try std.Io.Dir.cwd().createFileAtomic(io, absolute, .{ .replace = true, .permissions = permissions });
+    defer staged.deinit(io);
+    var buffer: [4096]u8 = undefined;
+    var writer = staged.file.writer(io, &buffer);
+    writer.interface.writeAll(bytes) catch |err| return writer.err orelse err;
+    writer.interface.flush() catch |err| return writer.err orelse err;
+    try staged.replace(io);
 }
 
 /// The api error for a prefab failure, with the detail in the log.

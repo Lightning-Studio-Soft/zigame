@@ -73,6 +73,60 @@ test "a killed process reports as stopped, not exited" {
     try testing.expectEqual(console_card.Status.stopped, process.snapshotStatus().status);
 }
 
+/// Starts a process that holds the command's output until `go` is written.
+const holds_output = "(echo ready; while [ ! -e go ]; do sleep 0.05; done; echo > survived) & wait";
+
+fn waitForFirstLine(process: *ConsoleProcess) void {
+    var patience: Patience = .start(testing.io, "the command's first line");
+    while (true) {
+        const snapshot = process.lockLines();
+        const count = snapshot.len();
+        snapshot.unlock();
+        if (count > 0) return;
+        _ = patience.due();
+        std.Io.sleep(testing.io, .fromMilliseconds(5), .awake) catch {};
+    }
+}
+
+test "stopping an installer ends what it started too" {
+    // On Windows a job object holds them (`agent/process_tree_tests.zig`).
+    if (is_windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd = cwd_buffer[0..try tmp.dir.realPath(testing.io, &cwd_buffer)];
+    const process = try ConsoleProcess.startWith(testing.allocator, &.{ "sh", "-c", holds_output }, cwd, "install", .{ .whole_tree = true });
+    defer process.destroy();
+    waitForFirstLine(process);
+    process.stop();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
+    try std.Io.sleep(testing.io, .fromMilliseconds(300), .awake);
+    try testing.expectError(error.FileNotFound, tmp.dir.access(testing.io, "survived", .{}));
+}
+
+test "stopping a sign-in never waits for what it opened, and leaves it running" {
+    // On Windows closing the pipe ends the read.
+    if (is_windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const cwd = cwd_buffer[0..try tmp.dir.realPath(testing.io, &cwd_buffer)];
+    // Its readers outlive it, and what they use is never freed: not the
+    // allocator that counts.
+    const process = try ConsoleProcess.start(std.heap.page_allocator, &.{ "sh", "-c", holds_output }, cwd, "sign in");
+    waitForFirstLine(process);
+    // The browser holds the pipes until `go`: a stop that joined the readers
+    // would never return.
+    process.destroy();
+    try tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });
+    var patience: Patience = .start(testing.io, "what the sign-in opened to go on");
+    while (true) {
+        if (tmp.dir.access(testing.io, "survived", .{})) |_| break else |_| {}
+        _ = patience.due();
+        try std.Io.sleep(testing.io, .fromMilliseconds(5), .awake);
+    }
+}
+
 test "a command that cannot even start reports failed_to_start with one explanatory line" {
     const process = try ConsoleProcess.start(testing.allocator, &.{"zigame-test-does-not-exist-anywhere"}, ".", "nope");
     defer process.destroy();

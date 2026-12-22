@@ -141,16 +141,16 @@ runtime:
 `master` multiplies every strip rather than being one, so it never fights
 `AudioListener.master_volume` (which is the engine's own output level).
 
-### Saved starting volumes — `/settings` → Audio
+### Saved starting volumes — Settings → Audio
 
-The **Audio** tab edits the project's bus names and starting gains. The five
+**Starting volumes** on the **Audio** page edits the project's bus names and starting gains. The five
 built-ins stay present; **Add bus** adds a custom row, and custom rows can be
 renamed or removed. There are eight ordinary buses plus the separate `master`
 multiplier. Names must be unique, valid UTF-8, 1–15 bytes with no NUL or outer
 whitespace. Gains must be finite and nonnegative, and multiplying by master must
 remain finite. Values above 2 remain intact in the editable gain field.
 
-Click **Apply audio settings** while stopped to save `project.json` and replace
+Click **Apply** while stopped to save `project.json` and replace
 the preview mixer. The operation prepares the mixer before the manifest's atomic
 replacement; invalid values or a failed write leave both unchanged. Applying
 while playing or paused is refused. Apply records a direct edit and ends any
@@ -173,11 +173,11 @@ project makes — 100% is `project.json`'s starting gain, 0% silent — so the m
 plays `starting gain × share` (`set_bus_volume` under the hood), the choice is
 written to the player's `progress.json` beside the saves, and every launch applies
 it (`Session.startGame`). Unlike the preview mix below it outlives the session;
-unlike the Audio tab it is the player's, never the project's.
+unlike the starting volumes it is the player's, never the project's.
 
-### The preview mix, as sliders — `/settings` → General
+### The preview mix, as sliders — Settings → Audio
 
-`/settings` in the editor's chat opens a sheet whose **General** tab has a **Preview mix** section:
+The **Audio** page of Settings starts with a **Preview mix**:
 one slider per bus `get_buses` reports, `master` first, with the gain beside it.
  The slider runs `0 … 2`, so 1 — the file as recorded — is
 the middle; above that is gain. A move calls `set_bus_volume` and then **re-reads the mixer**
@@ -207,7 +207,7 @@ the agent (`get_buses`) and for a test.
 | Door | |
 | --- | --- |
 | `get_buses` | op + MCP tool: every strip's `volume` **and** its `rms` / `peak`; `master` is the whole mix |
-| `/settings` → General → Preview mix | a −60…0 dB bar at the end of each slider, live while the sheet is open |
+| `/settings` → Audio → Preview mix | a −60…0 dB bar at the end of each slider, live while the sheet is open |
 | `AudioEngine.busLevel(name)` / `masterLevel()` | the engine's own (`master` by name too), any thread |
 
 How: miniaudio's node graph is `group[i] → meter[i] → (room reverb unless music/ui)

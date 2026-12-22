@@ -17,15 +17,25 @@ const permissions = @import("../project/permissions.zig");
 const turn_summary = @import("turn_summary.zig");
 const blender_card_mod = @import("blender_card.zig");
 const interrupted_text = @import("../agent/stream.zig").interrupted_text;
+/// The same for a turn the editor's closing ended: the end of its row in the
+/// chat, and its checkpoint's caption in Undo and History.
+pub const closed_text = interrupted_text ++ ", the editor was closed";
+
+/// Whether a turn's result says it was stopped rather than that it failed.
+pub fn isInterrupted(text: []const u8) bool {
+    return std.mem.eql(u8, text, interrupted_text) or std.mem.eql(u8, text, closed_text);
+}
 const checkpoint_summary = @import("checkpoint_summary.zig");
 const Session = @import("../ops/ops.zig").Session;
 const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
+const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
 const AgentSession = agent_session.AgentSession;
 const Event = agent_api.Event;
 const Stringify = std.json.Stringify;
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
 const chat_documents = @import("chat_documents.zig");
+const chat_pictures = @import("chat_pictures.zig");
 const chat_subagents = @import("chat_subagents.zig");
 const ChatPane = chat_pane.ChatPane;
 const summary_max_len = chat_pane.summary_max_len;
@@ -147,14 +157,20 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
                 if (tool.path.len == 0) tool.path = chat_documents.resultPath(self, result.content);
                 self.noteToolResult(tool.raw_name, result.content);
             }
-            // A picture the result carried, as a card the person can open.
-            // Last: appending moves the entries `tool` points into.
+            // The pictures the result carried, as cards the person can open:
+            // several are a strip (`chat_pictures.zig`). Last: appending moves
+            // the entries `tool` points into.
             const caption = if (tool.path.len > 0) tool.path else tool.name;
             if (result.image.len > 0) {
-                chat_documents.notePicture(self, caption, result.image);
-            } else if (!result.is_error and tool.path.len > 0 and self.isEngineTool(tool.raw_name, "screenshot")) {
-                // Codex's MCP results arrive as text: the saved file instead.
-                chat_documents.notePictureFile(self, caption, tool.path);
+                chat_pictures.noteResult(self, caption, result.image_caption, result.content, result.image);
+                for (result.more_images) |more| chat_pictures.noteResult(self, caption, more.caption, "", more.image);
+            } else if (!result.is_error) {
+                // Codex's MCP results arrive as text: the saved files instead.
+                if (tool.path.len > 0 and self.isEngineTool(tool.raw_name, "screenshot")) {
+                    chat_documents.notePictureFile(self, caption, chat_pictures.label(self, caption, "", result.content), tool.path);
+                } else if (self.isEngineTool(tool.raw_name, "play_look")) {
+                    chat_pictures.noteNamedFiles(self, result.content);
+                }
             }
         },
         .permission_request => |request| {
@@ -197,7 +213,7 @@ pub fn fold(self: *ChatPane, agent: *AgentSession, event: Event) !void {
             self.turn += 1;
             // The next turn says again what ran without asking.
             self.always_allowed_said_count = 0;
-            const interrupted = std.mem.eql(u8, result.text, interrupted_text);
+            const interrupted = isInterrupted(result.text);
             if (result.ok) {
                 // A turn that worked is signed in: no setup card.
                 self.setup_open = false;
@@ -310,15 +326,18 @@ pub fn checkpointTurn(self: *ChatPane, reply: []const u8, caption: []const u8) !
     const first = agent_session.firstLine(reply, summary_max_len);
     var fallback_buffer: [24]u8 = undefined;
     const summary = if (first.len > 0) first else std.fmt.bufPrint(&fallback_buffer, "turn {d}", .{self.turn}) catch "turn";
-    const result = self.session.ops().checkpoint(self.allocator, .{ .summary = summary }) catch |err| {
+    // Closing, the scene is in its file already (`closing_question.zig`), and
+    // the agent may have written that file since.
+    const made = if (self.closing)
+        checkpoint_ops.commitFiles(self.session, self.allocator, .{ .summary = summary }, "")
+    else
+        self.session.ops().checkpoint(self.allocator, .{ .summary = summary });
+    const result = made catch |err| {
         try self.convo.appendSystemFmt("checkpoint failed: {s} (see the log drawer)", .{@errorName(err)});
         if (caption.len > 0) try self.convo.appendSystemOwned(caption);
         return agent_files;
     };
     defer Session.freeCheckpointResult(self.allocator, result);
-    // What the project looked like at this checkpoint, for the strip and
-    // `/history` (best effort; a session with no renderer has none).
-    self.captureThumbnail(result.commit);
     const total = result.files_changed + agent_files;
     if (total == 0) {
         try self.convo.appendSystemFmt("Turn {d} · no changes", .{self.turn});
@@ -424,7 +443,6 @@ pub fn noteTurnStart(self: *ChatPane) void {
     };
     defer Session.freeCheckpointResult(self.allocator, saved);
     if (saved.commit.len == 0) return;
-    self.captureThumbnail(saved.commit);
     self.turn_base = .from(saved.commit);
 }
 

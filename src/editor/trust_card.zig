@@ -82,7 +82,7 @@ pub const sandbox_sentence = "Scripts and play tests (tests/*.lua) run in the Lu
 pub const untrusted_sentence = "Open without trusting: the agent starts with this project's own settings off, its native code is not built, and its project tools are not offered.";
 
 /// The chat's note after **Trust this project**.
-pub const trusted_note = "Trusted this project on this computer. Settings → General → Privacy lists it, with Remove.";
+pub const trusted_note = "Trusted this project on this computer. Settings → Privacy lists it, with Remove.";
 /// …when the trusted list could not be written (no config folder, a full disk).
 pub const trusted_once_note = "Trusted this project for this session only: the trusted list could not be written, so it asks again next time.";
 /// The chat's note after **Open without trusting**.

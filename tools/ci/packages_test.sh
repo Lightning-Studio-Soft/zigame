@@ -149,13 +149,20 @@ if [ "$(bash "$script" name)" = "$name" ]; then pass; else fail "the same manife
 mkdir -p "$scratch/extra-store"
 cp -r "$store"/. "$scratch/extra-store/"
 mkdir -p "$scratch/extra-store/unused-0.0.0-ZZZZ"
+# The names are read whole first: tar fails when a reader (`grep -q`) stops at its match.
 if bash "$script" pack "$scratch/extra-store" "$scratch/asset.tar.gz" > "$scratch/out" 2>&1 &&
-    [ "$(tar -tzf "$scratch/asset.tar.gz" | cut -d/ -f1 | LC_ALL=C sort -u | tr '\n' ' ')" = "$(printf '%s ' "$a" "$b" THIRD_PARTY_NOTICES.md | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')" ] &&
-    tar -tzf "$scratch/asset.tar.gz" | grep -qx "$b/LICENSE" && tar -tzf "$scratch/asset.tar.gz" | grep -qx "$a/LICENSE.txt"; then
+    packed="$(tar -tzf "$scratch/asset.tar.gz")" &&
+    [ "$(cut -d/ -f1 <<< "$packed" | LC_ALL=C sort -u | tr '\n' ' ')" = "$(printf '%s ' "$a" "$b" THIRD_PARTY_NOTICES.md | tr ' ' '\n' | LC_ALL=C sort | tr '\n' ' ')" ] &&
+    grep -qx "$b/LICENSE" <<< "$packed" && grep -qx "$a/LICENSE.txt" <<< "$packed"; then
     pass
 else
     fail "pack writes exactly the listed packages, with their licences"
 fi
+case "$(tar --version 2> /dev/null)" in
+*GNU*)
+    if [ -z "$(tar -tvzf "$scratch/asset.tar.gz" | awk '$2 != "0/0"')" ]; then pass; else fail "pack names no user or group of this machine"; fi
+    ;;
+esac
 if [ "$(tar -xzOf "$scratch/asset.tar.gz" THIRD_PARTY_NOTICES.md 2> /dev/null)" = "$(cat "$repo/THIRD_PARTY_NOTICES.md")" ]; then
     pass
 else

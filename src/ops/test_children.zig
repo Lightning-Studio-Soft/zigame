@@ -21,6 +21,7 @@ const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("api.zig");
 const blocking_io = @import("../util/blocking_io.zig");
+const child_run = @import("../util/child_run.zig");
 const test_runner = @import("../harness/test_runner.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
 const log = @import("../util/log.zig").scoped(.ops);
@@ -79,7 +80,7 @@ pub fn launchProcess(allocator: Allocator, io: std.Io, command: Command, file: [
     // Whether this folder's own code may run is this session's to know, and
     // building it is never an agent's call (D30 (7)).
     try argv.append(arena, "--no-native");
-    const result = try std.process.run(allocator, io, .{
+    const result = try child_run.run(allocator, io, .{
         .argv = argv.items,
         .stdout_limit = .limited(max_report_bytes),
         .stderr_limit = .limited(64 << 20),

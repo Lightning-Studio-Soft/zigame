@@ -136,6 +136,7 @@ fn checkAt(scale: f32) !void {
     defer fixture.deinit();
     try fixture.settle(4);
     fixture.preview.openSettings();
+    fixture.preview.settings_sheet.go(.audio, fixture.session, allocator);
     try fixture.settle(4);
 
     const voice = try fixture.row("voice");
@@ -161,7 +162,7 @@ fn checkAt(scale: f32) !void {
     try std.testing.expectEqual(level.rms, fixture.preview.settings_sheet.slice()[voice].rms);
     // The picture, lint-clean in the sheet's own file: `voice` sounding, the
     // rest empty tracks (tests/ui/settings_meters@1.75.png).
-    if (scale == 1.75) try fixtures.blessTagged(&harness, &fixture, "settings_meters@1.75", settings_sheet.sheet_tag, 8, &.{"settings_sheet.zig"}, 0);
+    if (scale == 1.75) try fixtures.blessTagged(&harness, &fixture, "settings_meters@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
 
     // The tone decays: two seconds on, the meter reads less and draws less.
     try fixture.pull(48_000);
