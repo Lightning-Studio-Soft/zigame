@@ -173,8 +173,23 @@ test "the repository's docs render — every docs/*.md a page — with no broken
         if (std.mem.startsWith(u8, file.path, "docs/")) docs_files += 1;
     }
     // The bundle is every docs/*.md on disk (build.zig lists the folder) plus
-    // the four root files.
+    // the four root files. The folder is read again here: a build that went by
+    // the list of an earlier one would leave out a document added since.
     try expect(docs_files >= 20);
+    const folder_path = try std.fs.path.join(allocator, &.{ std.fs.path.dirname(repo_paths.agents_md) orelse ".", "docs" });
+    var folder = try std.Io.Dir.cwd().openDir(testing.io, folder_path, .{ .iterate = true });
+    defer folder.close(testing.io);
+    var entries = folder.iterate();
+    while (try entries.next(testing.io)) |entry| {
+        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".md")) continue;
+        const bundled = for (bundle.files) |file| {
+            if (std.mem.startsWith(u8, file.path, "docs/") and std.mem.eql(u8, file.path["docs/".len..], entry.name)) break true;
+        } else false;
+        if (!bundled) {
+            std.debug.print("docs/{s} is in the folder and not in this build\n", .{entry.name});
+            return error.DocumentNotBuilt;
+        }
+    }
     for ([_][]const u8{ "README.md", "AGENTS.md", "CHANGELOG.md", "CONTRIBUTING.md", "docs/EDITOR.md", "docs/SCRIPTING.md" }) |required| {
         const present = for (bundle.files) |file| {
             if (std.mem.eql(u8, file.path, required)) break true;

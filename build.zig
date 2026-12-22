@@ -1773,8 +1773,8 @@ fn perfCheck(
 
 /// **The Markdown the docs site renders, embedded**: README.md, AGENTS.md,
 /// CHANGELOG.md, CONTRIBUTING.md and every `docs/*.md`, listed from the folder at configure
-/// time (`dependOnDirectory` re-runs configure when a doc is added or
-/// removed) and copied beside a generated root, so each file's CONTENT is a
+/// time, which runs on every build so that a doc that is added or removed counts,
+/// and copied beside a generated root, so each file's CONTENT is a
 /// compile input and an edit re-renders and re-checks the site. The same
 /// module is the engine's (`CoreDeps.docs_bundle`): every project gets the
 /// docs in `.zigame/docs/`.
@@ -1784,7 +1784,10 @@ fn docsBundle(b: *std.Build) *std.Build.Module {
     var paths: std.ArrayList([]const u8) = .empty;
     for ([_][]const u8{ "README.md", "AGENTS.md", "CHANGELOG.md", "CONTRIBUTING.md" }) |path| paths.append(b.allocator, path) catch @panic("OOM");
 
-    b.dependOnDirectory(b.path("docs"));
+    // Zig does not track a folder yet (its Maker.zig: `.directory => {}, // TODO`), so a document that a
+    // branch adds was missing from the build while the cache of before was there: configure runs every
+    // time instead, a twentieth of a second.
+    b.graph.poisonCache();
     var docs: std.ArrayList([]const u8) = .empty;
     var dir = b.root.openDir(io, "docs", .{ .iterate = true }) catch |err| std.debug.panic("docs site: cannot list docs/ ({t})", .{err});
     defer dir.close(io);
