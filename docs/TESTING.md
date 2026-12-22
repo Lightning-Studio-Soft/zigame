@@ -2678,8 +2678,11 @@ each `chat_*` test file that reaches it), then the test files of what imports it
 quickest first among equals. It takes as many as four processes run in two minutes by lavapipe's
 measured times, and one job runs them in that order, in one binary: `zig build test:engine` holds the
 core tier's tests too. After two minutes no test starts (`-Dtest-seconds`, "Shards" above), as a
-test nobody has timed may be slow. What was left out is the night's: the `changes` job's log names the
-files the plan had no time for, and the job's last step the files whose tests did not start.
+test nobody has timed may be slow. A test that has started is not stopped, so a file that takes longer
+than the two minutes goes in only when its tests are short (15 seconds on average), or when it is of
+the change's own family or imports a changed file. What was left out is the night's: the `changes`
+job's log names the files the plan had no time for, and the job's last step the files whose tests did
+not start.
 `tools/ci/plan.sh` turns the plan into flags (`bash tools/ci/plan_test.sh`). To see what a change
 would run:
 
@@ -2689,7 +2692,8 @@ tools/graph plan --tier all --shards 1 --procs 4 --budget 120 \
 ```
 
 A test that opens the source tree when it runs (one that names `"src"` in a string: the scans for
-blocking calls, libc's environ, shader writes) is as near to any change as a test that imports it. A
+blocking calls, libc's environ, shader writes) is as near to any change as a test that imports it:
+keep such a scan in a small file of its own (`*_scan_tests.zig`), apart from tests that draw. A
 file under `src/` that is not Zig (a shader, a fixture) is followed through the Zig files that
 `@embedFile` it. One nothing embeds (a C source build.zig compiles, a note) can reach any test, as a
 change to the build can: the plan then takes the nearest and the quickest files of the whole engine,

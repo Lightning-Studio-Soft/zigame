@@ -239,27 +239,46 @@ test "graph plan: --tier engine plans the test files only the engine's binary ho
 
 test "graph plan: --budget takes the test files nearest the change that fit, and names what it leaves" {
     // One process with 7 s: draw_tests (2 imports away, 5 s) goes first, though far_tests (3 away)
-    // is cheaper; then far_tests no longer fits. slow_tests, longer than any process has, needs
-    // one with nothing else in it.
+    // is cheaper; then far_tests no longer fits. slow_tests is longer than any process has.
     const tight = try planIn(&engine_tree, &.{ "--tier", "engine", "--shards", "1", "--procs", "1", "--budget", "7", "--weights", "weights.tsv", "src/leaf.zig" });
     defer tight.deinit();
     try std.testing.expectEqual(@as(u8, 0), tight.code);
     try expectHas(tight.text, "shard 1: 1 files, 1 tests, 5 s: -Dtest-filter=draw_tests");
     try expectHas(tight.text, "left out: 2 test files, 2 tests: slow_tests (700 s), far_tests (3 s)");
 
-    // A second shard is slow_tests' own for the 7 s, a third far_tests', and no fourth is planned.
+    // A second shard is far_tests', and no third is planned: slow_tests' one test, once started,
+    // would run for 700 s.
     const wider = try planIn(&engine_tree, &.{ "--tier", "engine", "--shards", "4", "--procs", "1", "--budget", "7", "--weights", "weights.tsv", "src/leaf.zig" });
     defer wider.deinit();
-    try expectHas(wider.text, "shard 2: 1 files, 1 tests, 7 s: -Dtest-filter=slow_tests");
-    try expectHas(wider.text, "shard 3: 1 files, 1 tests, 3 s: -Dtest-filter=far_tests");
-    try expectLacks(wider.text, "shard 4: ");
-    try expectLacks(wider.text, "left out");
+    try expectHas(wider.text, "shard 2: 1 files, 1 tests, 3 s: -Dtest-filter=far_tests");
+    try expectLacks(wider.text, "shard 3: ");
+    try expectHas(wider.text, "left out: 1 test file, 1 test: slow_tests (700 s)");
 
-    // Three processes in one shard hold them all.
+    // Three processes in one shard hold the two, and leave slow_tests out as well.
     const one = try planIn(&engine_tree, &.{ "--tier", "engine", "--shards", "4", "--procs", "3", "--budget", "7", "--weights", "weights.tsv", "src/leaf.zig" });
     defer one.deinit();
-    try expectHas(one.text, "shard 1: 3 files, 3 tests, 7 s:");
+    try expectHas(one.text, "shard 1: 2 files, 2 tests, 5 s:");
     try expectLacks(one.text, "shard 2: ");
+}
+
+test "graph plan: with a budget, a file of many short tests runs as far as there is time in a process of its own" {
+    // many_tests takes 8 s of the 7 a process has, in ten tests: what has started when the time
+    // is up ends soon.
+    const many = [_]test_tree.File{
+        .{ "src/pen.zig", "pub fn down() u8 {\n    return 1;\n}\n" },
+        .{ "src/easel.zig", "const pen = @import(\"pen.zig\");\npub fn paint() u8 {\n    return pen.down();\n}\n" },
+        .{ "src/many_tests.zig", "const easel = @import(\"easel.zig\");\n" ++ comptime blk: {
+            var text: []const u8 = "";
+            for (0..10) |n| text = text ++ std.fmt.comptimePrint("test \"stroke {d}\" {{\n    _ = easel.paint();\n}}\n", .{n});
+            break :blk text;
+        } },
+        .{ "weights.tsv", "8000000000\tmany_tests\n" },
+    };
+    const answer = try planWith(&many, &.{ "--shards", "1", "--procs", "1", "--budget", "7", "--weights", "weights.tsv", "src/pen.zig" });
+    defer answer.deinit();
+    try std.testing.expectEqual(@as(u8, 0), answer.code);
+    try expectHas(answer.text, "shard 1: 1 files, 10 tests, 7 s: -Dtest-filter=many_tests");
+    try expectLacks(answer.text, "left out");
 }
 
 test "graph plan: with a budget, a test file named like the change is as near as an importer, and the nearest run as long as there is time" {

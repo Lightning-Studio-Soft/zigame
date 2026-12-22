@@ -424,9 +424,9 @@ fn deal(ctx: cli.Context, options: Options, selected: []const TestFile, selected
 /// The test files nearest the change that `--shards` shards of `--procs`
 /// processes can run in `budget` nanoseconds each, in as few shards as hold as
 /// much; the others go to `left_out`, the heaviest first. A file is one
-/// process's. One of the nearest goes in wherever there is time left, and any
-/// into a process with nothing else, which runs as much of it as there is time
-/// for (`-Dtest-seconds`).
+/// process's. One of the nearest goes in wherever there is time left, and one
+/// of short tests into a process with nothing else: it runs as far as there is
+/// time for (`-Dtest-seconds`), and a test that has started is not stopped.
 fn fitBudget(ctx: cli.Context, options: Options, selected: []const TestFile, distance: []const u32, budget: u64, left_out: *std.ArrayList(TestFile)) ![]Shard {
     const order = try ctx.arena.dupe(TestFile, selected);
     const Nearest = struct {
@@ -450,7 +450,8 @@ fn fitBudget(ctx: cli.Context, options: Options, selected: []const TestFile, dis
         for (order) |tf| {
             const lightest = std.mem.findMin(u64, loads);
             const left = budget - loads[lightest];
-            const cut = left == budget or (left > 0 and distance[tf.file] <= nearest);
+            const short = tf.ns / @max(tf.tests, 1) <= budget / 8;
+            const cut = (left == budget and short) or (left > 0 and distance[tf.file] <= nearest);
             if (tf.ns > left and !cut) {
                 try left_out.append(ctx.arena, tf);
                 continue;
