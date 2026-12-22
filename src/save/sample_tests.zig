@@ -267,6 +267,56 @@ test "sample: a key given since is a loss where a load goes by keys alone" {
     , &.{});
 }
 
+test "sample: an entity that nothing marks any more stands there twice after a load, which is named" {
+    for ([_]bool{ false, true }) |strict| {
+        // Its mark is gone; or it was made again under another id, with none or
+        // with one that is off.
+        for ([_]enum { gone, again, again_off }{ .gone, .again, .again_off }) |now| {
+            var game = try Game.init();
+            defer game.deinit();
+            const text = try game.saved(null);
+            var hero = game.named("Hero");
+            if (now == .gone) {
+                _ = game.world.removeComponent(hero, components.Persist);
+            } else {
+                _ = game.world.destroyEntity(hero);
+                hero = 40;
+                try game.world.createEntityWithId(hero);
+                try game.world.setName(hero, "Hero");
+                var mark = keyed("hero");
+                mark.active = false;
+                if (now == .again_off) try game.world.setComponent(hero, components.Persist, mark);
+            }
+            const losses = try game.loadBy(text, null, .{ .strict_keys = strict });
+            const wanted = try std.fmt.allocPrint(game.arena.allocator(), "Hero: a load makes a second one beside the scene's own (entity {d}), which no save holds any more: its Persist is gone or off\n", .{hero});
+            try expectLost(&losses, wanted);
+            var heroes: usize = 0;
+            var entities = game.world.entityIterator();
+            while (entities.next()) |entity| heroes += @intFromBool(std.mem.eql(u8, game.world.getName(entity) orelse "", "Hero"));
+            try expectEqual(2, heroes);
+        }
+        // One that is off is still found by its id, so it stands there once.
+        var off = try Game.init();
+        defer off.deinit();
+        const text = try off.saved(null);
+        off.world.getComponentMut(off.named("Hero"), components.Persist).?.active = false;
+        try expectLost(&try off.loadBy(text, null, .{ .strict_keys = strict }), "");
+        // Things the game made of a name that something in the scene has too, or
+        // that the scene no longer has at all, are as they were.
+        var played = try Game.init();
+        defer played.deinit();
+        for ([_][]const u8{ "Slime", "Slime", "Rope" }) |name| {
+            const made = try played.world.createNamedEntity(name);
+            try played.world.setComponent(made, components.Persist, .{});
+        }
+        var game = try Game.init();
+        defer game.deinit();
+        try game.world.createEntityWithId(50);
+        try game.world.setName(50, "Slime");
+        try expectLoad(&game, try played.saved(null), strict, "", &.{});
+    }
+}
+
 test "sample: what the player used up is no loss when the game made another of its name, or one that took its id" {
     for ([_]bool{ false, true }) |strict| {
         var played = try Game.init();

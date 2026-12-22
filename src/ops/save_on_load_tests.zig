@@ -5,6 +5,9 @@ const ops_mod = @import("ops.zig");
 const save = @import("../save/save.zig");
 const components = @import("../components/mod.zig");
 const scene_ops = @import("scene_ops.zig");
+const agent_files = @import("../project/agent_files.zig");
+const manifest_mod = @import("../project/manifest.zig");
+const tree = @import("../package/tree.zig");
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -48,6 +51,19 @@ pub const Game = struct {
         errdefer self.session.deinit();
         try self.play(scene);
         return self;
+    }
+
+    /// A copy of the small game `files/<path>` of the museum, stopped.
+    fn kept(path: []const u8) !Game {
+        var arena: std.heap.ArenaAllocator = .init(allocator);
+        errdefer arena.deinit();
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        var buffer: [Dir.max_path_bytes]u8 = undefined;
+        const root = try std.fs.path.join(arena.allocator(), &.{ buffer[0..try tmp.dir.realPath(io, &buffer)], "game" });
+        const museum = std.fs.path.dirname(@import("museum_paths").games_file).?;
+        _ = try tree.copyDir(allocator, io, try std.fs.path.join(arena.allocator(), &.{ museum, "files", path }), root);
+        return .{ .arena = arena, .tmp = tmp, .root = root, .session = try Session.open(allocator, io, root) };
     }
 
     pub fn deinit(self: *Game) void {
@@ -143,6 +159,35 @@ test "save on_load: a script brings its own data forward before its next update,
     game.frames(1);
     try game.noErrors();
     try expectEqualStrings("{\"from\":\"2\",\"gold\":7,\"next\":8,\"told\":2}", try game.state());
+}
+
+test "save on_load: the docs' own example brings a save that zigame 1.0.0 wrote forward, and leaves later saves alone" {
+    const section = agent_files.scripting_reference[std.mem.indexOf(u8, agent_files.scripting_reference, "\n### A save from an older version of the game\n").?..];
+    const opening = "\n```lua\n";
+    const start = std.mem.indexOf(u8, section, opening).? + opening.len;
+    const example = section[start..std.mem.indexOfPos(u8, section, start, "\n```").?];
+
+    // The game's next version, which counts its gold on: finished on 1.0.0 or
+    // on this zigame, and whether or not it says a version of its own.
+    for ([_][]const u8{ "\"1.0.0\"", "\"" ++ manifest_mod.engine_version ++ "\"" }) |engine| for ([_]?[]const u8{ "\"2\"", null }) |version| {
+        var game = try Game.kept("1.0.0/coins");
+        defer game.deinit();
+        try game.session.project.setManifestKey(allocator, "engine", engine);
+        try game.session.project.setManifestKey(allocator, "version", version);
+        try game.write("scripts/hero.lua", try std.mem.concat(game.arena.allocator(), u8, &.{ example, "\nfunction on_update(self, dt) self.state.gold = self.state.gold + 1 end\n" }));
+        try game.play("scenes/main.json");
+        try game.session.ops().loadGame("one");
+        try expectEqualStrings("{\"gold\":7}", try game.state());
+        game.frames(2);
+        try game.noErrors();
+
+        try game.session.ops().saveGame(.{ .slot = "two" });
+        game.frames(3);
+        try expectEqualStrings("{\"gold\":12}", try game.state());
+        try game.session.ops().loadGame("two");
+        try expectEqualStrings("{\"gold\":9}", try game.state());
+        try game.noErrors();
+    };
 }
 
 test "save on_load: a script that comes with the save hears of it after its on_start, whatever the save holds of scripts" {

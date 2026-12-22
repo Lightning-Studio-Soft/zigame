@@ -36,6 +36,8 @@ pub const games = [_]Game{
 /// `keys/` and `gained/` are small projects of their own, each with a player's
 /// save and what 1.0.0 made of the game when it loaded it: rows that carry no
 /// key, and a variable the save is older than (`src/ops/behaviour_ops_tests.zig`).
+/// `coins/` is the first version of a game with a player's save, for its next
+/// one to bring forward (`src/ops/save_on_load_tests.zig`).
 pub const File = struct {
     version: []const u8,
     name: []const u8,
@@ -45,6 +47,10 @@ pub const File = struct {
 
 pub const files = [_]File{
     .{ .version = "1.0.0", .name = "baseline.json", .hash = 0xe3c22a37d1543326 },
+    .{ .version = "1.0.0", .name = "coins/project.json", .hash = 0xc0ca1f71a198513e },
+    .{ .version = "1.0.0", .name = "coins/saves/one.json", .hash = 0xda71ab9a34f14d20 },
+    .{ .version = "1.0.0", .name = "coins/scenes/main.json", .hash = 0xef0f70b12a2229db },
+    .{ .version = "1.0.0", .name = "coins/scripts/hero.lua", .hash = 0x75019eac427535ab },
     .{ .version = "1.0.0", .name = "gained/project.json", .hash = 0x819068077e36a77b },
     .{ .version = "1.0.0", .name = "gained/saves/after.json", .hash = 0x0b0bda363010d8ad },
     .{ .version = "1.0.0", .name = "gained/saves/before.json", .hash = 0x3decf46c845f8512 },

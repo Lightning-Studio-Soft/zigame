@@ -2356,10 +2356,12 @@ engine:
 
 `tests/museum/files/<version>/` holds what a game's folder does not: one file of each other kind
 that release wrote (a save, a player's progress, a snapshot, a bench baseline, import settings, a
-Tripo job), and two small games with players' saves in them. `keys` is loaded by an entity's id
-where the saves have no `Persist` key, and `gained` has a variable its first save does not know.
-Each is what a behaviour switch keeps for a game from 1.0.0, so both ways of the switch are tested
-on what that release wrote (docs/PROJECT_FORMAT.md → "Behaviour").
+Tripo job), and three small games with players' saves in them. `keys` is loaded by an entity's id
+where the saves have no `Persist` key, and `gained` has a variable its first save does not know. A
+behaviour switch keeps each as it was for a game from 1.0.0, so both ways of the two switches are
+tested on what that release wrote (docs/PROJECT_FORMAT.md → "Behaviour"). `coins` is the first
+version of a game whose next one calls them gold: the example in docs/SCRIPTING.md → "A save from an
+older version of the game" is run on its save.
 
 It covers what the public surface cannot (docs/PROJECT_FORMAT.md → "What a version promises"):
 a name that is still there and behaves differently.

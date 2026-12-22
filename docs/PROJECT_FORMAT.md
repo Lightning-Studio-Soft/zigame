@@ -2378,13 +2378,13 @@ zigame saves <dir> keep slot1 --name v1    # copy one to tests/saves/v1.json; `p
 zigame saves <dir> check                   # load every sample as a player's game does; exit 1 when one loses something
 ```
 
-A **check** starts the game at its start scene, loads the sample as Continue would, lets the
-scripts bring it forward (`zigame.save.on_load`), plays ten frames, and compares what the game would
-save then with what the sample said. It names each value that is gone or different and, where the
-loader knows, why:
+A **check** starts the game at its start scene, loads the sample as Continue would, and compares
+what the game would save then with what the sample said. It names each value that is gone or
+different and, where the loader knows, why. Then the scripts bring the save forward
+(`zigame.save.on_load`) and the game plays ten frames; a script that fails there is named too.
 
 ```
-tests/saves/v1.json: a saved game of scenes/main.json, 12 entities, by zigame 1.0.0 (the game's 1.2.0)
+tests/saves/v1.json: a saved game of scenes/main.json, 12 entities, by zigame 1.1.0 (the game's 1.2.0)
   lost: Hero: Health: Health has no field "armor", so none of it is read
   lost: Enemy and 2 more: Weather: the game has no such component
   lost: Guard: a load takes the scene's own away and makes a new one, without Spear, which is under it in the scene: its key was "guard" and is "guard-1" now
@@ -2394,9 +2394,12 @@ tests/saves/v1.json: a saved game of scenes/main.json, 12 entities, by zigame 1.
 A save finds an entity of the scene by its `Persist` key, or by its id when it has none. So a key
 you rename, or an entity with no key that you make again, is one that old saves no longer find: the
 scene's own is destroyed, a new one is made from the save, and what the scene has under it stays
-behind. Give it its old key or id back. The check can't be certain where neither has a key and
-nothing is under it, because a thing the player picked up and dropped again looks the same. Then it
-says so in the last line, `Key (the save makes one of its own)`, and counts no loss.
+behind. Give it its old key or id back. An entity you take the `Persist` from stays in the scene, and
+a load makes a second one beside it from the save.
+
+The check can't be certain where neither has a key and nothing is under it, because a thing the
+player picked up and dropped again looks the same. Then it says so in the last line, `Key (the save
+makes one of its own)`, and counts no loss.
 
 - **`zigame upgrade` does the same** with the new version, before you take it, and the report says
   what each sample loses there. What the old version lost of it too is only a note.

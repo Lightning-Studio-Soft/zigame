@@ -1046,9 +1046,9 @@ runs again:
 function on_start(self)
   self.state.gold = 0
   zigame.save.on_load(function(saved)
-    -- Version 1 of the game called it coins.
-    if saved.version == "1" then
-      self.state.gold = self.state.coins or 0
+    -- Version 1 of the game called it coins. A save of zigame 1.0.0 names no version.
+    if saved.version == nil or saved.version == "1" then
+      self.state.gold = self.state.coins or self.state.gold or 0
       self.state.coins = nil
     end
   end)
@@ -1057,7 +1057,7 @@ end
 
 | | |
 | --- | --- |
-| `saved.version` | the game's own `version` in `project.json` when it was saved; `nil` when it had none |
+| `saved.version` | the game's own `version` in `project.json` when it was saved; `nil` when it had none, and in every save zigame 1.0.0 wrote, because it left the version out |
 | `saved.engine` | the zigame that wrote it |
 | `saved.scene`, `saved.playtime` | the scene it was saved in, and the seconds played |
 | `saved.variables` | each game variable by name: a number, a text or true/false |

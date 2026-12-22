@@ -101,6 +101,9 @@ pub const Losses = struct {
     /// name among them.
     own: std.AutoArrayHashMapUnmanaged(Entity, Own) = .empty,
     own_names: std.StringHashMapUnmanaged(void) = .empty,
+    /// The scene's other entities that have a name, by id: no save holds one,
+    /// and no load takes one away.
+    unmarked: std.AutoArrayHashMapUnmanaged(Entity, []const u8) = .empty,
     /// The rows the load made an entity for, as the scene had none.
     made: std.ArrayList(Made) = .empty,
 
@@ -158,14 +161,18 @@ pub const Losses = struct {
         return self.told.contains(std.fmt.bufPrint(&buffer, "{d}/{s}", .{ id, what }) catch return false);
     }
 
-    /// The scene as it is before the load: what is marked in it, and what is
-    /// under each that no save holds.
+    /// The scene as it is before the load: what is marked in it, what is
+    /// under each that no save holds, and the rest by name.
     pub fn before(self: *Losses, world: *const World) error{OutOfMemory}!void {
         var entities = world.entityIterator();
         while (entities.next()) |entity| {
-            const mark = world.getComponent(entity, components.Persist) orelse continue;
-            if (!mark.active) continue;
-            var own: Own = .{ .name = try self.arena.dupe(u8, world.getName(entity) orelse ""), .key = try self.arena.dupe(u8, mark.getKey()) };
+            const name = try self.arena.dupe(u8, world.getName(entity) orelse "");
+            const mark = world.getComponent(entity, components.Persist);
+            if (mark == null or !mark.?.active) {
+                if (name.len > 0) try self.unmarked.put(self.arena, entity, name);
+                continue;
+            }
+            var own: Own = .{ .name = name, .key = try self.arena.dupe(u8, mark.?.getKey()) };
             for (world.getChildren(entity) orelse &.{}) |child| {
                 if (world.getComponent(child, components.Persist)) |other| if (other.active) continue;
                 if (own.under_count == 0) own.under = try self.arena.dupe(u8, try labelOf(self.arena, child, world.getName(child)));
@@ -235,12 +242,39 @@ pub const Losses = struct {
             if (own.under_count > 0 or (row.key.len > 0 and own.key.len > 0)) try self.tellAgain(row, own, id);
         }
 
+        for (self.made.items) |*row| {
+            if (row.again) continue;
+            const id = self.besideIt(row.*) orelse continue;
+            row.again = true;
+            try self.add(row.name, "", try std.fmt.allocPrint(self.arena, "a load makes a second one beside the scene's own (entity {d}), which no save holds any more: its Persist is gone or off", .{id}));
+        }
+
         for (self.own.keys(), self.own.values()) |id, own| {
             if (!own.taken or own.again) continue;
             const label = try labelOf(self.arena, id, own.name);
             const makes_one = if (names.get(own.name)) |named| named.rows > 0 else false;
             try self.removed.append(self.arena, if (makes_one) try std.fmt.allocPrint(self.arena, "{s} (the save makes one of its own)", .{label}) else label);
         }
+    }
+
+    /// The scene's entity that `row` was when it was saved, and that nothing
+    /// marks now: the scene keeps it, and the row stands there too. By its id
+    /// and its name; by its name alone for a row with a key, when there is one of
+    /// each.
+    fn besideIt(self: *const Losses, row: Made) ?Entity {
+        if (row.name.len == 0) return null;
+        if (self.unmarked.get(row.id)) |name| if (std.mem.eql(u8, name, row.name)) return row.id;
+        if (row.key.len == 0) return null;
+        var rows: usize = 0;
+        for (self.made.items) |other| rows += @intFromBool(std.mem.eql(u8, other.name, row.name));
+        if (rows != 1) return null;
+        var found: ?Entity = null;
+        for (self.unmarked.keys(), self.unmarked.values()) |id, name| {
+            if (!std.mem.eql(u8, name, row.name)) continue;
+            if (found != null) return null;
+            found = id;
+        }
+        return found;
     }
 
     /// `own`, the scene's `id`, is what `row` was made anew for.
