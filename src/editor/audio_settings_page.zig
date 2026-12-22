@@ -1,10 +1,13 @@
-//! Drafted project bus names and starting gains. Apply uses the shared operation.
+//! Settings → Audio: the session's mix (`settings_mix.zig`), and the project's
+//! bus names and starting gains, drafted. Apply uses the shared operation.
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
-const drawer = @import("inspect_drawer.zig");
+const rows = @import("settings_rows.zig");
+const settings_mix = @import("settings_mix.zig");
+const Setting = @import("settings_catalog.zig").Setting;
 const model = @import("../project/audio_settings.zig");
 const Session = @import("../ops/ops.zig").Session;
 const capacity = model.max_buses + 1;
@@ -92,6 +95,9 @@ pub const Page = struct {
             self.gains[next] = self.gains[next + 1];
         }
         self.count -= 1;
+        // Nothing left behind, or a bus added and removed reads as a change.
+        self.names[self.count] = @splat(0);
+        self.gains[self.count] = @splat(0);
     }
 
     fn apply(self: *Page, session: *Session, allocator: std.mem.Allocator) bool {
@@ -134,86 +140,66 @@ pub const Page = struct {
         try session.ops().setAudioSettings(writer.written());
     }
 
-    /// True only after Apply saves and replaces the stopped preview mixer.
-    pub fn draw(self: *Page, session: *Session, allocator: std.mem.Allocator, rect: dvui.Rect) bool {
-        const theme = ds.tokens.current;
+    pub const Outcome = union(enum) {
+        none,
+        /// Apply saved the starting volumes and replaced the stopped preview's
+        /// mixer.
+        saved,
+        /// A slider of the session's mix moved.
+        moved: settings_mix.Moved,
+    };
+
+    /// The session's mix over the volumes the game starts with.
+    pub fn draw(self: *Page, mix: *settings_mix.Mix, session: *Session, allocator: std.mem.Allocator, height: f32) Outcome {
+        var outcome: Outcome = .none;
         {
-            const height = layout.snapDown(@max(40, rect.h - 2 * layout.snap(theme.space_lg) - 2 * layout.snap(layout.control_height) - layout.snap(68)));
-            var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .min_size_content = .{ .h = height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = height }, .tag = "audio.viewport" });
-            defer viewport.deinit();
-            {
-                var heading = row(@src(), 0, layout.control_height);
-                defer heading.deinit();
-                rowLabel(@src(), "Starting volumes", 0);
-                ds.spacer(@src());
-                if (ds.button(@src(), "Add bus").tag("audio.add").disabled(self.count == capacity).size(.sm).draw()) self.add();
-            }
             if (self.scroll_to_end > 0) {
                 self.scroll_to_end -= 1;
                 self.scroll.scrollToOffset(.vertical, self.scroll.scrollMax(.vertical));
             }
-            // Scrolling subtracts this offset from every row. Snap the frame's
-            // offset so text-field borders stay on whole pixels at 175%.
-            var scroll = dvui.scrollArea(@src(), .{
-                .scroll_info = &self.scroll,
-                .frame_viewport = .{ .x = 0, .y = layout.snapDown(self.scroll.viewport.y) },
-                .vertical_bar = .auto_overlay,
-            }, .{ .expand = .both, .background = false, .color_text = .{ .color = chrome.onGlass(.weak) } });
-            defer scroll.deinit();
-            const gap = layout.snap(theme.space_sm);
-            const remove_width = layout.snap(40);
-            const width = viewport.data().contentRect().w - remove_width - 2 * gap;
-            const name_width = layout.snapDown(width * 0.6);
-            const gain_width = width - name_width;
-            {
-                var headings = row(@src(), 0, layout.control_height);
-                defer headings.deinit();
-                label(@src(), "Bus", name_width);
-                _ = dvui.spacer(@src(), .{ .min_size_content = .{ .w = gap } });
-                label(@src(), "Gain", gain_width);
-            }
-            var removed: ?usize = null;
-            for (0..self.count) |index| {
-                var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = gap }, .{ .id_extra = index, .expand = .horizontal, .min_size_content = .{ .h = layout.snap(40) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(40) } });
-                defer line.deinit();
-                {
-                    var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .min_size_content = .{ .w = name_width, .h = layout.snap(40) }, .max_size_content = .{ .w = name_width, .h = layout.snap(40) }, .tag = name_tags[index] });
-                    defer cell.deinit();
-                    if (index < fixed_names.len) label(@src(), self.name(index), name_width) else _ = drawer.textFieldEx(@src(), 0x900 + index, &self.names[index], .{ .fill_cell = true });
-                }
-                {
-                    var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .min_size_content = .{ .w = gain_width, .h = layout.snap(40) }, .max_size_content = .{ .w = gain_width, .h = layout.snap(40) }, .tag = gain_tags[index] });
-                    defer cell.deinit();
-                    _ = drawer.textFieldEx(@src(), 0xa00 + index, &self.gains[index], .{ .fill_cell = true });
-                }
-                if (index >= fixed_names.len and ds.iconButton(@src(), "remove_bus", ds.icons.x).idExtra(index).tag(remove_tags[index]).size(.lg).variant(.ghost).draw()) removed = index;
-            }
-            if (removed) |index| self.remove(index);
+            const body = rows.body(@src(), &self.scroll, height - rows.footerHeight(), "audio.viewport");
+            defer body.end();
+            if (mix.draw(session, allocator)) |moved| outcome = .{ .moved = moved };
+            self.drawVolumes();
+        }
+        const footer = rows.footer(@src(), self.problem, "audio.problem");
+        defer footer.end();
+        if (rows.applyButton(@src(), "Apply", "audio.apply", true) and self.apply(session, allocator)) return .saved;
+        return outcome;
+    }
+
+    fn drawVolumes(self: *Page) void {
+        const theme = ds.tokens.current;
+        const info = Setting.starting_volumes.info();
+        var card = rows.card(@src(), 0, info.name);
+        defer card.end();
+        card.setting = .starting_volumes;
+        card.note(@src(), 0, info.help, chrome.onGlass(.weak), null);
+        const gap = layout.snap(theme.space_sm);
+        const remove_width = layout.snap(layout.control_height);
+        var removed: ?usize = null;
+        for (0..self.count) |index| {
+            const group = card.open(@src(), index);
+            defer group.deinit();
+            // A bus is its name, its volume and, when the project added it, a
+            // remove button: the volumes share one column down the list.
+            const line = dvui.box(@src(), .{ .dir = .horizontal, .gap = gap }, .{ .expand = .horizontal });
+            defer line.deinit();
+            if (index < fixed_names.len) {
+                const cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .tag = name_tags[index] });
+                defer cell.deinit();
+                dvui.labelNoFmt(@src(), self.name(index), .{}, .{ .padding = .{ .x = rows.text_inset }, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) } });
+            } else _ = rows.fieldCell(@src(), 0x900 + index, name_tags[index], &self.names[index], .{ .placeholder = "Name", .fill = true });
+            _ = rows.fieldCell(@src(), 0xa00 + index, gain_tags[index], &self.gains[index], .{ .width = 72 });
+            if (index >= fixed_names.len) {
+                if (ds.iconButton(@src(), "remove_bus", ds.icons.x).idExtra(index).tag(remove_tags[index]).size(.sm).variant(.ghost).gravityY(0.5).draw()) removed = index;
+            } else _ = dvui.spacer(@src(), .{ .min_size_content = .{ .w = remove_width } });
         }
         {
-            var status = row(@src(), 0, 28);
-            defer status.deinit();
-            dvui.labelNoFmt(@src(), if (self.problem.len > 0) self.problem else "1 = original volume. Apply while stopped.", .{}, .{ .gravity_y = 0.5, .tag = if (self.problem.len > 0) "audio.problem" else null, .font = ds.font(theme.font_size_md), .color_text = .{ .color = if (self.problem.len > 0) theme.destructive else chrome.onGlass(.weak) } });
+            const group = card.open(@src(), capacity);
+            defer group.deinit();
+            if (ds.button(@src(), "Add bus").tag("audio.add").disabled(self.count == capacity).variant(.outlined).size(.sm).draw()) self.add();
         }
-        return ds.button(@src(), "Apply audio settings").tag("audio.apply").variant(.filled).size(.sm).draw() and self.apply(session, allocator);
+        if (removed) |index| self.remove(index);
     }
 };
-
-fn row(src: std.builtin.SourceLocation, index: usize, height: f32) *dvui.BoxWidget {
-    return dvui.box(src, .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal, .min_size_content = .{ .h = layout.snap(height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(height) } });
-}
-
-// A table cell: no inset, so the grid's columns start at its own edge. A row label or a
-// heading of the page is `rowLabel`.
-fn label(src: std.builtin.SourceLocation, text: []const u8, width: f32) void {
-    const theme = ds.tokens.current;
-    dvui.labelNoFmt(src, text, .{}, .{ .padding = .{}, .margin = .{}, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .min_size_content = .{ .w = width }, .max_size_content = .{ .w = if (width == 0) dvui.max_float_safe else width, .h = dvui.max_float_safe }, .gravity_y = 0.5 });
-}
-
-// A row label or heading of the page: dvui's own label inset, so its text starts on the sheet
-// title's column like every other page's ("every settings page's labels start on the sheet's
-// text column").
-fn rowLabel(src: std.builtin.SourceLocation, text: []const u8, width: f32) void {
-    const theme = ds.tokens.current;
-    dvui.labelNoFmt(src, text, .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .min_size_content = .{ .w = width }, .max_size_content = .{ .w = if (width == 0) dvui.max_float_safe else width, .h = dvui.max_float_safe }, .gravity_y = 0.5 });
-}

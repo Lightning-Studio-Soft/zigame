@@ -864,7 +864,7 @@ pub fn checkSignInAtStart(self: *ChatPane, agent: *AgentSession) void {
 }
 
 /// **Sign the agent in again, on purpose** — `/login` (`/signin`) and
-/// Settings → General → Agent → "Sign in again…":
+/// Settings → Agent → "Sign in again…":
 /// the setup card's own sign-in, with no error first. Typing or
 /// clicking it is the deliberate act, so no arming click: the CLI's sign-in
 /// starts in a console card at once and the card stays up for Check again.

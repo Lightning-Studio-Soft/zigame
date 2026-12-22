@@ -208,11 +208,12 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
 
     // **The person's interface size and theme before any project is open**:
     // the welcome sheet is drawn at the
-    // size and in the palette they chose, not only the shell. Read-only — the
-    // shell owns the file once a project opens, and this store never changes,
-    // so its `deinit` never writes.
+    // size and in the palette they chose, not only the shell. Settings on the
+    // welcome sheet writes it, each change at once; the shell reads the file
+    // again and owns it once a project opens, and this store changes no more.
     var startup_settings = editor_settings.Store.load(allocator);
     defer startup_settings.deinit();
+    @import("editor/theme_dvui.zig").applyPreference(startup_settings.current.reduced_transparency);
 
     // **Where an opt-in crash report would go, and what it must not say**
     // (docs/PRIVACY.md): resolved once, handed to `crash_report.configure`
@@ -278,6 +279,7 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
             .notice = options.welcome_notice,
             .open_path = options.welcome_path,
         });
+        sheet.?.settings.store = &startup_settings;
         if (first == .ask) sheet.?.askEngine(options.versions.?, first.ask);
     }
 

@@ -762,6 +762,15 @@ pub const Scene = struct {
     /// dump never presses a key, and a test written against a scene that
     /// ignored those chords keeps the behaviour it was written against.
     claim_window_keys: bool = false,
+    /// **Which of the editor's two passes `draw` is**, for a test that drives
+    /// the real loop's frame (`game.zig`): the layout pass, then the world's
+    /// step and the picture's render, then the visible pass. `.only` is one
+    /// pass that does it all, which is what every dump draws.
+    pass: enum { only, settle, visible } = .only,
+    /// **The title bar over the panes**, with a port and an agent of its own,
+    /// for a picture of the whole window. Off for a dump, whose panes are
+    /// measured from the window's edge.
+    title_bar: bool = false,
     /// **The first-launch tour**, drawn over both panes after them exactly as
     /// `shell.Shell.draw` does, with `/tour` and the F1 button starting it.
     /// Closed unless a test (or `Pane.tour`) starts it.
@@ -842,10 +851,12 @@ pub const Scene = struct {
         // rect its LAST draw measured, so the first frames still show the
         // placeholder and the picture appears once the target exists.
         if (self.live_preview_2d) self.preview.scene.active_camera = .game;
-        if (self.live_preview or self.live_preview_2d) self.preview.renderScene(&self.ctx) catch {};
+        if (self.pass != .only) self.ctx.settle_pass = self.pass == .settle;
+        if (self.pass != .settle and (self.live_preview or self.live_preview_2d)) self.preview.renderScene(&self.ctx) catch {};
         var root = title_bar.windowRoot(@src(), true, title_bar.edgeFor(host_look.system, true, false));
         if (self.claim_window_keys) window_keys.claim(&self.ctx, &self.chat, &self.preview, root.data());
         self.tour.claimKeys(&self.ctx);
+        if (self.title_bar) self.drawTitleBar();
         // Photo mode (F11; docs/RENDERING.md → "Capture"), as `Shell.draw`
         // draws it: the picture alone at the window's size — no chat, no
         // split — and the window chords above still run, so F11 brings the
@@ -891,10 +902,21 @@ pub const Scene = struct {
         self.endFrame();
     }
 
+    fn drawTitleBar(self: *Scene) void {
+        title_bar.draw(&self.ctx, self.session.project.manifest().name, &.{
+            .{ .text = "MCP :4141", .mono = true },
+            .{ .text = "Claude · Opus", .icon = ds.Source.namedIcon("bot", ds.icons.bot) },
+        });
+        // As `Shell.drawTitleBar` answers it.
+        if (title_bar.takeSettingsPress()) self.preview.toggleSettings();
+    }
+
     /// The editor's own frame loop (`game.runEditorWith`): one frame of
     /// wall time folded into the session, so the time controls a test
     /// presses run a quarter (or four times) the steps, as they do live.
     fn endFrame(self: *Scene) void {
+        // The world steps between the two passes, never after the second.
+        if (self.pass == .visible) return;
         _ = self.session.advance(Session.fixed_dt);
         self.now += Session.fixed_dt;
         self.ctx.now = self.now;
@@ -1001,7 +1023,7 @@ pub const Run = struct {
         /// times this.
         scale: f32 = 1,
         /// **The interface size on top of it**, per cent
-        /// (`appearance.zig`, Settings → General → Appearance). The target
+        /// (`appearance.zig`, Settings → Appearance). The target
         /// stays the same number of physical pixels — the person's window did
         /// not change — so a bigger interface is a SMALLER logical window:
         /// 1400 × 860 at 150 % is 933 × 573, which is what has to still lay

@@ -376,8 +376,7 @@ pub fn drawTool(self: *PreviewPane, ctx: *Context, slot: Tool, state: api.PlaySt
         .load => {
             const tip = if (stopped) "Play from a snapshot (snapshots/*.json)" else "Load a snapshot (snapshots/*.json)";
             if (self.chipEnabled(@src(), "load_snapshot", ds.icons.folder_open, self.show_snapshots, true, index, tip, slot.tagName())) {
-                self.show_snapshots = !self.show_snapshots;
-                if (self.show_snapshots) self.refreshSnapshotList();
+                self.toggleSnapshots();
             }
         },
         .perf => {
@@ -574,8 +573,7 @@ pub fn drawOverflowSheet(
     }
     if (self.timeRow(@src(), if (state == .stopped) "Play from a snapshot…" else "Load a snapshot", "overflow_load", ds.icons.folder_open, overflow_load_tag)) {
         self.show_overflow = false;
-        self.show_snapshots = true;
-        self.refreshSnapshotList();
+        if (!self.show_snapshots) self.toggleSnapshots();
         return;
     }
     if (self.overflowRow(@src(), if (self.perf_overlay.open) "Hide performance" else "Show performance", "overflow_perf", ds.icons.chart_column_stacked)) {

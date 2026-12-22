@@ -262,7 +262,7 @@ pub const commands = [_]Command{
     .{ .name = "check", .usage = "/check", .help = "Validate the project." },
     .{ .name = "assets", .usage = "/assets [filter]", .help = "Every file in the project, with where-used counts." },
     .{ .name = "input", .usage = "/input [filter]", .help = "Every action, what pushes it, and what it reads right now." },
-    .{ .name = "settings", .usage = "/settings", .help = "Editor preferences and the project's audio buses." },
+    .{ .name = "settings", .usage = "/settings", .help = "The editor's settings and this project's." },
     .{ .name = "camera", .usage = "/camera", .help = "Saved camera views (" ++ mod_name ++ "+1..9): go to, rename, save over, delete." },
     .{ .name = "prefabs", .usage = "/prefabs", .help = "Every prefab and where it is used; drag one onto the picture, or make one from the selection." },
     .{ .name = "sounds", .usage = "/sounds", .help = "The sound designer: a preset or a mood, sliders, Play to hear it, Save to keep it." },

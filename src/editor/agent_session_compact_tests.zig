@@ -1,6 +1,6 @@
 //! **When the agent compacts**:
 //! the session starts its CLI with the person's compaction
-//! window — 300k unless they chose another in Settings → General → Agent,
+//! window — 300k unless they chose another in Settings → Agent,
 //! none for Auto — and a changed setting reaches a running, idle CLI at once
 //! by restarting it on its own conversation (`--resume`), the way the model
 //! picker does; a busy one waits for its turn to end. Every CLI here is a

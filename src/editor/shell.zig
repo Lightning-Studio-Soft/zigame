@@ -158,7 +158,7 @@ pub const Shell = struct {
         // pointer each frame (the way the chat gets the direct-edit ring).
         self.preview.settings_store = &self.settings;
         // The chat hands the agent the person's compaction window from it each
-        // frame: a change in Settings → General → Agent needs no restart.
+        // frame: a change in Settings → Agent needs no restart.
         self.chat.settings_store = &self.settings;
         // **The version check** (`update_notice.zig`): a finished check kept
         // in the person's `editor.json`, the daily one started when it is on
@@ -281,10 +281,10 @@ pub const Shell = struct {
     /// the other for. Public so a test scene can make the same hand-over the
     /// shell makes between frames (`ui_dump.Scene.hand_over`).
     pub fn handOverSheets(chat: *ChatPane, preview: *PreviewPane) void {
-        // …and the one request that goes the OTHER way: Settings → General →
+        // …and the one request that goes the OTHER way: Settings → Art tools →
         // Blender opens the chat's Set up Blender card.
         if (preview.takeBlenderCardRequest()) chat.openBlenderCard();
-        // …and Settings → General → Agent → "Sign in again…" its sign-in.
+        // …and Settings → Agent → "Sign in again…" its sign-in.
         if (preview.takeSignInRequest()) chat.signInAgain();
         // …and Settings → Permissions → Turbo mode's Turn on and Turn off:
         // Turbo mode is the chat's, so the page asks, the chat answers in
@@ -384,6 +384,7 @@ pub const Shell = struct {
             },
         });
         if (agent_clicked) self.chat.toggleAgentPicker(title_bar.pressable_caption);
+        if (title_bar.takeSettingsPress()) self.preview.toggleSettings();
     }
 };
 

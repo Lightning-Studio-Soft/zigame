@@ -172,7 +172,7 @@ pub fn executeCommand(self: *ChatPane, command: mentions.ParsedCommand) ![]const
         },
         .settings => blk: {
             self.sheet_request = .{ .which = .settings };
-            break :blk "Settings: the editor's preferences and the project's mix.";
+            break :blk "Settings: this computer's, and this project's.";
         },
         .theme => blk: {
             self.sheet_request = .{ .which = .theme };

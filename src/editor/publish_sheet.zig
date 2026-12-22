@@ -10,7 +10,7 @@
 //!   * **Targets** — Windows (the single `.exe`), Installer, Linux, macOS; a
 //!     toggle writes `publish.targets` (one direct edit), and a target this
 //!     machine cannot build says why;
-//!   * **Icon** — the project's icon (from `/settings` → Game → Project
+//!   * **Icon** — the project's icon (from Settings → Project
 //!     details) as the `.exe` and the window will carry it;
 //!   * **itch.io** — the page, `user/game`, saved with its own button;
 //!   * **Changes** — the changelog this release will carry: the checkpoint
@@ -961,7 +961,7 @@ pub const PublishSheet = struct {
             else if (plan.icon.len > 0)
                 plan.icon
             else
-                "The engine's own. Set yours in /settings → Game → Project details.";
+                "The engine's own. Set yours in Settings → Project details.";
             wrapped(@src(), 0, icon_text, if (plan.icon_problem.len > 0) theme.destructive else theme_dvui.onGlass(.muted), null);
         }
 

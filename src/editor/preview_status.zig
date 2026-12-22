@@ -156,7 +156,7 @@ pub fn drawStatusStrip(self: *PreviewPane, ctx: *Context) void {
         var key_buffer: [16]u8 = undefined;
         const key = shortcuts.chordText(&key_buffer, .show_shortcuts);
         ds.tooltip(@src(), wrap_rect).text(std.fmt.bufPrint(&tip_buffer, "Shortcuts ({s})", .{key}) catch "Shortcuts").draw();
-        if (clicked) self.show_shortcuts = !self.show_shortcuts;
+        if (clicked) self.toggleShortcuts();
     }
 
     // **A lane is being merged into main** (docs/HISTORY.md → "Merging"): git

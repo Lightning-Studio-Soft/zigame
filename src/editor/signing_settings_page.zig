@@ -1,4 +1,4 @@
-//! **Settings → General → Code signing…** — this computer's code-signing
+//! **Settings → Code signing** — this computer's code-signing
 //! setup, and a Test that proves it (DECISIONS as ruled on
 //! 2026-09-27; docs/PACKAGING.md → "Signing and what players see").
 //!
@@ -21,28 +21,26 @@
 //! AFTER the click, so "Signing a scratch program…" is on screen while
 //! signtool works (a hardware token may show its PIN prompt then).
 //!
-//! A sub-page like Snapping…: it keeps the sheet at six tabs, drafts
-//! independently of the file, explains a broken rule in place (the words of
-//! `signing.check`) and writes nothing, and Back returns to General. Saving
-//! is not a checkpoint: nothing in the project changed.
+//! It drafts independently of the file, explains a broken rule in place (the
+//! words of `signing.check`) and then writes nothing. Saving is not a
+//! checkpoint: nothing in the project changed.
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
-const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
-const drawer = @import("inspect_drawer.zig");
+const rows = @import("settings_rows.zig");
+const Setting = @import("settings_catalog.zig").Setting;
 const signing = @import("../package/signing.zig");
 const Session = @import("../ops/ops.zig").Session;
 
 const Allocator = std.mem.Allocator;
 
-pub const Outcome = enum { none, back, saved };
+pub const Outcome = enum { none, saved };
 
 /// The tags a test clicks, types into and looks for.
 pub const open_tag = "settings.signing.open";
 pub const apply_tag = "signing.apply";
 pub const test_tag = "signing.test";
-pub const back_tag = "signing.back";
 pub const message_tag = "signing.message";
 pub const method_tags = [_][]const u8{ "signing.windows.off", "signing.windows.store", "signing.windows.pfx" };
 pub const thumbprint_tag = "signing.thumbprint";
@@ -112,7 +110,7 @@ pub const Page = struct {
     scroll: dvui.ScrollInfo = .{},
 
     /// Read the saved setup into an independent draft: when the page opens,
-    /// never before (General must not read the machine's signing file).
+    /// never before (no other page may read the machine's signing file).
     pub fn show(self: *Page, session: *Session, allocator: Allocator) void {
         self.test_pending = false;
         self.setMessage(.none, "", .{});
@@ -194,7 +192,7 @@ pub const Page = struct {
     /// Whether the draft says something the file does not: field by field,
     /// up to each buffer's terminator (an edited buffer keeps old bytes past
     /// it).
-    fn dirty(self: *const Page) bool {
+    pub fn dirty(self: *const Page) bool {
         if (self.draft.method != self.saved.method) return true;
         inline for (.{ "thumbprint", "pfx", "password_env", "timestamp_url", "identity", "notary_profile" }) |name| {
             if (!std.mem.eql(u8, field(&@field(self.draft, name)), field(&@field(self.saved, name)))) return true;
@@ -282,8 +280,9 @@ pub const Page = struct {
         }
     }
 
-    pub fn draw(self: *Page, session: *Session, allocator: Allocator, rect: dvui.Rect) Outcome {
+    pub fn draw(self: *Page, session: *Session, allocator: Allocator, height: f32) Outcome {
         const theme = ds.tokens.current;
+        const weak = chrome.onGlass(.weak);
         var outcome: Outcome = .none;
         // The Test clicked last frame runs now, with "Signing…" on screen.
         if (self.test_pending) {
@@ -291,64 +290,54 @@ pub const Page = struct {
             self.runTest(session, allocator);
         }
         {
-            // No status row under the fields: the message is words that wrap,
-            // so it leads the scrolled content (and a new one scrolls there).
-            const height = layout.snapDown(@max(40, rect.h - 2 * layout.snap(theme.space_lg) - 2 * layout.snap(layout.control_height) - layout.snap(40)));
-            var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .min_size_content = .{ .h = height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = height }, .tag = "signing.viewport" });
-            defer viewport.deinit();
-            var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &self.scroll, .frame_viewport = .{ .x = 0, .y = layout.snapDown(self.scroll.viewport.y) }, .vertical_bar = .auto_overlay }, .{ .expand = .both, .background = false, .color_text = .{ .color = chrome.onGlass(.weak) } });
-            defer scroll.deinit();
-            var fields = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .{ .w = layout.snap(theme.space_lg) } });
-            defer fields.deinit();
-
-            if (self.message_len > 0) words(@src(), 0, self.message(), switch (self.message_kind) {
+            const body = rows.body(@src(), &self.scroll, height - rows.footerHeight(), "signing.viewport");
+            defer body.end();
+            // The message is words that wrap, so it leads the scrolled content
+            // (and a new one scrolls there), not the footer's one line.
+            if (self.message_len > 0) rows.paragraph(@src(), 0, self.message(), switch (self.message_kind) {
                 .problem => theme.destructive,
                 .good => theme.accent,
                 .warning, .note, .none => chrome.onGlass(.primary),
             }, message_tag);
-            words(@src(), 1, "This computer's code signing, for every project. No password is ever stored: a .pfx's password stays in an environment variable you name.", chrome.onGlass(.weak), null);
-
-            heading(@src(), 0, "Windows");
             {
-                // A property row like the fields under it — a label, then the
-                // choices as ONE value — so the value column is shared
-                // (`ui_lint` → column).
-                var choices = row(@src(), 0, 40);
-                defer choices.deinit();
-                fieldLabel("Sign with");
-                var buttons = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal, .gravity_y = 0.5 });
-                defer buttons.deinit();
-                for (std.enums.values(WindowsMethod), 0..) |method, index| {
-                    if (ds.button(@src(), method.label()).tag(method_tags[index]).idExtra(index).size(.sm).variant(if (self.draft.method == method) .outlined else .ghost).draw()) self.draft.method = method;
+                const info = Setting.sign_windows.info();
+                var card = rows.card(@src(), 0, info.name);
+                defer card.end();
+                card.setting = .sign_windows;
+                {
+                    var line = card.rowAt(@src(), 0, null, .{ .name = "Sign with", .control = .wide, .help = switch (self.draft.method) {
+                        .off => "Windows builds are not signed: SmartScreen warns players about an unknown publisher.",
+                        .store => "Find it with certutil -user -store My, or in PowerShell: Get-ChildItem Cert:\\CurrentUser\\My -CodeSigningCert. A hardware token or cloud signing service puts its certificate there.",
+                        .pfx => "Keep the file outside every project.",
+                    } });
+                    defer line.end();
+                    for (std.enums.values(WindowsMethod), 0..) |method, index| {
+                        if (ds.button(@src(), method.label()).tag(method_tags[index]).idExtra(index).size(.sm).variant(if (self.draft.method == method) .filled else .outlined).draw()) self.draft.method = method;
+                    }
                 }
+                switch (self.draft.method) {
+                    .off => {},
+                    .store => textField(&card, 0, "Thumbprint", "", thumbprint_tag, &self.draft.thumbprint, "40 hex digits", .code),
+                    .pfx => {
+                        textField(&card, 1, ".pfx file", "", pfx_tag, &self.draft.pfx, "C:\\certs\\studio.pfx", .text);
+                        textField(&card, 2, "Password in", "The NAME of an environment variable holding the password, set before zigame starts.", password_env_tag, &self.draft.password_env, "STUDIO_PFX_PASSWORD", .text);
+                    },
+                }
+                if (self.draft.method != .off) textField(&card, 3, "Timestamp", "", timestamp_tag, &self.draft.timestamp_url, "empty: no timestamp", .text);
             }
-            switch (self.draft.method) {
-                .off => words(@src(), 2, "Windows builds are not signed: SmartScreen warns players about an unknown publisher.", chrome.onGlass(.weak), null),
-                .store => {
-                    textField(@src(), 0, "Thumbprint", thumbprint_tag, &self.draft.thumbprint, "40 hex digits", .code);
-                    words(@src(), 3, "Find it with certutil -user -store My, or in PowerShell: Get-ChildItem Cert:\\CurrentUser\\My -CodeSigningCert. A hardware token or cloud signing service puts its certificate there.", chrome.onGlass(.weak), null);
-                },
-                .pfx => {
-                    textField(@src(), 1, ".pfx file", pfx_tag, &self.draft.pfx, "C:\\certs\\studio.pfx", .text);
-                    textField(@src(), 2, "Password in", password_env_tag, &self.draft.password_env, "STUDIO_PFX_PASSWORD", .text);
-                    words(@src(), 4, "The NAME of an environment variable holding the password, set before zigame starts. Keep the file outside every project.", chrome.onGlass(.weak), null);
-                },
+            {
+                const info = Setting.sign_macos.info();
+                var card = rows.card(@src(), 1, info.name);
+                defer card.end();
+                card.setting = .sign_macos;
+                textField(&card, 4, "Identity", "Empty: macOS builds are not signed.", identity_tag, &self.draft.identity, "Developer ID Application: Name (TEAMID)", .text);
+                textField(&card, 5, "Notary profile", "The one xcrun notarytool store-credentials saved.", notary_tag, &self.draft.notary_profile, "zigame-notary", .text);
             }
-            if (self.draft.method != .off) textField(@src(), 3, "Timestamp", timestamp_tag, &self.draft.timestamp_url, "empty: no timestamp", .text);
-
-            heading(@src(), 1, "macOS");
-            textField(@src(), 4, "Identity", identity_tag, &self.draft.identity, "Developer ID Application: Name (TEAMID)", .text);
-            textField(@src(), 5, "Notary profile", notary_tag, &self.draft.notary_profile, "zigame-notary", .text);
-            words(@src(), 5, "Empty identity: macOS builds are not signed. The profile is the one xcrun notarytool store-credentials saved.", chrome.onGlass(.weak), null);
+            rows.paragraph(@src(), 1, "A .pfx's password stays in the environment variable you name: none is ever stored.", weak, null);
         }
-        var footer = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-        defer footer.deinit();
-        var buttons = row(@src(), 1, layout.control_height);
-        defer buttons.deinit();
-        if (ds.button(@src(), "Apply signing").tag(apply_tag).disabled(!self.read_ok).variant(.filled).size(.sm).draw()) {
-            if (self.apply(session, allocator)) outcome = .saved;
-        }
-        if (ds.button(@src(), if (self.test_pending) "Testing…" else "Test").tag(test_tag).disabled(self.test_pending).size(.sm).draw()) {
+        const footer = rows.footer(@src(), "", null);
+        defer footer.end();
+        if (ds.button(@src(), if (self.test_pending) "Testing…" else "Test").tag(test_tag).disabled(self.test_pending).variant(.outlined).size(.sm).draw()) {
             // A changed draft is what the person means to test: save it first.
             var ready = true;
             if (self.dirty()) {
@@ -361,8 +350,9 @@ pub const Page = struct {
                 dvui.refresh(null, @src(), null);
             }
         }
-        ds.spacer(@src());
-        if (ds.button(@src(), "Back").tag(back_tag).size(.sm).draw()) return .back;
+        if (rows.applyButton(@src(), "Apply", apply_tag, self.read_ok)) {
+            if (self.apply(session, allocator)) outcome = .saved;
+        }
         return outcome;
     }
 };
@@ -417,63 +407,23 @@ fn field(buffer: []const u8) []const u8 {
     return std.mem.sliceTo(buffer, 0);
 }
 
-fn row(src: std.builtin.SourceLocation, id_extra: usize, height: f32) *dvui.BoxWidget {
-    return dvui.box(src, .{ .dir = .horizontal, .gap = layout.snap(ds.tokens.current.space_sm) }, .{ .id_extra = id_extra, .expand = .horizontal, .min_size_content = .{ .h = layout.snap(height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(height) } });
-}
-
-/// A platform's heading, in the accent like the General tab's sections, on a
-/// row of whole-pixel height so the fields under it stay on the grid.
-fn heading(src: std.builtin.SourceLocation, id_extra: usize, title: []const u8) void {
-    const theme = ds.tokens.current;
-    var line = row(src, 100 + id_extra, 28);
-    defer line.deinit();
-    dvui.labelNoFmt(@src(), title, .{}, .{ .gravity_y = 0.5, .font = ds.fontMedium(theme.font_size_md), .color_text = .{ .color = theme.accent } });
-}
-
 /// How a field's value reads: words and paths in the body face, or a code
-/// (the thumbprint) in the mono face, whose 12 px fits 40 digits beside the
-/// label column at 1.0 where the body's 13 px needs 325 of the 304 px there.
+/// (the thumbprint) in the mono face.
 const Spelling = enum { text, code };
 
-/// A labelled text field on a 40-pixel row (the Project details page's shape).
-fn textField(src: std.builtin.SourceLocation, id_extra: usize, title: []const u8, tag: []const u8, buffer: []u8, placeholder: []const u8, spelling: Spelling) void {
-    var line = row(src, 200 + id_extra, 40);
-    defer line.deinit();
-    fieldLabel(title);
-    var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .tag = tag });
-    defer cell.deinit();
-    const font: ?dvui.Font = switch (spelling) {
-        .text => null,
-        .code => ds.fontMono(ds.tokens.current.font_size_sm),
-    };
-    _ = drawer.textFieldEx(@src(), 0x3100 + id_extra, buffer, .{ .fill_cell = true, .placeholder = placeholder, .font = font });
-}
-
-/// A field's label: one fixed column, so every value starts on one edge.
-fn fieldLabel(title: []const u8) void {
-    const theme = ds.tokens.current;
-    dvui.labelNoFmt(@src(), title, .{}, .{ .id_extra = std.hash.Wyhash.hash(0, title), .gravity_y = 0.5, .min_size_content = .{ .w = layout.snap(label_width) }, .max_size_content = .{ .w = layout.snap(label_width), .h = dvui.max_float_safe }, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) } });
-}
-
-/// The label column: room for "Notary profile" in the body face, and a
-/// 40-digit thumbprint (in the mono face, `Spelling.code`) still fits the
-/// field beside it at 1.0.
-const label_width: f32 = 96;
-
-/// Words that wrap to the page's width, packed in the vertical list (dvui's
-/// label padding, so they start on the sheet's text column).
-fn words(src: std.builtin.SourceLocation, id_extra: usize, value: []const u8, color: dvui.Color, tag: ?[]const u8) void {
-    var layout_words = dvui.textLayout(src, .{ .break_lines = true }, .{
-        .id_extra = id_extra,
-        .expand = .horizontal,
-        .background = false,
-        .margin = dvui.Rect.all(0),
-        .font = ds.font(ds.tokens.current.font_size_md),
-        .color_text = .{ .color = color },
-        .tag = tag,
+/// A field under its name: a path, a certificate's name and a thumbprint are
+/// as long as the page is wide.
+fn textField(card: *rows.Card, id_extra: usize, title: []const u8, help: []const u8, tag: []const u8, buffer: []u8, placeholder: []const u8, spelling: Spelling) void {
+    var line = card.rowAt(@src(), 10 + id_extra, null, .{ .name = title, .help = help, .control = .below });
+    defer line.end();
+    _ = rows.fieldCell(@src(), 0x3100 + id_extra, tag, buffer, .{
+        .placeholder = placeholder,
+        .fill = true,
+        .font = switch (spelling) {
+            .text => null,
+            .code => ds.fontMono(ds.tokens.current.font_size_sm),
+        },
     });
-    defer layout_words.deinit();
-    layout_words.addText(value, .{});
 }
 
 test {

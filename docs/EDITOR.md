@@ -50,7 +50,7 @@ project's files, plays the game, looks at screenshots and runs the tests through
   that helper's card. (In a project you have not trusted, Codex 0.166 can show a helper done while it
   still works on a message the agent sent it.)
 - **Approval cards** ask before anything that needs your yes, and show the whole request. *Always
-  allow* remembers your answer on this computer, and Settings → General → Permissions… lists them.
+  allow* remembers your answer on this computer, and Settings → Permissions lists them.
 - **`/`** opens every command zigame has, so a small change doesn't need the agent: `/place`, `/undo`,
   `/test`, `/publish`.
 - **`@`** mentions a file, an entity or a copy of the project.
@@ -254,7 +254,7 @@ project to its own version of zigame, close this one the same way first.
 
 The editor never checks for a newer zigame until you say so. The first launch asks once, in the
 chat: **Check once a day** or **No thanks**. Closing or ignoring the question counts as no, and it
-is not asked again. Settings → General → Privacy turns the daily check on or off later, and has
+is not asked again. Settings → Updates turns the daily check on or off later, and has
 **Check for updates** (asks GitHub now, whatever the switch, and says "zigame 1.0.1 is out", "zigame
 1.0.0 is the newest" or "Couldn't reach GitHub") and **Release notes** (the latest release's page).
 `zigame update check` does the same from a terminal.
@@ -276,7 +276,7 @@ it and deletes what arrived. Putting the new version in place shows in a small w
 with its steps, a bar and **Release notes**; it stays until the new editor's window is up, and if
 that never comes it says so, with **Go back to <version>**, **Open release page** and **Close**
 (docs/PACKAGING.md → "The updater window"). Nothing downloads before you click,
-unless you turned on **Install updates automatically** in Settings → General → Privacy: then a
+unless you turned on **Install updates automatically** in Settings → Updates: then a
 newer version downloads in the background and goes in the next time zigame starts. The version
 it replaced is kept, and **Go back to <version>** in the same place returns to it; the automatic
 download then leaves the version you went back from alone. If a new version (or one you went back
@@ -338,14 +338,35 @@ report is one-sided. What a try compares, and when taking it is refused: docs/PA
 | `/upgrade` | try the project on this zigame on a copy, then take it or leave it |
 | `/settings` | preferences, permissions and the project's settings |
 
-A sheet sits on a scrim over the picture: what it covers is blurred under a dim (over the lane grid,
-the dim alone), fading in and out with the sheet. A click there still reaches the picture behind.
+A sheet sits on a scrim over the picture: what it covers is blurred under a dim (the picture, or the
+whole lane grid), fading in and out with the sheet. A click there still reaches the picture behind.
+One sheet is up at a time: opening another, `F1` too, closes it.
+
+## Settings
+
+The gear at the right end of the title bar opens Settings, and so do `Ctrl+,` (`Cmd+,` on a Mac) and
+`/settings`. It is there on the welcome screen too, before any project is open. The same press closes
+it, and so does `Esc`.
+
+The list on the left has two groups. **This computer** is yours, for every project (`editor.json`):
+Appearance, Agent, Permissions, Privacy, Updates, Lanes, Art tools and Code signing. **This project**
+is in the project's own files, so it travels with the game: Game window, Project details, Rendering,
+Physics, Audio, Input and Snapping. The welcome screen shows only the pages that need no project.
+
+**Search** at the top of the list finds a setting on any page by its name, by what its line says or by
+a word you might call it ("zoom" finds the interface size). A result opens its page with the setting
+outlined. `Esc` clears the search first, then closes the sheet. `Tab` walks the controls, and the arrow
+keys walk the list.
+
+A change applies at once. Where several values are written together (Game window, Project details,
+Rendering, Physics, the volumes a game starts with, Snapping and Code signing), **Apply** writes them,
+and the page says when they count.
 
 ## Accessibility
 
 The whole editor works from the keyboard: `Tab` moves between controls and `F6` between panels.
 Settings has an interface size from 80 to 200 % and a high-contrast theme. **Reduced transparency**
-(General) makes the glass panels solid and the scrim under a sheet a plain dim.
+(Appearance) makes the glass panels solid and the scrim under a sheet a plain dim.
 
 ## Motion
 
@@ -358,7 +379,7 @@ and photo mode change on one frame: they re-lay out the live picture, which woul
 the game's render target every frame. The chat's own motion (its glide, fades, reveal and bar) is
 under "The chat" above.
 
-**Reduced motion** (Settings → General → Appearance, `reduced_motion` in `editor.json`) makes every
+**Reduced motion** (Settings → Appearance, `reduced_motion` in `editor.json`) makes every
 animation still: each change shows its last state on the frame it is asked for. It is the design
 system's `ds.motion.reduced()`, which dvui's own widgets read too. A pane test runs still unless it
 sets `harness.motion` (`src/editor/motion.zig`, `motion_tests.zig`).

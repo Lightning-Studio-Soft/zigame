@@ -1,7 +1,7 @@
 //! **Opt-in crash reports** (Phase 16, "Accessibility and privacy";
 //! docs/PRIVACY.md).
 //!
-//! Off by default. When the person turns it on (Settings → General → Privacy,
+//! Off by default. When the person turns it on (Settings → Privacy,
 //! `editor.json` → `crash_reports`), a crash of the EDITOR writes one plain-text
 //! file into a folder on their own machine — `%APPDATA%\zigame\crash-reports\`
 //! on Windows, `$XDG_CONFIG_HOME/zigame/crash-reports/` (else
@@ -137,7 +137,7 @@ pub const Scrub = struct { find: []const u8, replace: []const u8 };
 /// and everything between.
 pub fn writeReport(writer: *std.Io.Writer, facts: Facts, scrubs: []const Scrub) std.Io.Writer.Error!void {
     try writer.writeAll("zigame crash report\n");
-    try writer.writeAll("Written on this computer because crash reports are turned on (Settings > General > Privacy).\n");
+    try writer.writeAll("Written on this computer because crash reports are turned on (Settings > Privacy).\n");
     try writer.writeAll("Nothing was sent anywhere. It holds the engine's version, the OS, the time, the crash's message\n");
     try writer.writeAll("and the engine's stack; the project's folder and your home folder are replaced by <project> and ~.\n\n");
     try writer.print("engine: {s}\n", .{facts.engine_version});
@@ -378,7 +378,7 @@ pub fn writeNote(kind: []const u8, message: []const u8) ?[]const u8 {
 
 fn writeNoteText(writer: *std.Io.Writer, kind: []const u8, message: []const u8, os: []const u8, when: []const u8, scrubs: []const Scrub) std.Io.Writer.Error!void {
     try writer.writeAll("zigame note\n");
-    try writer.writeAll("Written on this computer because crash reports are turned on (Settings > General > Privacy).\n");
+    try writer.writeAll("Written on this computer because crash reports are turned on (Settings > Privacy).\n");
     try writer.writeAll("Nothing was sent anywhere. The editor kept running; this is what went wrong, in the engine's words.\n");
     try writer.writeAll("The project's folder and your home folder are replaced by <project> and ~.\n\n");
     try writer.print("engine: {s}\n", .{engine_version});

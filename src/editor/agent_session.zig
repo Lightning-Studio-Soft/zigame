@@ -214,7 +214,7 @@ pub const AgentSession = struct {
     /// (`ChatPane.checkSignInAtStart`).
     spawns: u32 = 0,
     /// **When the CLI compacts its conversation**, in tokens: the
-    /// person's Settings → General → Agent (`settings.agent_compact_tokens`),
+    /// person's Settings → Agent (`settings.agent_compact_tokens`),
     /// handed to the adapter at every spawn; null is Auto, the CLI's own.
     /// `create` reads it from `editor.json`; `followAutoCompact` keeps it in
     /// step with the sheet.
@@ -1109,7 +1109,7 @@ pub const AgentSession = struct {
         try self.spawn();
     }
 
-    /// **Follow the person's compaction window** (Settings → General → Agent):
+    /// **Follow the person's compaction window** (Settings → Agent):
     /// the next spawn uses `tokens`, and a running CLI that is not in
     /// a turn (`busy`) is restarted on its own conversation at once, the way
     /// the model picker restarts it. The shell calls this every frame with

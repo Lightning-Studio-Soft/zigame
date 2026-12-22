@@ -954,11 +954,13 @@ fn theBusesSliderWritesThrough(gate: *Gate) !void {
     if (gate.tagged(settings_sheet_mod.sheet_tag) == null) {
         return gate.fail("/settings drew no sheet", .{});
     }
+    // The mix is the Audio page's.
+    try gate.clickTag("settings.audio-tab");
+    try gate.settle(4);
     if (gate.tagged(settings_sheet_mod.first_bus_tag) == null) {
         return gate.fail("the sheet shows no buses", .{});
     }
-    // The mix sits under Appearance, Snapping and signing: wheel it into view.
-    gate.harness.wheelIntoView(gate, settings_sheet_mod.sheet_tag, settings_sheet_mod.first_bus_tag, 64) catch |err|
+    gate.harness.wheelIntoView(gate, "audio.viewport", settings_sheet_mod.first_bus_tag, 0) catch |err|
         return gate.fail("the mix never scrolled into view ({s})", .{@errorName(err)});
     // The FIRST slider is `master` — `get_buses` puts it first because it is
     // the one that turns everything down, and the sheet shows the mix in the

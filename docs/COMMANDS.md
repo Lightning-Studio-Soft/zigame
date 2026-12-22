@@ -217,7 +217,7 @@ zig-out/bin/zigame lanes <dir> keep [--max-kept N] [--upload | --no-upload]
                                                # your own forks) and whether each is pushed to the project's git remote (off
                                                # unless --upload). Yours for every project, in lanes.json beside signing.json;
                                                # with no option it says what they are, the remote and the copies kept now.
-                                               # Settings > General > Lanes and /lane_keep are the same; no agent tool. --json
+                                               # Settings > Lanes and /lane_keep are the same; no agent tool. --json
 zig-out/bin/zigame worker <lane dir>                     # a lane's headless worker: the editor and `zigame mcp` start one per lane, never
                                                # you. Its token comes on standard input, it says {"port":P,"pid":N} on standard
                                                # output once it serves, and it exits on `stop` or when standard input closes
@@ -646,7 +646,7 @@ zig-out/bin/zigame signing ls [--json] | set <json-object> | test [--json]   # c
                                                # notarytool profile. `build` then signs AFTER the single file's payload is appended; unset is
                                                # a report line. `test` signs a scratch program and verifies it (signtool verify /pa,
                                                # codesign --verify): passed / untrusted / failed / not_set_up / not_here, exit 0 only on passed.
-                                               # In the editor: Settings -> General -> Code signing… (no password field, Test). The agent's
+                                               # In the editor: Settings -> Code signing (no password field, Test). The agent's
                                                # doors: `get_signing` (reads), `set_signing` and `test_signing` (each ASKS the person —
                                                # requires_user_interaction; `set_signing` never takes a tool path, `signing.agentProblem`)
 zig-out/bin/zigame publish <dir> [--bump none|patch|minor|major|<version>] [--upload] [--butler <path>] [--json]

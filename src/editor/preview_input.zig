@@ -994,11 +994,12 @@ pub fn runShortcut(self: *PreviewPane, ctx: *Context, action: shortcuts.Action) 
         .save_scene => self.saveScene(),
         .undo => self.undo(),
         .redo => self.redo(),
-        .show_shortcuts => self.show_shortcuts = !self.show_shortcuts,
+        .show_shortcuts => self.toggleShortcuts(),
         .toggle_record => self.toggleRecord(),
         .toggle_perf_overlay => self.perf_overlay.toggle(),
         .snapshot => self.openSnapshotField(),
         .toggle_photo_mode => self.togglePhotoMode(),
+        .toggle_settings => self.toggleSettings(),
         .photo_capture => self.photoCapture(),
         // `.window` rows: `window_keys.claim` runs these before any widget
         // draws; they are here too so the switch stays the one list.

@@ -159,7 +159,7 @@ An icon must be a square, non-interlaced 8-bit grayscale/RGB/RGBA PNG, 16-4096 p
 per side and at most 32 MiB. Indexed PNGs are not supported yet.
 
 `zigame metadata <dir> ls [--json]` and `zigame metadata <dir> set '<patch>'` share
-`get_metadata_settings` / `set_metadata_settings` with **Settings > Game > Project
+`get_metadata_settings` / `set_metadata_settings` with **Settings → Project
 details**. Patches accept only version/author/icon; omitted keys retain their values
 and `null` resets a field. The complete candidate manifest and icon are validated
 before atomic save. Unrelated/future fields survive; failed saves leave file and
@@ -172,8 +172,7 @@ every door: the Settings page, the CLI, the MCP tools and the mailbox. Every ico
 through `project/icon.zig`, the one bounded loader (square, 16–4096 px, at most 32 MiB)
 that settings validation, the game host and packaging share — ⚠ never decode a project's
 icon with an unbounded PNG decoder. The standalone host loads it at launch as the window's
-icon. In the editor, Project details is an internal draft/Apply page under the Game tab:
-the Settings sheet keeps its six tabs. Packaging the icon is docs/PACKAGING.md.
+icon. In the editor, Project details drafts its values and writes them on Apply. Packaging the icon is docs/PACKAGING.md.
 
 `window` is optional and is shared by the standalone runner and packaged games.
 The defaults are 1280×720, windowed, with VSync enabled; an empty or omitted title
@@ -181,7 +180,7 @@ uses the project name. Width and height are whole pixels from 1 to 65535. A titl
 must be valid UTF-8, contain no NUL, and fit in 255 bytes. Invalid settings refuse
 the manifest instead of reaching the platform window API.
 
-Edit these values in `/settings` → **Game window** → **Apply window settings**,
+Edit these values in **Settings → Game window** and press **Apply**,
 or use `zigame window <dir> ls` and `zigame window <dir> set '{"width":800,"height":600}'`.
 The agent's matching tools are `get_window_settings` and `set_window_settings`
 (`{"window":{"width":800,"height":600}}`). Writes merge only supplied fields;
@@ -198,7 +197,7 @@ finite numbers in m/s², defaulting to `[0, -9.81, 0]`. Box2D uses X and Y.
 all three together, including unique layer names and declared ignored pairs
 (docs/PHYSICS.md → "Collision layers").
 
-Edit them in `/settings` → **Physics** → **Apply physics settings**, or with
+Edit them in **Settings → Physics** and press **Apply**, or with
 `zigame physics <dir> ls|set <json-object>`. The matching agent tools are
 `get_physics_settings` and `set_physics_settings`; the latter takes a `settings`
 object, for example `{"settings":{"mode":"2d","gravity":[0,-3,0]}}`.
@@ -216,7 +215,7 @@ buses and their starting gains. The manifest validates these too: at most eight
 ordinary buses plus master, unique names of 1–15 UTF-8 bytes without NUL or outer
 whitespace, and finite nonnegative gains whose product with master stays finite.
 
-`/settings` → **Audio** → **Apply audio settings**, `zigame audio <dir> ls|set
+**Settings → Audio** with **Apply**, `zigame audio <dir> ls|set
 <json-object>`, and `get_audio_settings` / `set_audio_settings` share the saved
 configuration. The write tool takes `settings`, such as
 `{"settings":{"buses":{"music":0.6,"ambience":0.8}}}`. Bus maps merge; `null`
@@ -241,7 +240,7 @@ fallback, including `enabled:false`. Without that component, the project default
 apply to preview, screenshots and standalone rendering. No active camera also uses
 the fallback. Missing/null `post_process` leaves global effects unset. `color_tint`
 is three RGB numbers here. Other field names and defaults match `PostProcess`. The
-Rendering tab edits the fields it has a row for and keeps every other saved field.
+Rendering page edits the fields it has a row for and keeps every other saved field.
 
 `/settings` → **Rendering**, `zigame rendering <dir> ls|set <json-object>`, and
 `get_rendering_settings` / `set_rendering_settings` share this configuration. The
@@ -381,7 +380,7 @@ in the scene tree. `snap`:
 typed struct, so a hand-edited block the engine cannot use never stops the project opening;
 a missing, mistyped, zero, negative or out-of-range step reads as that field's default and
 the other two still count (`project/editor_settings.zig` → `snapOf`). Every write is
-checked first: `/settings` → **General** → **Snapping…** → **Apply snapping**, `zigame snap
+checked first: **Settings → Snapping** with **Apply**, `zigame snap
 <dir> ls|set <json-object>` and the agent's `get_snap_settings` / `set_snap_settings`
 (`{"settings":{"grid":0.25}}`) share one op. A patch names only the three fields; `null`
 removes a field so its default applies again (the sheet writes a field put back to its
@@ -2246,9 +2245,9 @@ Tripo key (docs/ASSETS.md → "Tripo"): missing means no Tripo call is made.
 | --- | --- | --- | --- |
 | `recent.json` | `%APPDATA%\zigame\recent.json` | `$XDG_CONFIG_HOME/zigame/recent.json`, else `~/.config/zigame/recent.json` | every project open (`editor/project_runtime.zig`). `ZIGAME_RECENT_PROJECTS=<file>` points the editor at another list; a test build never touches this one |
 | `editor.json` | `%APPDATA%\zigame\zigame\editor.json` | `~/.local/share/zigame/zigame/editor.json` | the shell's split ratio, the reduced-transparency switch and the inspect drawer's dragged width (`editor/settings.zig`, SDL's `getPrefPath`) |
-| `signing.json` | `%APPDATA%\zigame\signing.json` | `$XDG_CONFIG_HOME/zigame/signing.json`, else `~/.config/zigame/signing.json` | the person: Settings → General → Code signing… or `zigame signing set` (`package/signing.zig`); the agent reads it through `get_signing` and writes it only through `set_signing`, which asks the person every time and never takes a tool path |
-| `trusted.json` | `%APPDATA%\zigame\trusted.json` | `$XDG_CONFIG_HOME/zigame/trusted.json`, else `~/.config/zigame/trusted.json` | the trust card's **Trust this project**, and a project the person just made (`zigame new`, the welcome sheet, an example copy); Remove in Settings → General → Privacy (`editor/trusted_projects.zig`). `ZIGAME_TRUSTED_PROJECTS=<file>` points the editor at another list; a test build never touches this one |
-| `permissions.json` | `%APPDATA%\zigame\permissions.json` | `$XDG_CONFIG_HOME/zigame/permissions.json`, else `~/.config/zigame/permissions.json` | a click on **Always allow** on the chat's approval card, or the person's own Add, Remove and switch, and nothing else (`project/permissions.zig`, read by the approve bridge in `editor/agent_session.zig`): per project folder (and `""` for every project), each tool allowed or denied, when, a project tool's file digest, and the per-project switch that skips every prompt. Changed in Settings → General → Permissions…, `zigame permissions <dir> add|deny|rm|reset|bypass`, `/allow_permission`, `/deny_permission`, `/remove_permission`, `/reset_permissions`, `/bypass_permissions` (`ops/permission_ops.zig`). `ZIGAME_PERMISSIONS=<file>` points the engine at another file; a test build never touches this one |
+| `signing.json` | `%APPDATA%\zigame\signing.json` | `$XDG_CONFIG_HOME/zigame/signing.json`, else `~/.config/zigame/signing.json` | the person: Settings → Code signing or `zigame signing set` (`package/signing.zig`); the agent reads it through `get_signing` and writes it only through `set_signing`, which asks the person every time and never takes a tool path |
+| `trusted.json` | `%APPDATA%\zigame\trusted.json` | `$XDG_CONFIG_HOME/zigame/trusted.json`, else `~/.config/zigame/trusted.json` | the trust card's **Trust this project**, and a project the person just made (`zigame new`, the welcome sheet, an example copy); Remove in Settings → Privacy (`editor/trusted_projects.zig`). `ZIGAME_TRUSTED_PROJECTS=<file>` points the editor at another list; a test build never touches this one |
+| `permissions.json` | `%APPDATA%\zigame\permissions.json` | `$XDG_CONFIG_HOME/zigame/permissions.json`, else `~/.config/zigame/permissions.json` | a click on **Always allow** on the chat's approval card, or the person's own Add, Remove and switch, and nothing else (`project/permissions.zig`, read by the approve bridge in `editor/agent_session.zig`): per project folder (and `""` for every project), each tool allowed or denied, when, a project tool's file digest, and the per-project switch that skips every prompt. Changed in Settings → Permissions, `zigame permissions <dir> add|deny|rm|reset|bypass`, `/allow_permission`, `/deny_permission`, `/remove_permission`, `/reset_permissions`, `/bypass_permissions` (`ops/permission_ops.zig`). `ZIGAME_PERMISSIONS=<file>` points the engine at another file; a test build never touches this one |
 | `tripo.json` | `%APPDATA%\zigame\tripo.json` | `$XDG_CONFIG_HOME/zigame/tripo.json`, else `~/.config/zigame/tripo.json` | the person only: `zigame tripo key set|clear` (`tripo/key.zig`; `{"zigame_tripo": 1, "api_key": "…"}`, mode 0600 on POSIX). No tool reads or writes it, and its value is never printed; a test build reads no key but one its test names (`Session.tripo_host.key_file`) |
 
 **`recent.json`** is the list the welcome sheet shows (`editor/recent.zig`,

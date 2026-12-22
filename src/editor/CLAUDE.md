@@ -10,4 +10,8 @@
   comment saying why (`ui_lint.wordsCut` reports any other cut label), and a picture is drawn
   at its natural size (`ds.imageNaturalSize`)
   [docs/TESTING.md → "The UI dump and lint"].
+- ⚠ **A glass scene is opened with `glass_capture.begin`**, never `ds.glassScene(…).begin()`: the layout
+  pass can't draw, and a backdrop captured there is blank and is kept, so the sheet has no blur. A new
+  sheet joins `preview_sheets.Sheet`, a new setting `settings_catalog.zig` (its page, its name, the words
+  the search finds it by) [docs/TESTING.md → "The blur under a sheet"].
 

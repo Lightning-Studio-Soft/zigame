@@ -1,4 +1,4 @@
-//! **Settings → General → Tripo account…** — the person links their own
+//! **Settings → Art tools → Tripo** — the person links their own
 //! Tripo account here, or with `zigame tripo key set` (the rule → 1,
 //! Proposed: "set from Settings or the CLI, never read or set by the agent";
 //! docs/ASSETS.md → "Tripo").
@@ -10,7 +10,7 @@
 //! checks it with `tripo.key.clean` — the CLI's own check, its refusal in its
 //! own words — and writes it with `tripo.key.save`. The typed bytes are then
 //! wiped (`std.crypto.secureZero`), whether the key was kept or refused, and
-//! so are they on Cancel, Back, leaving the page and closing the sheet
+//! so are they on Cancel, leaving the page and closing the sheet
 //! (`forget`). **Forget the key** deletes the file (`tripo.key.clear`).
 //!
 //! **Not a capability of the agent**: there is no op, MCP tool or `/`
@@ -19,7 +19,7 @@
 //! neither a screenshot nor `ui dump` can (`tripo_settings_tests.zig`). The
 //! CLI calls the same `tripo.key` functions.
 //!
-//! A sub-page like Code signing… and Always allowed…: the key's state is read
+//! The key's state is read
 //! when the sheet opens and after each change (never on the draw path), from
 //! `Session.tripo_host.key_file` when the host named one — a test's sandbox —
 //! else the person's own file (`tripo.key.defaultPath`, none in a test
@@ -28,21 +28,14 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
-const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
+const rows = @import("settings_rows.zig");
+const Setting = @import("settings_catalog.zig").Setting;
 const tripo_key = @import("../tripo/key.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const Session = @import("../ops/ops.zig").Session;
 
 const Allocator = std.mem.Allocator;
-
-/// What a frame of the page asked the sheet to do.
-pub const Outcome = union(enum) {
-    none,
-    back,
-    /// Linked or forgotten; the caption is for the status strip.
-    changed: []const u8,
-};
 
 /// The tags a test clicks, types into and looks for.
 pub const open_tag = "settings.tripo.open";
@@ -51,7 +44,6 @@ pub const field_tag = "tripo.key";
 pub const save_tag = "tripo.save";
 pub const cancel_tag = "tripo.cancel";
 pub const forget_tag = "tripo.forget";
-pub const back_tag = "tripo.back";
 pub const status_tag = "tripo.status";
 pub const message_tag = "tripo.message";
 
@@ -118,7 +110,7 @@ pub const Page = struct {
         };
     }
 
-    /// Opened from General: the last action's words go, the field is closed.
+    /// Opened: the last action's words go, the field is closed.
     pub fn open(self: *Page, session: *Session, allocator: Allocator) void {
         self.forget();
         self.message_len = 0;
@@ -127,7 +119,7 @@ pub const Page = struct {
     }
 
     /// **Wipe what was typed** and close the field: after Save (kept or
-    /// refused), Cancel and Back, and — through the sheet — when the page is
+    /// refused), Cancel, and — through the sheet — when the page is
     /// left or the sheet closes.
     pub fn forget(self: *Page) void {
         std.crypto.secureZero(u8, &self.typed);
@@ -169,7 +161,6 @@ pub const Page = struct {
         self.message_len = written.len;
         // A sentence starts with a capital (`tripo.key.describe` does not).
         if (written.len > 0) self.message_buffer[0] = std.ascii.toUpper(self.message_buffer[0]);
-        self.scroll = .{};
     }
 
     /// Check and keep what was typed; wipe it whatever happened.
@@ -214,81 +205,55 @@ pub const Page = struct {
         return "Forgot the Tripo key on this computer";
     }
 
-    pub fn draw(self: *Page, session: *Session, allocator: Allocator, rect: dvui.Rect) Outcome {
+    /// **The account's card** on the Art tools page: linked or not, the field
+    /// while a key is being linked, and the buttons. Answers the strip's words
+    /// when the key changed.
+    pub fn drawCard(self: *Page, session: *Session, allocator: Allocator) ?[]const u8 {
         const theme = ds.tokens.current;
-        var outcome: Outcome = .none;
-        var entered = false;
+        const info = Setting.tripo.info();
+        const weak = chrome.onGlass(.weak);
+        var said: ?[]const u8 = null;
+        var card = rows.card(@src(), 1, "Tripo");
+        defer card.end();
+        card.setting = .tripo;
         {
-            const height = layout.snapDown(@max(40, rect.h - 2 * layout.snap(theme.space_lg) - 2 * layout.snap(layout.control_height) - layout.snap(40)));
-            var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .min_size_content = .{ .h = height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = height }, .tag = "tripo.viewport" });
-            defer viewport.deinit();
-            var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &self.scroll, .frame_viewport = .{ .x = 0, .y = layout.snapDown(self.scroll.viewport.y) }, .vertical_bar = .auto_overlay }, .{ .expand = .both, .background = false, .color_text = .{ .color = chrome.onGlass(.weak) } });
-            defer scroll.deinit();
-            var fields = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .{ .w = layout.snap(theme.space_lg) } });
-            defer fields.deinit();
-
-            {
-                // The page's title, in the accent like General's sections, on
-                // a row of whole-pixel height so the rows under it stay on the
-                // physical grid.
-                var title = row(@src(), 200, 28);
-                defer title.deinit();
-                dvui.labelNoFmt(@src(), "Tripo account", .{}, .{ .gravity_y = 0.5, .font = ds.fontMedium(theme.font_size_md), .color_text = .{ .color = theme.accent } });
+            var line = card.rowAt(@src(), 0, null, .{ .name = info.name, .help = summary(self), .control = .wide, .words_tag = status_tag });
+            defer line.end();
+            if (!self.linking) {
+                const linked = self.state == .set;
+                if (linked or self.state == .not_ours) {
+                    if (ds.button(@src(), "Forget the key").tag(forget_tag).variant(.outlined).size(.sm).draw()) said = self.clear(session, allocator);
+                }
+                if (ds.button(@src(), if (linked) "Replace the key" else "Link Tripo").tag(link_tag).disabled(self.path == null).variant(if (linked) .outlined else .filled).size(.sm).draw()) {
+                    self.wipeTyped();
+                    self.linking = true;
+                    self.focus_pending = true;
+                    self.message_len = 0;
+                    self.message_kind = .none;
+                }
             }
-            if (self.message_len > 0) words(@src(), 0, self.message(), switch (self.message_kind) {
-                .problem => theme.destructive,
-                .good => theme.accent,
-                .none => chrome.onGlass(.primary),
-            }, message_tag);
-            // The state and the field first, so the field and what the last
-            // Save said are on screen together; the words after.
-            {
-                var status = row(@src(), 0, 40);
-                defer status.deinit();
-                fieldLabel("Key");
-                dvui.labelNoFmt(@src(), stateWords(self.state), .{}, .{ .gravity_y = 0.5, .expand = .horizontal, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .tag = status_tag });
-            }
-            if (self.linking) {
-                entered = self.keyField();
-                words(@src(), 4, "Paste the key from Tripo's site (API keys); it starts with tsk_. Each character shows as a dot.", chrome.onGlass(.weak), null);
-            }
-            if (self.path) |path| {
-                var where_buffer: [96 + std.Io.Dir.max_path_bytes]u8 = undefined;
-                const where = std.fmt.bufPrint(&where_buffer, "Kept in {s}, yours alone on this computer: never in a project, never shown again, never given to the agent or a tool.", .{path}) catch "Kept on this computer, yours alone: never in a project, never shown again, never given to the agent or a tool.";
-                words(@src(), 2, where, chrome.onGlass(.weak), null);
-            } else if (self.state == .nowhere) {
-                words(@src(), 3, "This computer names no config folder (APPDATA, XDG_CONFIG_HOME or HOME), so there is nowhere to keep a key.", chrome.onGlass(.primary), null);
-            }
-            words(@src(), 1, "For models made from your pictures. zigame keeps no account of its own: each paid step runs on your key, and only on your yes.", chrome.onGlass(.weak), null);
         }
-        var footer = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-        defer footer.deinit();
-        var buttons = row(@src(), 1, layout.control_height);
-        defer buttons.deinit();
         if (self.linking) {
-            if (ds.button(@src(), "Save key").tag(save_tag).variant(.filled).size(.sm).draw() or entered) {
-                if (self.save(session, allocator)) |said| outcome = .{ .changed = said };
-            }
-            if (ds.button(@src(), "Cancel").tag(cancel_tag).size(.sm).draw()) self.forget();
-        } else {
-            const linked = self.state == .set;
-            if (ds.button(@src(), if (linked) "Replace the key" else "Link Tripo").tag(link_tag).disabled(self.path == null).variant(.filled).size(.sm).draw()) {
-                self.wipeTyped();
-                self.linking = true;
-                self.focus_pending = true;
-                self.message_len = 0;
-                self.message_kind = .none;
-            }
-            if (ds.button(@src(), "Forget the key").tag(forget_tag).disabled(!(linked or self.state == .not_ours)).size(.sm).draw()) {
-                if (self.clear(session, allocator)) |said| outcome = .{ .changed = said };
-            }
+            var line = card.rowAt(@src(), 1, null, .{ .name = "API key", .help = "Paste the key from Tripo's site (API keys); it starts with tsk_. Each character shows as a dot.", .control = .below });
+            defer line.end();
+            const entered = self.keyField();
+            if (ds.button(@src(), "Cancel").tag(cancel_tag).variant(.ghost).size(.sm).gravityY(0.5).draw()) self.forget();
+            if (ds.button(@src(), "Save key").tag(save_tag).variant(.filled).size(.sm).gravityY(0.5).draw() or entered) said = self.save(session, allocator);
         }
-        ds.spacer(@src());
-        if (ds.button(@src(), "Back").tag(back_tag).size(.sm).draw()) {
-            self.forget();
-            return .back;
+        if (self.message_len > 0) card.note(@src(), 0, self.message(), switch (self.message_kind) {
+            .problem => theme.destructive,
+            .good => theme.accent,
+            .none => chrome.onGlass(.primary),
+        }, message_tag);
+        if (self.path) |path| {
+            var where_buffer: [96 + std.Io.Dir.max_path_bytes]u8 = undefined;
+            const where = std.fmt.bufPrint(&where_buffer, "Kept in {s}, yours alone on this computer: never in a project, never shown again, never given to the agent or a tool.", .{path}) catch "Kept on this computer, yours alone: never in a project, never given to the agent.";
+            card.note(@src(), 2, where, weak, null);
+        } else if (self.state == .nowhere) {
+            card.note(@src(), 3, "This computer names no config folder (APPDATA, XDG_CONFIG_HOME or HOME), so there is nowhere to keep a key.", chrome.onGlass(.primary), null);
         }
-        return outcome;
+        card.note(@src(), 1, "For models made from your pictures. zigame keeps no account of its own: each paid step runs on your key, and only on your yes.", weak, null);
+        return said;
     }
 
     /// **The key's field**: a dvui text entry over `typed`, in password mode,
@@ -297,13 +262,11 @@ pub const Page = struct {
     /// Enter was pressed in it.
     fn keyField(self: *Page) bool {
         const theme = ds.tokens.current;
-        var line = row(@src(), 2, 40);
-        defer line.deinit();
-        fieldLabel("API key");
-        var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .tag = field_tag });
+        var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .gravity_y = 0.5, .tag = field_tag });
         defer cell.deinit();
         var options = ds.textInput(@src(), &self.typed).size(.sm).expand(.horizontal).inputOpts(if (self.field_focused) theme.accent else theme.border_input);
         options.gravity_y = 0.5;
+        options.margin = .{};
         var entry: dvui.TextEntryWidget = undefined;
         entry.init(@src(), .{
             .text = .{ .buffer = &self.typed },
@@ -336,19 +299,7 @@ pub const Page = struct {
     }
 };
 
-/// The words the Key row shows.
-fn stateWords(state: State) []const u8 {
-    return switch (state) {
-        .unread => "",
-        .nowhere => "Nowhere to keep one",
-        .not_set => "Not set",
-        .set => "Set",
-        .not_ours => "A file zigame did not write (Link Tripo replaces it)",
-        .unreadable => "Could not be read",
-    };
-}
-
-/// The line General's Tripo section shows beside the button.
+/// Whether the account is linked, in words: the line under its name.
 pub fn summary(page: *const Page) []const u8 {
     return switch (page.state) {
         .unread => "",
@@ -365,34 +316,6 @@ pub fn summary(page: *const Page) []const u8 {
 fn keyFile(session: *Session, allocator: Allocator) ?[]u8 {
     if (session.tripo_host.key_file) |path| return allocator.dupe(u8, path) catch null;
     return tripo_key.defaultPath(allocator);
-}
-
-fn row(src: std.builtin.SourceLocation, id_extra: usize, height: f32) *dvui.BoxWidget {
-    return dvui.box(src, .{ .dir = .horizontal, .gap = layout.snap(ds.tokens.current.space_sm) }, .{ .id_extra = id_extra, .expand = .horizontal, .min_size_content = .{ .h = layout.snap(height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(height) } });
-}
-
-/// A field's label: one fixed column, so every value starts on one edge.
-fn fieldLabel(title: []const u8) void {
-    const theme = ds.tokens.current;
-    dvui.labelNoFmt(@src(), title, .{}, .{ .id_extra = std.hash.Wyhash.hash(0, title), .gravity_y = 0.5, .min_size_content = .{ .w = layout.snap(label_width) }, .max_size_content = .{ .w = layout.snap(label_width), .h = dvui.max_float_safe }, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) } });
-}
-
-/// The label column (Code signing…'s width, so the two pages line up).
-const label_width: f32 = 96;
-
-/// Words that wrap to the page's width, packed in the vertical list.
-fn words(src: std.builtin.SourceLocation, id_extra: usize, value: []const u8, color: dvui.Color, tag: ?[]const u8) void {
-    var layout_words = dvui.textLayout(src, .{ .break_lines = true }, .{
-        .id_extra = id_extra,
-        .expand = .horizontal,
-        .background = false,
-        .margin = dvui.Rect.all(0),
-        .font = ds.font(ds.tokens.current.font_size_md),
-        .color_text = .{ .color = color },
-        .tag = tag,
-    });
-    defer layout_words.deinit();
-    layout_words.addText(value, .{});
 }
 
 test {

@@ -146,7 +146,8 @@ test "the readouts without a tag are not buttons and leave no hole" {
     title_bar.declared = .{};
     try harness.settle(&plain, 3);
     try expect(title_bar.pressable_caption == null);
-    try expectEqual(title_bar.declared.button_count, title_bar.declared.regions().buttons.len);
+    // The window's buttons and the settings gear, and nothing else.
+    try expectEqual(title_bar.declared.button_count + 1, title_bar.declared.regions().buttons.len);
     title_bar.declared = .{};
 }
 

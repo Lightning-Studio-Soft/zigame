@@ -686,7 +686,7 @@ Not yet:
 
 ## Project identity and icons
 
-Save version, author and a PNG path in **Settings > Game > Project details** or
+Save version, author and a PNG path in **Settings → Project details** or
 through `zigame metadata`; field/image limits are in
 [PROJECT_FORMAT.md](PROJECT_FORMAT.md#projectjson). `zigame-launch.json` carries all
 three values. The packaged project retains its original icon asset. A bad icon
@@ -1169,7 +1169,7 @@ closed the app, or a packaged game, before its window).
 A downloaded zigame puts a newer release in place itself, without a reinstall
 (`src/package/update_engine*.zig`, the editor's side in `src/editor/update_notice.zig`). Nothing
 downloads until the person asks: **Update and restart** on the line that says a newer version is
-out (and beside **Check for updates**' answer in Settings → General → Privacy), `zigame update
+out (and beside **Check for updates**' answer in Settings → Updates), `zigame update
 apply`, or the agent's `apply_engine_update`, which asks on the approval card every time (no
 Always allow). **Install updates automatically** in the same Settings section (off by default,
 and only with the daily check on) downloads a newer version in the background; it goes in the
@@ -1194,7 +1194,7 @@ the runtimes' pin and is not what an update trusts.
 
 **Which releases: the channel.** `stable`, the default, reads GitHub's latest release
 (`releases/latest/download/zigame-update.json`), which is never a pre-release. `pre-release`
-(Settings → General → Privacy → **Offer betas and release candidates**, `zigame update channel
+(Settings → Updates → **Offer betas and release candidates**, `zigame update channel
 pre-release`, the agent's `set_update_channel`) reads the fixed release `channel-pre`
 (`releases/download/channel-pre/zigame-update.json`, and its `runtimes.json` for the version
 check), whose files are copies of the newest release's, full or pre-release (below, "Signing a
@@ -1890,7 +1890,7 @@ so a commit, a bundle or a `zigame build` of any project never sees it. Three
 doors write it, all through the one `set_signing` op (partial patches; a null
 field goes back to its default, a null platform removes it):
 
-- **Settings → General → Code signing…** in the editor — Windows: Off, a
+- **Settings → Code signing** in the editor — Windows: Off, a
   certificate in your store (its thumbprint; the page says how to find it), or a
   `.pfx` file plus the NAME of the environment variable holding its password,
   and the timestamp server; macOS: the Developer ID identity and the notarytool

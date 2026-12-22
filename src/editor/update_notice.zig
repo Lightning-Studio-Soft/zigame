@@ -15,7 +15,7 @@
 //!   updates itself: `Installer`), **Download** (the release page, in the
 //!   browser) and **Dismiss** (that version only). Once after a version on
 //!   trial did not start twice, the line says zigame went back.
-//! - **Settings → General → Privacy**: the switch, **Check for updates** (a
+//! - **Settings → Updates**: the switch, **Check for updates** (a
 //!   check now, whatever the switch: the click is the consent) with its result
 //!   in words, and **Release notes** (the latest release's page); for a copy
 //!   that updates itself, **Install updates automatically** and **Go back to
@@ -30,6 +30,7 @@ const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const motion = @import("motion.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const rows = @import("settings_rows.zig");
 const chat_pane = @import("chat_pane.zig");
 const update = @import("../package/update.zig");
 const engine_release = @import("../package/engine_release.zig");
@@ -56,7 +57,7 @@ pub const dismiss_tag = "update.line.dismiss";
 /// While a download runs: how much has arrived, as a bar, and Cancel.
 pub const progress_tag = "update.line.progress";
 pub const cancel_tag = "update.line.cancel";
-/// Settings → General → Privacy: the switch, the check, its words, the links.
+/// Settings → Updates: the switch, the check, its words, the links.
 pub const daily_tag = "settings.update_daily";
 pub const check_now_tag = "settings.update_check";
 pub const notes_tag = "settings.update_notes";
@@ -84,8 +85,8 @@ pub const question_body = "Once a day the editor asks GitHub which version is ne
 pub const yes_label = "Check once a day";
 pub const no_label = "No thanks";
 /// The chat's notes after an answer.
-pub const yes_note = "The editor will check for a newer zigame once a day. Settings → General → Privacy turns it off.";
-pub const no_note = "No version checks. Settings → General → Privacy has Check for updates, and turns the daily check on.";
+pub const yes_note = "The editor will check for a newer zigame once a day. Settings → Updates turns it off.";
+pub const no_note = "No version checks. Settings → Updates has Check for updates, and turns the daily check on.";
 pub const daily_label = "Check for new versions of zigame once a day";
 pub const daily_caption = "Asks GitHub which version is newest and sends nothing else.";
 pub const checking_words = "Checking…";
@@ -456,173 +457,88 @@ fn lineWords() dvui.Options {
     };
 }
 
-// ─── Settings → General → Privacy ────────────────────────────────────────────
+// ─── Settings → Updates ─────────────────────────────────────────────────────
 
-/// The switch, the channel, **Check for updates**, its words and the release
-/// links.
+/// The Updates page's rows: the switch, the channel, the automatic install,
+/// **Check for updates** with what it found, and the release links.
 /// True when the setting changed (the sheet saves).
 pub fn drawSettings(state: *State) bool {
-    const theme = ds.tokens.current;
     var changed = false;
     {
-        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-            .expand = .horizontal,
-            .min_size_content = .{ .w = 0, .h = layout.control_height },
-        });
-        defer row.deinit();
-        var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .min_size_content = .{ .w = 0, .h = layout.control_height },
-            .gravity_y = 0.5,
-            .tag = daily_tag,
-        });
-        defer cell.deinit();
+        var card = rows.card(@src(), 0, "New versions");
+        defer card.end();
         var daily = state.choice == .on;
-        if (ds.checkbox(@src(), &daily).size(.sm).label(daily_label).draw()) {
+        if (card.toggle(@src(), .daily_check, daily_tag, &daily)) {
             state.choice = if (daily) .on else .off;
             changed = true;
         }
+        // **Betas and release candidates** (`engine_release.Channel`): the
+        // check, Update and restart and the automatic download read the
+        // channel's lists.
+        var pre_release = state.channel == .pre_release;
+        if (card.toggle(@src(), .pre_releases, channel_tag, &pre_release)) {
+            if (engine_release.setChannel(state, if (pre_release) .pre_release else .stable)) changed = true;
+        }
+        if (drawInstallSettings(&card, state)) changed = true;
     }
-    theme_dvui.words(@src(), daily_caption, .{
-        .font = ds.font(theme.font_size_md),
-        .color_text = .{ .color = theme_dvui.onGlass(.weak) },
-    });
-    if (drawChannelSettings(state)) changed = true;
-    if (drawInstallSettings(state)) changed = true;
+    var card = rows.card(@src(), 1, "This copy");
+    defer card.end();
     const result = resultWords(state);
+    const self_updating = installer.install() != null;
     {
-        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-            .expand = .horizontal,
-            .min_size_content = .{ .w = 0, .h = layout.control_height },
-        });
-        defer row.deinit();
-        if (layout.button(@src(), "Check for updates", .outlined).tag(check_now_tag).gravityY(0.5).draw()) {
+        var line = card.row(@src(), .check_now, .{ .name = "zigame " ++ version.engine, .control = .wide });
+        defer line.end();
+        if (layout.button(@src(), "Check for updates", .outlined).tag(check_now_tag).draw()) {
             _ = shared.checkNow(state.channel);
         }
-        if (layout.button(@src(), "Release notes", .ghost).tag(notes_tag).gravityY(0.5).draw()) {
+        if (layout.button(@src(), "Release notes", .ghost).tag(notes_tag).draw()) {
             _ = openPage(state.notesPage());
-        }
-        // Download sits with the buttons, last, not beside the words: a
-        // button after a sentence of its own width made a near-miss column
-        // with Release notes in the row above (`ui_lint`'s column rule).
-        const self_updating = installer.install() != null;
-        if (result.newer and self_updating and !installer.downloading() and
-            layout.button(@src(), update_label, .filled).tag(settings_update_tag).gravityY(0.5).draw())
-        {
-            _ = installer.updateAndRestart();
-        }
-        if (result.newer and layout.button(@src(), "Download", if (self_updating) .outlined else .filled).tag(result_download_tag).gravityY(0.5).draw()) {
-            _ = openPage(state.downloadPage());
         }
     }
     if (result.words) |words| {
-        var line = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .tag = result_tag });
-        defer line.deinit();
-        theme_dvui.words(@src(), words, .{
-            .font = ds.font(theme.font_size_md),
-            .color_text = .{ .color = theme_dvui.onGlass(.primary) },
-        });
-    }
-    // Under the answer it belongs with, not between the buttons and it.
-    drawGoBack();
-    return changed;
-}
-
-/// **Offer betas and release candidates** (`engine_release.Channel`): the
-/// check, Update and restart and the automatic download read the channel's
-/// lists. True when the setting changed.
-fn drawChannelSettings(state: *State) bool {
-    const theme = ds.tokens.current;
-    var changed = false;
-    {
-        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-            .expand = .horizontal,
-            .min_size_content = .{ .w = 0, .h = layout.control_height },
-        });
-        defer row.deinit();
-        var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .min_size_content = .{ .w = 0, .h = layout.control_height },
-            .gravity_y = 0.5,
-            .tag = channel_tag,
-        });
-        defer cell.deinit();
-        var pre_release = state.channel == .pre_release;
-        if (ds.checkbox(@src(), &pre_release).size(.sm).label(channel_label).draw()) {
-            changed = engine_release.setChannel(state, if (pre_release) .pre_release else .stable);
+        var line = card.rowAt(@src(), 0, null, .{ .name = words, .words_tag = result_tag, .control = .wide });
+        defer line.end();
+        if (result.newer and self_updating and !installer.downloading() and
+            layout.button(@src(), update_label, .filled).tag(settings_update_tag).draw())
+        {
+            _ = installer.updateAndRestart();
+        }
+        if (result.newer and layout.button(@src(), "Download", if (self_updating) .outlined else .filled).tag(result_download_tag).draw()) {
+            _ = openPage(state.downloadPage());
         }
     }
-    theme_dvui.words(@src(), channel_caption, .{
-        .font = ds.font(theme.font_size_md),
-        .color_text = .{ .color = theme_dvui.onGlass(.weak) },
-    });
+    // Under the answer it belongs with, not between the buttons and it.
+    drawGoBack(&card);
     return changed;
 }
 
 /// **Install updates automatically**, or why this copy updates by hand.
 /// True when the setting changed.
-fn drawInstallSettings(state: *State) bool {
-    const theme = ds.tokens.current;
+fn drawInstallSettings(card: *rows.Card, state: *State) bool {
     if (installer.notHere()) |why| {
         var buffer: [160]u8 = undefined;
         const words = std.fmt.bufPrint(&buffer, "Update and restart is not offered here: {s}.", .{why.describe()}) catch why.describe();
-        var line = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .tag = install_words_tag });
-        defer line.deinit();
-        theme_dvui.words(@src(), words, .{
-            .font = ds.font(theme.font_size_md),
-            .color_text = .{ .color = theme_dvui.onGlass(.weak) },
-        });
+        card.note(@src(), 0, words, theme_dvui.onGlass(.weak), install_words_tag);
         return false;
     }
     if (installer.install() == null) return false;
-    var changed = false;
-    {
-        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-            .expand = .horizontal,
-            .min_size_content = .{ .w = 0, .h = layout.control_height },
-        });
-        defer row.deinit();
-        var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{
-            .min_size_content = .{ .w = 0, .h = layout.control_height },
-            .gravity_y = 0.5,
-            .tag = auto_tag,
-        });
-        defer cell.deinit();
-        var automatic = state.auto_install;
-        if (ds.checkbox(@src(), &automatic).size(.sm).label(auto_label).draw()) {
-            state.auto_install = automatic;
-            changed = true;
-        }
-    }
-    theme_dvui.words(@src(), auto_caption, .{
-        .font = ds.font(theme.font_size_md),
-        .color_text = .{ .color = theme_dvui.onGlass(.weak) },
-    });
-    return changed;
+    return card.toggle(@src(), .auto_install, auto_tag, &state.auto_install);
 }
 
 /// **Go back to <version>** (the version the last update replaced), and the
 /// words about the last attempt.
-fn drawGoBack() void {
+fn drawGoBack(card: *rows.Card) void {
     if (installer.install() == null) return;
-    const theme = ds.tokens.current;
     const status = installer.readStatus();
+    const said = installer.words();
     if (status.previous.len > 0 and !installer.downloading()) {
-        var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
-            .expand = .horizontal,
-            .min_size_content = .{ .w = 0, .h = layout.control_height },
-        });
-        defer row.deinit();
         var buffer: [64]u8 = undefined;
         const label = std.fmt.bufPrint(&buffer, "Go back to {s}", .{status.previous.slice()}) catch "Go back";
-        if (layout.button(@src(), label, .outlined).tag(go_back_tag).gravityY(0.5).draw()) _ = installer.goBack();
+        var line = card.rowAt(@src(), 1, null, .{ .name = "The version before this one", .control = .wide });
+        defer line.end();
+        if (layout.button(@src(), label, .outlined).tag(go_back_tag).draw()) _ = installer.goBack();
     }
-    const said = installer.words();
-    if (said.len == 0) return;
-    var line = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .tag = install_words_tag });
-    defer line.deinit();
-    theme_dvui.words(@src(), said, .{
-        .font = ds.font(theme.font_size_md),
-        .color_text = .{ .color = theme_dvui.onGlass(.primary) },
-    });
+    if (said.len > 0) card.note(@src(), 1, said, theme_dvui.onGlass(.primary), install_words_tag);
 }
 
 /// What **Check for updates** found, in words (null before a check), and

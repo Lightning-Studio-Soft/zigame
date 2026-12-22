@@ -53,6 +53,7 @@ const model_bounds = @import("../assets/model_bounds.zig");
 const assets_sheet_mod = @import("assets_sheet.zig");
 const input_sheet_mod = @import("input_sheet.zig");
 const settings_sheet_mod = @import("settings_sheet.zig");
+const glass_capture = @import("glass_capture.zig");
 const theme_sheet_mod = @import("theme_sheet.zig");
 const style_sheet_mod = @import("style_sheet.zig");
 const sound_sheet_mod = @import("sound_sheet.zig");
@@ -563,6 +564,8 @@ pub const errors_tag = "preview.errors";
 /// The tag of the drawer's "all lines" button, back from this run's errors to
 /// the whole log.
 pub const log_all_tag = "preview.log-all";
+/// The tag of the scrim under the merge sheet, over the whole lane grid.
+pub const merge_scrim_tag = "merge-scrim";
 /// The tag of the log drawer's list of lines (where a wheel scrolls it).
 pub const log_list_tag = "preview.log-list";
 /// The tag of "Jump to latest", shown while the log is scrolled up from its end.
@@ -891,10 +894,10 @@ pub const PreviewPane = struct {
     /// **The `/settings` sheet**: the editor's own preferences and the
     /// project's mix.
     settings_sheet: settings_sheet_mod.SettingsSheet = .{},
-    /// Settings → General → Code signing and Blender asked for the chat's Set up Blender card;
+    /// Settings → Art tools asked for the chat's Set up Blender card;
     /// the shell takes it (`takeBlenderCardRequest`).
     blender_card_request: bool = false,
-    /// Settings → General → Agent → "Sign in again…" asked the chat to sign
+    /// Settings → Agent → "Sign in again…" asked the chat to sign
     /// the agent in again; the shell takes it (`takeSignInRequest`).
     sign_in_request: bool = false,
     theme_sheet: theme_sheet_mod.ThemeSheet = .{},
@@ -997,6 +1000,13 @@ pub const PreviewPane = struct {
     /// The merge sheet and its conflict page, over the lane grid
     /// (`merge_sheet.zig`).
     merge_sheet: merge_sheet_mod.MergeSheet = .{},
+    /// How far the scrim under a sheet, and under the merge sheet, was open last
+    /// frame: the grid is captured until it is gone.
+    sheet_frost: f32 = 0,
+    merge_frost: f32 = 0,
+    /// The grid's frames, for its capture's witness: a lane plays while the main
+    /// view is stopped.
+    grid_frames: u64 = 0,
 
     /// Create the scene over the session; the target is created on the first frame with a size.
     pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, instance: wgpu.WGPUInstance, renderer: *dvui.render_backend, session: *Session) PreviewPane {
@@ -1277,7 +1287,8 @@ pub const PreviewPane = struct {
             // falls back to the design system's near-opaque surface.
             var scene_plan = ds.glassScene(@src()).witness(self.glassWitness());
             if (theme_dvui.backdropCapture()) scene_plan = scene_plan.rect(viewport);
-            const scene = scene_plan.begin();
+            const glass = glass_capture.begin(scene_plan);
+            const scene = glass.handle;
 
             // ⚠ **With no picture yet, the capture starts opaque.** The frame's
             // own fill is drawn before the bracket opens, so it is not in the
@@ -1326,7 +1337,7 @@ pub const PreviewPane = struct {
             // With a lane's view focused the drawer is that lane's (`drawLaneEdit`).
             self.drawPanels(ctx, scene, free, sheets, if (self.lane_editing) null else viewport);
             // Last of the bracket, after every panel that samples it.
-            scene.end();
+            glass.end();
 
             // Last: the overlay bar's buttons and the drawer's own widgets
             // (scroll area, sliders, text fields) have already drawn and, for
@@ -1427,7 +1438,7 @@ pub const PreviewPane = struct {
         // under a dim, fading with the sheet — and the dim alone under
         // reduced transparency, whose scene has no capture. Every frame, so
         // it fades out after the sheet has gone; it never takes the pointer.
-        _ = ds.scrim(@src()).rect(area).scene(scene).open(self.sheetOpen()).tag(preview_sheets.scrim_tag).draw();
+        self.sheet_frost = ds.scrim(@src()).rect(area).scene(scene).open(self.sheetOpen()).tag(preview_sheets.scrim_tag).draw();
         if (motion.present("shortcuts", self.show_shortcuts, .sheet)) |p| {
             const fade = ds.appear(p);
             defer fade.end();
@@ -1620,6 +1631,19 @@ pub const PreviewPane = struct {
         if (lane_edit) |edit| if (ctx.settle_pass) {
             edit.gizmo.space = self.gizmo.space;
         };
+        // **The grid in one capture while a sheet covers it**, for the blur
+        // under the merge sheet, and under any sheet while a lane's view has
+        // the pane. The main picture's own capture sits inside this one.
+        const covered = self.merge_sheet.isOpen() or self.merge_frost > 0 or
+            (!views.mainShown() and (self.sheetOpen() or self.sheet_frost > 0));
+        self.grid_frames +%= 1;
+        var grid_plan = ds.glassScene(@src()).witness(playWitness(self.grid_frames));
+        if (covered and theme_dvui.backdropCapture()) grid_plan = grid_plan.rect(whole);
+        const grid_glass = glass_capture.begin(grid_plan);
+        defer grid_glass.end();
+        const grid_scene = grid_glass.handle;
+        // The pane's own colour under it, so the capture has no holes.
+        if (covered) dvui.windowRectScale().rectToPhysical(whole).fill(.{}, .{ .color = .{ .color = ds.tokens.current.surface_0 } });
         var drawn = views.begin();
         var main_shown = false;
         for (drawn.shown, 0..) |view, slot| {
@@ -1642,19 +1666,16 @@ pub const PreviewPane = struct {
             self.viewport_rect = null;
             self.hovered = false;
             self.picture_focused = false;
-            const scene = ds.glassScene(@src()).witness(self.glassWitness()).begin();
             const sheets = lane_views_mod.boundsHandle(whole);
-            self.drawPanels(ctx, scene, sheets, sheets, null);
-            scene.end();
+            self.drawPanels(ctx, grid_scene, sheets, sheets, null);
         }
         views.drawMenus(self.scene.session.trusted);
         // The merge sheet over the whole grid (`⋯` Merge into main… or the
         // tool bar's Merge chip).
         if (views.takeMergeAsk()) |name| self.openMergeSheet(name);
         merge_sheet_mod.MergeSheet.releasePointer(&held);
-        // On a scrim like every sheet: the dim alone, as the grid has no
-        // capture to frost (each lane is its own picture).
-        _ = ds.scrim(@src()).rect(whole).open(self.merge_sheet.isOpen()).draw();
+        // On a scrim like every sheet, over the whole grid.
+        self.merge_frost = ds.scrim(@src()).rect(whole).scene(grid_scene).open(self.merge_sheet.isOpen()).tag(merge_scrim_tag).draw();
         // It fades and rises in like every sheet; it keeps its own open state
         // and draws nothing once closed, so its way out is not animated.
         const merge_phase = if (motion.present("merge", self.merge_sheet.isOpen(), .sheet)) |p| p.phase else 1;
@@ -1696,11 +1717,12 @@ pub const PreviewPane = struct {
         }
         self.drawer.refreshLabel(&edit.mirror.world);
         if (picture) |rect| {
-            const scene = ds.glassScene(@src()).witness(self.glassWitness()).begin();
+            const glass = glass_capture.begin(ds.glassScene(@src()).witness(self.glassWitness()));
+            const scene = glass.handle;
             self.keepDrawerWidth(.before);
             self.drawer.draw(ctx, edit.mirror, dvui.windowRectScale().rectFromPhysical(rect), scene);
             self.keepDrawerWidth(.after);
-            scene.end();
+            glass.end();
         }
         if (ctx.settle_pass) if (self.drawer.takeEdit()) |made| edit.noteEdit(made.caption, made.key, ctx.now);
     }
@@ -1955,10 +1977,13 @@ pub const PreviewPane = struct {
     // The sheets the preview opens: `preview_sheets.zig`.
     pub const openAssets = preview_sheets.openAssets;
     pub const closeSheets = preview_sheets.closeSheets;
+    pub const toggleShortcuts = preview_sheets.toggleShortcuts;
+    pub const toggleSnapshots = preview_sheets.toggleSnapshots;
     pub const sheetOpen = preview_sheets.sheetOpen;
     pub const openInput = preview_sheets.openInput;
     pub const openSettings = preview_sheets.openSettings;
     pub const openPermissions = preview_sheets.openPermissions;
+    pub const toggleSettings = preview_sheets.toggleSettings;
     pub const openTheme = preview_sheets.openTheme;
     pub const openStyle = preview_sheets.openStyle;
     pub const openCamera = preview_sheets.openCamera;

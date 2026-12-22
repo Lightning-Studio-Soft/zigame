@@ -1,4 +1,4 @@
-//! **Settings → General → Code signing…** (D27 as a person ruled on
+//! **Settings → Code signing** (D27 as a person ruled on
 //! 2026-09-27; docs/PACKAGING.md → "Signing and what players see"), through
 //! the real preview pane with a real synthetic mouse and keyboard:
 //!
@@ -11,8 +11,8 @@
 //! 2. Test applies a changed draft, then signs a scratch program with it
 //!    (the fake signtool of `signing_test_support`, which the page never
 //!    names — the file does) and says what the platform's check said.
-//! 3. Opening /settings reads nothing of the machine's signing: General's row
-//!    is the same words on every computer.
+//! 3. Opening /settings reads nothing of the machine's signing: the side list's
+//!    row is the same words on every computer.
 //!
 //! Written before the page existed: the first run failed at
 //! `error.TagNotFound` for `settings.signing.open`.
@@ -43,7 +43,7 @@ const is_windows = builtin.os.tag == .windows;
 const first_thumbprint = "0123456789ABCDEF0123456789ABCDEF01234567";
 const second_thumbprint = "89ABCDEF0123456789ABCDEF0123456789ABCDEF";
 
-test "Settings > General > Code signing drafts this computer's setup, explains a broken rule, saves and tests it, at 1.0 and 1.75" {
+test "Settings > Code signing drafts this computer's setup, explains a broken rule, saves and tests it, at 1.0 and 1.75" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(1280 * scale), @intFromFloat(900 * scale));
         defer harness.deinit();
@@ -67,7 +67,7 @@ test "Settings > General > Code signing drafts this computer's setup, explains a
         fixture.preview.openSettings();
         try fixture.settle(6);
 
-        // General opens the page, which shows what the file says.
+        // The side list opens the page, which shows what the file says.
         try fixture.click(page_mod.open_tag);
         try expect(fixture.tagged(page_mod.apply_tag) != null);
         try expect(fixture.tagged(page_mod.thumbprint_tag) != null);
@@ -124,7 +124,7 @@ test "Settings > General > Code signing drafts this computer's setup, explains a
         defer lint.findings.deinit();
         var ours: usize = 0;
         for (lint.findings.items) |finding| {
-            if (!std.mem.endsWith(u8, finding.src_file, "signing_settings_page.zig")) continue;
+            if (!settings_sheet.isOwnSource(finding.src_file)) continue;
             std.debug.print("signing page lint @{d}: {s}:{d}: {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
             ours += 1;
         }
@@ -134,7 +134,7 @@ test "Settings > General > Code signing drafts this computer's setup, explains a
             // have no signtool), so the picture shows one stated answer.
             fixture.page().state(.note, "Test signs a scratch program with this setup on a Windows computer.");
             try fixture.settle(24);
-            try fixtures.blessTagged(&harness, &fixture, "settings_signing@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "signing_settings_page.zig" }, 0);
+            try fixtures.blessTagged(&harness, &fixture, "settings_signing@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
         }
 
         // A .pfx: the file and the NAME of its password variable — the page
@@ -165,20 +165,19 @@ test "Settings > General > Code signing drafts this computer's setup, explains a
         try expect(std.mem.indexOf(u8, mac_only, "Jane Doe") != null);
         try expect(std.mem.indexOf(u8, mac_only, "password") == null);
 
-        // Back returns to General.
-        try fixture.click(page_mod.back_tag);
-        try expect(fixture.tagged(page_mod.open_tag) != null);
+        // Another page takes its place.
+        try fixture.click("settings.appearance-tab");
         try expect(fixture.tagged(page_mod.apply_tag) == null);
     }
 }
 
-test "opening /settings reads nothing of this computer's signing: General's row says the same everywhere" {
+test "opening /settings reads nothing of this computer's signing until its page is opened" {
     var harness = try harness_mod.openShared(allocator, 1280, 900);
     defer harness.deinit();
     harness.fixed_clock = true;
     var fixture = try Fixture.init(&harness);
     defer fixture.deinit();
-    // A setup file that cannot be read at all: opening General must not
+    // A setup file that cannot be read at all: opening the sheet must not
     // touch it (the page would say it is broken).
     try std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(fixture.config_path).?);
     try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = fixture.config_path, .data = "{ not json" });

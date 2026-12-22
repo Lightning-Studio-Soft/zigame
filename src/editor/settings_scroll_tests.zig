@@ -86,7 +86,7 @@ pub const Fixture = struct {
             .harness = harness,
         };
         try fixture.seed();
-        fixture.preview.settings_sheet.trusted_file_override = fixture.trusted_file;
+        fixture.preview.settings_sheet.privacy_page.file_override = fixture.trusted_file;
         return fixture;
     }
 
@@ -149,9 +149,7 @@ pub const Fixture = struct {
         self.preview.closeSheets();
         try self.settle(2);
         self.preview.openSettings();
-        const sheet = &self.preview.settings_sheet;
-        if (page == .signing) sheet.signing_page.show(self.session, self.preview.allocator);
-        sheet.page = page;
+        self.preview.settings_sheet.go(page, self.session, self.preview.allocator);
         try self.settle(8);
     }
 
@@ -167,8 +165,8 @@ pub const Fixture = struct {
     }
 };
 
-/// The pages a person scrolls, in the sheet's own order.
-const scrolled_pages = [_]Page{ .general, .window, .metadata, .physics, .audio, .input, .rendering, .snap, .signing, .permissions, .tripo };
+/// The pages a person scrolls: every one, in the sheet's own order.
+const scrolled_pages = std.enums.values(Page);
 
 /// Frames of wheel each page is scrolled for, down then back up.
 const scroll_frames: usize = 60;
@@ -277,7 +275,7 @@ test "settings_scroll: measured frame times per page (ZIGAME_MEASURE_SETTINGS=1)
     defer theme_dvui.setBackdropCapture(null);
     for ([_]bool{ true, false }) |frosted| {
         theme_dvui.setBackdropCapture(frosted);
-        try fixture.openOn(.general);
+        try fixture.openOn(.appearance);
         try fixture.settle(20);
         var stats: Stats = .{};
         for (0..2 * scroll_frames) |index| {
@@ -308,7 +306,7 @@ test "settings_scroll: a wheel past the end of a Settings page moves neither the
     var fixture = try Fixture.init(&harness);
     defer fixture.deinit();
     try fixture.settle(6);
-    for ([_]Page{ .general, .permissions, .rendering }) |page| {
+    for ([_]Page{ .privacy, .permissions, .rendering }) |page| {
         try fixture.openOn(page);
         const opened = fixture.preview.glassWitness();
         // Down to the end of the page and on past it, then back up past the
@@ -326,7 +324,7 @@ test "settings_scroll: a wheel past the end of a Settings page moves neither the
 
 test "settings_scroll: a frame of an open Settings page allocates nothing" {
     // What a page shows is read when it opens; a frame only draws it. The mix
-    // meters on General are re-read every frame (they move while a sound
+    // meters on Audio are re-read every frame (they move while a sound
     // plays), and that read must not cost a heap list per frame.
     var harness = try harness_mod.openShared(allocator, 1400, 900);
     defer harness.deinit();

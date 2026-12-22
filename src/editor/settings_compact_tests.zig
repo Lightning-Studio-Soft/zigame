@@ -1,4 +1,4 @@
-//! **Settings → General → Agent**:
+//! **Settings → Agent**:
 //! the window the agent's CLI compacts at — 200k, 300k (the
 //! default), 400k or Auto — is the person's, written to `editor.json` (a file
 //! of the test's own, never the person's) the moment it is clicked, and the
@@ -82,7 +82,7 @@ const Fixture = struct {
         }
     }
 
-    /// Wheel the sheet down until `tag` is on screen (Agent is General's last section).
+    /// Wheel the sheet down until `tag` is on screen.
     fn reveal(self: *Fixture, tag: []const u8) !void {
         for (0..60) |_| {
             if (self.harness.window().tags.get(tag)) |found| {
@@ -121,7 +121,7 @@ const Fixture = struct {
     }
 };
 
-test "Settings → General → Agent: the compaction window is the person's, written to editor.json at once, and lints clean" {
+test "Settings → Agent: the compaction window is the person's, written to editor.json at once, and lints clean" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 1100, 900);
         defer harness.deinit();
@@ -130,6 +130,7 @@ test "Settings → General → Agent: the compaction window is the person's, wri
         defer fixture.deinit();
         try fixture.settle(4);
         fixture.preview.openSettings();
+        fixture.preview.settings_sheet.go(.agent, fixture.session, allocator);
         try fixture.settle(6);
         try fixture.reveal(settings_sheet.agent_compact_tags[3]);
         try fixture.settle(4);
@@ -139,7 +140,7 @@ test "Settings → General → Agent: the compaction window is the person's, wri
         defer lint.dump.deinit();
         var ours: usize = 0;
         for (lint.findings.items) |finding| {
-            if (!std.mem.endsWith(u8, finding.src_file, "settings_sheet.zig")) continue;
+            if (!settings_sheet.isOwnSource(finding.src_file)) continue;
             std.debug.print("agent compaction @{d}: {s}:{d} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
             ours += 1;
         }
@@ -159,7 +160,7 @@ test "Settings → General → Agent: the compaction window is the person's, wri
     }
 }
 
-test "Settings → General → Agent: Sign in again… is there without an error first, lints clean, and hands the sign-in to the chat" {
+test "Settings → Agent: Sign in again… is there without an error first, lints clean, and hands the sign-in to the chat" {
     // — a person signed out, or on another account, finds it here.
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 1100, 900);
@@ -169,6 +170,7 @@ test "Settings → General → Agent: Sign in again… is there without an error
         defer fixture.deinit();
         try fixture.settle(4);
         fixture.preview.openSettings();
+        fixture.preview.settings_sheet.go(.agent, fixture.session, allocator);
         try fixture.settle(6);
         try fixture.reveal(settings_sheet.sign_in_again_tag);
         try fixture.settle(4);
@@ -178,7 +180,7 @@ test "Settings → General → Agent: Sign in again… is there without an error
         defer lint.dump.deinit();
         var ours: usize = 0;
         for (lint.findings.items) |finding| {
-            if (!std.mem.endsWith(u8, finding.src_file, "settings_sheet.zig")) continue;
+            if (!settings_sheet.isOwnSource(finding.src_file)) continue;
             std.debug.print("sign in again @{d}: {s}:{d} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
             ours += 1;
         }

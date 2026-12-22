@@ -1,14 +1,12 @@
-//! Game identity drafts within Settings > Game > Project details.
+//! Settings → Project details: the game's identity, drafted.
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
-const layout = @import("layout.zig");
-const chrome = @import("theme_dvui.zig");
-const drawer = @import("inspect_drawer.zig");
+const rows = @import("settings_rows.zig");
 const model = @import("../project/metadata_settings.zig");
 const Session = @import("../ops/ops.zig").Session;
 
-pub const Outcome = enum { none, back, saved };
+pub const Outcome = enum { none, saved };
 pub const Page = struct {
     version: [model.max_version_bytes + 1]u8 = @splat(0),
     author: [model.max_author_bytes + 1]u8 = @splat(0),
@@ -72,33 +70,20 @@ pub const Page = struct {
         return true;
     }
 
-    pub fn draw(self: *Page, session: *Session, allocator: std.mem.Allocator, rect: dvui.Rect) Outcome {
-        const theme = ds.tokens.current;
+    pub fn draw(self: *Page, session: *Session, allocator: std.mem.Allocator, height: f32) Outcome {
         {
-            const height = layout.snapDown(@max(40, rect.h - 2 * layout.snap(theme.space_lg) - 2 * layout.snap(layout.control_height) - layout.snap(68)));
-            var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .min_size_content = .{ .h = height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = height }, .tag = "metadata.viewport" });
-            defer viewport.deinit();
-            var scroll = dvui.scrollArea(@src(), .{ .scroll_info = &self.scroll, .frame_viewport = .{ .x = 0, .y = layout.snapDown(self.scroll.viewport.y) }, .vertical_bar = .auto_overlay }, .{ .expand = .both, .background = false, .color_text = .{ .color = chrome.onGlass(.weak) } });
-            defer scroll.deinit();
-            var fields = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .{ .w = layout.snap(theme.space_lg) } });
-            defer fields.deinit();
-            field(@src(), "Version", "metadata.version", &self.version, "0.0.0");
-            field(@src(), "Author", "metadata.author", &self.author, "Your name or studio");
-            field(@src(), "Icon", "metadata.icon", &self.icon, "assets/icon.png");
+            const body = rows.body(@src(), &self.scroll, height - rows.footerHeight(), "metadata.viewport");
+            defer body.end();
+            var card = rows.card(@src(), 0, null);
+            defer card.end();
+            card.field(@src(), .version, "metadata.version", &self.version, "0.0.0", rows.text_width);
+            card.field(@src(), .author, "metadata.author", &self.author, "Your name or studio", rows.text_width);
+            card.field(@src(), .icon, "metadata.icon", &self.icon, "assets/icon.png", rows.text_width);
         }
-        {
-            var status = row(@src(), 28);
-            defer status.deinit();
-            dvui.labelNoFmt(@src(), if (self.problem.len > 0) self.problem else "Used by the next game launch and package.", .{}, .{ .gravity_y = 0.5, .font = ds.font(theme.font_size_md), .color_text = .{ .color = if (self.problem.len > 0) theme.destructive else chrome.onGlass(.weak) }, .tag = if (self.problem.len > 0) "metadata.problem" else null });
-        }
-        var footer = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-        defer footer.deinit();
-        var buttons = row(@src(), layout.control_height);
-        defer buttons.deinit();
-        if (ds.button(@src(), "Apply project details").tag("metadata.apply").disabled(!self.read_ok).variant(.filled).size(.sm).draw() and self.apply(session, allocator)) return .saved;
-        ds.spacer(@src());
-        if (ds.button(@src(), "Reset").tag("metadata.reset").size(.sm).draw()) self.read(.{});
-        if (ds.button(@src(), "Back").tag("metadata.back").size(.sm).draw()) return .back;
+        const footer = rows.footer(@src(), self.problem, "metadata.problem");
+        defer footer.end();
+        if (ds.button(@src(), "Reset").tag("metadata.reset").variant(.ghost).size(.sm).draw()) self.read(.{});
+        if (rows.applyButton(@src(), "Apply", "metadata.apply", self.read_ok) and self.apply(session, allocator)) return .saved;
         return .none;
     }
 };
@@ -107,18 +92,4 @@ fn copy(buffer: []u8, text: []const u8) void {
     @memset(buffer, 0);
     const length = @min(buffer.len - 1, text.len);
     @memcpy(buffer[0..length], text[0..length]);
-}
-
-fn row(src: std.builtin.SourceLocation, height: f32) *dvui.BoxWidget {
-    return dvui.box(src, .{ .dir = .horizontal, .gap = layout.snap(ds.tokens.current.space_sm) }, .{ .expand = .horizontal, .min_size_content = .{ .h = layout.snap(height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(height) } });
-}
-
-fn field(src: std.builtin.SourceLocation, title: []const u8, tag: []const u8, buffer: []u8, placeholder: []const u8) void {
-    const theme = ds.tokens.current;
-    var line = row(src, 40);
-    defer line.deinit();
-    dvui.labelNoFmt(@src(), title, .{}, .{ .gravity_y = 0.5, .min_size_content = .{ .w = layout.snap(64) }, .max_size_content = .{ .w = layout.snap(64), .h = dvui.max_float_safe }, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) } });
-    var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .tag = tag });
-    defer cell.deinit();
-    _ = drawer.textFieldEx(@src(), 0, buffer, .{ .fill_cell = true, .placeholder = placeholder });
 }

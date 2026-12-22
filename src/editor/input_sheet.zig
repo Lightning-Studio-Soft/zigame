@@ -651,11 +651,12 @@ pub const InputSheet = struct {
     // ─── The draw ───────────────────────────────────────────────────────────
 
     /// Claim a pending binding before its host draws navigation or controls.
-    pub fn prepareInput(self: *InputSheet, session: *Session, allocator: Allocator, host_navigation: ?dvui.Rect.Physical) ?[]const u8 {
+    pub fn prepareInput(self: *InputSheet, session: *Session, allocator: Allocator, host_navigation: []const ?dvui.Rect.Physical) ?[]const u8 {
         // Search, Reset, close and host navigation cancel capture. Keep the
         // press available for those controls, including during mouse capture.
-        for ([_]?dvui.Rect.Physical{ self.filter_rect, self.header_rect, host_navigation }) |area| {
-            if (area) |rect| {
+        for ([_][]const ?dvui.Rect.Physical{ &.{ self.filter_rect, self.header_rect }, host_navigation }) |areas| {
+            for (areas) |area| {
+                const rect = area orelse continue;
                 for (dvui.events()) |event| {
                     if (!event.handled and event.evt == .mouse and event.evt.mouse.action == .press and rect.contains(event.evt.mouse.p)) self.listening = null;
                 }
@@ -705,7 +706,7 @@ pub const InputSheet = struct {
     ) Outcome {
         _ = free;
         const theme = ds.tokens.current;
-        const captured = self.prepareInput(session, allocator, null);
+        const captured = self.prepareInput(session, allocator, &.{});
 
         var sheet = ds.glass(@src())
             .rect(sheet_rect)

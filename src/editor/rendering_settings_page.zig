@@ -2,9 +2,8 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
-const layout = @import("layout.zig");
-const chrome = @import("theme_dvui.zig");
-const drawer = @import("inspect_drawer.zig");
+const rows = @import("settings_rows.zig");
+const Setting = @import("settings_catalog.zig").Setting;
 const model = @import("../project/rendering_settings.zig");
 const Session = @import("../ops/ops.zig").Session;
 
@@ -112,81 +111,67 @@ pub const Page = struct {
     }
 
     /// True only when Apply successfully persists the draft.
-    pub fn draw(self: *Page, session: *Session, allocator: std.mem.Allocator, rect: dvui.Rect) bool {
-        const theme = ds.tokens.current;
+    pub fn draw(self: *Page, session: *Session, allocator: std.mem.Allocator, height: f32) bool {
         {
-            const height = layout.snapDown(@max(40, rect.h - 2 * layout.snap(theme.space_lg) - 2 * layout.snap(layout.control_height) - layout.snap(68)));
-            var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .min_size_content = .{ .h = height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = height }, .tag = "rendering.viewport" });
-            defer viewport.deinit();
+            const body = rows.body(@src(), &self.scroll, height - rows.footerHeight(), "rendering.viewport");
+            defer body.end();
             {
-                var heading = row(@src(), 0, layout.control_height);
-                defer heading.deinit();
-                if (checkbox(@src(), "Enable effects", "rendering.enabled", &self.enabled)) self.has_defaults = true;
-                ds.spacer(@src());
-                if (ds.button(@src(), "Reset").tag("rendering.reset").size(.sm).draw()) self.read(.{});
+                var card = rows.card(@src(), 0, null);
+                defer card.end();
+                if (card.toggle(@src(), .effects, "rendering.enabled", &self.enabled)) self.has_defaults = true;
+                if (card.toggle(@src(), .fxaa, "rendering.fxaa", &self.fxaa)) self.has_defaults = true;
             }
-            var scroll = dvui.scrollArea(@src(), .{
-                .scroll_info = &self.scroll,
-                .frame_viewport = .{ .x = 0, .y = layout.snapDown(self.scroll.viewport.y) },
-                .vertical_bar = .auto_overlay,
-            }, .{ .expand = .both, .background = false, .color_text = .{ .color = chrome.onGlass(.weak) } });
-            defer scroll.deinit();
-            // Leave the overlay scrollbar its own gutter so it never covers a
-            // value field or steals the field's right-edge pointer target.
-            var controls = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .padding = .{ .w = layout.snap(theme.space_lg) } });
-            defer controls.deinit();
             {
-                var line = row(@src(), 0, layout.control_height);
-                defer line.deinit();
-                label(@src(), "Tone mapping");
-                var choices = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_2xs) }, .{ .expand = .horizontal, .gravity_y = 0.5 });
-                defer choices.deinit();
-                inline for (.{ model.Tonemap.aces, model.Tonemap.reinhard, model.Tonemap.none }, .{ "ACES", "Reinhard", "None" }) |mode, title| {
-                    if (ds.button(@src(), title).idExtra(@backingInt(mode)).tag("rendering.tonemap." ++ @tagName(mode)).size(.sm).variant(if (self.tonemap == mode) .outlined else .ghost).draw()) {
-                        self.tonemap = mode;
-                        self.has_defaults = true;
+                var card = rows.card(@src(), 1, "Light");
+                defer card.end();
+                {
+                    var line = card.row(@src(), .tone_mapping, .{ .control = .wide });
+                    defer line.end();
+                    inline for (.{ model.Tonemap.aces, model.Tonemap.reinhard, model.Tonemap.none }, .{ "ACES", "Reinhard", "None" }) |mode, title| {
+                        if (ds.button(@src(), title).idExtra(@backingInt(mode)).tag("rendering.tonemap." ++ @tagName(mode)).size(.sm).variant(if (self.tonemap == mode) .filled else .outlined).draw()) {
+                            self.tonemap = mode;
+                            self.has_defaults = true;
+                        }
                     }
                 }
-            }
-            inline for (numbers, 0..) |spec, index| {
-                var line = row(@src(), index, 40);
-                defer line.deinit();
-                label(@src(), spec.label);
-                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .tag = "rendering." ++ spec.field });
-                defer cell.deinit();
-                const before = self.values[index];
-                _ = drawer.textFieldEx(@src(), 0xe00 + index, &self.values[index], .{ .fill_cell = true });
-                if (!std.mem.eql(u8, &before, &self.values[index])) self.has_defaults = true;
+                self.number(&card, .exposure, 0);
+                self.number(&card, .bloom, 1);
+                self.number(&card, .bloom_threshold, 2);
             }
             {
-                var line = row(@src(), 0, 40);
-                defer line.deinit();
-                label(@src(), "Anti-aliasing");
-                if (checkbox(@src(), "FXAA", "rendering.fxaa", &self.fxaa)) self.has_defaults = true;
+                var card = rows.card(@src(), 2, "Color");
+                defer card.end();
+                self.number(&card, .saturation, 4);
+                self.number(&card, .contrast, 5);
+                var line = card.row(@src(), .tint, .{ .control = .wide });
+                defer line.end();
+                inline for (6..9) |index| self.valueField(index, 72, line.stacked);
+            }
+            {
+                var card = rows.card(@src(), 3, "Lens and film");
+                defer card.end();
+                self.number(&card, .vignette, 3);
+                self.number(&card, .color_fringe, 9);
+                self.number(&card, .film_grain, 10);
+                self.number(&card, .grain_seed, 11);
             }
         }
-        {
-            var status = row(@src(), 0, 28);
-            defer status.deinit();
-            dvui.labelNoFmt(@src(), if (self.problem.len > 0) self.problem else "Per-camera effects take priority.", .{}, .{ .gravity_y = 0.5, .tag = if (self.problem.len > 0) "rendering.problem" else null, .font = ds.font(theme.font_size_md), .color_text = .{ .color = if (self.problem.len > 0) theme.destructive else chrome.onGlass(.weak) } });
-        }
-        return ds.button(@src(), "Apply rendering settings").tag("rendering.apply").disabled(!self.read_ok).variant(.filled).size(.sm).draw() and self.apply(session, allocator);
+        const footer = rows.footer(@src(), self.problem, "rendering.problem");
+        defer footer.end();
+        if (ds.button(@src(), "Reset").tag("rendering.reset").variant(.ghost).size(.sm).draw()) self.read(.{});
+        return rows.applyButton(@src(), "Apply", "rendering.apply", self.read_ok) and self.apply(session, allocator);
+    }
+
+    /// One number's row: `index` is its place in `numbers`.
+    fn number(self: *Page, card: *rows.Card, setting: Setting, comptime index: usize) void {
+        var line = card.row(@src(), setting, .{});
+        defer line.end();
+        self.valueField(index, rows.number_width, false);
+    }
+
+    fn valueField(self: *Page, comptime index: usize, width: f32, fill: bool) void {
+        const before = self.values[index];
+        _ = rows.fieldCell(@src(), 0xe00 + index, "rendering." ++ numbers[index].field, &self.values[index], .{ .width = width, .fill = fill });
+        if (!std.mem.eql(u8, &before, &self.values[index])) self.has_defaults = true;
     }
 };
-
-fn row(src: std.builtin.SourceLocation, index: usize, height: f32) *dvui.BoxWidget {
-    return dvui.box(src, .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal, .min_size_content = .{ .h = layout.snap(height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(height) } });
-}
-
-// With dvui's label inset, so the text starts on the sheet title's column like every
-// other page's ("every settings page's labels start on the sheet's text column").
-fn label(src: std.builtin.SourceLocation, text: []const u8) void {
-    const theme = ds.tokens.current;
-    dvui.labelNoFmt(src, text, .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .min_size_content = .{ .w = layout.snap(140) }, .max_size_content = .{ .w = layout.snap(140), .h = dvui.max_float_safe }, .gravity_y = 0.5 });
-}
-
-fn checkbox(src: std.builtin.SourceLocation, text: []const u8, tag: []const u8, value: *bool) bool {
-    var cell = dvui.box(src, .{ .dir = .horizontal }, .{ .gravity_y = 0.5, .min_size_content = .{ .h = layout.snap(layout.control_height) }, .tag = tag });
-    defer cell.deinit();
-    return ds.checkbox(@src(), value).size(.sm).label(text).draw();
-}

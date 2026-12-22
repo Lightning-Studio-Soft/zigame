@@ -15,7 +15,7 @@
 //!   Blender put on PATH by hand).
 //! - **Close**.
 //!
-//! It opens from `/blender`, from Settings → General → Code signing and Blender, and when the
+//! It opens from `/blender`, from Settings → Art tools, and when the
 //! agent calls a Blender tool while Blender is missing (the tool's refusal
 //! carries `blender_ops.not_set_up_sentence`; `mentionsMissingBlender`).
 //!

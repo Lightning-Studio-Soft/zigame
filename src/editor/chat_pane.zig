@@ -38,6 +38,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const glass_capture = @import("glass_capture.zig");
 const conversation = @import("conversation.zig");
 const fake = @import("fake_conversation.zig");
 const agent_session = @import("agent_session.zig");
@@ -1465,7 +1466,8 @@ pub const ChatPane = struct {
         if (theme_dvui.backdropCapture() and (self.sheet != null or self.script_sheet != null or self.document != null)) {
             scene_plan = scene_plan.rect(dvui.windowRectScale().rectFromPhysical(column_rect));
         }
-        const scene = scene_plan.begin();
+        const glass = glass_capture.begin(scene_plan);
+        const scene = glass.handle;
         {
             var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
             defer column.deinit();
@@ -1509,7 +1511,7 @@ pub const ChatPane = struct {
             dvui.focusSubwindow(parent, null);
             self.sheet_subwindow = null;
         }
-        scene.end();
+        glass.end();
         self.applyFollowups();
     }
 

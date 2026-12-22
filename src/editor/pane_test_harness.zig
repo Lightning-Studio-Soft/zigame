@@ -211,7 +211,11 @@ pub const Harness = struct {
         });
         self.overlay.renderer.setRenderPass(self.pass);
         self.overlay.renderer.setCommandEncoder(self.encoder, self.target.view);
+        try self.beginWindow();
+    }
 
+    /// `dvui.Window.begin`, and the window told what the target is.
+    fn beginWindow(self: *Harness) Error!void {
         ds.motion.setReduced(!self.motion);
         self.overlay.win.begin(self.frameTime()) catch return error.FrameFailed;
         // The window describes the TARGET, not the hidden 64×64 SDL window
@@ -248,6 +252,48 @@ pub const Harness = struct {
             base.rect = self.overlay.win.data().rect;
             base.rect_pixels = rect;
         }
+        if (self.frame_number == 1) try self.forgetLastInput();
+    }
+
+    /// **Nothing was pressed yet.** Whether the last input was a key is a
+    /// process global too (`ds.focusVisible`), read from the frame's events and
+    /// from nowhere else: after a test that ended on a key, the next one's
+    /// picture had a focus ring that it lacks when it runs alone. One press,
+    /// read and taken back before any widget sees it.
+    fn forgetLastInput(self: *Harness) Error!void {
+        const win = &self.overlay.win;
+        const before = win.events.items.len;
+        win.events.append(win.arena(), .{ .evt = .{ .mouse = .{
+            .action = .press,
+            .button = .left,
+            .mod = .none,
+            .p = .{},
+            .floating_win = win.data().id,
+        } } }) catch return error.FrameFailed;
+        _ = ds.focusVisible();
+        win.events.shrinkRetainingCapacity(before);
+    }
+
+    /// **Start the editor's LAYOUT pass**: a frame with no render target, which
+    /// is how the editor's own loop draws every frame first (`game.zig` →
+    /// "Layout-settle pass"). Layout, input and glyph uploads run; every draw
+    /// call is a no-op. Events injected after this land in it, as a person's
+    /// do. Close it with `closeSettle`, then draw the visible pass with
+    /// `open` / `close`.
+    ///
+    /// A test that only ever draws the visible pass cannot see what the layout
+    /// pass does to anything cached between the two: a backdrop captured in it
+    /// is blank (`glass_capture.zig`).
+    pub fn openSettle(self: *Harness) Error!void {
+        self.frame_number += 1;
+        self.overlay.renderer.current_pass = null;
+        self.overlay.renderer.command_encoder = null;
+        try self.beginWindow();
+    }
+
+    /// Finish the layout pass: nothing was recorded, so nothing is submitted.
+    pub fn closeSettle(self: *Harness) Error!void {
+        _ = self.overlay.win.end(.{ .manage_backend = false }) catch return error.FrameFailed;
     }
 
     /// The timestamp this frame is drawn at: the platform's clock, or the

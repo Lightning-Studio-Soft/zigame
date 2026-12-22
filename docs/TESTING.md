@@ -1369,7 +1369,7 @@ zigame ui lint <project> [--pane …] [--scale …] [--ui-scale …] [--theme �
 zigame ui shots <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--out dir]  # a PNG per pane
 ```
 
-**`--ui-scale`** is the person's interface size on top of the display (Settings → General →
+**`--ui-scale`** is the person's interface size on top of the display (Settings →
 Accessibility): dvui's `Window.content_scale`, which the
 harness folds into its natural scale the way `Window.begin` does (`Harness.naturalScale`).
 Unlike `--scale` it does NOT keep the logical window: the person's window is the same number
@@ -1720,11 +1720,25 @@ Three things make them reproducible, and all three were paid for:
 A machine with no headless GPU adapter skips both, like every other pane test.
 
 `settings_accessibility@1.75` and `settings_accessibility_hc@1.75` (`appearance_tests.zig`)
-are the General page scrolled to its last two sections, in each palette — linted as well as
-photographed. The first render of them is how the crash-report switch was found drawn ON TOP
-of the bus sliders (a `gravity_y = 0.5` cell straight in a vertical list is placed like an
+are Settings → Appearance in each palette, linted as well as photographed. The first render of
+them is how the crash-report switch was found drawn ON TOP of the bus sliders (a `gravity_y = 0.5` cell straight in a vertical list is placed like an
 overlay; the "fourth gap" above), which no rule reported; the test that holds it now checks
 that each row starts below the one before it.
+
+`settings_pages_tests.zig` lints every page of Settings and its search, in a usual and a small window
+at 1.0 and 1.75, with no words cut off, and leaves a picture of each in
+`.zig-cache/ui-review/settings/`.
+
+### The blur under a sheet
+
+The editor builds every frame twice: a layout pass with no render target, where drawing does nothing,
+then the pass that draws (`src/game.zig`). A harness that draws one pass can't see what goes wrong
+between the two, so `sheet_blur_tests.zig` has an `Editor` that draws both, as the editor does
+(`Harness.openSettle`, `ui_dump.Scene.pass`). It hangs a wall of thin bars in the scene and measures how
+much of their detail is left in the margin beside each sheet: every `preview_sheets.Sheet`, with and
+without an open scene, stopped and playing, beside the drawer, over the lanes, at 1.0 and 1.75. A blur
+leaves almost none; a dim alone leaves more than half. Two scans keep a new sheet from missing it: every
+sheet the pane draws is a `Sheet`, and every glass scene is opened by `glass_capture.zig`.
 
 ### Pictures
 
