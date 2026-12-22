@@ -575,8 +575,9 @@ A development build (one built without `-Drelease=true`) opens every project its
 - **This one time:** `--this-engine` on any command, or `ZIGAME_THIS_ENGINE=1`, opens the project
   in the zigame you started. Nothing is remembered: the next command follows `project.json` again.
 - **Never by itself:** nothing changes `"engine"` for you, no version is downloaded without your
-  word, and a fix on the same line (1.0.1 for 1.0.0) is named and not taken. To use one, write its
-  version in `project.json`.
+  word, and a fix on the same line (1.0.3 for 1.0.2) is named and not taken. To use one, write its
+  version in `project.json`. The one exception is 1.0.0 on Linux, whose program doesn't start on
+  every PC: its projects run on 1.0.1 there (docs/PACKAGING.md → "Engines kept side by side").
 - **Moving to a newer version:** `zigame upgrade <dir>` (the editor's `/upgrade`) tries it on a copy
   first, on both versions, and sets `"engine"` only when you take it, as one checkpoint that Undo
   reverts (docs/PACKAGING.md → "Upgrading a project").

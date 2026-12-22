@@ -46,12 +46,107 @@ test "engine store: 1.0.0 is known with no list at all, by the digest this zigam
     for (std.enums.values(runtimes.Target)) |target| {
         const store: store_mod.Store = .{ .allocator = allocator, .io = io, .dir = null, .target = target };
         const release = (try store.release(arena, "1.0.0")).?;
+        // As its own program everywhere but on Linux.
+        try expectEqualStrings(if (target == .linux_x86_64) "1.0.1" else "1.0.0", release.version);
         try expectEqual(store_mod.Release.From.pinned, release.from);
         try expect(release.entry.?.size > 1024 * 1024);
         try expect(try store.locate(arena, null, "1.0.0") == .missing);
     }
     const nowhere: store_mod.Store = .{ .allocator = allocator, .io = io, .dir = null, .target = null };
     try expect(try nowhere.locate(arena, null, "1.0.0") == .no_build);
+}
+
+test "engine store: where 1.0.0 does not start on every PC, 1.0.1 runs its projects, and nowhere else" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const arena = fixture.arena.allocator();
+    const program = try testing.programOf("1.0.1", testing.target);
+    defer allocator.free(program);
+    var store = fixture.store();
+    store.stand_ins = &pins_mod.stand_ins;
+    // Not until 1.0.1's program is known.
+    try expectEqualStrings("1.0.0", (try store.release(arena, "1.0.0")).?.version);
+    store.pins = &.{ fixture.pins[0], try testing.pinFor(arena, "1.0.1", testing.target, program) };
+    try expectEqualStrings("1.0.1", (try store.release(arena, "1.0.0")).?.version);
+    try expectEqualStrings("1.0.1", (try store.locate(arena, null, "1.0.0")).missing.version);
+
+    const done = try store.fetch(arena, .{ .fetcher = fixture.net.fetcher(), .version = "1.0.0", .now_seconds = testing.now });
+    try expectEqual(store_mod.Outcome.fetched, done.outcome);
+    try expectEqual(1, fixture.net.asked.items.len);
+    try expectEqualStrings("https://example.invalid/v1.0.1/zigame", fixture.net.asked.items[0]);
+    // The project names 1.0.0 as before, and 1.0.1 is what starts.
+    const engine = (try store.locate(arena, null, "1.0.0")).ready;
+    try expectEqualStrings("1.0.1", engine.version);
+    try expectEqualStrings(done.path, engine.path);
+
+    // Another version, and another platform, take no fix by themselves.
+    try expect(try store.release(arena, "1.0.2") == null);
+    store.target = .windows_x86_64;
+    try expectEqualStrings("1.0.0", (try store.release(arena, "1.0.0")).?.version);
+}
+
+test "engine store: until the one that stands in is here, a copy of the project's own version opens it on a CPU it starts on" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const arena = fixture.arena.allocator();
+    // 1.0.0 was fetched, or kept in the project, before 1.0.1 stood in for it.
+    try expectEqual(store_mod.Outcome.fetched, (try fixture.fetch("1.0.0")).outcome);
+    try fixture.standIn();
+    var store = fixture.store();
+    try expectEqualStrings("1.0.1", (try store.locate(arena, null, "1.0.0")).missing.version);
+    store.cpu = testing.new_cpu;
+    const own = (try store.locate(arena, null, "1.0.0")).ready;
+    try expectEqualStrings("1.0.0", own.version);
+    // Asked for again, it is here: nothing is downloaded in its place.
+    const again = try store.fetch(arena, .{ .fetcher = fixture.net.fetcher(), .version = "1.0.0", .now_seconds = testing.now });
+    try expectEqual(store_mod.Outcome.already, again.outcome);
+    try expectEqual(1, fixture.net.asked.items.len);
+
+    // A damaged 1.0.1 is in the way of no 1.0.0 that starts.
+    const entry = (try store.release(arena, "1.0.0")).?.entry.?;
+    const other = try store_mod.programPath(arena, fixture.dir, "1.0.1", entry, testing.target);
+    try testing.writeProgram(other, "\x7fELF something else");
+    try expectEqualStrings("1.0.0", (try store.locate(arena, null, "1.0.0")).ready.version);
+    store.cpu = testing.old_cpu;
+    try expectEqualStrings("1.0.1", (try store.locate(arena, null, "1.0.0")).damaged.release.version);
+
+    // Nor does a 1.0.0 that is not the one released open anything.
+    store.cpu = testing.new_cpu;
+    try testing.writeProgram(own.path, "\x7fELF something else");
+    try expectEqualStrings("1.0.1", (try store.locate(arena, null, "1.0.0")).damaged.release.version);
+
+    // Once 1.0.1 is here it runs them, whatever the CPU.
+    _ = try store.fetch(arena, .{ .fetcher = fixture.net.fetcher(), .version = "1.0.1", .now_seconds = testing.now });
+    try expectEqualStrings("1.0.1", (try store.locate(arena, null, "1.0.0")).ready.version);
+}
+
+test "engine store: what a CPU has is read by whole words from Linux's own list" {
+    const list =
+        "processor\t: 0\nmodel name\t: a CPU with avx9 in its name\n" ++
+        "flags\t\t: fpu sse2 avx2 avx512f avx512_vnni\nbugs\t\t: spectre_v1\n" ++
+        "processor\t: 1\nflags\t\t: another\n";
+    const flags = store_mod.cpuFlags(list);
+    try expectEqualStrings("fpu sse2 avx2 avx512f avx512_vnni", flags);
+    try expect(store_mod.hasAll(flags, &.{ "avx512f", "fpu", "avx512_vnni" }));
+    for ([_][]const u8{ "avx512", "avx9", "another", "spectre_v1" }) |absent| try expect(!store_mod.hasAll(flags, &.{ "fpu", absent }));
+    // Nothing to read, as on another system: nothing is said to start.
+    try expectEqualStrings("", store_mod.cpuFlags("no such line"));
+    try expect(!store_mod.hasAll("", &.{"fpu"}));
+}
+
+test "engine store: a release that stands in for another is one this zigame carries" {
+    for (pins_mod.stand_ins) |stand_in| {
+        for ([_][]const u8{ stand_in.version, stand_in.by }) |version| {
+            for (pins_mod.versions) |listed| {
+                if (std.mem.eql(u8, listed, version)) break;
+            } else return error.PinNotCarried;
+        }
+        try expectEqual(std.math.Order.gt, store_mod.versionOrder(stand_in.by, stand_in.version));
+        // Without a need its program would start everywhere, and need no other.
+        try expect(stand_in.needs.len > 0);
+    }
 }
 
 test "engine store: nothing is fetched until asked, then 1.0.0 comes by its digest and is found again" {

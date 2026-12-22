@@ -121,3 +121,47 @@ test "engine keep: no checkpoint and no packaged game holds it" {
     try expect(bundle.isSkipped(top, 0));
     try expect(bundle.isSkipped(top, 3));
 }
+
+test "engine keep: where another version runs the project's own, that one is kept and named" {
+    var bench: Bench = .{};
+    try bench.init();
+    defer bench.fixture.deinit();
+    const root = try bench.project("1.0.0");
+    // 1.0.0 was kept before 1.0.1 stood in for it.
+    _ = try bench.fixture.fetch("1.0.0");
+    try expectEqual(keep_mod.Outcome.kept, (try bench.keep(root)).outcome);
+    try bench.fixture.standIn();
+    const absent = try bench.keep(root);
+    try expectEqual(keep_mod.Outcome.not_here, absent.outcome);
+    try expectEqualStrings("1.0.1", absent.version);
+    try expectEqualStrings("1.0.0", absent.named);
+
+    try expectEqual(store_mod.Outcome.fetched, (try bench.fixture.fetch("1.0.1")).outcome);
+    const kept = try bench.keep(root);
+    try expectEqual(keep_mod.Outcome.kept, kept.outcome);
+    try expectEqualStrings("1.0.1", kept.version);
+    try expectEqualStrings("1.0.1", (try bench.decideElsewhere(root)).start.version);
+    const again = try bench.keep(root);
+    try expectEqual(keep_mod.Outcome.already, again.outcome);
+    try expectEqualStrings("1.0.1", again.version);
+}
+
+test "engine keep: the project's own version stays kept on a CPU it starts on, and gives way once the other is here" {
+    var bench: Bench = .{};
+    try bench.init();
+    defer bench.fixture.deinit();
+    const arena = bench.fixture.arena.allocator();
+    const root = try bench.project("1.0.0");
+    _ = try bench.fixture.fetch("1.0.0");
+    _ = try bench.keep(root);
+    try bench.fixture.standIn();
+    var store = bench.fixture.store();
+    store.cpu = testing.new_cpu;
+    const here = try keep_mod.keep(&store, arena, root);
+    try expectEqual(keep_mod.Outcome.already, here.outcome);
+    try expectEqualStrings("1.0.0", here.version);
+    _ = try bench.fixture.fetch("1.0.1");
+    const kept = try keep_mod.keep(&store, arena, root);
+    try expectEqual(keep_mod.Outcome.kept, kept.outcome);
+    try expectEqualStrings("1.0.1", kept.version);
+}
