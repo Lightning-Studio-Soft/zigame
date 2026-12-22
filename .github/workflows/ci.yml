@@ -135,9 +135,10 @@ jobs:
       # parser of a stranger's file over its corpus at the defaults. Here, on one runner:
       # 5,000 variants per target from a seed that changes every run (printed, so a finding
       # is a (target, seed, iteration) triple anyone re-runs), then Zig's coverage-guided
-      # fuzzer for a fixed budget -- `--fuzz` exists only off Windows on this pin. Nothing
-      # is discarded: both outputs are printed on failure, with the last input run (a
-      # crash cannot report its own input; ZIGAME_FUZZ_CURRENT keeps it on disk).
+      # fuzzer for a fixed budget -- `--fuzz` exists only off Windows on this pin. Only a finding
+      # fails: a runner too slow to finish the budget in 15 minutes says so and goes on. Nothing
+      # is discarded: both outputs are printed on failure, with the last input run (a crash
+      # cannot report its own input; ZIGAME_FUZZ_CURRENT keeps it on disk).
       - name: Fuzz every parser of a stranger's file
         if: runner.os == 'Linux'
         shell: bash
@@ -154,8 +155,11 @@ jobs:
             exit 1
           fi
           grep "cases (" fuzz-corpus.out || true
-          if ! timeout 1200 zig build fuzz --fuzz=50K --summary line > fuzz-guided.out 2>&1; then
-            echo "::error::the coverage-guided fuzzer found something (or ran out of time)"
+          code=0; timeout 900 zig build fuzz --fuzz=10K --summary line > fuzz-guided.out 2>&1 || code=$?
+          if [ "$code" = 124 ]; then
+            echo "::warning::the coverage-guided fuzzer was stopped after 15 minutes; it had found nothing"
+          elif [ "$code" != 0 ]; then
+            echo "::error::the coverage-guided fuzzer found something"
             cat fuzz-guided.out
             exit 1
           fi

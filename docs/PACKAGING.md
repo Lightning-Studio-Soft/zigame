@@ -1075,6 +1075,11 @@ surface, per platform").
 releases packages other platforms with the runtimes of the last release of its version —
 older than itself. This machine's own platform always ships the running build.
 
+**Any PC runs them.** The release builds each runtime for the baseline CPU of its platform: `-Dcpu=baseline`
+on Linux, `-Dtarget` on Windows, which means the same, and an M1 runner on the Mac. A build that names
+neither is for the CPU it is built on and stops with an illegal instruction on an older one. The release
+also runs its Linux zigame on an emulated CPU with nothing newer than SSE3.
+
 ### The editor's downloads
 
 What a person installs is zigame itself, wrapped for its platform by `zigame runtimes bundle
@@ -1116,7 +1121,8 @@ needs Xcode's SDK, and on NixOS everything runs inside `nix develop`. Every othe
 fetched and built by the build, so the first build takes a few minutes. Build ReleaseFast, as the
 downloads are (`tools/zig build -Doptimize=ReleaseFast --prefix zig-out-release`): a Debug build
 is for the tests, its editor runs several times slower, and the games it packages carry a Debug
-runner (`zigame build --single-file` makes a 675 MB executable from one).
+runner (`zigame build --single-file` makes a 675 MB executable from one). It is for this machine's own
+CPU: add `-Dcpu=baseline` when other people will run the games it packages.
 
 **Opened from Finder or a desktop file.** macOS gives an app opened from Finder, the Dock or
 Spotlight launchd's PATH (`/usr/bin:/bin:/usr/sbin:/sbin`) and no shell profile, so an agent

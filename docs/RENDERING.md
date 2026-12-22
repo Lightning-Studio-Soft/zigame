@@ -3762,6 +3762,15 @@ on every kit.
   genuinely runtime value (`error: expected type 'c_uint', found 'c_int'`, "unsigned 32-bit int
   cannot represent all possible signed 32-bit values"). Fix: `@intCast` each branch into an
   explicitly `c_uint`-typed `const` (`assets/texture.zig`'s `createSampler`).
+- ⚠ **Direct3D 12's FXC refuses WGSL that every other backend takes.** On Direct3D 12 wgpu
+  compiles each pipeline's HLSL with FXC (`d3dcompiler_47`) on a machine without
+  `dxcompiler.dll`, and a pipeline FXC refuses is an uncaptured error that ends the process.
+  Two `discard`s in a row after a texture sample made it answer "internal error: argument
+  pulled into unrelated predicate", so `pbr.wgsl`'s `shade_maps` tests the alpha cut-out and
+  the occluder fade and throws the pixel away with ONE `discard`. Keep a pixel shader to one
+  `discard` per path. `gpu/d3d12_fxc_pipelines_tests.zig` builds every lit, layered and custom
+  variant, the passes a frame builds on first use and one frame with an outline, a crowd and GPU
+  particles on a Direct3D 12 device that compiles with FXC (Windows only; WARP will do).
 
 ## Runtime camera, animation, particles, and tilemap APIs
 

@@ -85,8 +85,11 @@ jobs:
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null | grep -qx zigame-macos-aarch64.dmg; then
             echo "::error::$TAG already has its signed Mac download: this release is finished"; exit 1
           fi
+          # Not the latest until it is whole: every releases/latest/download/<asset> link (the
+          # README's) would find nothing until the last file, the signed Mac download, is there.
+          # A person makes it the latest then: gh release edit "$TAG" --latest
           gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 \
-            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "zigame $TAG" \
+            || gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --title "zigame $TAG" --latest=false \
                  --notes "zigame $TAG, and its runtimes for packaging a game to every platform (docs/PACKAGING.md)."
 
       # The licences go beside the runtimes (docs/PACKAGING.md -> "Licences and
@@ -122,7 +125,9 @@ jobs:
             # An AppImage and a tarball bundle no libc, so the runtime inherits
             # the glibc of the machine that built it: the oldest hosted runner.
             os: ubuntu-22.04
-            flags: ""
+            # For every x86-64 PC. With neither -Dtarget nor -Dcpu a build is for the CPU it is built
+            # on, and a runner can have AVX-512, which most PCs lack: 1.0.0 stopped there at once.
+            flags: -Dcpu=baseline
             binary: zigame
             asset: zigame-linux-x86_64
           - target: macos-aarch64
@@ -169,8 +174,9 @@ jobs:
         shell: bash
         run: tools/zig_bump.sh
 
-      - name: Cache Zig packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Read and never saved: a cache of this workflow's own would push CI's out of the repository's 10 GB.
+      - name: Restore CI's Zig packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/zig
@@ -181,11 +187,16 @@ jobs:
           restore-keys: |
             zig-pkg-${{ runner.os }}-
 
+      # A plain build also makes the game template, which no release ships. zigame and the
+      # template compile at the same time in ReleaseFast and can outgrow the 16 GB Linux
+      # runner, which is then shut down mid-build. So the template is built from an empty game.
       - name: Build the runtime (ReleaseFast)
         shell: bash
         run: |
+          mkdir -p zig-out/empty-game
+          echo 'pub fn main() void {}' > zig-out/empty-game/game.zig
           for wait in 20 90 0; do
-            zig build -Doptimize=fast ${{ matrix.flags }} && exit 0
+            zig build -Doptimize=fast -Dgame=zig-out/empty-game ${{ matrix.flags }} && exit 0
             [ "$wait" = 0 ] && exit 1
             echo "::warning::zig build failed; retrying in ${wait}s in case a package fetch dropped"
             sleep "$wait"
@@ -222,6 +233,21 @@ jobs:
             grep -q "engine archive: .*(downloaded, sha256 verified)" "$RUNNER_TEMP/native-web.log"
             grep -q "src/root.zig linked" "$RUNNER_TEMP/native-web.log"
           fi
+
+      # This runner's CPU runs what most PCs cannot, so nothing above shows a build made for it.
+      # QEMU's qemu64 is an x86-64 CPU with SSE3 and nothing newer.
+      - name: Run it on an older CPU
+        if: matrix.target == 'linux-x86_64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+          OLD=(qemu-x86_64 -cpu qemu64 "$PWD/zig-out/bin/${{ matrix.binary }}")
+          PROJECT="$RUNNER_TEMP/old-cpu"
+          rm -rf "$PROJECT"
+          "${OLD[@]}" --version
+          "${OLD[@]}" new "$PROJECT" --template platformer --name OldCpu
+          "${OLD[@]}" run "$PROJECT" --headless --seconds 1
 
       # What a person downloads: this zigame wrapped by its own
       # `runtimes bundle` (src/package/editor_downloads.zig), each with LICENSE and the
@@ -260,6 +286,11 @@ jobs:
               URL="$(sed -n 's/^pub const appimagetool_url = "\(.*\)";$/\1/p' src/package/linux.zig)"
               SHA="$(sed -n 's/^pub const appimagetool_sha256 = "\(.*\)";$/\1/p' src/package/linux.zig)"
               test -n "$URL" && test -n "$SHA"
+              # appimagetool stops without it, and not every runner image has it.
+              command -v desktop-file-validate >/dev/null || {
+                sudo apt-get -o Acquire::Retries=3 update -qq
+                sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends desktop-file-utils
+              }
               curl -fsSL --retry 3 -o "$RUNNER_TEMP/appimagetool" "$URL"
               echo "$SHA  $RUNNER_TEMP/appimagetool" | sha256sum -c -
               chmod +x "$RUNNER_TEMP/appimagetool"
@@ -294,10 +325,12 @@ jobs:
           set -euo pipefail
           cp "zig-out/bin/${{ matrix.binary }}" "$RUNNER_TEMP/${{ matrix.asset }}"
           SIZE="$(wc -c < "$RUNNER_TEMP/${{ matrix.asset }}" | tr -d '[:space:]')"
+          # Read from stdin: given a path with a backslash, as a Windows runner's have,
+          # sha256sum starts its line with "\", and the entry was not JSON.
           if command -v sha256sum >/dev/null; then
-            SHA="$(sha256sum "$RUNNER_TEMP/${{ matrix.asset }}" | cut -d' ' -f1)"
+            SHA="$(sha256sum < "$RUNNER_TEMP/${{ matrix.asset }}" | cut -d' ' -f1)"
           else
-            SHA="$(shasum -a 256 "$RUNNER_TEMP/${{ matrix.asset }}" | cut -d' ' -f1)"
+            SHA="$(shasum -a 256 < "$RUNNER_TEMP/${{ matrix.asset }}" | cut -d' ' -f1)"
           fi
           mkdir -p "$RUNNER_TEMP/pin"
           printf '{"target":"%s","asset":"%s","size":%s,"sha256":"%s"}\n' \
@@ -354,8 +387,9 @@ jobs:
         shell: bash
         run: tools/zig_bump.sh
 
-      - name: Cache Zig packages
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Read and never saved: a cache of this workflow's own would push CI's out of the repository's 10 GB.
+      - name: Restore CI's Zig packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/zig
