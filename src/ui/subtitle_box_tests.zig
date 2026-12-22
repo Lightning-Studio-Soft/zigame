@@ -187,13 +187,88 @@ test "a box stays inside the window, whatever its shape, the letters' size and t
     try expectEqual(@as(usize, 0), failed);
 }
 
+/// How many words of `said` are in two pieces in `drawn`.
+fn brokenWords(said: []const u8, drawn: []const u8) usize {
+    var words = std.mem.tokenizeScalar(u8, said, ' ');
+    var pieces = std.mem.tokenizeAny(u8, drawn, " \n");
+    var broken: usize = 0;
+    while (words.next()) |word| {
+        var left = word.len;
+        var parts: usize = 0;
+        while (left > 0) : (parts += 1) left -= (pieces.next() orelse return broken + 1).len;
+        if (parts > 1) broken += 1;
+    }
+    return broken;
+}
+
+test "an upright window has letters its lines have room for, and no word is broken in two" {
+    var boxes: Boxes = .{};
+    defer boxes.deinit();
+    const lines = [_]box.Line{
+        .{ .text = "[a branch breaks]", .turn = .right },
+        .{ .text = "Put it in the basket before the wind takes the branch.", .speaker = "Mira" },
+        .{ .text = "Nobody understands the lighthouse keeper's handwriting.", .turn = .behind },
+        .{ .text = "Осторожно, железнодорожный мост закрывается!" },
+    };
+    var broken: usize = 0;
+    var too_large: usize = 0;
+    for ([_][2]u32{ .{ 720, 1280 }, .{ 1080, 2340 }, .{ 360, 1280 }, .{ 800, 600 }, .{ 1920, 1080 } }) |window| {
+        for ([_]f32{ 1, 1.5, 2 }) |larger| {
+            const look: box.Look = .{ .width = window[0], .height = window[1], .larger = larger };
+            for (lines) |line| {
+                try boxes.make(&.{line}, look);
+                const words = boxes.find("Subtitle.words", 0).?;
+                const pieces = brokenWords(line.text, words.text);
+                broken += pieces;
+                if (pieces > 0) std.debug.print("{d}x{d} size {d}, letters of {d}: \"{s}\"\n", .{ window[0], window[1], larger, words.text_size, words.text });
+            }
+            // Each step is larger, and a short word is as large as it was asked for.
+            try boxes.make(&.{.{ .text = "Go." }}, look);
+            const plain: f32 = if (window[0] < window[1]) @as(f32, @floatFromInt(window[0])) * 0.0443 else 38 * layout.scaleFor(window[1]);
+            const size = boxes.find("Subtitle.words", 0).?.text_size;
+            try expect(size >= plain * larger - 0.51);
+            if (size > plain * larger + 0.51) too_large += 1;
+        }
+    }
+    if (broken + too_large > 0) std.debug.print("{d} words in two pieces, {d} times letters too large for a line\n", .{ broken, too_large });
+    try expectEqual(@as(usize, 0), broken + too_large);
+}
+
+test "letters that have no spaces between their words stay as large as asked, and keep their marks" {
+    var boxes: Boxes = .{};
+    defer boxes.deinit();
+    // Japanese, Thai, and a word no line has room for even in small letters.
+    for ([_][]const u8{
+        "川はもう水車小屋の橋を越えているから残る者はずっと残ることになる",
+        "น้ำขึ้นถึงสะพานข้างโรงสีแล้วใครที่อยู่ที่นี่ก็ต้องอยู่ตลอดไปและไม่มีใครกลับมา",
+        "Llanfairpwllgwyngyllgogerychwyrndrobwllllantysiliogogogoch",
+    }) |said| for ([_]f32{ 1.6, 1.7, 1.8, 1.9, 2, 2.2, 2.4, 2.6, 2.8, 3 }) |larger| {
+        try boxes.make(&.{.{ .text = said }}, .{ .width = 1920, .height = 1080, .larger = larger });
+        const words = boxes.find("Subtitle.words", 0).?;
+        try expectEqual(@round(38 * larger), words.text_size);
+        try expectSameWords(said, words.text);
+        var parts = std.mem.splitScalar(u8, words.text, '\n');
+        var count: usize = 0;
+        while (parts.next()) |part| : (count += 1) {
+            // A vowel or a tone over a letter is on that letter's line.
+            const first = try std.unicode.utf8Decode(part[0..try std.unicode.utf8ByteSequenceLength(part[0])]);
+            switch (first) {
+                0x0E31, 0x0E34...0x0E3A, 0x0E47...0x0E4E => std.debug.print("size {d}: a line begins with U+{X:0>4}, which stands on the letter before it\n", .{ larger, first }),
+                else => continue,
+            }
+            return error.TestUnexpectedResult;
+        }
+        try expect(count > 1);
+    };
+}
+
 test "a name longer than a line is cut, with dots, and leaves the letters their size" {
     var boxes: Boxes = .{};
     defer boxes.deinit();
     const look: box.Look = .{ .width = 720, .height = 1280 };
     try boxes.make(&.{.{ .text = "Wait!", .speaker = "Mira" }}, look);
     const size = boxes.find("Subtitle.words", 0).?.text_size;
-    for ([_][]const u8{ "Esmeralda Vane, keeper of the northern gate and of the bridge at the mill", "พลเอกหญิงผู้พิทักษ์ประตูทิศเหนือและสะพานข้างโรงสี" }) |name| {
+    for ([_][]const u8{ "Esmeralda Vane, keeper of the northern gate and of the bridge at the mill", "พลเอกหญิงผู้พิทักษ์ประตูทิศเหนือและสะพานข้างโรงสีริมแม่น้ำใหญ่" }) |name| {
         try boxes.make(&.{.{ .text = "Wait!", .speaker = name }}, look);
         const panel = boxes.find("Subtitle", 0).?;
         try expect(panel.rect.x >= 0 and panel.rect.right() <= 720);

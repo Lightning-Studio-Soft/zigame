@@ -19,6 +19,32 @@ pub fn whole(text: []const u8, room: usize) []const u8 {
     return kept;
 }
 
+/// Whether a letter stands on or under the one before it: an accent of its
+/// own, a vowel or a tone of Thai and Lao.
+pub fn isMark(letter: []const u8) bool {
+    return switch (charOf(letter)) {
+        0x0300...0x036F, 0x0E31, 0x0E34...0x0E3A, 0x0E47...0x0E4E, 0x0EB1, 0x0EB4...0x0EBC, 0x0EC8...0x0ECE => true,
+        else => false,
+    };
+}
+
+/// Whether a letter is of a script that writes no space between two words and
+/// has letters no wider than ours: Thai, Lao, Tibetan, Burmese, Khmer.
+pub fn hasNoSpaces(letter: []const u8) bool {
+    return switch (charOf(letter)) {
+        0x0E00...0x0FFF, 0x1000...0x109F, 0x1780...0x17FF => true,
+        else => false,
+    };
+}
+
+/// The letter's number, 0 for bytes that are none.
+fn charOf(letter: []const u8) u21 {
+    if (letter.len == 0) return 0;
+    const length = std.unicode.utf8ByteSequenceLength(letter[0]) catch return 0;
+    if (length != letter.len) return 0;
+    return std.unicode.utf8Decode(letter) catch 0;
+}
+
 test {
     _ = @import("letters_tests.zig");
 }

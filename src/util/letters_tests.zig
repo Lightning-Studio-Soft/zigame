@@ -30,3 +30,10 @@ test "letters: a text cut before it came loses the rest of its last letter, and 
     // What was never a letter is nobody's cut.
     for ([_][]const u8{ "a\xff", "\x80\x80\x80\x80\x80", "\x80" }) |bytes| try expectEqualStrings(bytes, letters.whole(bytes, 100));
 }
+
+test "letters: a mark stands on the letter before it, and some scripts write no space between two words" {
+    for ([_][]const u8{ "\u{0E35}", "\u{0E48}", "\u{0301}", "\u{0EB5}" }) |letter| try expect(letters.isMark(letter));
+    for ([_][]const u8{ "ท", "a", "é", "日", "😀", "", "\xff", "\xe0\xb8" }) |letter| try expect(!letters.isMark(letter));
+    for ([_][]const u8{ "ท", "\u{0E35}", "ກ", "ខ", "က" }) |letter| try expect(letters.hasNoSpaces(letter));
+    for ([_][]const u8{ "a", "я", "日", "한", "😀", "", "\xff" }) |letter| try expect(!letters.hasNoSpaces(letter));
+}

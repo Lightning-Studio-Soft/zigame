@@ -718,7 +718,9 @@ the file counts.
 - **Three lines at most**, the oldest goes. What somebody says next takes the place of what they said
   before.
 - **Half of the window stays the game's**, however narrow it is and however large somebody wants the
-  words: a line too long for the other half is written in smaller letters, and the older ones go.
+  words: a line too long for the other half is written in smaller letters, and the older ones go. An
+  upright window has letters its width has room for, and a word stays whole as long as letters of the
+  size everybody has can keep it so.
 - `speakers` gives somebody a colour, and the name as the player reads it; one that is not listed is
   called what the sound calls them.
 - **An arrow** points to a voice or a sound with a place in the world that is out of the picture: to the
