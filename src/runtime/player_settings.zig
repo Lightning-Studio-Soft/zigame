@@ -268,11 +268,14 @@ pub const Player = struct {
         if (where.found and self.changes.items[where.index].isNothing()) _ = self.changes.orderedRemove(where.index);
     }
 
-    /// **Give `action` these inputs in `list`** (none: it has none there). A
-    /// list that is the project's own again is no change and is forgotten.
+    /// **Give `action`, the project's, these inputs in `list`** (none: it has
+    /// none there). A list that is the project's own again, as this player has
+    /// it, is no change and is forgotten.
     pub fn setInputs(self: *Player, allocator: Allocator, action: *const Action, list: List, inputs: *const Inputs) error{OutOfMemory}!void {
         const change = try self.ensure(allocator, action.getName()) orelse return;
-        const own = inputsOf(action, list);
+        var theirs = action.*;
+        if (self.options.on(.sticks_swapped)) swapSticks(&theirs);
+        const own = inputsOf(&theirs, list);
         change.setList(list, if (inputs.eql(&own)) null else inputs);
         self.tidy(action.getName());
     }
@@ -407,8 +410,9 @@ pub fn effective(allocator: Allocator, base: *const ActionMap, player: *const Pl
         const action = map.at(index);
         if (action_map.isMenuAction(action.getName())) continue;
         const change = player.changeOf(action.getName());
-        if (change) |found| rebind(action, found);
+        // The project's inputs change places, not those the player picked.
         if (options.on(.sticks_swapped)) swapSticks(action);
+        if (change) |found| rebind(action, found);
         const zone = options.get(.sticks_dead_zone);
         if (zone > action.dead_zone and usesStick(action)) action.dead_zone = zone;
         if (isLook(action)) {

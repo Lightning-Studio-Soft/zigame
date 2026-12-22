@@ -257,6 +257,32 @@ test "control_rows: the stick that walks and the menu's button are said, and hav
     try expectEqual(@as(?Refusal, null), control_rows.refusal(&page.base, interact, &player_settings.readInput(.pad, "-lefty").?));
 }
 
+test "control_rows: with the sticks swapped, the stick a player picks is the one they get" {
+    var page = try Page.init(
+        \\{"input": {"jump": {"buttons": ["south"]}, "sprint": {"buttons": ["leftstick"]}}}
+    );
+    defer page.deinit();
+    page.player.options.set(.sticks_swapped, 1);
+    // The game's own click changes sides with the sticks; a picked one stays.
+    try page.expectHas("Sprint", .pad, "rightstick");
+    try page.set("Jump", .pad, 0, "leftstick", .take);
+    try page.expectHas("Jump", .pad, "leftstick");
+    try page.expectHas("Sprint", .pad, "rightstick");
+    // One the game has on that very row is no less picked.
+    try page.set("Sprint", .pad, 0, "leftstick", .both);
+    try page.expectHas("Sprint", .pad, "leftstick");
+    page.player.options.set(.sticks_swapped, 0);
+    try page.expectHas("Sprint", .pad, "leftstick");
+    try page.expectHas("Jump", .pad, "leftstick");
+    page.player.options.set(.sticks_swapped, 1);
+    try page.expectHas("Sprint", .pad, "leftstick");
+    // The game's own again, by a reset or by hand, changes sides again.
+    try page.set("Sprint", .pad, 0, "rightstick", .both);
+    try expect(page.player.changeOf("sprint") == null);
+    page.player.options.set(.sticks_swapped, 0);
+    try page.expectHas("Sprint", .pad, "leftstick");
+}
+
 test "control_rows: a project's own jump on the stick is its own business" {
     var page = try Page.init(
         \\{"input": {"Vertical": {"kind": "axis", "axes": ["-lefty"]}, "jump": {"buttons": ["south"], "axes": ["-lefty"], "dead_zone": 0.5}}}

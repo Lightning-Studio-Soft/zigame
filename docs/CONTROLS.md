@@ -46,7 +46,7 @@ heard or felt goes, in a window, by the settings of whoever watches ("Larger wor
 | --- | --- | --- | --- |
 | `look.mouse`, `look.stick` | how fast looking turns | 0.1 to 5 | 1 |
 | `look.invert_y`, `look.invert_x` | looking the other way round | on, off | off |
-| `sticks.swapped` | each stick does what the other did | on, off | off |
+| `sticks.swapped` | each stick does what the other did; one the player picked for a control stays | on, off | off |
 | `sticks.dead_zone` | how far a stick moves before it counts, when that is more than the game's own | 0 to 0.6 | 0 |
 | `touch.size`, `touch.opacity`, `touch.mirrored` | the buttons on the glass: how large, how clear, on the other side | 0.6 to 2, 0.2 to 1, on or off | 1, 1, off |
 | `pad.rumble`, `pad.triggers`, `pad.light` | how strongly the controller shakes, triggers that push back, its light | 0 to 1, on or off | 1, on, on |
