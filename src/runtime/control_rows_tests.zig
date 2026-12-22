@@ -298,3 +298,21 @@ test "control_rows: a label is the author's, by both ends of an axis, else the n
         try expectEqualStrings(label, control_rows.labelOf(&page.base, row, .{ .lookup = Game.lookup }, &buffer));
     }
 }
+
+test "control_rows: player two's keys at the same keyboard are called player two's" {
+    var page = try Page.init(
+        \\{"input": {"jump": {"keys": ["Space"]}, "p2_jump": {"keys": ["Return"]}, "p2_throw_far": {"keys": ["J"]},
+        \\  "p2_Turn": {"kind": "axis", "keys": ["K"], "negative_keys": ["L"]}, "p9_x": {"keys": ["F1"]}}}
+    );
+    defer page.deinit();
+    const French = struct {
+        fn lookup(_: ?*const anyopaque, key: []const u8) ?[]const u8 {
+            return if (std.mem.eql(u8, key, "settings.player")) "Joueur" else null;
+        }
+    };
+    const english = [_][]const u8{ "Jump", "Jump (Player 2)", "Throw far (Player 2)", "Turn (Player 2) −", "Turn (Player 2) +", "P9 x" };
+    try expectEqual(english.len, page.rows.len);
+    var buffer: [64]u8 = undefined;
+    for (english, page.rows) |label, *row| try expectEqualStrings(label, control_rows.labelOf(&page.base, row, .{}, &buffer));
+    try expectEqualStrings("Jump (Joueur 2)", control_rows.labelOf(&page.base, &page.rows[1], .{ .lookup = French.lookup }, &buffer));
+}

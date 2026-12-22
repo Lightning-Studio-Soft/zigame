@@ -957,6 +957,13 @@ pub fn isMenuAction(name: []const u8) bool {
     return std.mem.startsWith(u8, name, defaults.ui_prefix) or std.mem.eql(u8, name, "pause");
 }
 
+/// **Whose an action is by its name** where several share a keyboard: 2 for
+/// `p2_jump`, null for a name that says nobody's.
+pub fn seatInName(name: []const u8) ?u8 {
+    if (name.len < 4 or name[0] != 'p' or name[2] != '_') return null;
+    return if (name[1] >= '1' and name[1] <= '8') name[1] - '0' else null;
+}
+
 /// **Add the `ui_` actions a project's own map does not name.** A file that
 /// declares `input` replaces the defaults (docs/PROJECT_FORMAT.md), and that
 /// is right for the game's own verbs — but a project that never heard of

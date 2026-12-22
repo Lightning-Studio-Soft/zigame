@@ -443,6 +443,15 @@ test "an ordinary game's map lends its players nothing" {
     try expect(!(try map.snapshotRows(allocator)).any());
 }
 
+test "action_map: a name says whose an action is at a shared keyboard" {
+    for ([_][]const u8{ "p1_jump", "p2_x", "p8_throw_far" }, [_]u8{ 1, 2, 8 }) |name, seat| {
+        try expectEqual(@as(?u8, seat), action_map.seatInName(name));
+    }
+    for ([_][]const u8{ "", "p", "p2", "p2_", "p0_jump", "p9_jump", "P2_jump", "pa_jump", "p2jump", "jump", "p22_jump" }) |name| {
+        try expectEqual(@as(?u8, null), action_map.seatInName(name));
+    }
+}
+
 /// Run 9's two hands at one keyboard (round-fixes10): the left hand's keys
 /// are `p1_`'s, the right hand's `p2_`'s, and `light` takes a seat.
 const hands_json =

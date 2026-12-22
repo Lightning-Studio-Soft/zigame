@@ -66,9 +66,9 @@ fn hero(comptime components: []const u8) []const u8 {
     return "{\"zigame_scene\":1,\"entities\":[{\"id\":0,\"name\":\"Hero\",\"parent\":null,\"components\":{" ++ components ++ "}}]}";
 }
 
-test "access_check: a new project from any template lacks nothing for its players" {
-    for (&templates.all) |*template| {
-        errdefer std.debug.print("the template {s}\n", .{template.name});
+test "access_check: a new project from any template or example lacks nothing for its players" {
+    for (templates.all ++ templates.examples) |template| {
+        errdefer std.debug.print("made from {s}\n", .{template.name});
         var fixture = try Fixture.init(template.name);
         defer fixture.deinit();
         try fixture.expectSaid("");
@@ -184,6 +184,12 @@ test "access_check: a voice without words, a controller nobody waits for, a cont
             "project.json: input has no controller button for map: give each one (\"buttons\": [\"north\"]), or \"player\": false when it is no control of a player's\n" ++
             "project.json: input has no key for crouch: give each one (\"keys\": [\"E\"])\n",
     );
+    // Player two's keys at the same keyboard: a controller has `jump` in either
+    // seat. With a name for each player's, player two's is missing.
+    try fixture.project.setManifestKey(allocator, "input", "{\"lost_controller\":\"pause\",\"jump\":{\"keys\":[\"Space\"],\"buttons\":[\"south\"]},\"p2_jump\":{\"keys\":[\"Return\"]}}");
+    try fixture.expectSaid("");
+    try fixture.project.setManifestKey(allocator, "input", "{\"lost_controller\":\"pause\",\"p1_jump\":{\"keys\":[\"Space\"],\"buttons\":[\"south\"]},\"p2_jump\":{\"keys\":[\"Return\"]}}");
+    try fixture.expectSaid("project.json: input has no controller button for p2_jump: give each one (\"buttons\": [\"north\"]), or \"player\": false when it is no control of a player's\n");
     // A game for the keyboard alone is one on purpose.
     try fixture.project.setManifestKey(allocator, "input", "{\"jump\":{\"keys\":[\"Space\"]}}");
     try fixture.expectSaid("");

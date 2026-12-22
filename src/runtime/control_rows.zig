@@ -439,12 +439,12 @@ pub fn labelOf(map: *const ActionMap, row: *const Row, words: player_options.Wor
     }
     const end = row.lead(map);
     const action = &map.slice()[end.action];
-    if (action.kind == .digital) return nameWords(map, action.getName(), buffer);
+    if (action.kind == .digital) return nameWords(map, action.getName(), words, buffer);
     for (known_ends) |known| {
         if (std.ascii.eqlIgnoreCase(action.getName(), known[0])) return sayPlain(known[if (end.negative) 1 else 2], words);
     }
     var name: [64]u8 = undefined;
-    const spoken = nameWords(map, action.getName(), &name);
+    const spoken = nameWords(map, action.getName(), words, &name);
     return std.fmt.bufPrint(buffer, "{s} {s}", .{ spoken, if (end.negative) "−" else "+" }) catch action.getName();
 }
 
@@ -479,10 +479,12 @@ fn half(label: []const u8, negative: bool) ?[]const u8 {
 }
 
 /// `use_item` as "Use item", `fireBig` as "Fire big"; a keyboard hand's action
-/// as "Light (left hand)".
-fn nameWords(map: *const ActionMap, name: []const u8, buffer: []u8) []const u8 {
+/// as "Light (Left hand)", and `p2_jump` of a second person at the same keys as
+/// "Jump (Player 2)".
+fn nameWords(map: *const ActionMap, name: []const u8, words: player_options.Words, buffer: []u8) []const u8 {
     const hand = map.handOf(name);
-    const bare = if (hand) |index| name[map.handPrefix(index).len..] else name;
+    const seat = if (hand == null) action_map.seatInName(name) else null;
+    const bare = if (hand) |index| name[map.handPrefix(index).len..] else if (seat != null) name[3..] else name;
     var writer: std.Io.Writer = .fixed(buffer);
     var last: u8 = ' ';
     for (bare) |byte| {
@@ -494,6 +496,7 @@ fn nameWords(map: *const ActionMap, name: []const u8, buffer: []u8) []const u8 {
         last = byte;
     }
     if (hand) |index| writer.print(" ({s})", .{map.handName(index)}) catch return name;
+    if (seat) |player| writer.print(" ({s} {d})", .{ words.say("settings.player", "Player"), player }) catch return name;
     return writer.buffered();
 }
 

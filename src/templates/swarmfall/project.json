@@ -9,6 +9,7 @@
     "lost_controller": "pause",
     "move_x": {
       "kind": "axis",
+      "label": "Left / Right",
       "keys": [
         "D"
       ],
@@ -29,6 +30,7 @@
     },
     "move_y": {
       "kind": "axis",
+      "label": "Back / Forward",
       "keys": [
         "W"
       ],
@@ -76,6 +78,15 @@
         "start"
       ],
       "description": "Start the defence, or play again"
+    },
+    "pause": {
+      "keys": [
+        "Escape"
+      ],
+      "buttons": [
+        "back"
+      ],
+      "description": "The menu"
     },
     "p2_left": {
       "keys": [

@@ -127,7 +127,7 @@
       "parent": 1,
       "components": {
         "Text": {
-          "text": "{action:move_x,move_y} fly   {action:build} build a turret (100)   {action:fire} fire   One to four players: a gamepad each, or zigame net",
+          "text": "{action:move_x,move_y} fly   {action:build} build a turret (100)   {action:fire} fire   {action:pause} menu   One to four players: a gamepad each, or zigame net",
           "text_size": 22,
           "color": "muted",
           "text_align": "center",

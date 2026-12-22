@@ -17,6 +17,7 @@ quarter of a credit. Ten waves; hold the base until the last one is gone.
 | build a turret (100 credits) | Space | A |
 | fire | F | X, right trigger |
 | start / play again | Enter | Start |
+| the menu, with your own controls and accessibility | Esc | Back |
 | player two on the same keyboard | arrows, keypad 0 builds, keypad Enter fires | a second pad is player two's own slot |
 
 ## Playing together

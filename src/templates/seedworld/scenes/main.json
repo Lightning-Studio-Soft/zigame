@@ -252,13 +252,18 @@
           ]
         },
         "Screens": {
-          "pause_screen": "",
+          "pause_screen": "pause",
           "pause_action": "pause",
           "screens": [
             {
               "name": "hud",
               "path": "ui/hud.json",
               "show_on_start": true
+            },
+            {
+              "name": "pause",
+              "path": "ui/pause.json",
+              "show_on_start": false
             }
           ]
         }

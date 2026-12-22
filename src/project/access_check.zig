@@ -385,7 +385,7 @@ fn controllers(found: *Found, arena: Allocator, map: *const ActionMap) error{Out
             },
         };
         if (keys and pad) both = true;
-        if (keys and !pad) try on_keys.append(arena, name);
+        if (keys and !pad and !isNextAtKeyboard(map, name)) try on_keys.append(arena, name);
         if (pad and !keys) try on_pad.append(arena, name);
     }
     const for_pads = both or on_pad.items.len > 0;
@@ -396,6 +396,16 @@ fn controllers(found: *Found, arena: Allocator, map: *const ActionMap) error{Out
     if (!both) return;
     if (on_keys.items.len > 0) try found.add(manifest_mod.file_name, "input has no controller button for {s}: give each one (\"buttons\": [\"north\"]), or \"player\": false when it is no control of a player's", .{try listed(arena, on_keys.items)});
     if (on_pad.items.len > 0) try found.add(manifest_mod.file_name, "input has no key for {s}: give each one (\"keys\": [\"E\"])", .{try listed(arena, on_pad.items)});
+}
+
+/// Whether `name` is somebody else's at player one's keyboard: `p2_jump` beside
+/// `jump`. A controller has the plain names in whichever seat it is, and a
+/// button on `p2_jump` would make player one's press it. Where player one's
+/// are `p1_jump`, everybody's need their own.
+fn isNextAtKeyboard(map: *const ActionMap, name: []const u8) bool {
+    if ((action_map.seatInName(name) orelse 1) == 1) return false;
+    for (map.slice()) |*action| if (action_map.seatInName(action.getName()) == 1) return false;
+    return true;
 }
 
 // ─── Words that name a key ─────────────────────────────────────────────────

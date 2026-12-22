@@ -138,8 +138,8 @@ reactions hear `click` and `focus`. A screen in the scene's `Screens` list that 
 
 - Two people at one machine choose whose settings they change on the first row.
 - A control is called by its action's `label` in `project.json` (an axis has both ends in it,
-  `Left / Right`), or by its name made readable (`throw_far` is "Throw far"), and stands under the
-  context it belongs to.
+  `Left / Right`), or by its name made readable (`throw_far` is "Throw far", `p2_jump` of a second
+  person at the same keyboard "Jump (Player 2)"), and stands under the context it belongs to.
 - **Which controls it has** is the game's to say: `"controls": ["Horizontal", "jump"]` in `project.json`'s
   `input` names them, or `"player": false` leaves one action out (docs/PROJECT_FORMAT.md → "Which
   controls a player has"). A game on the engine's own actions that says neither lists all seven.
@@ -313,7 +313,8 @@ Nothing there is broken, so they are `info` lines, and the command answers 0 as 
 - a controller that runs out of power, and nothing that waits for it (`"lost_controller": "pause"`)
 - a line that names keys a player may have changed ("Press Space", "WASD to move", "Press Q or E"), with
   the `{action:…}` to write for all of them
-- a control that has no key, or no button on a controller
+- a control that has no key, or no button on a controller. `p2_jump` beside a plain `jump` is for a second
+  person at the same keyboard and needs none: a controller has `jump` in whichever seat it is
 - a page with controls that nothing in the game listens to, with the list to write (`"controls"`), and
   a control that a scene listens to and the list leaves out
 - a recording on the `voice` bus without subtitles (docs/AUDIO.md → "Subtitles")
