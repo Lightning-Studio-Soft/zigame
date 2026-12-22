@@ -1,0 +1,1 @@
+Nothing is held here: every table is one of the script's own, until it isn't.

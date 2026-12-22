@@ -10,6 +10,7 @@
 //! passed, so they survive the hop and belong to the caller as usual.
 const std = @import("std");
 const api = @import("api.zig");
+const old_name = @import("../ecs/old_name.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -58,6 +59,9 @@ pub const Mailbox = struct {
         call: Call,
         done: bool = false,
         next: ?*Request = null,
+        /// Who hears the caller's old names (`ecs/old_name.zig`): the call
+        /// runs on the owner thread, and the caller waits for it.
+        heard: ?*old_name.Heard = null,
     };
 
     /// The vtable methods as data, one variant per `api.Ops.VTable` entry.
@@ -219,6 +223,8 @@ pub const Mailbox = struct {
         fetch_engine: struct { allocator: Allocator, version: []const u8, result: api.Error![]u8 = undefined },
         keep_engine: struct { allocator: Allocator, result: api.Error![]u8 = undefined },
         upgrade_project: struct { allocator: Allocator, request: api.UpgradeRequest, result: api.Error![]u8 = undefined },
+        behaviour: struct { allocator: Allocator, request: api.BehaviourRequest, result: api.Error![]u8 = undefined },
+        sample_saves: struct { allocator: Allocator, request: api.SampleSavesRequest, result: api.Error![]u8 = undefined },
         reparent: struct { request: api.ReparentRequest, result: api.Error!void = undefined },
         duplicate: struct { allocator: Allocator, entities: []const api.Entity, result: api.Error![]api.Entity = undefined },
         list_prefabs: struct { allocator: Allocator, result: api.Error![]api.PrefabSummary = undefined },
@@ -452,6 +458,7 @@ pub const Mailbox = struct {
         }
         request.done = false;
         request.next = null;
+        request.heard = old_name.listening();
         if (self.tail) |tail| tail.next = request else self.head = request;
         self.tail = request;
         self.pending += 1;
@@ -461,6 +468,8 @@ pub const Mailbox = struct {
     }
 
     fn execute(self: *Mailbox, request: *Request) void {
+        const before = old_name.listen(request.heard);
+        defer _ = old_name.listen(before);
         switch (request.call) {
             .list_entities => |*call| call.result = self.direct.listEntities(call.allocator),
             .get_entity => |*call| call.result = self.direct.getEntity(call.allocator, call.entity),
@@ -616,6 +625,8 @@ pub const Mailbox = struct {
             .fetch_engine => |*call| call.result = self.direct.fetchEngine(call.allocator, call.version),
             .keep_engine => |*call| call.result = self.direct.keepEngine(call.allocator),
             .upgrade_project => |*call| call.result = self.direct.upgradeProject(call.allocator, call.request),
+            .behaviour => |*call| call.result = self.direct.behaviour(call.allocator, call.request),
+            .sample_saves => |*call| call.result = self.direct.sampleSaves(call.allocator, call.request),
             .reparent => |*call| call.result = self.direct.reparent(call.request),
             .duplicate => |*call| call.result = self.direct.duplicate(call.allocator, call.entities),
             .list_prefabs => |*call| call.result = self.direct.listPrefabs(call.allocator),
@@ -829,6 +840,8 @@ pub const Mailbox = struct {
         .fetchEngine = proxyFetchEngine,
         .keepEngine = proxyKeepEngine,
         .upgradeProject = proxyUpgradeProject,
+        .behaviour = proxyBehaviour,
+        .sampleSaves = proxySampleSaves,
         .reparent = proxyReparent,
         .duplicate = proxyDuplicate,
         .listPrefabs = proxyListPrefabs,
@@ -1817,6 +1830,18 @@ pub const Mailbox = struct {
         var request = Request{ .call = .{ .upgrade_project = .{ .allocator = allocator, .request = upgrade } } };
         from(ctx).submit(&request);
         return request.call.upgrade_project.result;
+    }
+
+    fn proxyBehaviour(ctx: *anyopaque, allocator: Allocator, asked: api.BehaviourRequest) api.Error![]u8 {
+        var request = Request{ .call = .{ .behaviour = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.behaviour.result;
+    }
+
+    fn proxySampleSaves(ctx: *anyopaque, allocator: Allocator, asked: api.SampleSavesRequest) api.Error![]u8 {
+        var request = Request{ .call = .{ .sample_saves = .{ .allocator = allocator, .request = asked } } };
+        from(ctx).submit(&request);
+        return request.call.sample_saves.result;
     }
 
     fn proxyReparent(ctx: *anyopaque, move: api.ReparentRequest) api.Error!void {

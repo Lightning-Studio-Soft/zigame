@@ -35,6 +35,8 @@ const components = @import("../components/mod.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const history_git = @import("../history/git.zig");
+const formats = @import("formats.zig");
+const newer_file = @import("newer_file.zig");
 
 /// Set once a new project's first commit found that git has no identity on
 /// this machine: later projects commit as the engine without asking again
@@ -96,6 +98,9 @@ pub const WriteError = error{
     /// The project was opened with `side_files = false` and something tried to
     /// write under it. A shipped game's folder is read-only.
     ReadOnlyProject,
+    /// A newer zigame wrote the file that is there: it is left as it is, and
+    /// the log says which number it has and which ones this zigame reads.
+    NewerFile,
 } || ResolveError || std.Io.Dir.CreateDirPathError || std.Io.Dir.WriteFileError;
 
 /// What writing the agent files can go wrong with.
@@ -194,10 +199,12 @@ pub const Project = struct {
 
         const manifest_path = try std.fs.path.join(allocator, &.{ root, manifest_mod.file_name });
         defer allocator.free(manifest_path);
-        const bytes = std.Io.Dir.cwd().readFileAlloc(io, manifest_path, allocator, .limited(manifest_mod.max_bytes)) catch |err| switch (err) {
+        const written = std.Io.Dir.cwd().readFileAlloc(io, manifest_path, allocator, .limited(manifest_mod.max_bytes)) catch |err| switch (err) {
             error.FileNotFound => return error.NotAProject,
             else => |other| return other,
         };
+        // What `readFile` answers, so the watcher compares like with like.
+        const bytes = try manifest_mod.ownedToday(allocator, written);
         defer allocator.free(bytes);
         const parsed = manifest_mod.parse(allocator, bytes) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
@@ -442,7 +449,9 @@ pub const Project = struct {
     pub fn readFile(self: *const Project, allocator: std.mem.Allocator, rel: []const u8, max_bytes: usize) ![]u8 {
         const path = try self.resolve(allocator, rel);
         defer allocator.free(path);
-        return std.Io.Dir.cwd().readFileAlloc(blocking_io.io(), path, allocator, .limited(max_bytes));
+        const bytes = try std.Io.Dir.cwd().readFileAlloc(blocking_io.io(), path, allocator, .limited(max_bytes));
+        // An older manifest, or one with a key's old name, reads as today's.
+        return if (std.mem.eql(u8, rel, manifest_mod.file_name)) manifest_mod.ownedToday(allocator, bytes) else bytes;
     }
 
     /// Write (create or overwrite) a project file, creating parent directories.
@@ -457,8 +466,18 @@ pub const Project = struct {
         // A cloned project may carry symbolic links (`.mcp.json -> ~/.bashrc`):
         // a write never goes through one.
         if (self.throughLink(io, path)) return error.PathEscapesProject;
+        if (try self.formatAt(path)) |which| if (newer_file.leaves(self.allocator, io, "write", which, path, rel)) return error.NewerFile;
         if (std.fs.path.dirname(path)) |parent| try std.Io.Dir.cwd().createDirPath(io, parent);
         try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = data });
+    }
+
+    /// The format with a number the file at `absolute` has, a path `resolve`
+    /// answered. Null for a file that says none (a script, a picture).
+    fn formatAt(self: *const Project, absolute: []const u8) error{OutOfMemory}!?formats.Which {
+        const inside = try self.allocator.dupe(u8, std.mem.trimStart(u8, absolute[self.root.len..], "/\\"));
+        defer self.allocator.free(inside);
+        std.mem.replaceScalar(u8, inside, '\\', '/');
+        return formats.whichAt(inside);
     }
 
     /// **The one door for a path the engine WRITES** (2026-11-18): `resolve`, then refused (`PathEscapesProject`) when any
@@ -528,7 +547,7 @@ pub const Project = struct {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         const scratch = arena.allocator();
-        const parsed = std.json.parseFromSlice(std.json.Value, scratch, bytes, .{}) catch return error.InvalidManifest;
+        const parsed = std.json.parseFromSlice(std.json.Value, scratch, bytes, .{}) catch return unwritable(scratch, bytes);
         if (parsed.value != .object) return error.InvalidManifest;
         var root = parsed.value.object;
 
@@ -613,6 +632,15 @@ pub const Project = struct {
         self.keepManifestText(text);
     }
 
+    /// Why `bytes`, a `project.json` zigame reads, cannot be written anew: the
+    /// log names the key that is there twice.
+    fn unwritable(scratch: std.mem.Allocator, bytes: []const u8) error{InvalidManifest} {
+        if (manifest_mod.repeatedKey(scratch, bytes) catch null) |twice| {
+            log.err("project.json says {s}, and writing it anew could keep only one of the two: give one another name", .{twice});
+        }
+        return error.InvalidManifest;
+    }
+
     fn editManifestKey(self: *Project, allocator: std.mem.Allocator, key: []const u8, value_json: ?[]const u8, merge: bool) ManifestError!void {
         if (key.len == 0) return error.InvalidManifestKey;
         // The document is re-encoded whole below; a value (or a file changed on
@@ -625,7 +653,7 @@ pub const Project = struct {
         var arena = std.heap.ArenaAllocator.init(allocator);
         defer arena.deinit();
         const scratch = arena.allocator();
-        const parsed = std.json.parseFromSlice(std.json.Value, scratch, bytes, .{}) catch return error.InvalidManifest;
+        const parsed = std.json.parseFromSlice(std.json.Value, scratch, bytes, .{}) catch return unwritable(scratch, bytes);
         if (parsed.value != .object) return error.InvalidManifest;
         var root = parsed.value.object;
 

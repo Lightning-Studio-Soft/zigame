@@ -132,10 +132,29 @@ fn takeSnapshot(self: *Session) api.Error!void {
     dropSceneSetSnapshot(self);
     self.scene_set_snapshot = try scene_set_mod.capture(self.allocator, &self.scene_set, &self.world);
     if (self.scene_path) |path| self.snapshot_scene_path = try self.allocator.dupe(u8, path);
+    noteStartVariables(self);
 }
 
-/// Forget what Play kept of the loaded scenes and of the open scene's path.
+/// The game's variables as their scene has them, and the entity they are on.
+pub const StartVariables = struct { owner: world_mod.Entity, table: components.Variables };
+
+/// Keep the variables of the scene that has just come up, by Play or as a
+/// level: a save from before the game had one leaves it with this value
+/// (`save.Options.start`), whatever was played before the load. A table that
+/// is known stays as it was noted.
+pub fn noteStartVariables(self: *Session) void {
+    const owner = components.variables_mod.owner(&self.world) orelse {
+        self.start_variables = null;
+        return;
+    };
+    if (self.start_variables) |known| if (known.owner == owner) return;
+    self.start_variables = .{ .owner = owner, .table = self.world.getComponent(owner, components.Variables).?.* };
+}
+
+/// Forget what Play kept of the loaded scenes, of the open scene's path and of
+/// the variables.
 pub fn dropSceneSetSnapshot(self: *Session) void {
+    self.start_variables = null;
     if (self.scene_set_snapshot) |*captured| captured.deinit(self.allocator);
     self.scene_set_snapshot = null;
     if (self.snapshot_scene_path) |path| self.allocator.free(path);

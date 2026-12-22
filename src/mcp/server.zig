@@ -239,6 +239,8 @@ pub const Server = struct {
     grants: tools.ProjectToolGrants = .{},
     /// The checkpoint reminder when the host passed none.
     own_reminder: tools.CheckpointReminder = .{},
+    /// The old names its answers have said already, each said once.
+    old_names: tools.old_name_note.Told = .{},
 
     /// Binds, spawns the listener thread and returns once the port is open.
     /// `ops` is called from the connections' tasks — pass a thread-safe
@@ -845,6 +847,7 @@ pub const Server = struct {
             .lane_sessions = self.options.lane_sessions,
             .lane_session = caller.lane_session,
             .answer_note = if (self.options.hooks) |hooks| hooks.note else null,
+            .old_names = &self.old_names,
         };
         const set = self.options.tool_set;
         switch (method) {

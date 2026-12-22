@@ -981,6 +981,7 @@ device rule, is `docs/AUDIO.md`.
 | `zigame.save.read(slot)` | read one back into the live world |
 | `zigame.save.list()` | the slot names, as an array, newest first (by the file's modified time) |
 | `zigame.save.delete(slot)` | throw one away |
+| `zigame.save.on_load(fn)` | call `fn(saved)` each time a save has been loaded, with what the save said |
 
 A save holds the scene's game variables and every entity carrying a `Persist`
 component, with all of its components (docs/PROJECT_FORMAT.md → "Saves"). A slot
@@ -1010,11 +1011,49 @@ self.state`, or any table that leads back to one around it) or is larger than a 
 once per key) is not written: `write` answers `false` and why, as a second value — `local ok,
 why = zigame.save.write("quick")`. Before, eight keys back to the root asked for 8^16 rows and
 hung the game. The `save_game` op (the editor, the CLI, the agent's tool)
-refuses the same state as a bad field, with the reason in the log.
+refuses the same state as a bad field, with the reason in the log. A slot that holds a save of a
+newer zigame is not written over either: `write` answers `false` and why.
 
 Nothing here is needed for the common case: `save_game` and `load_game` are
 reaction actions, and a `SaveTrigger` is a save point you walk into. Reach for
 Lua when the moment to save is something only a script knows.
+
+### A save from an older version of the game
+
+A player's save holds the game as it was that day. The engine brings its own part forward: its
+files, and components and fields that have another name now. What your scripts keep in
+`self.state` and in the game's variables is the game's to bring forward.
+`zigame.save.on_load(fn)` calls `fn(saved)` each time a save has been loaded, before any script
+runs again:
+
+```lua
+function on_start(self)
+  self.state.gold = 0
+  zigame.save.on_load(function(saved)
+    -- Version 1 of the game called it coins.
+    if saved.version == "1" then
+      self.state.gold = self.state.coins or 0
+      self.state.coins = nil
+    end
+  end)
+end
+```
+
+| | |
+| --- | --- |
+| `saved.version` | the game's own `version` in `project.json` when it was saved; `nil` when it had none |
+| `saved.engine` | the zigame that wrote it |
+| `saved.scene`, `saved.playtime` | the scene it was saved in, and the seconds played |
+| `saved.variables` | each game variable by name: a number, a text or true/false |
+| `saved.entities` | an array of the saved entities: `id` and `parent` (the ids they have now), `key`, `name`, `components`, `state` |
+
+`saved` is what the save said, so what the game has no place for any more is still in it. Every
+script that asked gets the same table: read it, and change your own state. A script whose entity
+came with the save is called right after its `on_start`.
+
+Give the game a new `version` (Settings → Game → Project details) each time players get one, or a
+script can't tell two apart. Keep a save of each as a sample, and `zigame saves <dir> check` says
+what a player would still lose (docs/PROJECT_FORMAT.md → "Sample saves").
 
 ## Particles
 
@@ -1702,6 +1741,13 @@ function on_reload(self)
   signs = find_signs()
 end
 ```
+
+## A name that changed
+
+A function, a method, a callback, a component, a field or a word that gets another name keeps the
+old one. A script that says it goes on working, and the log says once a run what it is called now,
+with the script's line. `zigame check` lists every use, and `zigame upgrade` rewrites them
+(docs/PROJECT_FORMAT.md → "When a name changes"). No name has changed since 1.0.0.
 
 ## A complete example
 

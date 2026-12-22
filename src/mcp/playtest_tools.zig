@@ -19,6 +19,7 @@ const Args = tool_args.Args;
 const writeTextBlock = tool_args.writeTextBlock;
 const writeTextResult = tool_args.writeTextResult;
 const writeOpsError = tool_args.writeOpsError;
+const writeRefusal = tool_args.writeRefusal;
 const writeSentence = tool_args.writeSentence;
 const layer_names = tool_args.layer_names;
 const readProjectFile = tools.readProjectFile;
@@ -691,7 +692,7 @@ pub fn bench(ctx: Context, args: Args, out: *Stringify) CallError!void {
         .runs = try args.optionalU32("runs", 0),
         .reason = (try args.optionalString("reason")) orelse "",
     };
-    const result = ctx.ops.bench(ctx.arena, request) catch |err| return writeOpsError(out, err);
+    const result = ctx.ops.bench(ctx.arena, request) catch |err| return writeRefusal(ctx, out, "bench", err);
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
     try json.beginObject();
@@ -769,14 +770,14 @@ pub fn bench(ctx: Context, args: Args, out: *Stringify) CallError!void {
 /// The `snapshot` tool.
 pub fn snapshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const name = try args.requiredString("name");
-    ctx.ops.snapshot(.{ .name = name }) catch |err| return writeOpsError(out, err);
+    ctx.ops.snapshot(.{ .name = name }) catch |err| return writeRefusal(ctx, out, "snapshot", err);
     try writeSentence(ctx, out, "Snapshot written to snapshots/{s}.json.", .{name});
 }
 
 /// The `load_snapshot` tool.
 pub fn loadSnapshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const name = try args.requiredString("name");
-    ctx.ops.loadSnapshot(name) catch |err| return writeOpsError(out, err);
+    ctx.ops.loadSnapshot(name) catch |err| return writeRefusal(ctx, out, "load_snapshot", err);
     try writeSentence(ctx, out, "Snapshot \"{s}\" is now the world and the starting state of the next Play.", .{name});
 }
 
@@ -790,8 +791,9 @@ pub fn replay(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const request: api.ReplayRequest = .{
         .path = path,
         .until = until,
+        .this_engine = try args.optionalBool("this_engine") orelse false,
     };
-    const result = ctx.ops.replay(ctx.arena, request) catch |err| return writeOpsError(out, err);
+    const result = ctx.ops.replay(ctx.arena, request) catch |err| return writeRefusal(ctx, out, "replay", err);
     var document: std.Io.Writer.Allocating = .init(ctx.arena);
     var json: Stringify = .{ .writer = &document.writer };
     try json.beginObject();
@@ -818,6 +820,14 @@ pub fn replay(ctx: Context, args: Args, out: *Stringify) CallError!void {
     if (result.skipped_inputs != 0) {
         try json.objectField("skipped_inputs");
         try json.write(result.skipped_inputs);
+    }
+    if (result.recorded_on.len != 0) {
+        try json.objectField("recorded_on");
+        try json.write(result.recorded_on);
+        try json.objectField("played_on");
+        try json.write(result.played_on);
+        try json.objectField("note");
+        try json.write(result.note);
     }
     try json.endObject();
     try writeTextResult(out, document.written());
@@ -872,6 +882,10 @@ pub fn listReplays(ctx: Context, out: *Stringify) CallError!void {
             try json.write(summary.scene);
             try json.objectField("seed");
             try json.write(summary.seed);
+        }
+        if (summary.recorded_on.len != 0) {
+            try json.objectField("recorded_on");
+            try json.write(summary.recorded_on);
         }
         try json.objectField("written_at");
         try json.write(summary.written_at);

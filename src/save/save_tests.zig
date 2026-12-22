@@ -2,6 +2,7 @@
 //! future file does.
 const std = @import("std");
 const save = @import("save.zig");
+const sample = @import("sample.zig");
 const components = @import("../components/mod.zig");
 const World = @import("../ecs/world.zig").World;
 const ComponentRegistry = @import("../ecs/component_registry.zig").ComponentRegistry;
@@ -367,6 +368,41 @@ test "a file that is not a save, and one from a newer engine, are named not gues
     try std.testing.expectError(error.UnsupportedVersion, save.summarize(allocator, "{\"zigame_save\":99}"));
 }
 
+test "a save from before the game had a variable leaves it with the scene's value, and takes it away the way 1.0.0 did" {
+    // The table is once an entity's of its own and once a marked entity's,
+    // whose row in the save has a copy of the table too.
+    for ([_]bool{ false, true }) |marked| {
+        for ([_]bool{ true, false }) |keep| {
+            var arena: std.heap.ArenaAllocator = .init(allocator);
+            defer arena.deinit();
+            var fixture = try Fixture.init();
+            defer fixture.deinit();
+            try fixture.build();
+            const rules = save.findVariables(&fixture.world).?;
+            if (marked) try fixture.world.setComponent(rules, components.Persist, .{});
+            const text = try save.write(allocator, &fixture.world, &fixture.registry, .{});
+            defer allocator.free(text);
+
+            const table = components.variables_mod.table(&fixture.world).?;
+            const known = table.var_count;
+            table.vars[0].number = 99;
+            table.declare("stamina").?.number = 50;
+            const scene = table.*;
+            _ = components.variables_mod.setNumber(&fixture.world, "stamina", 3);
+            var losses: sample.Losses = .{ .arena = arena.allocator() };
+            _ = try save.readBy(allocator, &fixture.world, &fixture.registry, text, .{ .keep_new_variables = keep, .start = &scene, .lost = &losses });
+
+            // Those the save knows are the save's either way, in its order.
+            const after = components.variables_mod.tableConst(&fixture.world).?;
+            try expectEqual(known + @intFromBool(keep), after.var_count);
+            try expect(after.vars[0].number != 99);
+            try expectEqual(if (keep) @as(?f64, 50) else null, components.variables_mod.getNumber(&fixture.world, "stamina"));
+            try expectEqual(@intFromBool(!keep), losses.list.items.len);
+            if (!keep) try expectEqualStrings("the variable stamina", losses.list.items[0].what);
+        }
+    }
+}
+
 test "a save header names the engine that wrote it unless a caller says otherwise" {
     // src/version.zig is the one place the version is written: a
     // header's default reads it rather than keeping a copy that a release
@@ -375,18 +411,35 @@ test "a save header names the engine that wrote it unless a caller says otherwis
     try expectEqualStrings(@import("../version.zig").engine, header.engine);
 }
 
-test "the migration hook is where a version-1 file will be brought forward" {
+test "a save header says the game's own version once the game has one" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
     try fixture.build();
-    // Version 1 is the first, so `migrate` has nothing to do — but it IS the
-    // seam, and a document at the current version must pass through it clean.
+    const without = try save.write(allocator, &fixture.world, &fixture.registry, .{ .project = "Test" });
+    defer allocator.free(without);
+    try expect(std.mem.indexOf(u8, without, "\"version\"") == null);
+
+    const with = try save.write(allocator, &fixture.world, &fixture.registry, .{ .project = "Test", .version = "1.2" });
+    defer allocator.free(with);
+    const summary = try save.summarize(allocator, with);
+    defer save.freeSummary(allocator, summary);
+    try expectEqualStrings("1.2", summary.game_version);
+    // Every other byte is as it was.
+    const again = try std.mem.replaceOwned(u8, allocator, with, "  \"version\": \"1.2\",\n", "");
+    defer allocator.free(again);
+    try expectEqualStrings(without, again);
+}
+
+test "a save of today's format and one with a field of a later zigame both load" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    try fixture.build();
     const text = try save.write(allocator, &fixture.world, &fixture.registry, .{});
     defer allocator.free(text);
     _ = try save.read(allocator, &fixture.world, &fixture.registry, text);
 
     // A field a later engine adds is ignored rather than fatal, which is what
-    // makes "adding a field" not a migration at all.
+    // makes "adding a field" no step of the format at all.
     const with_extra = try std.mem.replaceOwned(u8, allocator, text, "\"zigame_save\": 1,", "\"zigame_save\": 1, \"weather\": \"rain\",");
     defer allocator.free(with_extra);
     _ = try save.read(allocator, &fixture.world, &fixture.registry, with_extra);

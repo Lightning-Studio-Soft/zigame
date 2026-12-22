@@ -194,6 +194,29 @@ pub fn storeOf(session: *Session, arena: Allocator) Store {
     };
 }
 
+/// The zigame that a file or a project needs.
+pub const Needed = union(enum) {
+    /// It is on this machine, and was checked just now.
+    ready: engine_store.Engine,
+    /// Why there is none to start, with the command that gets one when there
+    /// is one to get.
+    away: []const u8,
+};
+
+/// **Where zigame `version` is on this machine, or what gets it.** Fetches
+/// nothing. Lives in `arena`.
+pub fn needed(arena: Allocator, store: *const Store, project_root: ?[]const u8, wanted: []const u8) Allocator.Error!Needed {
+    return switch (try store.locate(arena, project_root, wanted)) {
+        .ready => |engine| .{ .ready = engine },
+        .missing => |release| .{ .away = try std.fmt.allocPrint(arena, "zigame {s} is not on this computer: `zigame engine fetch {s}` gets it ({d} MB)", .{
+            wanted, wanted, megabytes(if (release.entry) |entry| entry.size else 0),
+        }) },
+        .damaged => .{ .away = try std.fmt.allocPrint(arena, "the zigame {s} on this computer is not the one released: `zigame engine fetch {s}` replaces it", .{ wanted, wanted }) },
+        .no_build => .{ .away = try std.fmt.allocPrint(arena, "zigame {s} has no program for this computer", .{wanted}) },
+        .unknown => .{ .away = try std.fmt.allocPrint(arena, "no zigame {s} was released, as far as this zigame knows", .{wanted}) },
+    };
+}
+
 /// `list_engines` (the vtable entry): JSON, caller frees.
 pub fn opListEngines(ctx: *anyopaque, allocator: Allocator) api.Error![]u8 {
     const session = from(ctx);

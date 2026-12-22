@@ -31,6 +31,7 @@ const std = @import("std");
 const ops_mod = @import("ops.zig");
 const watcher_mod = @import("../project/watcher.zig");
 const manifest_mod = @import("../project/manifest.zig");
+const newer_file = @import("../project/newer_file.zig");
 const project_mod = @import("../project/project.zig");
 const project_fonts = @import("../project/fonts.zig");
 const bundled_font_ops = @import("bundled_font_ops.zig");
@@ -408,9 +409,10 @@ fn onStringsChanged(session: *Session, kind: watcher_mod.Kind) void {
                     log.warn("strings.json: not reloaded (out of memory); the loaded lines stay", .{});
                     return;
                 },
-                error.NotJson => {
+                error.NotJson, error.NewerFile => {
                     state.strings_failures += 1;
-                    refuse(state, "strings.json:{d}: error: {s}; the loaded lines stay", .{ syntaxLine(session.allocator, bytes), "a flat JSON object of key → line is expected" });
+                    var words: [newer_file.max_words]u8 = undefined;
+                    refuse(state, "strings.json:{d}: error: {s}; the loaded lines stay", .{ syntaxLine(session.allocator, bytes), ui.strings.whyNot(err, session.allocator, bytes, &words) });
                     return;
                 },
             };

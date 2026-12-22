@@ -230,7 +230,10 @@ fn readPackageJson(session: *Session, dir: []const u8, failure: ?*api.PackageFai
     defer session.allocator.free(bytes);
     var result = try packages.package_json.parse(session.allocator, bytes);
     switch (result) {
-        .refused => |problem| return refuse(failure, error.NotAPackage, "what was fetched is not a package: {s}", .{problem.words()}),
+        .refused => |problem| {
+            var words: [packages.package_json.max_words]u8 = undefined;
+            return refuse(failure, error.NotAPackage, "what was fetched is not a package this zigame uses: {s}", .{packages.package_json.whyNot(problem, session.allocator, bytes, &words)});
+        },
         .ok => |*parsed| return parsed.*,
     }
 }

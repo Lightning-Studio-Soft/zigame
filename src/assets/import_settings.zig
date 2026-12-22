@@ -31,6 +31,7 @@ const std = @import("std");
 const png = @import("../image/png.zig");
 const gltf = @import("gltf.zig");
 const project_mod = @import("../project/project.zig");
+const formats = @import("../project/formats.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 
 const Allocator = std.mem.Allocator;
@@ -275,7 +276,13 @@ pub fn parse(allocator: Allocator, json: []const u8, diag: *Diag) ParseError!Set
         diag.set("expected a JSON object", .{});
         return error.InvalidJson;
     }
-    return fromValue(parsed.value.object, diag);
+    const document = formats.today(parsed.arena.allocator(), .import_settings, parsed.value) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        var words: [256]u8 = undefined;
+        diag.set("{s}", .{formats.why(&words, .import_settings, parsed.value, err)});
+        return error.InvalidJson;
+    };
+    return fromValue(document.object, diag);
 }
 
 /// Parse an already-decoded object (the shape `zigame check` and the tests use).
@@ -465,8 +472,7 @@ pub fn encode(allocator: Allocator, settings: Settings) error{OutOfMemory}!?[]u8
     var document: std.Io.Writer.Allocating = .init(allocator);
     errdefer document.deinit();
     writeJson(&document.writer, settings) catch return error.OutOfMemory;
-    const owned: []u8 = try document.toOwnedSlice();
-    return owned;
+    return try formats.stamp(allocator, .import_settings, try document.toOwnedSlice());
 }
 
 fn writeJson(writer: *std.Io.Writer, settings: Settings) std.json.Stringify.Error!void {

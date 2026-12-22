@@ -43,6 +43,9 @@ const terrain_gen = @import("../procgen/terrain.zig");
 const height_map = @import("../terrain/height_map.zig");
 const log = @import("../util/log.zig").scoped(.script);
 const limits = @import("limits.zig");
+const old_lua = @import("old_lua.zig");
+const old_name = @import("../ecs/old_name.zig");
+const save_loaded = @import("save_loaded.zig");
 
 /// Standard-library names copied into the shared base environment. Everything
 /// left out is out on purpose: `load`/`loadstring`/`dofile`/`loadfile` (a script
@@ -110,6 +113,7 @@ pub fn install(self: *ScriptRuntime) error{OutOfMemory}!void {
     installHandleMeta(self);
     lua.newTable();
     self.modules_ref = self.takeRef();
+    old_lua.install(self);
     seedRandom(self);
 }
 
@@ -213,6 +217,7 @@ fn pushZigameTable(self: *ScriptRuntime) void {
     setFn(lua, "read", luaSaveRead);
     setFn(lua, "delete", luaSaveDelete);
     setFn(lua, "list", luaSaveList);
+    setFn(lua, "on_load", luaSaveOnLoad);
     pushReadOnlyProxy(lua);
     lua.setField(-2, "save");
 
@@ -624,7 +629,7 @@ fn currentInstance(self: *ScriptRuntime, lua: *Lua) *Instance {
 /// The component described by the string argument at `index`.
 fn metaArg(self: *ScriptRuntime, lua: *Lua, index: i32) *const ComponentMeta {
     const name = lua.checkString(index);
-    return self.meta_cache.lookup(self.registry, name) orelse
+    return self.meta_cache.lookup(lua, self.registry, name) orelse
         raise(lua, "unknown component \"{s}\"", .{name});
 }
 
@@ -641,12 +646,12 @@ pub const MetaCache = struct {
     /// The slot the next miss replaces (round robin).
     next: u8 = 0,
 
-    pub fn lookup(cache: *MetaCache, registry: *const core.ecs.ComponentRegistry, name: []const u8) ?*const ComponentMeta {
+    pub fn lookup(cache: *MetaCache, lua: *Lua, registry: *const core.ecs.ComponentRegistry, name: []const u8) ?*const ComponentMeta {
         const metas = registry.allMetas();
         for (cache.slots) |slot| {
             if (slot < metas.len and std.mem.eql(u8, metas[slot].name, name)) return &metas[slot];
         }
-        const meta = registry.getMetaByName(name) orelse return null;
+        const meta = old_lua.hearing(lua, core.ecs.ComponentRegistry.getMetaByName, .{ registry, name }) orelse return null;
         const index = (@intFromPtr(meta) - @intFromPtr(metas.ptr)) / @sizeOf(ComponentMeta);
         cache.slots[cache.next] = @intCast(index);
         cache.next = @intCast((cache.next + 1) % cache.slots.len);
@@ -767,7 +772,7 @@ fn entityIndex(lua: *Lua) i32 {
     }
     pushRefOn(lua, self.entity_methods_ref);
     lua.pushValue(2);
-    _ = lua.getTableRaw(-2);
+    if (lua.getTableRaw(-2) == .nil) old_lua.pushEntityMethod(lua);
     return 1;
 }
 
@@ -1180,10 +1185,18 @@ fn pushComponentTable(self: *ScriptRuntime, lua: *Lua, meta: *const ComponentMet
                 pushFieldValue(self, lua, descriptor, row);
                 lua.setTable(-3);
             }
+            if (meta.renamed_inside) old_lua.answerToOldFields(lua, meta, table);
             lua.setIndexRaw(-2, @intCast(index + 1));
         }
         lua.setTable(-3);
     }
+    if (meta.renamed_inside) old_lua.answerToOldFields(lua, meta, null);
+}
+
+/// `meta.field(name)`, which says an old name it goes through.
+fn fieldNamed(lua: *Lua, meta: *const ComponentMeta, name: []const u8) ?*const FieldDescriptor {
+    if (!meta.renamed_inside) return meta.field(name);
+    return old_lua.hearing(lua, ComponentMeta.field, .{ meta, name });
 }
 
 fn pushFieldValue(self: *ScriptRuntime, lua: *Lua, descriptor: *const FieldDescriptor, ptr: [*]const u8) void {
@@ -1236,7 +1249,7 @@ fn applyComponentTable(lua: *Lua, meta: *const ComponentMeta, ptr: [*]u8, table_
             raise(lua, "{s}: field names must be strings", .{meta.name});
         }
         const key = lua.toString(-2) catch unreachable;
-        const descriptor = meta.field(key) orelse {
+        const descriptor = fieldNamed(lua, meta, key) orelse {
             if (meta.rowTable(key) != null) {
                 if (std.mem.eql(u8, meta.name, "AnimationLayers")) {
                     raise(lua, "{s}.{s} is a row table: change a layer with zigame.animation.set_layer(entity, layer, fields)", .{ meta.name, key });
@@ -1248,10 +1261,22 @@ fn applyComponentTable(lua: *Lua, meta: *const ComponentMeta, ptr: [*]u8, table_
             }
             raise(lua, "{s} has no field \"{s}\"", .{ meta.name, key });
         };
-        applyField(lua, meta, descriptor, ptr, lua.getTop());
+        if (!old_name.isSaidAnew(Keys{ .lua = lua, .table = table }, key, descriptor.name, descriptor.was)) applyField(lua, meta, descriptor, ptr, lua.getTop());
         lua.pop(1);
     }
 }
+
+/// The names a script's table says, for `old_name.isSaidAnew`.
+const Keys = struct {
+    lua: *Lua,
+    table: i32,
+
+    pub fn contains(self: Keys, name: []const u8) bool {
+        _ = self.lua.pushString(name);
+        defer self.lua.pop(1);
+        return self.lua.getTableRaw(self.table) != .nil;
+    }
+};
 
 fn applyField(
     lua: *Lua,
@@ -1300,12 +1325,9 @@ fn applyField(
                 raise(lua, "{s}.{s} must be one of the variant names", .{ meta.name, descriptor.name });
             }
             const name = lua.toString(value) catch unreachable;
-            var found = false;
-            for (descriptor.enum_names) |candidate| {
-                if (std.mem.eql(u8, candidate, name)) found = true;
-            }
-            if (!found) raiseVariants(lua, meta, descriptor, name);
-            field_access.writeEnumName(ptr, descriptor, name) catch unreachable;
+            const index = (if (descriptor.old_words.len == 0) descriptor.word(name) else old_lua.hearing(lua, FieldDescriptor.word, .{ descriptor, name })) orelse
+                raiseVariants(lua, meta, descriptor, name);
+            field_access.writeEnumIndex(ptr, descriptor, index) catch unreachable;
         },
         .entity => {
             const entity: Entity = if (lua.isNoneOrNil(value)) null_entity else entityArg(lua, value);
@@ -1675,7 +1697,7 @@ fn luaWorldFindInRadius(lua: *Lua) i32 {
     }
     const r2 = radius * radius;
     const filter_str: ?[]const u8 = if (lua.isNoneOrNil(filter_idx)) null else lua.checkString(filter_idx);
-    const filter_meta: ?*const ComponentMeta = if (filter_str) |s| self.registry.getMetaByName(s) else null;
+    const filter_meta: ?*const ComponentMeta = if (filter_str) |s| old_lua.hearing(lua, core.ecs.ComponentRegistry.getMetaByName, .{ self.registry, s }) else null;
 
     const Found = struct { entity: Entity, dist2: f32 };
     var found: std.ArrayList(Found) = .empty;
@@ -1925,7 +1947,7 @@ const Batch = struct {
         lua.checkType(list_index, .table);
         const meta = metaArg(self, lua, 2);
         const field_name = lua.checkString(3);
-        const descriptor = meta.field(field_name) orelse {
+        const descriptor = fieldNamed(lua, meta, field_name) orelse {
             if (meta.rowTable(field_name) != null) {
                 raise(lua, what ++ ": {s}.{s} is a row table: edit it in the scene file or the drawer, not from a script", .{ meta.name, field_name });
             }
@@ -3012,6 +3034,24 @@ fn luaSaveList(lua: *Lua) i32 {
         _ = lua.pushString(name);
         lua.setIndexRaw(-2, @intCast(index + 1));
     }
+    return 1;
+}
+
+/// `zigame.save.on_load(fn)`: `fn(saved)` whenever a saved game was loaded,
+/// with what the save said (`save_loaded.zig`). Answers a handle whose
+/// `cancel()` stops it, as `zigame.on` does.
+fn luaSaveOnLoad(lua: *Lua) i32 {
+    refuseReadOnly(lua, save_loaded.event);
+    const self = ScriptRuntime.fromState(lua);
+    const instance = currentInstance(self, lua);
+    lua.checkType(1, .function);
+    lua.pushValue(1);
+    const fn_ref = takeRefOn(lua);
+    const id = self.addListener(instance, save_loaded.event, fn_ref) catch {
+        self.dropRef(fn_ref);
+        raise(lua, "out of memory registering a listener", .{});
+    };
+    pushHandle(self, lua, id);
     return 1;
 }
 

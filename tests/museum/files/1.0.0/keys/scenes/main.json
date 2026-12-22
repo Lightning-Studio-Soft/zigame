@@ -1,0 +1,10 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    { "id": 0, "name": "Loader", "components": { "Script": { "path": "scripts/loader.lua" } } },
+    { "id": 1, "name": "Hero", "components": { "Transform": { "position": [0, 0, 0] }, "Health": { "current": 100, "max": 100 }, "Tag": { "value": "player" }, "Persist": { "key": "hero" } } },
+    { "id": 2, "name": "Lever", "components": { "Transform": { "position": [4, 0, 0] }, "Persist": { "key": "lever" } } },
+    { "id": 3, "name": "Coin", "components": { "Transform": { "position": [1, 0, 0] }, "Tag": { "value": "coin" }, "Persist": {} } },
+    { "id": 4, "name": "Sword", "parent": 1, "components": { "Transform": { "position": [0, 1, 0] }, "Tag": { "value": "sword" } } }
+  ]
+}

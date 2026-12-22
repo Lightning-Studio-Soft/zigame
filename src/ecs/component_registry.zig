@@ -10,6 +10,7 @@
 /// Runtime queries use `getMeta()` by type ID.
 const std = @import("std");
 const component_meta = @import("component_meta.zig");
+const old_name = @import("old_name.zig");
 
 pub const ComponentMeta = component_meta.ComponentMeta;
 pub const DynamicFields = component_meta.DynamicFields;
@@ -30,6 +31,9 @@ pub const ComponentRegistry = struct {
     id_to_index: std.AutoHashMap(u64, usize),
     /// Lookup: name → type_id.
     name_to_id: std.StringHashMap(u64),
+    /// Lookup: a name a component had before → which one it is and since when
+    /// (`ComponentMeta.was`). Asked only when `name_to_id` has no answer.
+    old_names: std.StringHashMap(Old),
 
     allocator: std.mem.Allocator,
 
@@ -38,12 +42,15 @@ pub const ComponentRegistry = struct {
     /// and every component is exactly its metadata.
     dynamic: ?component_meta.DynamicFields = null,
 
+    const Old = struct { type_id: u64, since: []const u8 };
+
     pub fn init(allocator: std.mem.Allocator) ComponentRegistry {
         return .{
             .metas = undefined,
             .len = 0,
             .id_to_index = std.AutoHashMap(u64, usize).init(allocator),
             .name_to_id = std.StringHashMap(u64).init(allocator),
+            .old_names = std.StringHashMap(Old).init(allocator),
             .allocator = allocator,
         };
     }
@@ -51,6 +58,7 @@ pub const ComponentRegistry = struct {
     pub fn deinit(self: *ComponentRegistry) void {
         self.id_to_index.deinit();
         self.name_to_id.deinit();
+        self.old_names.deinit();
     }
 
     /// Register a component type with its metadata.
@@ -67,6 +75,7 @@ pub const ComponentRegistry = struct {
         self.len += 1;
         try self.id_to_index.put(meta_val.type_id, idx);
         try self.name_to_id.put(meta_val.name, meta_val.type_id);
+        for (meta_val.was) |old| try self.old_names.put(old.name, .{ .type_id = meta_val.type_id, .since = old.since });
     }
 
     /// **Drop every registration from index `len` on** (by id and by name),
@@ -80,6 +89,10 @@ pub const ComponentRegistry = struct {
             _ = self.id_to_index.remove(dropped.type_id);
             if (self.name_to_id.get(dropped.name)) |owner| {
                 if (owner == dropped.type_id) _ = self.name_to_id.remove(dropped.name);
+            }
+            for (dropped.was) |old| {
+                const known = self.old_names.get(old.name) orelse continue;
+                if (known.type_id == dropped.type_id) _ = self.old_names.remove(old.name);
             }
         }
         self.len = len;
@@ -100,10 +113,22 @@ pub const ComponentRegistry = struct {
         return &self.metas[idx];
     }
 
-    /// Look up metadata by component name.
+    /// Look up metadata by component name, or by a name it had before (whoever
+    /// listens on this thread is told: `old_name.zig`).
     pub fn getMetaByName(self: *const ComponentRegistry, name: []const u8) ?*const ComponentMeta {
-        const type_id_val = self.name_to_id.get(name) orelse return null;
-        return self.getMeta(type_id_val);
+        if (self.name_to_id.get(name)) |type_id_val| return self.getMeta(type_id_val);
+        const old = self.old_names.getEntry(name) orelse return null;
+        const found = self.getMeta(old.value_ptr.type_id) orelse return null;
+        old_name.tell(.{ .kind = .component, .was = old.key_ptr.*, .now = found.name, .since = old.value_ptr.since });
+        return found;
+    }
+
+    /// Whether any component, field, table or word here had another name: a
+    /// pass over files for old names starts by asking.
+    pub fn anyRenamed(self: *const ComponentRegistry) bool {
+        if (self.old_names.count() > 0) return true;
+        for (self.metas[0..self.len]) |m| if (m.renamed_inside) return true;
+        return false;
     }
 
     /// Get all registered component metadata (for "Add Component" menu, AI queries).

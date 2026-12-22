@@ -7,6 +7,9 @@ const api = @import("../ops/api.zig");
 const agent_api = @import("../agent/api.zig");
 const runtimes = @import("../package/runtimes.zig");
 const engine_store_start = @import("../package/engine_store_start.zig");
+const OldWord = @import("../ecs/old_name.zig").OldWord;
+/// What an old command or flag is called now.
+pub const old_commands = @import("old_commands.zig");
 
 pub const Command = enum {
     editor,
@@ -185,6 +188,15 @@ pub const Command = enum {
     /// an upgrade tried on a copy, compared, then taken as one checkpoint
     /// (docs/PACKAGING.md → "Upgrading a project").
     upgrade,
+    /// `zigame behaviour <dir> [ls] | on|off <name|all>`: where zigame does
+    /// something else than an older one did, and which way the project has it
+    /// (docs/PROJECT_FORMAT.md → "Behaviour").
+    behaviour,
+    /// `zigame saves <dir> [ls] | keep <slot> [--name <name>] | check [<name>]`:
+    /// the saved games, one of them kept as a sample, and every sample loaded
+    /// to see what a player would lose (docs/PROJECT_FORMAT.md → "Sample
+    /// saves").
+    saves,
     /// `zigame publish-workflow <dir> [--targets a,b] [--force]` — "Publish
     /// from GitHub": the `write_publish_workflow` op (docs/PACKAGING.md).
     publish_workflow,
@@ -361,6 +373,11 @@ pub const TrustAction = enum { ls, add, rm };
 pub const UpdateAction = enum { check, apply, rollback, channel, @"finish-msi", @"new-key", sign };
 /// `zigame engine <action>`: the versions known and kept, or download one.
 pub const EngineAction = enum { ls, fetch, keep };
+/// `zigame behaviour <dir> <action>`: list the changes, or turn one.
+pub const BehaviourAction = enum { ls, on, off };
+/// `zigame saves <dir> <action>`: list the saved games, keep one as a sample,
+/// or load the samples.
+pub const SavesAction = enum { ls, keep, check };
 /// `zigame upgrade <dir> <action>`: the try's next step (`api.UpgradeAction`).
 pub const UpgradeAction = api.UpgradeAction;
 /// Turbo mode's files: the policies, one policy's rules, the run logs, a new
@@ -471,6 +488,10 @@ pub const Invocation = struct {
     engine_action: ?EngineAction = null,
     /// `zigame upgrade <dir> <action>`; `start` when none is named.
     upgrade_action: ?UpgradeAction = null,
+    /// `zigame behaviour <dir> <action>`; `ls` when none is named.
+    behaviour_action: ?BehaviourAction = null,
+    /// `zigame saves <dir> <action>`; `ls` when none is named.
+    saves_action: ?SavesAction = null,
     /// `upgrade --try`: compare, and stop before taking it.
     try_only: bool = false,
     /// `zigame turbo <action>`.
@@ -1012,6 +1033,8 @@ pub const ParseError = error{
     UnknownUpdateAction,
     UnknownEngineAction,
     UnknownUpgradeAction,
+    UnknownBehaviourAction,
+    UnknownSavesAction,
     UnknownTurboAction,
     UnknownLanesAction,
     UnknownVarsAction,
@@ -1041,7 +1064,8 @@ pub fn agentMaxTurns(invocation: Invocation) ?u32 {
 
 /// Parse `args` (without the program name).
 pub fn parse(args: []const []const u8) ParseError!Invocation {
-    const words = try parseWords(args);
+    // A bare `zigame --port 0` is the editor.
+    const words = try parseWordsOf(if (args.len == 0 or std.mem.startsWith(u8, args[0], "-")) "editor" else args[0], args);
     if (words.command == .help or words.command == .version) return words;
     return dispatch(words);
 }
@@ -1057,11 +1081,18 @@ pub fn parse(args: []const []const u8) ParseError!Invocation {
 /// (`editor/slash_commands.zig`), so a slash command and the command line take
 /// the same flags and refuse the same bad values: there is one parser, not two.
 pub fn parseWords(args: []const []const u8) ParseError!Invocation {
+    return parseWordsOf("", args);
+}
+
+/// `parseWords` for a line of `command`, whose old flags are today's.
+fn parseWordsOf(command: []const u8, args: []const []const u8) ParseError!Invocation {
     var invocation = Invocation{ .command = .editor, .implicit = true };
 
     var index: usize = 0;
     while (index < args.len) : (index += 1) {
-        const arg = args[index];
+        const renamed = old_commands.flagToday(command, args[index]);
+        const typed_value = if (renamed == null) null else valueOf(args[index]);
+        const arg = renamed orelse args[index];
         // A Finder launch's process serial number: macOS still passes
         // `-psn_0_<n>` to an app it opens for the first time after Gatekeeper's
         // question. It is not the person's word, and refusing it would close
@@ -1291,12 +1322,14 @@ pub fn parseWords(args: []const []const u8) ParseError!Invocation {
             if (std.mem.indexOfScalar(u8, key, '=')) |eq| {
                 value = key[eq + 1 ..];
                 key = key[0..eq];
+            } else if (typed_value) |typed| {
+                value = typed;
             } else if (index + 1 < args.len) {
                 index += 1;
                 value = args[index];
             }
             const text = value orelse return error.MissingOptionValue;
-            try applyOption(&invocation, key, text);
+            try applyOption(&invocation, key, old_commands.valueToday(command, key, text));
             continue;
         }
         if (invocation.positional_count == max_positionals) return error.TooManyArguments;
@@ -1306,10 +1339,16 @@ pub fn parseWords(args: []const []const u8) ParseError!Invocation {
     return invocation;
 }
 
+/// `x` of `--key=x`.
+fn valueOf(arg: []const u8) ?[]const u8 {
+    return arg[(std.mem.indexOfScalar(u8, arg, '=') orelse return null) + 1 ..];
+}
+
 /// The command half of `parse`: the first positional names the command, and
 /// its directory, action and arity are read from the rest.
 fn dispatch(words: Invocation) ParseError!Invocation {
     var invocation = words;
+    old_commands.commandToday(invocation.positionals[0..invocation.positional_count]);
     const found = invocation.positionals[0..invocation.positional_count];
     invocation.rest_start = found.len;
     if (found.len == 0) return invocation;
@@ -1958,6 +1997,29 @@ fn dispatch(words: Invocation) ParseError!Invocation {
             invocation.upgrade_action = if (found.len == 3) std.meta.stringToEnum(UpgradeAction, found[2]) orelse return error.UnknownUpgradeAction else .start;
             invocation.rest_start = found.len;
         },
+        .behaviour => {
+            if (found.len < 2) return error.MissingArgument;
+            invocation.dir = found[1];
+            const action: BehaviourAction = if (found.len < 3) .ls else std.meta.stringToEnum(BehaviourAction, found[2]) orelse return error.UnknownBehaviourAction;
+            invocation.behaviour_action = action;
+            invocation.rest_start = @min(found.len, 3);
+            try checkArity(found.len - invocation.rest_start, switch (action) {
+                .ls => .{ .min = 0, .max = 0 },
+                .on, .off => .{ .min = 1, .max = 1 },
+            });
+        },
+        .saves => {
+            if (found.len < 2) return error.MissingArgument;
+            invocation.dir = found[1];
+            const action: SavesAction = if (found.len < 3) .ls else std.meta.stringToEnum(SavesAction, found[2]) orelse return error.UnknownSavesAction;
+            invocation.saves_action = action;
+            invocation.rest_start = @min(found.len, 3);
+            try checkArity(found.len - invocation.rest_start, switch (action) {
+                .ls => .{ .min = 0, .max = 0 },
+                .keep => .{ .min = 1, .max = 1 },
+                .check => .{ .min = 0, .max = 1 },
+            });
+        },
         .lanes => {
             if (found.len < 2) return error.MissingArgument;
             invocation.dir = found[1];
@@ -2493,6 +2555,10 @@ pub const UsageLine = struct {
     tool: ?[]const u8 = null,
     /// Its own description, when it is not a tool's.
     text: ?[]const u8 = null,
+    /// What its commands and its flags were called before, each with what it is
+    /// called now (`old_commands.zig` has an example): both keep working.
+    old_commands: []const OldWord = &.{},
+    old_flags: []const OldWord = &.{},
 
     pub fn description(comptime self: UsageLine) []const u8 {
         if (self.text) |text| return text;
@@ -2675,6 +2741,11 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame engine keep <dir>", .tool = "keep_engine", .text = "Copy the version a project runs on into the project, in .zigame/engine/, so it opens with no cache and no network. Says the bytes it takes: the engine's whole size. It is in no checkpoint and no packaged game, and it is checked before every start like any other. Downloads nothing: exit 1 when the version is not on this computer (zigame engine fetch first)." },
     .{ .syntax = "zigame upgrade <dir> [--to <version>] [--try] [--json]", .tool = "upgrade_project", .text = "Try an upgrade before it is taken (docs/PACKAGING.md -> \"Upgrading a project\"): copy the project outside it, play the copy on the project's own engine (pictures of each scene, each screen's layout, the play tests, the replays, a short bench), bring its files forward one version at a time, play it on this zigame (or --to <version>), and print every difference, the worst first. Then take it: the copy's changes become one checkpoint, `upgrade: <old> -> <new>`, and `zigame undo` brings back the files and the old engine. --try stops before taking it. A project's engine that is not on this computer is not fetched: the report is one-sided and says how to get it." },
     .{ .syntax = "zigame upgrade <dir> again|report|take|leave [--json]", .tool = "upgrade_project", .text = "The try's next step: again plays the copy once more after a fix made in it (the report names the copy's folder), report prints what it found, take writes it into the project as one checkpoint (refused when a file it changes was changed in the project since), leave deletes the copy." },
+    .{ .syntax = "zigame behaviour <dir> [ls] [--json]", .tool = "get_behaviour" },
+    .{ .syntax = "zigame behaviour <dir> on|off <name|all> [--json]", .tool = "set_behaviour" },
+    .{ .syntax = "zigame saves <dir> [ls] [--json]", .tool = "list_saves" },
+    .{ .syntax = "zigame saves <dir> keep <slot|progress> [--name <name>]", .tool = "keep_save" },
+    .{ .syntax = "zigame saves <dir> check [<name>] [--json]", .tool = "check_saves", .text = "Whether players' old saves still work: starts the game, loads each sample of tests/saves/ as a player's game does, lets the scripts bring it forward (zigame.save.on_load), and says what each one lost and why. Exits 1 when one does not load whole. `zigame upgrade` does it by itself." },
     .{ .syntax = "zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]", .text = "\"Publish from GitHub\": write .github/workflows/zigame-publish.yml into the project and make it one edit: checkpoint. On every v* tag pushed to GitHub it builds the game on each platform's own runner with that platform's tools (Windows: single-file exe + Inno Setup installer; Linux: tarball + AppImage; macOS: .app + .dmg) from the zigame runtime this engine pins, checked by sha256, and attaches them to the tag's release. Only pinned platforms get a job; --targets picks some. A workflow zigame did not write is kept unless --force. --sign signs the Windows builds with signtool and a .pfx from the repository secrets ZIGAME_SIGN_PFX (base64) and ZIGAME_SIGN_PASSWORD, and the macOS .app with codesign + notarytool from ZIGAME_MAC_P12, ZIGAME_MAC_P12_PASSWORD, ZIGAME_NOTARY_APPLE_ID, ZIGAME_NOTARY_TEAM_ID and ZIGAME_NOTARY_PASSWORD, which you set with `gh secret set <NAME>` (docs/PACKAGING.md -> \"Signing on GitHub\"). The MCP tool is write_publish_workflow (it never forces)." },
     .{ .syntax = "zigame update-check <dir>", .text = "Dev: run one update check against the zigame-launch.json in <dir> (a `zigame build` bundle) and print what it decided, staging a newer verified build under .update/ but never swapping it in — that only happens on the game's own next start." },
     .{ .syntax = "zigame update check [--json]", .text = "Is a newer zigame out? Asks GitHub once, now, for the latest release's runtimes.json (on the pre-release channel, the newest release's, betas and release candidates included: zigame update channel; nothing else is sent; nothing installs) and prints this version, the newest and its release page; --json prints the check_engine_update answer. What it read is kept in the editor's own editor.json, so the editor's line shows a newer one when its daily check is on (docs/EDITOR.md -> \"A newer zigame\"). Exit 1 when GitHub could not be reached or its answer could not be read." },
@@ -2786,6 +2857,8 @@ pub fn describeError(err: ParseError) []const u8 {
         error.UnknownTrustAction => "trust action must be ls, add <dir> or rm <dir> (`zigame trust add ./cloned-game`)",
         error.UnknownUpdateAction => "update takes check, apply, rollback, channel, new-key or sign (`zigame update check`: is a newer zigame out?)",
         error.UnknownUpgradeAction => "upgrade takes again, report, take or leave after the folder (`zigame upgrade . --try`, then `zigame upgrade . take`)",
+        error.UnknownBehaviourAction => "behaviour takes ls, on or off after the folder (`zigame behaviour .`, then `zigame behaviour . on <name>`)",
+        error.UnknownSavesAction => "saves takes ls, keep <slot> or check after the folder (`zigame saves .`, then `zigame saves . keep slot1 --name v1`)",
         error.UnknownEngineAction => "engine takes ls [dir], fetch <version> or keep <dir> (`zigame engine fetch 1.0.0`)",
         error.UnknownTurboAction => "turbo action must be ls, check <policy>, log [run-id] or new <policy> (`zigame turbo check night`)",
         error.UnknownLanesAction => "lanes action must be ls, new [name], stop <name>, rm <name>, merge <name> or keep (`zigame lanes . new sky --label \"a red sky\"`)",
@@ -2802,6 +2875,7 @@ pub fn describeError(err: ParseError) []const u8 {
 
 test {
     _ = @import("args_tests.zig");
+    _ = @import("old_commands.zig");
     // `zigame add`, `packages` and `tool`: core tier, like the parser.
     _ = @import("package_commands.zig");
     _ = @import("engine_commands.zig");

@@ -147,7 +147,7 @@ pub const Variation = struct {
 
 /// A row's fields, as the drawer, the scene file, the schema and Lua see them.
 pub const variation_fields = [_]FieldDescriptor{
-    .{ .name = "field", .display_name = "Field", .field_type = .string, .len_field = "field_len", .tooltip = "What each copy gets its own value of: Component.field (a number, vector or colour, e.g. Material.base_color, Transform.scale) or velocity, how fast it starts." },
+    .{ .name = "field", .display_name = "Field", .field_type = .string, .len_field = "field_len", .names = .one, .tooltip = "What each copy gets its own value of: Component.field (a number, vector or colour, e.g. Material.base_color, Transform.scale) or velocity, how fast it starts." },
     .{ .name = "min", .display_name = "Min", .field_type = .vec4, .speed = 0.05, .tooltip = "The smallest value, one number a lane (four numbers; a plain number field reads the first)." },
     .{ .name = "max", .display_name = "Max", .field_type = .vec4, .speed = 0.05, .tooltip = "The largest value, one number a lane." },
     .{ .name = "uniform", .display_name = "Uniform", .field_type = .bool, .tooltip = "One draw for every lane: a size that keeps its shape, a grey rather than a colour." },

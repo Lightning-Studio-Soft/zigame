@@ -19,6 +19,10 @@
 //!   declaration order; `enum_names` holds the variant names in that order.
 //! - `entity`: an `Entity` (`u32`) id.
 const std = @import("std");
+const old_name = @import("old_name.zig");
+
+pub const OldName = old_name.OldName;
+pub const OldWord = old_name.OldWord;
 
 /// Supported field types for the inspector/serializer.
 pub const FieldType = enum {
@@ -49,10 +53,29 @@ pub const FieldType = enum {
     }
 };
 
+/// Whether a string field's text names components and their fields, so the old
+/// names in it are rewritten with the rest (`scene/old_names.zig`).
+pub const Names = enum {
+    /// It is only text.
+    nothing,
+    /// `Component.field`, `Component`, either of them after `Entity/`.
+    one,
+    /// Several of them, comma-separated (`Replicated.fields`).
+    list,
+    /// `one`, in a reaction row whose `do` acts on a component.
+    reaction_target,
+    /// The value such a row writes: a word, when its target is an enum field.
+    reaction_value,
+};
+
 /// Describes a single field within a component.
 pub const FieldDescriptor = struct {
     /// Field name (matches the Zig struct field name).
     name: []const u8,
+    /// **What it was called before**: files, scripts and tools that say the old
+    /// name go on working (`old_name.zig`). A renamed field keeps its type,
+    /// its default and its bytes' meaning; anything more is a migration.
+    was: []const OldName = &.{},
     /// Display name in the inspector (human-readable).
     display_name: []const u8 = "",
     /// Type for UI generation and serialization.
@@ -72,6 +95,9 @@ pub const FieldDescriptor = struct {
     /// `enum_field`: variant names in tag order (filled by `describe` from the enum
     /// when left empty; when given, must match the enum's field count).
     enum_names: []const []const u8 = &.{},
+    /// `enum_field`: the words it took before (filled by `describe` from the
+    /// enum's own `was`).
+    old_words: []const OldWord = &.{},
     /// `int`: whether the integer is signed (filled by `describe`).
     signed: bool = true,
     /// `string`: name of the sibling `u8` field holding the string length, or null
@@ -117,6 +143,22 @@ pub const FieldDescriptor = struct {
     /// "" draws it with no heading. Neighbours with the same section share one
     /// heading. The scene file, the schema, Lua and the digest do not see it.
     section: []const u8 = "",
+    /// `string`: whether its text names components and their fields.
+    names: Names = .nothing,
+
+    /// `enum_field`: the index of the word `text`, one it took before included;
+    /// null when it is no word of this field.
+    pub fn word(self: *const FieldDescriptor, text: []const u8) ?usize {
+        for (self.enum_names, 0..) |candidate, index| {
+            if (std.mem.eql(u8, candidate, text)) return index;
+        }
+        for (self.old_words) |old| {
+            if (!std.mem.eql(u8, old.word, text)) continue;
+            old_name.tell(.{ .kind = .word, .owner = self.name, .was = old.word, .now = old.now, .since = old.since });
+            return self.word(old.now);
+        }
+        return null;
+    }
 };
 
 /// **A small table inside a component**: a fixed-capacity array of rows plus a
@@ -134,6 +176,8 @@ pub const FieldDescriptor = struct {
 pub const RowsDescriptor = struct {
     /// Field name of the array (and the JSON key on the component).
     name: []const u8,
+    /// What it was called before (`FieldDescriptor.was`, for a whole table).
+    was: []const OldName = &.{},
     /// Display name for the drawer.
     display_name: []const u8 = "",
     /// Tooltip / schema description for the whole table.
@@ -161,7 +205,29 @@ pub const RowsDescriptor = struct {
     /// The release that added the table (`FieldDescriptor.since`): the digest
     /// skips it while it has no rows.
     since: []const u8 = "",
+
+    /// A row's field by name, or by a name it had before.
+    pub fn field(self: *const RowsDescriptor, name: []const u8) ?*const FieldDescriptor {
+        return fieldIn(self.fields, name) orelse fieldThatWas(self.name, self.fields, name);
+    }
 };
+
+fn fieldIn(fields: []const FieldDescriptor, name: []const u8) ?*const FieldDescriptor {
+    for (fields) |*descriptor| {
+        if (std.mem.eql(u8, descriptor.name, name)) return descriptor;
+    }
+    return null;
+}
+
+/// The field of `owner` that was called `name`, and whoever asked is told.
+fn fieldThatWas(owner: []const u8, fields: []const FieldDescriptor, name: []const u8) ?*const FieldDescriptor {
+    for (fields) |*descriptor| {
+        const old = old_name.find(descriptor.was, name) orelse continue;
+        old_name.tell(.{ .kind = .field, .owner = owner, .was = old.name, .now = descriptor.name, .since = old.since });
+        return descriptor;
+    }
+    return null;
+}
 
 /// Metadata for a registered component type.
 pub const ComponentMeta = struct {
@@ -169,6 +235,12 @@ pub const ComponentMeta = struct {
     type_id: u64,
     /// Component name as shown in the editor and used as the JSON key.
     name: []const u8,
+    /// **What it was called before**: `ComponentRegistry.getMetaByName` answers
+    /// to these too (`old_name.zig`).
+    was: []const OldName = &.{},
+    /// Whether a field, a table or a word in it had another name (filled by
+    /// `describe`): what a name that is not there costs is this one branch.
+    renamed_inside: bool = false,
     /// Category for grouping in "Add Component" menu.
     category: []const u8 = "General",
     /// Icon identifier (future use).
@@ -189,18 +261,23 @@ pub const ComponentMeta = struct {
     /// `null` means "zero-filled" (hand-written metas in tests).
     default_bytes: ?[]const u8 = null,
 
-    /// Find a field descriptor by name.
+    /// Find a field descriptor by name, or by a name it had before.
     pub fn field(self: *const ComponentMeta, name: []const u8) ?*const FieldDescriptor {
-        for (self.fields) |*descriptor| {
-            if (std.mem.eql(u8, descriptor.name, name)) return descriptor;
-        }
-        return null;
+        if (fieldIn(self.fields, name)) |descriptor| return descriptor;
+        if (!self.renamed_inside) return null;
+        return fieldThatWas(self.name, self.fields, name);
     }
 
-    /// Find a row table by name (`reactions`, `vars`).
+    /// Find a row table by name (`reactions`, `vars`), or by one it had before.
     pub fn rowTable(self: *const ComponentMeta, name: []const u8) ?*const RowsDescriptor {
         for (self.rows) |*descriptor| {
             if (std.mem.eql(u8, descriptor.name, name)) return descriptor;
+        }
+        if (!self.renamed_inside) return null;
+        for (self.rows) |*descriptor| {
+            const old = old_name.find(descriptor.was, name) orelse continue;
+            old_name.tell(.{ .kind = .field, .owner = self.name, .was = old.name, .now = descriptor.name, .since = old.since });
+            return descriptor;
         }
         return null;
     }
@@ -254,6 +331,8 @@ pub fn typeId(comptime T: type) u64 {
 /// The non-layout facts of a component, as `describe` takes them.
 pub const MetaInfo = struct {
     name: []const u8,
+    /// What it was called before (`ComponentMeta.was`).
+    was: []const OldName = &.{},
     category: []const u8 = "General",
     icon: []const u8 = "",
     description: []const u8 = "",
@@ -292,6 +371,8 @@ pub fn describeWithRows(
     return .{
         .type_id = typeId(T),
         .name = info.name,
+        .was = info.was,
+        .renamed_inside = comptime renamedInside(T, info, &Holder.resolved, &Holder.rows),
         .category = info.category,
         .icon = info.icon,
         .description = info.description,
@@ -301,6 +382,46 @@ pub fn describeWithRows(
         .rows = &Holder.rows,
         .default_bytes = std.mem.asBytes(&Holder.instance),
     };
+}
+
+/// Whether anything in the component had another name, after checking that
+/// each old name can work: nobody else's in the same object, and since a release.
+fn renamedInside(comptime T: type, comptime info: MetaInfo, comptime fields: []const FieldDescriptor, comptime rows: []const RowsDescriptor) bool {
+    @setEvalBranchQuota(100_000);
+    const where = @typeName(T);
+    old_name.checkList(where, info.was);
+    var renamed = fieldsRenamed(where, fields, rows);
+    for (rows) |table| {
+        if (fieldsRenamed(where ++ "." ++ table.name, table.fields, &.{})) renamed = true;
+        old_name.checkList(where, table.was);
+        for (table.was) |old| {
+            checkFree(where, old, fields, rows);
+            renamed = true;
+        }
+    }
+    return renamed;
+}
+
+fn fieldsRenamed(comptime where: []const u8, comptime fields: []const FieldDescriptor, comptime rows: []const RowsDescriptor) bool {
+    var renamed = false;
+    for (fields) |descriptor| {
+        if (descriptor.old_words.len > 0) renamed = true;
+        old_name.checkList(where, descriptor.was);
+        for (descriptor.was) |old| {
+            checkFree(where, old, fields, rows);
+            renamed = true;
+        }
+    }
+    return renamed;
+}
+
+fn checkFree(comptime where: []const u8, comptime old: OldName, comptime fields: []const FieldDescriptor, comptime rows: []const RowsDescriptor) void {
+    for (fields) |descriptor| {
+        if (std.mem.eql(u8, descriptor.name, old.name)) @compileError(where ++ ": the old name '" ++ old.name ++ "' is still a field's");
+    }
+    for (rows) |table| {
+        if (std.mem.eql(u8, table.name, old.name)) @compileError(where ++ ": the old name '" ++ old.name ++ "' is still a table's");
+    }
 }
 
 /// Resolve the layout facts of every row table against `T` (see `describeWithRows`).
@@ -405,6 +526,7 @@ fn resolveField(comptime T: type, comptime spec: FieldDescriptor) FieldDescripto
                 } else if (spec.enum_names.len != enum_info.field_names.len) {
                     @compileError(where ++ ": enum_names count does not match the enum");
                 }
+                if (@hasDecl(Field, "was")) out.old_words = &oldWords(where, out.enum_names, &Field.was);
             },
             else => @compileError(where ++ ": a .enum_field field must be an enum"),
         },
@@ -420,6 +542,20 @@ fn nameSlices(comptime names: []const [:0]const u8) [names.len][]const u8 {
     var out: [names.len][]const u8 = undefined;
     inline for (names, 0..) |name, index| out[index] = name;
     return out;
+}
+
+/// An enum's old words, each checked: its new word is there and it is not.
+fn oldWords(comptime where: []const u8, comptime words: []const []const u8, comptime olds: []const OldWord) [olds.len]OldWord {
+    for (olds) |old| {
+        old_name.checkSince(where ++ " \"" ++ old.word ++ "\"", old.since);
+        var found = false;
+        for (words) |word| {
+            if (std.mem.eql(u8, word, old.word)) @compileError(where ++ ": the old word '" ++ old.word ++ "' is still a word");
+            if (std.mem.eql(u8, word, old.now)) found = true;
+        }
+        if (!found) @compileError(where ++ ": '" ++ old.word ++ "' became '" ++ old.now ++ "', which is no word of it");
+    }
+    return olds[0..olds.len].*;
 }
 
 test {

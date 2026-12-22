@@ -17,6 +17,7 @@ const upgrade_ops = @import("../ops/upgrade_ops.zig");
 const ops_tests = @import("../ops/upgrade_ops_tests.zig");
 const store_testing = @import("../package/engine_store_testing.zig");
 const git = @import("../history/git.zig");
+const renamed_fixture = @import("../ecs/renamed_fixture.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
 const Fixture = window_keys_tests.Fixture;
@@ -177,6 +178,41 @@ test "/upgrade: the card tries the project on a copy, lists the differences wors
 
         try bench.fixture.chord(.escape, .none);
         try expect(!bench.card().open);
+    }
+}
+
+test "/upgrade: on this version already, the card offers the try when something is written the old way, and else says what `zigame upgrade` answers" {
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var bench: Bench = undefined;
+        try bench.init(scale, .{});
+        defer bench.deinit();
+        const session = bench.fixture.session;
+        var arena_state: std.heap.ArenaAllocator = .init(allocator);
+        defer arena_state.deinit();
+        const arena = arena_state.allocator();
+        try session.project.setManifestKey(allocator, "engine", "\"1.2.0\"");
+        try session.registry.register(renamed_fixture.grip);
+        session.upgrade_host.chain.registry = &session.registry;
+        try bench.openCard();
+        try expect(bench.harness.window().tags.get(upgrade_card.try_tag) == null);
+        const refused = try upgrade_ops.act(session, arena, .{});
+        try expectEqualStrings("refused", refused.state);
+        try expectEqualStrings("the project is already on zigame 1.2.0, and nothing in it is written the way an older one wrote it", refused.note);
+        try expectEqualStrings(refused.note, bench.card().nothing.?);
+        try bench.look("nothing");
+        try bench.fixture.chord(.escape, .none);
+
+        const path = try std.fs.path.join(arena, &.{ bench.fixture.root, "scripts", "hand.lua" });
+        try std.Io.Dir.cwd().createDirPath(io, std.fs.path.dirname(path).?);
+        try std.Io.Dir.cwd().writeFile(io, .{ .sub_path = path, .data = "function on_start(self) self:get(\"Clasp\").range = 1 end\n" });
+        try bench.openCard();
+        try bench.look("old-names");
+        try click(&bench.fixture, upgrade_card.try_tag);
+        try bench.waitFor("reported");
+        const steps = bench.card().answer.?.report.?.steps;
+        const did = steps[steps.len - 1].did;
+        try expectEqualStrings("the component Clasp is called Grip since zigame 1.2.0: 1 place in 1 file", did[0]);
+        try expectEqualStrings("Grip.range is called Grip.reach since zigame 1.2.0: 1 place in 1 file", did[1]);
     }
 }
 

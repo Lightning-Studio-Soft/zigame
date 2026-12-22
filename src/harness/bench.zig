@@ -18,6 +18,7 @@ const builtin = @import("builtin");
 const log = @import("../util/log.zig").scoped(.bench);
 const frame_spans = @import("frame_spans.zig");
 const trace = @import("../util/trace.zig");
+const formats = @import("../project/formats.zig");
 /// Which machine a baseline was recorded on (docs/TESTING.md).
 pub const machine = @import("machine.zig");
 
@@ -559,7 +560,7 @@ pub const Header = struct {
 
 /// The format version a baseline header is written with; a newer one is
 /// refused rather than half-read.
-pub const baseline_format: u32 = 1;
+pub const baseline_format: u32 = formats.released(.baseline);
 
 /// Where a project keeps its baseline.
 pub const baseline_path = "bench/baseline.json";
@@ -651,8 +652,7 @@ fn writeBaseline(json: *std.json.Stringify, baseline: Baseline) !void {
 /// The header first, so a person opening the file reads where the numbers
 /// came from before the numbers.
 fn writeHeader(json: *std.json.Stringify, header: *const Header) !void {
-    try json.objectField("zigame_bench_baseline");
-    try json.write(baseline_format);
+    try formats.write(json, .baseline);
     try json.objectField("recorded");
     try json.write(header.recorded.slice());
     try json.objectField("reason");
@@ -692,7 +692,13 @@ pub fn parseBaseline(allocator: std.mem.Allocator, text: []const u8) !Baseline {
     var parsed = try std.json.parseFromSlice(std.json.Value, allocator, text, .{});
     defer parsed.deinit();
     if (parsed.value != .object) return error.Malformed;
-    const object = parsed.value.object;
+    const document = formats.today(parsed.arena.allocator(), .baseline, parsed.value) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NoNumber => error.Malformed,
+        error.NewerFile => error.UnsupportedVersion,
+    };
+    if (document != .object) return error.Malformed;
+    const object = document.object;
     var baseline = Baseline{};
     if (object.get("ms_per_frame")) |value| baseline.ms_per_frame = asFloat(value);
     if (object.get("entities")) |value| baseline.entities = asCount(value);
@@ -708,10 +714,8 @@ pub fn parseBaseline(allocator: std.mem.Allocator, text: []const u8) !Baseline {
             baseline.systems[@backingInt(system)] = asFloat(entry.value_ptr.*);
         }
     }
-    if (object.get("zigame_bench_baseline")) |format| {
-        if (asCount(format) > baseline_format) return error.UnsupportedVersion;
-        baseline.header = try parseHeader(object);
-    }
+    // The first ones had no header, and no number to say so.
+    if (parsed.value.object.contains(formats.formatOf(.baseline).member)) baseline.header = try parseHeader(object);
     return baseline;
 }
 

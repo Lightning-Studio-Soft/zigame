@@ -254,6 +254,47 @@ test "tripo generate past the project's budget refuses with a sentence and sends
     try expectEqual(@as(u32, 0), fixture.tripo.uploads + fixture.tripo.creates);
 }
 
+test "tripo sends nothing while a file that says what was spent, or may be, cannot be read, and says which and why" {
+    const job_path = "art/tripo/lamp/job.json";
+    const newer_job = "{\"zigame_tripo_job\":2,\"name\":\"lamp\",\"preset\":\"prop\",\"cost\":{\"credits\":470},\"task_id\":\"lamp-1\"}";
+    for ([_]struct { []const u8, []const u8, []const u8 }{
+        .{ tripo.job.budget_path, "{\"zigame_tripo_budget\":2,\"credits\":10}", "its zigame_tripo_budget is 2, and this one reads up to 1" },
+        .{ tripo.job.budget_path, "{\"credits\":10", "not JSON" },
+        .{ tripo.job.budget_path, "{\"credits\":\"ten\"}", "no whole number of credits" },
+        .{ job_path, newer_job, "its zigame_tripo_job is 2, and this one reads up to 1" },
+        .{ job_path, "<<<<<<< HEAD", "not JSON" },
+        .{ job_path, "{\"zigame_tripo_job\":1,\"name\":\"lamp\"}", "not a job file zigame wrote" },
+    }) |case| {
+        var fixture: Fixture = undefined;
+        try fixture.init();
+        defer fixture.deinit();
+        try fixture.setKey("tsk_test_key");
+        try fixture.crate();
+        try fixture.write(case[0], case[1]);
+
+        var plan = try fixture.ops().tripoCheck(allocator, .{ .preset = "prop", .image = "art/refs/crate.png" });
+        defer plan.deinit();
+        try expectEqual(@as(u32, 0), plan.budget);
+        try expectEqual(@as(f64, 0), plan.budget_left);
+        const told = for (plan.findings) |finding| {
+            if (std.mem.eql(u8, finding.about, "budget")) break finding.sentence;
+        } else return error.NothingSaidOfTheBudget;
+        try expect(contains(told, case[0]));
+        try expect(contains(told, case[2]));
+
+        var refused = try fixture.generate(.{ .preset = "prop", .image = "art/refs/crate.png" });
+        defer refused.deinit();
+        try expect(contains(refused.refused, case[0]));
+        try expectEqual(@as(u32, 0), fixture.tripo.uploads + fixture.tripo.creates);
+
+        // The list says it too, beside what it could read.
+        var jobs = try fixture.ops().tripoJobs(allocator);
+        defer jobs.deinit();
+        try expect(contains(jobs.unread, case[0]));
+        try expect(contains(jobs.unread, case[2]));
+    }
+}
+
 test "tripo generate, poll, download and import a prop: job.json records the task, the options, the credits and the times" {
     var fixture: Fixture = undefined;
     try fixture.init();

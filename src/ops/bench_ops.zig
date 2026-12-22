@@ -8,6 +8,7 @@ const std = @import("std");
 const gpu_times = @import("gpu_times.zig");
 const api = @import("api.zig");
 const ops_mod = @import("ops.zig");
+const newer_file = @import("../project/newer_file.zig");
 const harness = @import("../harness/harness.zig");
 const log = @import("../util/log.zig").scoped(.bench);
 
@@ -99,8 +100,9 @@ pub fn resolve(session: *const Session, allocator: Allocator, request: api.Bench
         error.PathEscapesProject => return fail("bench: baseline is outside the project", named, error.InvalidField),
     };
     errdefer allocator.free(absolute);
-    if (request.write_baseline and !isBaselineOrMissing(session.io, allocator, absolute)) {
-        return fail("bench: baseline names a file that is not a bench baseline", named, error.InvalidField);
+    if (request.write_baseline) {
+        if (newer_file.leaves(allocator, session.io, "bench", .baseline, absolute, named)) return error.NewerFile;
+        if (!isBaselineOrMissing(session.io, allocator, absolute)) return fail("bench: baseline names a file that is not a bench baseline", named, error.InvalidField);
     }
     return absolute;
 }
@@ -126,7 +128,7 @@ pub fn read(session: *const Session, allocator: Allocator, absolute: []const u8,
     defer allocator.free(text);
     return bench.parseBaseline(allocator, text) catch |err| switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        error.UnsupportedVersion => fail("bench: the baseline was written by a newer zigame", shown, error.InvalidJson),
+        error.UnsupportedVersion => newer_file.refused(allocator, "bench", .baseline, shown, text),
         else => fail("bench: baseline is not valid JSON", shown, error.InvalidJson),
     };
 }

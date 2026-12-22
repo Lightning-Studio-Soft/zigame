@@ -5,6 +5,7 @@
 const std = @import("std");
 const project_mod = @import("project.zig");
 const manifest_mod = @import("manifest.zig");
+const behaviour = @import("behaviour.zig");
 const serialization = @import("../scene/serialization.zig");
 const prefab = @import("../scene/prefab.zig");
 const world_mod = @import("../ecs/world.zig");
@@ -82,6 +83,14 @@ const Collector = struct {
         try self.list.append(self.allocator, .{ .severity = severity, .message = message, .path = owned_path, .line = line });
     }
 
+    /// Whether something was said of the file at `path` that has `words` in it.
+    pub fn says(self: *const Collector, path: []const u8, words: []const u8) bool {
+        for (self.list.items) |item| {
+            if (std.mem.eql(u8, item.path orelse "", path) and std.mem.indexOf(u8, item.message, words) != null) return true;
+        }
+        return false;
+    }
+
     fn finish(self: *Collector) error{OutOfMemory}![]Diagnostic {
         return self.list.toOwnedSlice(self.allocator);
     }
@@ -135,6 +144,8 @@ pub fn validateProject(allocator: std.mem.Allocator, project: *const Project, re
     try checkPrefabs(allocator, &collector, project, registry);
     try checkPrompts(allocator, &collector, project);
     try checkPackages(allocator, &collector, project);
+    try @import("old_ways.zig").checkProject(allocator, &collector, project, registry);
+    try @import("newer_file.zig").checkProject(allocator, &collector, project);
 
     return collector.finish();
 }
@@ -179,7 +190,7 @@ fn checkPrompts(allocator: std.mem.Allocator, collector: *Collector, project: *c
     var found: [8]prompts.Problem = undefined;
     const count = try prompts.diagnose(allocator, bytes, &found);
     for (found[0..count]) |problem| {
-        var line: [192]u8 = undefined;
+        var line: [256]u8 = undefined;
         try collector.add(.warn, prompts.file_name, null, "{s}", .{problem.describe(&line)});
     }
     // The template's three in a game that has become something else: the
@@ -364,6 +375,12 @@ fn checkManifest(collector: *Collector, project: *const Project) error{OutOfMemo
     // (docs/RENDERING.md -> "Art styles").
     if (@import("art_styles.zig").manifestProblem(collector.allocator, project.manifest_text)) |problem| {
         try collector.add(.warn, path, null, "{s}", .{problem});
+    }
+    // What of its `behaviour` counts for nothing: the project opens without it.
+    var arena: std.heap.ArenaAllocator = .init(collector.allocator);
+    defer arena.deinit();
+    for (try behaviour.Said.in(manifest).problems(arena.allocator())) |problem| {
+        try collector.add(.warn, path, std.math.lossyCast(u32, manifest_mod.keyPlace(project.manifest_text, behaviour.key).line), "{s}", .{problem});
     }
     if (manifest.icon) |icon_path| {
         if (icon_path.len > 0) {

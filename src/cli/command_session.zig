@@ -12,6 +12,7 @@ const manifest_mod = @import("../project/manifest.zig");
 const trusted_projects = @import("../editor/trusted_projects.zig");
 const trust_open = @import("trust_open.zig");
 const scene_guard = @import("../ops/scene_guard.zig");
+const newer_file = @import("../project/newer_file.zig");
 
 const Session = ops_mod.Session;
 const Invocation = args_mod.Invocation;
@@ -234,6 +235,7 @@ pub fn describeOpsError(err: api.Error, out: *Writer) !u8 {
         error.InvalidComponent => "unknown component name (see `zigame schema <dir>`)",
         error.InvalidField => "a field or setting is not valid (the log above says which, and why)",
         error.InvalidJson => "malformed JSON",
+        error.NewerFile => "a newer zigame wrote that file (see the log above); it is left as it is",
         error.IoFailed => "file system failure (see the log above)",
         error.NotSupported => "not supported by this host",
         error.RenderFailed => "render failed",
@@ -255,6 +257,36 @@ pub fn outputPath(arena: std.mem.Allocator, project_root: []const u8, flag: []co
         },
         error.OutOfMemory => return error.OutOfMemory,
     };
+}
+
+/// `outputPath` of a recording. Null (having said why) when a newer zigame's
+/// recording is there: it is left as it is.
+pub fn recordingPath(arena: std.mem.Allocator, io: std.Io, project_root: []const u8, path: []const u8, out: *Writer) !?[]const u8 {
+    const absolute = (try outputPath(arena, project_root, "--record", path, out)) orelse return null;
+    var words: [newer_file.max_words]u8 = undefined;
+    const why = newer_file.why(arena, io, .replay, absolute, &words) orelse return absolute;
+    try out.print("zigame: --record {s}: {s}\n", .{ path, why });
+    return null;
+}
+
+test "a recording is not made over one a newer zigame made, and that is said before the run" {
+    const allocator = std.testing.allocator;
+    var arena: std.heap.ArenaAllocator = .init(allocator);
+    defer arena.deinit();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "newer.replay", .data = "{\"zigame_replay\":7}\n" });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "own.replay", .data = "{\"zigame_replay\":1}\n" });
+    var said = Writer.Allocating.init(allocator);
+    defer said.deinit();
+    for ([_][]const u8{ "own.replay", "none.replay" }) |path| {
+        try std.testing.expect(try recordingPath(arena.allocator(), std.testing.io, root, path, &said.writer) != null);
+    }
+    try std.testing.expectEqualStrings("", said.written());
+    try std.testing.expect(try recordingPath(arena.allocator(), std.testing.io, root, "newer.replay", &said.writer) == null);
+    try std.testing.expect(std.mem.indexOf(u8, said.written(), "--record newer.replay: a newer zigame wrote this replay (its zigame_replay is 7") != null);
 }
 
 /// The seven characters everything shows instead of a sha.

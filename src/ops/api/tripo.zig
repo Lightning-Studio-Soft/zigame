@@ -220,6 +220,9 @@ pub const TripoJobsResult = struct {
     budget: u32 = 0,
     /// What the jobs spent and hold.
     charged: f64 = 0,
+    /// The file that says what was spent, or may be, and cannot be read, and
+    /// why ("" when all of them can). `budget` is 0 then: nothing is sent.
+    unread: []const u8 = "",
     jobs: []const TripoJobRow = &.{},
     presets: []const TripoPresetRow = &.{},
 

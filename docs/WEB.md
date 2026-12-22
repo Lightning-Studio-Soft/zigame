@@ -893,7 +893,8 @@ which cannot import the design system; a test binary ships none and the build sa
 page's text will fall back to the browser's sans-serif); `game.tar` is
 `src/package/web_archive.zig` — `zigame-launch.json` first, then the project under `game/`,
 sorted, times zeroed, the folder bundle's skip rules (`.zigame/`, `.git/`, `dist/`, the agent
-files, `.blend` sources, signing certificates; a nested `.zigame/` or `.git/` never even entered).
+files, players' sample saves in `tests/saves/`, `.blend` sources, signing certificates; a nested
+`.zigame/` or `.git/` never even entered).
 
 **The module** is `--wasm <path>`, else `ZIGAME_WEB_WASM`, else `web/zigame.wasm` beside the
 running zigame's folder (`zig-out/web/` from `zig-out/bin/`, where `zig build web` puts it;

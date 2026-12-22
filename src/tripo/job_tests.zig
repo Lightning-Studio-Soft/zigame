@@ -43,9 +43,12 @@ test "tripo budget is the default until the project names one, and jobs count wh
     var arena_state = std.heap.ArenaAllocator.init(std.testing.allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
-    try expectEqual(job_mod.default_budget_credits, job_mod.parseBudget(arena, null));
-    try expectEqual(job_mod.default_budget_credits, job_mod.parseBudget(arena, "not json"));
-    try expectEqual(@as(u32, 120), job_mod.parseBudget(arena, try job_mod.renderBudget(arena, 120)));
+    try expectEqual(job_mod.default_budget_credits, (try job_mod.readBudget(arena, null)).credits);
+    try expectEqual(job_mod.default_budget_credits, (try job_mod.readBudget(arena, "{}")).credits);
+    try expectEqual(@as(u32, 120), (try job_mod.readBudget(arena, try job_mod.renderBudget(arena, 120))).credits);
+    for ([_][]const u8{ "", "not json", "[10]", "{\"credits\":-1}", "{\"zigame_tripo_budget\":2,\"credits\":10}" }) |text| {
+        try expect((try job_mod.readBudget(arena, text)).unread.len > 0);
+    }
 
     const prop = presets.find("prop").?;
     const base: job_mod.Job = .{ .name = "a", .preset = "prop", .endpoint = presets.image_endpoint, .options = prop.options, .expected_credits = 60 };

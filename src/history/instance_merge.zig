@@ -23,6 +23,8 @@ const sparse_set = @import("../ecs/sparse_set.zig");
 const registry_mod = @import("../ecs/component_registry.zig");
 const component_meta = @import("../ecs/component_meta.zig");
 const serialization = @import("../scene/serialization.zig");
+const old_names = @import("../scene/old_names.zig");
+const formats = @import("../project/formats.zig");
 
 const Allocator = std.mem.Allocator;
 const Value = std.json.Value;
@@ -44,9 +46,13 @@ const Document = struct {
     /// Null when `text` does not read as a scene whose ids are each one
     /// entity's.
     fn read(arena: Allocator, text: []const u8) Oom!?Document {
-        const root = std.json.parseFromSliceLeaky(Value, arena, text, .{ .parse_numbers = false }) catch |err| switch (err) {
+        const written = std.json.parseFromSliceLeaky(Value, arena, text, .{ .parse_numbers = false }) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             else => return null,
+        };
+        const root = formats.today(arena, .scene, written) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.NewerFile, error.NoNumber => return null,
         };
         if (root != .object) return null;
         return index(arena, root.object);
@@ -94,9 +100,13 @@ pub fn merge(
     main_text: []const u8,
     options: scene_merge.Options,
 ) Oom!scene_merge.Result {
-    const base: Document = if (base_text) |text| (try Document.read(arena, text)) orelse return .{ .fallback = "the base does not read as a scene" } else .{};
-    var lane = (try Document.read(arena, lane_text)) orelse return .{ .fallback = "the lane's file does not read as a scene" };
-    const main = (try Document.read(arena, main_text)) orelse return .{ .fallback = "the main copy's file does not read as a scene" };
+    // One copy may have been upgraded and another not: compared in one set of names.
+    const base: Document = if (base_text) |text|
+        (try Document.read(arena, try old_names.current(arena, registry, .entities, text))) orelse return .{ .fallback = "the base does not read as a scene" }
+    else
+        .{};
+    var lane = (try Document.read(arena, try old_names.current(arena, registry, .entities, lane_text))) orelse return .{ .fallback = "the lane's file does not read as a scene" };
+    const main = (try Document.read(arena, try old_names.current(arena, registry, .entities, main_text))) orelse return .{ .fallback = "the main copy's file does not read as a scene" };
 
     var m: Merger = .{ .arena = arena, .registry = registry, .options = options, .base = base, .lane = undefined, .main = main };
     var mapping: Mapping = .empty;

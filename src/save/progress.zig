@@ -32,12 +32,14 @@
 //! `git diff` of one reads. Pure: no I/O here; the Session reads and writes
 //! the file (`ops/gameflow_ops.zig`).
 const std = @import("std");
+const formats = @import("../project/formats.zig");
 
 const Stringify = std.json.Stringify;
 const Value = std.json.Value;
 
-/// The document version. A field whose meaning changes bumps it.
-pub const version: u32 = 1;
+/// The document's number: an older one is brought to it as it is read
+/// (`project/formats.zig`).
+pub const version: u32 = formats.released(.progress);
 
 /// The file, in the save folder.
 pub const file_name = "progress.json";
@@ -248,8 +250,7 @@ fn volumeLess(progress: *const Progress, left: u8, right: u8) bool {
 
 fn writeDocument(jws: *Stringify, progress: *const Progress, levels: []const u8, volumes: []const u8) Stringify.Error!void {
     try jws.beginObject();
-    try jws.objectField("zigame_progress");
-    try jws.write(version);
+    try formats.write(jws, .progress);
     try jws.objectField("levels");
     try jws.beginArray();
     for (levels) |index| {
@@ -302,16 +303,15 @@ pub fn parse(allocator: std.mem.Allocator, text: []const u8) Error!Progress {
         else => return error.NotProgress,
     };
     defer parsed.deinit();
-    const object = switch (parsed.value) {
+    const document = formats.today(parsed.arena.allocator(), .progress, parsed.value) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NoNumber => error.NotProgress,
+        error.NewerFile => error.UnsupportedVersion,
+    };
+    const object = switch (document) {
         .object => |object| object,
         else => return error.NotProgress,
     };
-    const declared: u32 = switch (object.get("zigame_progress") orelse return error.NotProgress) {
-        .integer => |number| std.math.cast(u32, number) orelse return error.NotProgress,
-        else => return error.NotProgress,
-    };
-    if (declared == 0) return error.NotProgress;
-    if (declared > version) return error.UnsupportedVersion;
 
     var progress = Progress{};
     if (object.get("levels")) |levels| switch (levels) {

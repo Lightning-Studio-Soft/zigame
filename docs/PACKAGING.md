@@ -1450,21 +1450,33 @@ yes on its approval card, every time) and `upgrade_report`. All of them call one
 
 1. It copies the project to `<cache>/zigame/upgrades/<name>-<16 hex of its path>/copy/`, beside
    `engines/`, leaving out `.git`, `.zigame`, `.zig-cache` and `zig-out`. The project is not
-   touched until you take it. A project has one try at a time.
+   touched until you take it. A project has one try at a time. A link to a file is copied as that
+   file. A project with a link to a folder is refused before anything is copied, as the copy would be
+   without that folder: put the folder itself in the link's place for the upgrade, and the link back
+   after.
 2. The project's own engine, from the store above, plays the copy and records:
    - a 640×360 picture of each scene;
    - each screen's layout at 1280×720;
    - the play tests;
    - each `.replay`, with the digest of every frame;
+   - each sample of a player's save, loaded as the game loads it (docs/PROJECT_FORMAT.md → "Sample
+     saves"; 1.0.0 can't, so there the new version's answer stands alone);
    - a 120-frame bench, with the most memory its process held.
-3. The copy is brought forward one version at a time, oldest first (`project/upgrade_migrate.zig`'s
-   chain; no version needs a change to a project's files yet). Then `engine` is set to the new
-   version. The report names every file each step changed.
+3. The copy is brought forward one version at a time, oldest first (`project/upgrade_migrate.zig`):
+   each file whose format changed is written anew, and so is each name that is another one now, in
+   the scenes, the scripts and `project.json` (docs/PROJECT_FORMAT.md → "Every file's number",
+   "When a name changes"). Then `engine` is set to the new version, and `behaviour` to the old one
+   where the two do something else with a game. The report names every file each step changed.
 4. The new engine plays the same things, and the two records are put side by side.
 
 Each engine runs as its own program on the copy. Each is told it was started for this
 (`ZIGAME_ENGINE_LAUNCH`), so it does not hand the copy on to another version. The project's code
 runs, so a project you have not trusted is refused (docs/PRIVACY.md → "Trusting a project").
+
+What the game writes while an engine plays it is no part of the upgrade. After each play the copy's
+`saves/`, `snapshots/` and `project.json` are put back as they were, also after one that was ended
+midway, so both engines start from the same saves, and taking the upgrade leaves your own saves as
+they are.
 
 **The report** lists the differences worst first, as words, or as JSON with `--json`. The agent's
 answer gives the worst ones that fit its budget, 12 at most, with long sentences cut, unless it
@@ -1472,16 +1484,26 @@ asks for `detail`.
 
 | Severity | What it means |
 | --- | --- |
-| broken | A test that passed fails, or a scene, screen or bench that ran cannot. |
-| diverged | A replay plays differently. The report gives the first frame that differs. |
+| broken | A test that passed fails, or a scene, screen or bench that ran cannot. A sample save doesn't load, or loses something the old version kept. |
+| diverged | A replay plays differently: the report gives the first frame that differs. A sample save the old version couldn't be asked about loses something. |
 | looks | A picture differs past the tolerance a project's own pictures have (`t.expect_golden`'s, docs/TESTING.md → "Pictures"), or a widget moved or changed size by more than 1 px. |
 | slower | A frame takes more than 20% and 0.25 ms longer, or the process holds more than 20% and 8 MB more memory. |
 | note | Nothing lost: a test that now passes, a faster frame, a file brought forward, a fix made in the copy. |
+
+**What it keeps as it was.** Under the differences the report lists each behaviour the new version
+changed and the project keeps, with what each way does, and the command that turns it on:
+`zigame behaviour <dir> on <name>` (docs/PROJECT_FORMAT.md → "Behaviour"). So an upgrade changes how
+the game plays only where the report says so. A name it could not be sure of in a script is listed
+too, with its line, and stays as it was.
 
 **When the project's engine is not on this computer**, nothing is downloaded. The new engine plays
 the copy alone, and the report says it is one-sided and how to get the old engine
 (`zigame engine fetch 1.0.0`, with its size). It then names what fails on the new side by itself: a
 failing test, a replay that leaves its recording, a scene that cannot be drawn.
+
+**Closing zigame ends a try**, with the engine that plays. What that side had played is not kept, as
+half of it would read as a difference. The report then says how to go on: `again` plays the copy anew,
+and a try that was still on the old engine is left and started again.
 
 **Fixing it in the copy.** Fix what the report names in `copy/`; the path is in the report. Then run
 `again`. The new engine plays the copy again, the old engine's record is kept, and the report names
@@ -1495,7 +1517,24 @@ Undo of the upgrade keeps them. Taking it is refused, with nothing written, in t
 - the game is playing;
 - the project has no checkpoints yet;
 - a file it would write was changed in the project since the copy was made. Leave the try and start
-  again.
+  again;
+- git ignores `project.json`, so no checkpoint could bring the old version back.
+
+Any other file that git ignores is left as it is, for the same reason, and the answer names it. So is
+a file that is a link in the project: what it leads to may belong to others too. The new version reads
+both as they are.
+
+An upgrade is written whole or not at all. When a file can't be written, or git makes no checkpoint
+of them, every file is put back as it was, and the answer says why. The copy stays: take it again
+once the cause is gone. If zigame itself is ended while it writes, the next `zigame upgrade` of the
+project puts the files back before it does anything else. A file you changed in between stays as you
+left it, and the answer names it.
+
+A file keeps its permissions, so a script that could be run still can be. `project.json` keeps its
+lines, spaces and numbers as they are written; only what the upgrade changes in it is new. JSON lets
+an object say the same key twice, which some people use for comments, but writing the file anew can
+keep only one of the two. So an upgrade of such a project is refused before anything is copied, with
+the key and its lines: give one of them another name.
 
 Undo of an upgrade brings back every file, and `engine` with them, so the project runs on its old
 version again (docs/HISTORY.md).

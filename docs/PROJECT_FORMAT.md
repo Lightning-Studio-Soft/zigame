@@ -43,6 +43,7 @@ MyGame/
   snapshots/*.json    the LIVE world saved mid-play (`zigame snapshot`), so a late level can be tested
                       without playing from the start — a scene file like any other, and committed
   tests/*.lua         the project's play tests (`zigame test`) — docs/TESTING.md
+  tests/saves/*.json  optional: players' saved games the game must still open — see "Sample saves"
   src/root.zig        optional: NATIVE CODE — components and systems in Zig, built by the pinned
                       compiler into a library the registry takes like built-ins — see "Native code"
   prompts.json        optional: {"prompts": ["...", ...]} — the example prompts the editor's empty chat
@@ -582,11 +583,130 @@ A development build (one built without `-Drelease=true`) opens every project its
   reverts (docs/PACKAGING.md → "Upgrading a project").
 - What is said about versions goes to stderr, so a script reads only the command's own answer.
 - The commands about zigame itself (`new`, `docs`, `update`, `runtimes`, `engine`, `trust`,
-  `signing`, `turbo`) are always the zigame you started, and so is `upgrade`, which plays the
-  project on both versions.
+  `signing`, `turbo`) are always the zigame you started, and so are `upgrade`, which plays the
+  project on both versions, and `behaviour` and `saves`, which ask about this version.
 
 Where the versions are kept, and how one is checked: docs/PACKAGING.md → "Engines kept side by
 side".
+
+### Every file's number
+
+Every kind of project file zigame writes has a number. It is 1, and one more each time what the
+file says changes so that an older reader would get it wrong. A field that is only added doesn't
+count: a reader that doesn't know it leaves it out, and a file without it gets its default.
+
+- **An older file opens.** Its reader takes it through each change since, in memory, and leaves
+  the file alone. So a player's save, a package and a project nobody upgraded all work.
+- **`zigame upgrade` writes the project's own files anew**, by the same steps. A byte that no step
+  changes stays as you wrote it: spacing, order, blank lines.
+- **A newer file is refused in words**, with its number and the one this zigame reads up to, and
+  is left as it is ("A file this zigame cannot read"). Whatever would write in its place looks at
+  the number of the file that is there first (`src/project/newer_file.zig`): a save slot, a
+  player's progress, a snapshot, a baseline, a recording, every file of the project. It writes
+  nothing, and says why. `zigame check` names each such file.
+
+Nothing 1.0.0 wrote has changed since, so every number is 1 today. 1.0.0 gave some kinds a number
+and others none. A file with none is a 1, and those kinds say theirs from 2 on.
+
+| Kind of file | Its number's key |
+| --- | --- |
+| scene, prefab, screen | `zigame_scene` |
+| saved game, player's progress | `zigame_save`, `zigame_progress` |
+| snapshot, replay (its first line) | `zigame_snapshot`, `zigame_replay` |
+| Tripo job | `zigame_tripo_job` |
+| bench baseline, tile set, terrain edits | `zigame_bench_baseline`, `version`, `version`; may be left out |
+| `project.json`, `strings.json`, `prompts.json`, `credits.json`, a package's `package.json` | `zigame_project`, `zigame_strings`, `zigame_prompts`, `zigame_credits`, `zigame_package`; from 2 on |
+| material, state machine, a fighter's moves, generator graph, sound recipe | `zigame_material`, `zigame_states`, `zigame_moves`, `zigame_generator`, `zigame_recipe`; from 2 on |
+| `*.import.json`, art export, Tripo budget | `zigame_import`, `zigame_export`, `zigame_tripo_budget`; from 2 on |
+
+What zigame makes again by itself (`.zigame/`) and what it keeps for you outside a project, such as
+the folders you trust and your permission rules, isn't in this table.
+
+**To change what a file says** (in zigame's own code), add a step to `formats.steps`
+(`src/project/formats.zig`): the format, the version that brings it, one line for the upgrade's
+report, and a function that makes an older parsed file into a newer one. The number follows from
+the steps, so it can't go up without the way there. A step is never deleted. A file each kind
+wrote with 1.0.0 is kept in `tests/museum/` and has to open for good.
+
+### When a name changes
+
+A component, a field, a row table, a word, a key of `project.json`, a function of the script API,
+a tool, its argument, a command or a flag that gets another name **keeps the old one**. Files,
+scripts, commands and agents that say it go on working, and zigame writes the new one.
+
+- **It is said once**, where the old name came in: the log, with the script's line; a command's
+  stderr; the answer of a tool.
+- **`zigame check` lists every use** in the project, with its line and today's name.
+- **`zigame upgrade` rewrites them.** In a scene, a prefab, a screen, a one-component file and
+  `project.json` it changes the name's own bytes and nothing else. A list of names that would be
+  longer than its field holds stays as it is, and `zigame check` says so. A script is read by a parser
+  and never searched, so the same word in a comment, a string or a table of the game's own stays.
+  Where it can't be sure (`thing:get("Clasp")` may be the game's own inventory, and `defaults` may
+  stand for the component in `(hand:get("Clasp") or defaults).range`), it leaves the line and lists
+  it for you. It does the same with a comparison with an old word there, since the engine answers
+  today's. A script that isn't Lua and a file over 64 MB are listed as not looked at.
+- **A copy that a script makes with `pairs`** of a component's table has today's field names alone: an
+  old one read from it gives nil, and nothing lists that.
+- **A permission rule** in `.claude/settings.json` that names a tool is rewritten too, since a rule
+  is matched against today's names and an old one would allow or refuse nothing. In
+  `.claude/settings.local.json` it is listed and stays: no checkpoint has that file, so Undo could
+  not bring it back. A tool in `.codex/` or `.gemini/` is listed too, and yours to change. So is a
+  command in a shell script or a workflow, which still works.
+- **A package's files** are its author's and are never rewritten; they go on working.
+
+A file that says both names means the new one, and of two old names of one thing the newer counts. Only
+a callback goes the other way: a script that has the old name was written before the new one was the
+engine's, so it is a function of the script's own. No name of 1.0.0 has changed so far.
+
+**To rename something** (in zigame's own code), say the old name beside the new one, with the
+version that changes it:
+
+| What | Where, and how |
+| --- | --- |
+| a component, a field, a row table | its `meta`, `FieldDescriptor` or `RowsDescriptor`: `.was = &.{.{ .name = "range", .since = "1.2.0" }}` |
+| a word of an enum field | in the enum: `pub const was = [_]old_name.OldWord{.{ .word = "fast", .now = "quick", .since = "1.2.0" }}` |
+| a key of `project.json` | in the struct that holds it: `pub const was = [_]old_keys.Was{…}` (`src/project/old_keys.zig`) |
+| a tool, an argument, its word | the tool's row: `.was`, `.old_arguments`, `.old_words` (`src/ops/api/tool_table.zig`) |
+| a command, a flag, a flag's word | its row in `args.usage_lines`: `.old_commands`, `.old_flags` (`src/cli/old_commands.zig`) |
+| a function, a method or a callback of the script API | a row of `old_lua_names.names` (`src/scripting/old_lua_names.zig`) |
+
+A renamed field keeps its type, its default and its meaning. Anything more is a step of the
+format, or a switch: the next section.
+
+### Behaviour
+
+When a newer zigame does something else with the same game, a game finished before that goes on as
+it was until somebody turns the change on. Every such change has a name, and `project.json` says
+whose behaviour the project has:
+
+```json
+"engine": "1.1.0",
+"behaviour": { "as": "1.0.0", "strict_save_keys": true }
+```
+
+- **No `behaviour`** is the behaviour of the project's `engine`, so a new project has the newest.
+- **`as`** is another version's. `zigame upgrade` writes the one it moved the project from, when
+  something changed between the two; its report lists each change with what it did and what it does.
+- **A change's own name** turns that one on or off, whatever the version says.
+
+```bash
+zigame behaviour <dir>                        # each change: on or off, and what both ways do
+zigame behaviour <dir> on strict_save_keys    # turn one on; `off` turns it back, `all` is all of them
+```
+
+Turning one is one `edit:` checkpoint, so Undo turns it back. The tools are `get_behaviour` and
+`set_behaviour`, which asks the person. `zigame check` names what it can't use in the block: a
+name nobody has, a version that is none. The project opens without it.
+
+| Change | On | Off |
+| --- | --- | --- |
+| `strict_save_keys` (1.1.0) | loading a save puts a saved entity back onto the scene's only when both have the same `Persist` key, or both have none | a saved entity with no key goes onto whatever `Persist` entity has its id in the scene, and one with a key onto one without |
+| `keep_new_variables` (1.1.0) | loading a save from before the game had a variable gives that variable the value the scene starts with | loading a save takes away every variable the save doesn't know, so a script that asks for one the game has gained since finds none |
+
+A crash, a wrong message or a file nothing could read is fixed for every project: no game was built
+on it. **To add a change** (in zigame's own code), add a row to `behaviour.table` and a field to
+`behaviour.Set` (`src/project/behaviour.zig`), and ask `behaviour.of(manifest)` where the code
+goes two ways. The old way stays in the code, and a row is never deleted.
 
 ### Sibling order
 
@@ -1421,6 +1541,10 @@ chose:
 }
 ```
 
+Progress a newer zigame wrote (a player went back to an older version of the game) stays as it is.
+The game plays on from nothing earned, what the player does then is forgotten when it closes, and
+the log says so once.
+
 - Keyed by scene file, sorted, deterministic bytes, versioned (a newer file is refused by name, a
   hand edit's slip is skipped). `rename_scene` rewrites it like a save.
 - **Not a save slot**: `progress` is the one name no slot may have, so the slot picker never lists it
@@ -2134,8 +2258,9 @@ lives).
 ```json
 {
   "zigame_save": 1,
-  "engine": "1.0.0",
+  "engine": "1.1.0",
   "project": "My Game",
+  "version": "1.2.0",
   "scene": "scenes/main.json",
   "playtime": 91.4,
   "variables": { "vars": [ { "name": "coins", "number": 7, "…": "…" } ] },
@@ -2173,7 +2298,9 @@ lives).
   `load_game` switches back to that scene (preserving `.playing` state) and restores
   simulation `elapsed` time and physics state. Every entity in the document is matched
   first by live id (if unclaimed and its `Persist.key` is the row's, so no key matches only
-  no key: an entity that took a destroyed one's id is not that entity), falling back to a
+  no key: an entity that took a destroyed one's id is not that entity; this is
+  `strict_save_keys`, which a game from 1.0.0 keeps off until you turn it on, "Behaviour"),
+  falling back to a
   unique `Persist.key` match (never overwriting unrelated non-`Persist` entities), or
   created at its id, or at an id no entity has had when that one is taken; every row's
   entity comes back an active `Persist` carrying the row's `key`, whatever the row's
@@ -2181,20 +2308,27 @@ lives).
   save), so the next load matches the entity the same way; parent-child hierarchy links
   are restored in a second pass after all entities exist; a
   `Persist` entity the save does **not** mention is destroyed, because it did not exist when
-  the player saved. An entity marked `Persist.active = false` is out of both halves — the
-  file and the sweep. Optional `"script_states"`, `"procgen"` (edit logs), and `"crowds"`
+  the player saved. A game variable it does not mention has the value the scene starts with,
+  because the game gained it since (`keep_new_variables`, off for a game from 1.0.0). An entity marked
+  `Persist.active = false` is out of both halves — the file and the sweep.
+  Optional `"script_states"`, `"procgen"` (edit logs), and `"crowds"`
   sections persist JSON-serializable Lua `self.state`, live voxel edits, and crowd rows when
   present (omitted when empty for byte-exact compatibility). Crowd rows come back under the
   id the load gave each crowd entity, and a `"crowds"` blob that fails any check restores no
   crowd at all (`Crowds.restoreMapped`). Calling `zigame.save.read(slot)`
   from Lua defers the load until right after the script update step so scripts never mutate
   their own live state mid-callback.
-- **Versioned, with a migration hook.** `zigame_save` is the document version;
-  `save.migrate` brings an older document forward before anything is applied and
-  a newer one is refused by name. Adding a field is not a migration (unknown
-  keys are ignored and a missing one takes its default); a field whose meaning
-  changed is. A component this build does not have is skipped with one warning,
-  so an older engine still loads a newer game's save.
+- **It opens in every later version.** `zigame_save` is the file's number: an
+  older one is brought forward in memory before anything is applied, and a newer
+  one is refused in words and never saved over ("Every file's number"). A component or a field that
+  was renamed is read by its old name ("When a name changes"). A component this
+  build does not have is skipped with one warning, so an older engine still loads
+  a newer game's save.
+- **The game's own data is the game's to bring forward.** `version` is the
+  game's own `version` in `project.json` when it was saved (left out when it has
+  none), and `zigame.save.on_load(fn)` tells a script what the save said once it
+  is loaded: its `coins` that are `gold` now, an item that became two
+  (docs/SCRIPTING.md → "Saving the game").
 - **A stranger's save is refused, never crashed on.** A file nested deeper than
   64 arrays and objects is not a save (`util/json_depth.zig`; a script's state
   stops at 32 tables): std's JSON writer, which writes `script_states` back
@@ -2226,6 +2360,48 @@ keyboard and gamepad — docs/UI.md → "Saved games: the slot picker". It reads
 two game templates ship one (Continue and a list of three on the title, Save on the
 pause menu); the top-down game persists its pickups (the `coins` variable comes with
 every save), the platformer its player.
+
+## Sample saves
+
+Once people play a game, their saves have to open in every later version of it. Loading goes on
+past what it has no place for, because half a saved game is worth more to a player than none, and
+says so only in the log. So keep a few of the players' saves in the project, and let zigame say
+what each one loses before a player finds out:
+
+```bash
+zigame saves <dir>                         # the saved games of the project
+zigame saves <dir> keep slot1 --name v1    # copy one to tests/saves/v1.json; `progress` keeps the player's progress
+zigame saves <dir> check                   # load every sample as a player's game does; exit 1 when one loses something
+```
+
+A **check** starts the game at its start scene, loads the sample as Continue would, lets the
+scripts bring it forward (`zigame.save.on_load`), plays ten frames, and compares what the game would
+save then with what the sample said. It names each value that is gone or different and, where the
+loader knows, why:
+
+```
+tests/saves/v1.json: a saved game of scenes/main.json, 12 entities, by zigame 1.0.0 (the game's 1.2.0)
+  lost: Hero: Health: Health has no field "armor", so none of it is read
+  lost: Enemy and 2 more: Weather: the game has no such component
+  lost: Guard: a load takes the scene's own away and makes a new one, without Spear, which is under it in the scene: its key was "guard" and is "guard-1" now
+  taken away, as the player used it up or the game has gained it since: Coin, Lantern
+```
+
+A save finds an entity of the scene by its `Persist` key, or by its id when it has none. So a key
+you rename, or an entity with no key that you make again, is one that old saves no longer find: the
+scene's own is destroyed, a new one is made from the save, and what the scene has under it stays
+behind. Give it its old key or id back. The check can't be certain where neither has a key and
+nothing is under it, because a thing the player picked up and dropped again looks the same. Then it
+says so in the last line, `Key (the save makes one of its own)`, and counts no loss.
+
+- **`zigame upgrade` does the same** with the new version, before you take it, and the report says
+  what each sample loses there. What the old version lost of it too is only a note.
+- **Nothing of yours is touched.** What the game saves during a check goes to a folder of its own,
+  deleted after it, and its progress nowhere.
+- The tools are `keep_save`, which asks the person, and `check_saves`. A call checks 64 samples at
+  most.
+- A sample is a player's file. Take out what is personal before you commit one: a name they typed,
+  a chat, anything a script kept in `self.state`. A packaged game never carries `tests/saves/`.
 
 ## Per-user files (outside any project)
 
@@ -3021,7 +3197,7 @@ what worked keeps working:
 its type, range, words and default, written from that release's own code and never changed
 afterwards. `zig build test` compares this engine with every release of its major version and
 fails on a line that is gone or narrower, naming it (`src/surface/compare.zig` has the rules).
-To change such a thing, add the new name beside the old one and keep the old one working.
+A thing gets a better name by saying the old one beside it ("When a name changes").
 A pre-release (`1.1.0-rc.1`) promises nothing, so it has no file and no museum games: `surface
 -- release` refuses it, and the release it leads to freezes what that release ships.
 
@@ -3031,9 +3207,11 @@ tools/zig build surface -- print      # this engine's whole surface
 tools/zig build surface -- release    # write src/surface/<version>.txt, in the release's commit
 ```
 
+The surface is names. What a file means is its format's number ("Every file's number"), and what
+zigame does with a finished game is a behaviour the project keeps ("Behaviour").
+
 Not covered: titles, descriptions and the editor's look, the Zig API a native game imports
-(its ABI number is), a flag `zigame --help` does not show, and how a game feels or looks when
-a fix changes it.
+(its ABI number is), and a flag `zigame --help` does not show.
 
 ## Validation (`zigame check`)
 
@@ -3060,6 +3238,11 @@ a fix changes it.
   nothing bound to it and for an axis action with no stick or trigger, which a
   gamepad could never drive;
 - a `save_game` / `load_game` reaction row whose slot is not a slot name;
+- what an older zigame wrote and this one still reads: a file of an older format, and every old
+  name of a component, a field, a word, a key, a tool, a command or a script function, each with
+  its line and today's name; `zigame upgrade` rewrites them ("When a name changes");
+- the `behaviour` block: a name this zigame has no change for, or a version that is none
+  ("Behaviour");
 - **prefabs**: every scene loads with its instances expanded, so an instance naming a prefab
   that does not exist, a prefab that contains itself, or an override of an unknown component
   or field is an error AT THE INSTANCE'S LINE (`scenes/level.json:5: error: entity 4: prefab

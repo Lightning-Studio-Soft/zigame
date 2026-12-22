@@ -599,7 +599,10 @@ and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe i
 - **The budget** is the project's own cap, `art/tripo/budget.json`
   (`{"credits": N}`), 500 credits until the person names one. Only the person sets it
   (`zigame tripo <dir> budget N`); `tripo_generate` refuses a job whose expected
-  cost is more than what is left, and says so.
+  cost is more than what is left, and says so. A budget or a job of the project
+  that cannot be read (broken, or a newer zigame's) stops every send, as nobody
+  can say what is left: `tripo_check`, `tripo_jobs` (`unread`) and `zigame check`
+  name the file and why.
 - **A refusal is an answer**, never an error, with its sentence for the person:
   no key; a key Tripo refuses (401); too few credits on the account (403, code
   2010); a rate or concurrency limit (429); a picture Tripo will not take (code

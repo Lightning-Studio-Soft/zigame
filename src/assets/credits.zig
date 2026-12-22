@@ -30,6 +30,7 @@
 //! Core layer: `std.json` and `project/` only.
 const std = @import("std");
 const project_mod = @import("../project/project.zig");
+const formats = @import("../project/formats.zig");
 const asset_path = @import("asset_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 
@@ -314,7 +315,7 @@ pub const Credits = struct {
         var document: std.Io.Writer.Allocating = .init(allocator);
         errdefer document.deinit();
         writeJson(&document.writer, self.entries.items) catch return error.OutOfMemory;
-        return document.toOwnedSlice();
+        return formats.stamp(allocator, .credits, try document.toOwnedSlice());
     }
 
     /// `CREDITS.md`: one section per record, in path order, each naming the
@@ -367,16 +368,22 @@ pub fn parse(allocator: Allocator, json: []const u8, diag: *Diag) ParseError!Cre
         diag.set("expected a JSON object with a \"credits\" list", .{});
         return error.InvalidJson;
     }
+    const document = formats.today(parsed.arena.allocator(), .credits, parsed.value) catch |err| {
+        if (err == error.OutOfMemory) return error.OutOfMemory;
+        var words: [256]u8 = undefined;
+        diag.set("{s}", .{formats.why(&words, .credits, parsed.value, err)});
+        return error.InvalidJson;
+    };
     var credits = Credits.init(allocator);
     errdefer credits.deinit();
-    var keys = parsed.value.object.iterator();
+    var keys = document.object.iterator();
     while (keys.next()) |top| {
         if (!std.mem.eql(u8, top.key_ptr.*, "credits")) {
             diag.set("unknown key \"{s}\" (only \"credits\")", .{top.key_ptr.*});
             return error.InvalidField;
         }
     }
-    const list = parsed.value.object.get("credits") orelse return credits;
+    const list = document.object.get("credits") orelse return credits;
     if (list != .array) {
         diag.set("\"credits\" must be a list", .{});
         return error.InvalidJson;

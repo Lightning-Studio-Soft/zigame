@@ -563,6 +563,8 @@ zig-out/bin/zigame run <dir> [--headless] [--seconds N] [--record out.replay] [-
                                                # PROJECT (not the shell), and may not climb out with `..` — the rule `screenshot --out` has.
                                                # --replay is the `replay` op: it runs in a SECOND Session on the same project, so a
                                                # live world (the editor's, a `zigame mcp` host's) is never touched by reproducing a bug;
+                                               # a recording another zigame made is played by that version when it is on this computer
+                                               # (docs/TESTING.md -> "Who plays a recording"; --this-engine plays it on this one);
                                                # --replay --watch instead plays it in THIS window in real time and ends on the same final
                                                # digest. Every 5 s the window logs its pacing line (frame intervals, steps per frame, how
                                                # evenly the picture moved — docs/RENDERING.md -> "Smooth motion")
@@ -636,6 +638,17 @@ zig-out/bin/zigame upgrade <dir> again|report|take|leave [--json]
                                                # the try's next step: again plays the copy again after a fix made in it, report
                                                # prints what it found, take writes it into the project (refused while the game plays
                                                # or when a file it changes was changed in the project since), leave deletes the copy
+zig-out/bin/zigame behaviour <dir> [ls] [--json]
+                                               # what this zigame does otherwise than an older one with the same game: each change by
+                                               # name, whether the project has it, and what both ways do. An upgraded project keeps the
+                                               # old way until you turn one on (docs/PROJECT_FORMAT.md -> "Behaviour")
+zig-out/bin/zigame behaviour <dir> on|off <name|all> [--json]   # turn one, or all, on or off as ONE edit: checkpoint
+zig-out/bin/zigame saves <dir> [ls] [--json]   # the project's saved games, the newest first
+zig-out/bin/zigame saves <dir> keep <slot|progress> [--name <name>]   # copy one to tests/saves/ as a sample every later version
+                                               # has to open (docs/PROJECT_FORMAT.md -> "Sample saves")
+zig-out/bin/zigame saves <dir> check [<name>] [--json]
+                                               # load each sample as a player's game does, let the scripts bring it forward
+                                               # (zigame.save.on_load), and say what is lost; exit 1 when one does not load whole
 zig-out/bin/zigame publish-workflow <dir> [--targets windows-x86_64,linux-x86_64,macos-aarch64] [--sign] [--force] [--json]
                                                # "Publish from GitHub" (the write_publish_workflow op/tool): writes
                                                # .github/workflows/zigame-publish.yml — on every v* tag, one job per PINNED

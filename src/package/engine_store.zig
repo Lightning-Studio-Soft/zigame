@@ -518,11 +518,13 @@ fn partialPath(arena: Allocator, io: std.Io, path: []const u8) Allocator.Error![
     return std.fmt.allocPrint(arena, "{s}.partial-{x}", .{ path, nonce });
 }
 
-/// Write `bytes` so that a reader sees the old file or the new one.
+/// Write `bytes` so that a reader sees the old file or the new one. A file that
+/// is there keeps its permissions: a script stays a program.
 pub fn writeWhole(arena: Allocator, io: std.Io, path: []const u8, bytes: []const u8) !void {
     const partial = try partialPath(arena, io, path);
     errdefer Dir.cwd().deleteFile(io, partial) catch {};
-    try Dir.cwd().writeFile(io, .{ .sub_path = partial, .data = bytes });
+    const permissions: std.Io.File.Permissions = if (Dir.cwd().statFile(io, path, .{})) |stat| stat.permissions else |_| .default_file;
+    try Dir.cwd().writeFile(io, .{ .sub_path = partial, .data = bytes, .flags = .{ .permissions = permissions } });
     try Dir.cwd().rename(partial, Dir.cwd(), path, io);
 }
 

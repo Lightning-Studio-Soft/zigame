@@ -380,14 +380,14 @@ pub fn setInputMap(ctx: Context, args: Args, out: *Stringify) CallError!void {
 /// `save_game`: write the game's state to a slot.
 pub fn saveGame(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const slot = try args.requiredString("slot");
-    ctx.ops.saveGame(.{ .slot = slot }) catch |err| return writeOpsError(out, err);
+    ctx.ops.saveGame(.{ .slot = slot }) catch |err| return writeRefusal(ctx, out, "save", err);
     try writeSentence(ctx, out, "Saved to {s}.", .{slot});
 }
 
 /// `load_game`: read a slot back into the live world.
 pub fn loadGame(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const slot = try args.requiredString("slot");
-    ctx.ops.loadGame(slot) catch |err| return writeOpsError(out, err);
+    ctx.ops.loadGame(slot) catch |err| return writeRefusal(ctx, out, "load", err);
     try writeSentence(ctx, out, "Loaded {s}.", .{slot});
 }
 
@@ -411,10 +411,30 @@ pub fn startLevel(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try writeSentence(ctx, out, "Level started{s}{s}; get_progress says which, and how far.", .{ if (level.len == 0) "" else ": ", level });
 }
 
+/// `keep_save`: a saved game, or the player's progress, kept as a sample.
+pub fn keepSave(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const slot = try args.requiredString("slot");
+    const json = ctx.ops.sampleSaves(ctx.arena, .{ .action = .keep, .slot = slot, .name = try args.optionalString("name") }) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
+/// `check_saves`: the samples loaded as a player's game loads them, and what
+/// is lost.
+pub fn checkSaves(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const detail = try args.optionalBool("detail") orelse false;
+    const json = ctx.ops.sampleSaves(ctx.arena, .{ .action = .check, .name = try args.optionalString("name"), .detail = detail }) catch |err| return writeOpsError(out, err);
+    try writeTextResult(out, json);
+}
+
 /// `list_saves`: what a slot picker shows.
 pub fn listSaves(ctx: Context, out: *Stringify) CallError!void {
     const rows = ctx.ops.listSaves(ctx.arena) catch |err| return writeOpsError(out, err);
-    var text: std.Io.Writer.Allocating = .init(ctx.arena);
+    try writeTextResult(out, try savesJson(ctx.arena, rows));
+}
+
+/// The slots as JSON: what `list_saves` and `zigame saves ls --json` answer.
+pub fn savesJson(arena: std.mem.Allocator, rows: []const api.SaveSummary) error{OutOfMemory}![]const u8 {
+    var text: std.Io.Writer.Allocating = .init(arena);
     var json: Stringify = .{ .writer = &text.writer, .options = .{ .whitespace = .indent_2 } };
     json.beginArray() catch return error.OutOfMemory;
     for (rows) |row| {
@@ -440,7 +460,7 @@ pub fn listSaves(ctx: Context, out: *Stringify) CallError!void {
         json.endObject() catch return error.OutOfMemory;
     }
     json.endArray() catch return error.OutOfMemory;
-    try writeTextResult(out, text.written());
+    return text.written();
 }
 
 /// `get_variables`: the whole table as JSON, with the descriptions, so the

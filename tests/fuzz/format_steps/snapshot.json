@@ -1,0 +1,6 @@
+{
+  "zigame_snapshot": 1,
+  "scene": "scenes/main.json",
+  "world": { "zigame_scene": 1, "things": [ { "id": 7, "name": "Boss" } ] },
+  "frame": 1200
+}

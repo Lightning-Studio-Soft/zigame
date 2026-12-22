@@ -1,0 +1,5 @@
+{
+  "name": "Keys",
+  "engine": "1.0.0",
+  "default_scene": "scenes/main.json"
+}

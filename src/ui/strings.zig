@@ -18,6 +18,8 @@
 //! The file is written back sorted by key with two-space indentation, so a
 //! table edited by the CLI, by the agent and by hand is the same bytes.
 const std = @import("std");
+const formats = @import("../project/formats.zig");
+const newer_file = @import("../project/newer_file.zig");
 
 /// The file, relative to the project root.
 pub const file_name = "strings.json";
@@ -117,7 +119,16 @@ fn lessThan(_: void, left: Entry, right: Entry) bool {
     return std.mem.lessThan(u8, left.key, right.key);
 }
 
-pub const ParseError = error{ NotJson, OutOfMemory };
+pub const ParseError = error{ NotJson, NewerFile, OutOfMemory };
+
+/// What is wrong with the `bytes` of a file `fromJson` refused, in words.
+pub fn whyNot(refused: ParseError, allocator: std.mem.Allocator, bytes: []const u8, buffer: *[newer_file.max_words]u8) []const u8 {
+    return switch (refused) {
+        error.NotJson => "a flat JSON object of key → line is expected",
+        error.NewerFile => newer_file.inText(allocator, .strings, bytes, buffer) orelse "a newer zigame wrote it",
+        error.OutOfMemory => "out of memory",
+    };
+}
 
 /// An empty table (a project with no `strings.json`).
 pub fn empty(allocator: std.mem.Allocator) Table {
@@ -134,7 +145,12 @@ pub fn fromJson(allocator: std.mem.Allocator, bytes: []const u8) ParseError!Tabl
         else => return error.NotJson,
     };
     defer parsed.deinit();
-    const object = switch (parsed.value) {
+    const document = formats.today(parsed.arena.allocator(), .strings, parsed.value) catch |err| switch (err) {
+        error.OutOfMemory => return error.OutOfMemory,
+        error.NewerFile => return error.NewerFile,
+        error.NoNumber => parsed.value,
+    };
+    const object = switch (document) {
         .object => |map| map,
         else => return error.NotJson,
     };
@@ -153,11 +169,13 @@ pub fn fromJson(allocator: std.mem.Allocator, bytes: []const u8) ParseError!Tabl
 /// The table as the file holds it: sorted by key, two-space indented, one
 /// trailing newline — so two writes of the same table are the same bytes.
 pub fn writeJson(table: *const Table, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    if (table.rows().len == 0) {
+    const number = formats.said(.strings);
+    if (table.rows().len == 0 and number == null) {
         try writer.writeAll("{}\n");
         return;
     }
     try writer.writeAll("{\n");
+    if (number) |now| try writer.print("  \"{s}\": {d}{s}", .{ formats.formatOf(.strings).member, now, if (table.rows().len == 0) "\n" else ",\n" });
     for (table.rows(), 0..) |entry, index| {
         try writer.print("  {f}: {f}", .{ std.json.fmt(entry.key, .{}), std.json.fmt(entry.value, .{}) });
         try writer.writeAll(if (index + 1 == table.rows().len) "\n" else ",\n");

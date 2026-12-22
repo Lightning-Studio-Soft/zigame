@@ -12,7 +12,6 @@ const api = @import("../ops/api.zig");
 const Session = @import("../ops/ops.zig").Session;
 const upgrade_ops = @import("../ops/upgrade_ops.zig");
 const upgrade = @import("../project/upgrade.zig");
-const engine_store = @import("../package/engine_store.zig");
 const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
 
@@ -40,6 +39,8 @@ pub const UpgradeCard = struct {
     answer: ?upgrade_ops.Answer = null,
     /// Why the last click was refused, as a sentence.
     problem: ?[]const u8 = null,
+    /// Why there is nothing to try, asked at each click (`upgrade_ops.nothingFor`).
+    nothing: ?[]const u8 = null,
     /// How far the try under way is, read each frame.
     phase: ?upgrade_ops.Phase = null,
 
@@ -75,6 +76,7 @@ pub const UpgradeCard = struct {
             self.answer = answer;
         }
         self.phase = upgrade_ops.progress(session);
+        self.nothing = if (std.mem.eql(u8, self.answer.?.state, "none")) upgrade_ops.nothingFor(session, arena, session.engine_versions_host.ours) catch null else null;
     }
 
     /// A try that runs is followed each frame, and its report read once it ends.
@@ -104,7 +106,8 @@ pub const UpgradeCard = struct {
         const arena = self.arena.?.allocator();
         const from = if (answer.from.len > 0) answer.from else session.project.manifest().engine;
         const to = if (answer.to.len > 0) answer.to else session.engine_versions_host.ours;
-        if (from.len > 0) dvui.labelNoFmt(@src(), fmt(arena, "zigame {s} → {s}", .{ from, to }), .{}, .{ .font = ds.fontMedium(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .padding = dvui.Rect.all(0) });
+        const versions = if (std.mem.eql(u8, from, to)) fmt(arena, "zigame {s}", .{to}) else fmt(arena, "zigame {s} → {s}", .{ from, to });
+        if (from.len > 0) dvui.labelNoFmt(@src(), versions, .{}, .{ .font = ds.fontMedium(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .padding = dvui.Rect.all(0) });
         var body = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .both });
         defer body.deinit();
         if (self.problem) |why| banner(@src(), why, theme.destructive);
@@ -134,15 +137,15 @@ pub const UpgradeCard = struct {
     /// No try yet: what one does, and the button that starts it.
     fn drawStart(self: *UpgradeCard, session: *Session, from: []const u8, to: []const u8) Outcome {
         const arena = self.arena.?.allocator();
-        if (from.len == 0) {
-            paragraph(@src(), "This project's project.json names no zigame version, so there is nothing to upgrade from.", .secondary);
+        if (self.nothing) |why| {
+            paragraph(@src(), sentence(arena, why), .secondary);
             return closeRow();
         }
-        if (engine_store.versionOrder(to, from) != .gt) {
-            paragraph(@src(), fmt(arena, "Nothing to upgrade: this project runs on zigame {s}, and this is zigame {s}.", .{ from, to }), .secondary);
-            return closeRow();
-        }
-        paragraph(@src(), fmt(arena, "A copy of the project is played on zigame {s}, brought forward to {s} and played again. Each scene's picture, the screens, the play tests, the replays and a short bench are put side by side, and every difference is listed here, the worst first.", .{ from, to }), .secondary);
+        const played = if (std.mem.eql(u8, from, to))
+            "Some of this project is still written the way an older zigame wrote it. A copy is played, written anew and played again."
+        else
+            fmt(arena, "A copy of the project is played on zigame {s}, brought forward to {s} and played again.", .{ from, to });
+        paragraph(@src(), fmt(arena, "{s} Each scene's picture, the screens, the play tests, the replays and a short bench are put side by side, and every difference is listed here, the worst first.", .{played}), .secondary);
         paragraph(@src(), "The project is not touched until you take it, and Undo brings it back. Nothing is downloaded.", .muted);
         var row = buttonRow();
         defer row.deinit();
@@ -264,6 +267,7 @@ fn differenceRow(arena: Allocator, difference: upgrade.Difference, index: usize)
 pub fn kindWord(kind: upgrade.Kind) []const u8 {
     return switch (kind) {
         .@"test" => "test",
+        .save => "saved game",
         .replay => "replay",
         .picture => "scene",
         .screen => "screen",

@@ -6,9 +6,10 @@
 //! - **A record** is what one engine made of the copy: a picture of each
 //!   scene, each screen's layout (a screen is measured, not photographed:
 //!   docs/UI.md → "Measuring a screen"), the play tests, the project's
-//!   `.replay` files with a digest per frame, and a short bench's frame time
-//!   and memory. It is plain data, written as JSON beside the pictures, so a
-//!   comparison run again later reads the old side back instead of playing it
+//!   `.replay` files with a digest per frame, what each of its sample saves
+//!   loses (docs/PROJECT_FORMAT.md → "Sample saves"), and a short bench's frame
+//!   time and memory. It is plain data, written as JSON beside the pictures, so
+//!   a comparison run again later reads the old side back instead of playing it
 //!   again.
 //! - **The comparison** knows nothing about engines or processes: two records
 //!   in, a `Report` out. Pictures are compared with the tolerance a project's
@@ -21,15 +22,18 @@
 const std = @import("std");
 const golden = @import("../harness/golden.zig");
 const png = @import("../image/png.zig");
+const sample = @import("../save/sample.zig");
 
 const Allocator = std.mem.Allocator;
 
 /// How bad a difference is. **The order is the report's**: worst first.
 pub const Severity = enum {
     /// Something that worked on the old engine does not on the new one: a
-    /// test that passed fails, a scene that drew cannot be drawn.
+    /// test that passed fails, a scene that drew cannot be drawn, a player's
+    /// save does not load.
     broken,
-    /// A replay plays differently from some frame on.
+    /// A replay plays differently from some frame on; a player's save loads
+    /// with something missing.
     diverged,
     /// A picture or a screen's layout is not what it was.
     looks,
@@ -41,7 +45,7 @@ pub const Severity = enum {
 };
 
 /// What a difference is about.
-pub const Kind = enum { @"test", replay, picture, screen, speed, memory, file, engine };
+pub const Kind = enum { @"test", save, replay, picture, screen, speed, memory, file, engine };
 
 /// One scene, as one engine drew it.
 pub const Picture = struct {
@@ -105,6 +109,15 @@ pub const Replay = struct {
     problem: []const u8 = "",
 };
 
+/// The project's sample saves, loaded (`zigame saves <dir> check --json`).
+pub const Saves = struct {
+    samples: []const sample.Check = &.{},
+    /// The saved games a project that keeps no sample has.
+    unkept: usize = 0,
+    /// Why none was loaded, in the engine's words.
+    problem: []const u8 = "",
+};
+
 /// A short bench (`zigame bench <dir> --json`) and the memory it took.
 pub const Bench = struct {
     frames: u64 = 0,
@@ -125,6 +138,8 @@ pub const Record = struct {
     /// Null when the project has no `tests/`.
     tests: ?Tests = null,
     replays: []const Replay = &.{},
+    /// Null when there is none, or the engine has no way to load one.
+    saves: ?Saves = null,
     bench: ?Bench = null,
 };
 
@@ -166,6 +181,9 @@ pub const Compared = struct {
     screens: usize = 0,
     tests: usize = 0,
     replays: usize = 0,
+    /// The sample saves the new side loaded, and how many of them whole.
+    saves: usize = 0,
+    saves_whole: usize = 0,
     bench: bool = false,
 };
 
@@ -183,6 +201,10 @@ pub const Report = struct {
     /// Files changed in the copy after it was brought forward: the fixes made
     /// there since, which taking it brings too.
     fixed: []const Change = &.{},
+    /// Where `to` does something else than `from` did and the project goes on
+    /// as it was: what turning each one on would change
+    /// (docs/PROJECT_FORMAT.md → "Behaviour").
+    kept: []const Kept = &.{},
 
     /// How many differences are of `severity`.
     pub fn count(self: Report, severity: Severity) usize {
@@ -204,6 +226,9 @@ pub const memory_floor_bytes: u64 = 8 << 20;
 /// How far a widget may move or grow, in pixels, and still be where it was.
 pub const widget_slack: f64 = 1;
 
+/// A change of `behaviour.zig` that is off in the copy.
+pub const Kept = @import("behaviour.zig").Change;
+
 pub const CompareOptions = struct {
     /// What a picture may differ by: a project's own pictures' tolerance.
     tolerance: f64 = golden.default_tolerance,
@@ -211,6 +236,7 @@ pub const CompareOptions = struct {
     one_sided_reason: []const u8 = "",
     steps: []const Step = &.{},
     fixed: []const Change = &.{},
+    kept: []const Kept = &.{},
 };
 
 /// **Put `new` beside `old`** and name every difference, the worst first.
@@ -226,6 +252,11 @@ pub fn compare(arena: Allocator, io: std.Io, from: []const u8, old: ?Record, new
         compared.replays = try compareReplays(&found, before.replays, new.replays);
         compared.bench = try compareBench(&found, before.bench, new.bench);
     } else try alone(&found, new);
+    if (new.saves) |saves| {
+        compared.saves = saves.samples.len;
+        for (saves.samples) |one| compared.saves_whole += @intFromBool(one.whole());
+        try compareSaves(&found, if (old) |before| before.saves else null, saves);
+    }
     for (options.steps) |step| try stepNotes(&found, step);
     for (options.fixed) |change| try found.add(.{ .severity = .note, .kind = .file, .name = change.path, .what = try found.say("{s} in the copy since it was brought forward", .{@tagName(change.how)}) });
     std.mem.sort(Difference, found.list.items, {}, worseFirst);
@@ -238,6 +269,7 @@ pub fn compare(arena: Allocator, io: std.Io, from: []const u8, old: ?Record, new
         .compared = compared,
         .steps = options.steps,
         .fixed = options.fixed,
+        .kept = options.kept,
     };
 }
 
@@ -484,6 +516,73 @@ fn compareReplays(found: *Found, old: []const Replay, new: []const Replay) Alloc
     return compared;
 }
 
+// ─── Players' saves ──────────────────────────────────────────────────────
+
+/// Losses of one save a difference names; `zigame saves <dir> check` has all.
+const told_losses = 3;
+
+/// **What the new engine loses of a player's save counts even with nothing to
+/// put beside it**: a player's older version wrote it. Where the old side
+/// loaded it too, what it loses as well is none of the upgrade's doing.
+fn compareSaves(found: *Found, old: ?Saves, new: Saves) Allocator.Error!void {
+    if (new.unkept > 0) try found.add(.{ .severity = .note, .kind = .save, .name = "saves/", .what = try found.say(
+        "{d} saved game{s} and no sample: `zigame saves <dir> keep <slot>` makes one, and every upgrade then says what its player would lose",
+        .{ new.unkept, plural(new.unkept) },
+    ) });
+    if (new.problem.len > 0) try found.add(.{ .severity = .broken, .kind = .save, .name = sample.folder, .what = try found.say("{s} could not load them: {s}", .{ found.to, new.problem }) });
+    for (new.samples) |now| {
+        const was: ?sample.Check = if (old) |before| checkOf(before.samples, now.file) else null;
+        if (now.refused.len > 0) {
+            const before = if (was) |check| check.refused.len > 0 else false;
+            try found.add(.{ .severity = if (before) .note else .broken, .kind = .save, .name = now.file, .what = try found.say("does not load on {s}{s}: {s}", .{ found.to, if (before) ", nor before" else "", now.refused }) });
+            continue;
+        }
+        for (now.errors) |problem| {
+            const before = if (was) |check| hasText(check.errors, problem) else false;
+            try found.add(.{ .severity = if (before) .note else .broken, .kind = .save, .name = now.file, .what = try found.say("a script fails with it{s}: {s}", .{ if (before) ", as before" else "", problem }) });
+        }
+        var words: std.Io.Writer.Allocating = .init(found.arena);
+        var lost: usize = 0;
+        var before_too: usize = 0;
+        for (now.lost) |loss| {
+            if (was) |check| if (hasLoss(check.lost, loss)) {
+                before_too += 1;
+                continue;
+            };
+            lost += 1;
+            if (lost > told_losses) continue;
+            if (lost > 1) words.writer.writeAll("; ") catch return error.OutOfMemory;
+            sample.writeLoss(&words.writer, loss) catch return error.OutOfMemory;
+        }
+        const all = lost + now.more_lost;
+        if (all > 0) try found.add(.{ .severity = if (was == null) .diverged else .broken, .kind = .save, .name = now.file, .what = try found.say("loads on {s} without {d} thing{s} it holds: {s}{s}", .{
+            found.to,
+            all,
+            plural(all),
+            words.written(),
+            if (all > told_losses) try found.say("; and {d} more (`zigame saves <dir> check`)", .{all - told_losses}) else "",
+        }) });
+        if (before_too > 0) try found.add(.{ .severity = .note, .kind = .save, .name = now.file, .what = try found.say("loads without {d} thing{s} it holds, as on {s}", .{ before_too, plural(before_too), found.from }) });
+    }
+}
+
+fn checkOf(checks: []const sample.Check, file: []const u8) ?sample.Check {
+    for (checks) |check| if (std.mem.eql(u8, check.file, file)) return check;
+    return null;
+}
+
+fn hasText(list: []const []const u8, wanted: []const u8) bool {
+    for (list) |text| if (std.mem.eql(u8, text, wanted)) return true;
+    return false;
+}
+
+fn hasLoss(list: []const sample.Loss, wanted: sample.Loss) bool {
+    for (list) |loss| {
+        if (std.mem.eql(u8, loss.of, wanted.of) and std.mem.eql(u8, loss.what, wanted.what) and std.mem.eql(u8, loss.why, wanted.why)) return true;
+    }
+    return false;
+}
+
 /// The first frame whose digest differs, or where one side stops.
 pub fn firstDifferent(old: []const u64, new: []const u64) ?u64 {
     const shared = @min(old.len, new.len);
@@ -637,6 +736,9 @@ pub fn writeWords(out: *std.Io.Writer, report: Report, limit: usize) std.Io.Writ
             if (compared.bench) ", the bench" else "",
         });
     }
+    if (compared.saves > 0) {
+        try out.print("Players' saves: {d} of {d} sample{s} load{s} whole on {s}.\n", .{ compared.saves_whole, compared.saves, plural(compared.saves), if (compared.saves == 1) "s" else "", report.to });
+    }
     for (report.steps) |step| {
         try out.print("Brought forward {s} → {s}: ", .{ step.from, step.to });
         if (step.changed.len == 0) {
@@ -647,6 +749,11 @@ pub fn writeWords(out: *std.Io.Writer, report: Report, limit: usize) std.Io.Writ
             try out.print("{s}{s}", .{ if (index > 0) ", " else "", change.path });
         }
         try out.writeByte('\n');
+    }
+    if (report.kept.len == 0) return;
+    try out.print("Kept as it was, until you turn it on (`zigame behaviour <dir> on <name>`):\n", .{});
+    for (report.kept) |change| {
+        try out.print("  {s} (since {s})\n      on:  {s}\n      off: {s}\n", .{ change.name, change.since, change.now, change.before });
     }
 }
 

@@ -953,7 +953,7 @@ test "malformed scenes fail with typed errors and messages" {
     try expectLoadError(&registry, "not json", error.InvalidJson, "not valid JSON");
     try expectLoadError(&registry, "[]", error.InvalidJson, "must be an object");
     try expectLoadError(&registry, "{\"entities\": []}", error.InvalidJson, "zigame_scene");
-    try expectLoadError(&registry, "{\"zigame_scene\": 2, \"entities\": []}", error.UnsupportedVersion, "version 2");
+    try expectLoadError(&registry, "{\"zigame_scene\": 2, \"entities\": []}", error.UnsupportedVersion, "a newer zigame wrote this scene (its zigame_scene is 2, and this one reads up to 1)");
     try expectLoadError(&registry, "{\"zigame_scene\": 1}", error.InvalidJson, "entities");
     try expectLoadError(&registry, "{\"zigame_scene\": 1, \"entities\": [], \"extra\": 1}", error.InvalidJson, "extra");
     try expectLoadError(&registry, "{\"zigame_scene\": 1, \"entities\": [{\"name\": \"x\"}]}", error.InvalidEntity, "missing \"id\"");

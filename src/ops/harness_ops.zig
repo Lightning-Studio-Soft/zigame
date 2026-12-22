@@ -19,6 +19,12 @@ const physics_ops = @import("physics_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const script_ops = @import("script_ops.zig");
 const harness = @import("../harness/harness.zig");
+const formats = @import("../project/formats.zig");
+const newer_file = @import("../project/newer_file.zig");
+const replay_engine = @import("replay_engine.zig");
+const save_ops = @import("save_ops.zig");
+const files_mod = @import("../project/upgrade_files.zig");
+const engine_release = @import("../package/engine_release.zig");
 const digest_mod = harness.digest;
 const events_mod = harness.events;
 const inject_mod = harness.input;
@@ -85,7 +91,10 @@ pub fn freeStateResult(allocator: Allocator, result: api.StateResult) void {
 
 /// Free a `replay` result.
 pub fn freeReplayResult(allocator: Allocator, result: api.ReplayResult) void {
-    if (result.digests.len != 0) allocator.free(result.digests);
+    allocator.free(result.digests);
+    allocator.free(result.recorded_on);
+    allocator.free(result.played_on);
+    allocator.free(result.note);
 }
 
 /// Free a `listSnapshots` result.
@@ -101,9 +110,7 @@ pub fn freeSnapshotSummaries(allocator: Allocator, list: []const api.SnapshotSum
 /// Free a `listReplays` result.
 pub fn freeReplaySummaries(allocator: Allocator, list: []const api.ReplaySummary) void {
     for (list) |summary| {
-        allocator.free(summary.name);
-        allocator.free(summary.scene);
-        if (summary.reason.len != 0) allocator.free(summary.reason);
+        freeSummaryStrings(allocator, summary);
     }
     if (list.len != 0) allocator.free(list);
 }
@@ -335,9 +342,6 @@ pub fn opProbePixels(ctx: *anyopaque, request: api.ProbeRequest) api.Error!api.P
 /// Where snapshots live inside a project.
 pub const snapshot_dir = "snapshots";
 
-/// The snapshot file format version.
-pub const snapshot_version: i64 = 1;
-
 /// `snapshots/<name>.json`, project-relative. Caller frees.
 fn snapshotPath(allocator: Allocator, name: []const u8) api.Error![]u8 {
     if (name.len == 0) return fail("snapshot", "the name is empty", error.InvalidField);
@@ -356,6 +360,7 @@ pub fn opSnapshot(ctx: *anyopaque, request: api.SnapshotRequest) api.Error!void 
     defer self.allocator.free(relative);
     const absolute = try self.resolveInside(relative);
     defer self.allocator.free(absolute);
+    if (newer_file.leaves(self.allocator, self.io, "snapshot", .snapshot, absolute, relative)) return error.NewerFile;
 
     const world_json = try serialization.worldToJson(self.allocator, &self.world, &self.registry);
     defer self.allocator.free(world_json);
@@ -364,8 +369,7 @@ pub fn opSnapshot(ctx: *anyopaque, request: api.SnapshotRequest) api.Error!void 
     defer out.deinit();
     var json: std.json.Stringify = .{ .writer = &out.writer, .options = .{ .whitespace = .indent_2 } };
     json.beginObject() catch return error.OutOfMemory;
-    json.objectField("zigame_snapshot") catch return error.OutOfMemory;
-    json.write(snapshot_version) catch return error.OutOfMemory;
+    formats.write(&json, .snapshot) catch return error.OutOfMemory;
     json.objectField("scene") catch return error.OutOfMemory;
     json.write(self.scene_path orelse "") catch return error.OutOfMemory;
     json.objectField("frame") catch return error.OutOfMemory;
@@ -409,12 +413,12 @@ pub fn opLoadSnapshot(ctx: *anyopaque, name: []const u8) api.Error!void {
     };
     defer parsed.deinit();
     if (parsed.value != .object) return fail("load_snapshot", "the file is not an object", error.InvalidJson);
-    const object = parsed.value.object;
-    const declared = object.get("zigame_snapshot") orelse
-        return fail("load_snapshot: not a snapshot (no \"zigame_snapshot\" key)", relative, error.InvalidJson);
-    if (declared != .integer or declared.integer != snapshot_version) {
-        return fail("load_snapshot: unsupported snapshot version", relative, error.InvalidJson);
-    }
+    const document = formats.today(parsed.arena.allocator(), .snapshot, parsed.value) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NoNumber => fail("load_snapshot: not a snapshot (no \"zigame_snapshot\" key)", relative, error.InvalidJson),
+        error.NewerFile => newer_file.refused(self.allocator, "load_snapshot", .snapshot, relative, text),
+    };
+    const object = document.object;
     const world_value = object.get("world") orelse
         return fail("load_snapshot: the snapshot has no \"world\"", relative, error.InvalidJson);
 
@@ -477,6 +481,10 @@ pub const replay_dir = "replays";
 ///
 /// The second session inherits this one's event sink, so `zigame run
 /// --replay` still fills `.zigame/events.jsonl` with what the REPLAY did.
+///
+/// A recording another zigame made is that version's to play, when it is on
+/// this machine (`replay_engine.zig`). The editor hands such a one to a thread
+/// of its own (`replay_background.zig`).
 pub fn opReplay(ctx: *anyopaque, allocator: Allocator, request: api.ReplayRequest) api.Error!api.ReplayResult {
     const self = from(ctx);
     if (request.path.len == 0) return fail("replay", "no file named", error.InvalidField);
@@ -496,8 +504,31 @@ pub fn opReplay(ctx: *anyopaque, allocator: Allocator, request: api.ReplayReques
     };
     defer self.allocator.free(text);
 
+    var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const place: replay_engine.Place = try .of(self, arena);
+    var choice = try replay_engine.choose(&place, arena, try harness.replay.madeBy(arena, text), request.this_engine);
+    if (choice.engine) |engine| switch (try replay_engine.playThere(&place, arena, engine, path, request)) {
+        .there => |there| return replay_engine.answer(self, allocator, request.path, there),
+        .not => |why| choice.away = why,
+    };
+    return replayHere(self, allocator, request, text, choice);
+}
+
+/// **This version plays the recording in `text`**, in line, and the answer
+/// says so when `choice` is another one's. `request` names it.
+pub fn replayHere(self: *Session, allocator: Allocator, request: api.ReplayRequest, text: []const u8, choice: replay_engine.Choice) api.Error!api.ReplayResult {
+    var arena_state: std.heap.ArenaAllocator = .init(self.allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
     var recording = harness.replay.parse(self.allocator, text) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
+        // A newer zigame wrote it, in a way this one does not read.
+        error.UnsupportedVersion => {
+            if (choice.away.len > 0) log.warn("replay: recorded on zigame {s}, which does not play it: {s}", .{ choice.made_by, choice.away });
+            return newer_file.refused(self.allocator, "replay", .replay, request.path, text);
+        },
         else => return fail("replay: not a replay this engine reads", @errorName(err), error.InvalidJson),
     };
     defer recording.deinit();
@@ -524,6 +555,10 @@ pub fn opReplay(ctx: *anyopaque, allocator: Allocator, request: api.ReplayReques
     // The progress the recording started from, never the player's file
     // as it is now — the run being replayed may have changed it.
     _ = gameflow_ops.beginScratch(runner);
+    // It finds the project's saved games, and what it saves is nobody's save.
+    const saves = try save_ops.scratchCopy(self, arena);
+    defer if (saves) |folder| files_mod.removeTree(self.io, folder);
+    runner.save_folder = saves;
 
     if (recording.header.scene.len != 0) {
         try runner.ops().loadScene(recording.header.scene);
@@ -557,6 +592,7 @@ pub fn opReplay(ctx: *anyopaque, allocator: Allocator, request: api.ReplayReques
 
     const last_frame = request.until orelse recording.lastFrame();
     var frame: u64 = 0;
+    var had_digests = false;
     while (frame <= last_frame) : (frame += 1) {
         // One digest per frame: an injection changes nothing until the
         // frame is stepped, so the checkpoint and the reported number are
@@ -577,6 +613,7 @@ pub fn opReplay(ctx: *anyopaque, allocator: Allocator, request: api.ReplayReques
                 };
             }
             if (row.digest) |expected| {
+                had_digests = true;
                 if (digest != expected and result.diverged_frame == null) {
                     result.diverged_frame = frame;
                     result.diverged_digest = digest;
@@ -590,6 +627,8 @@ pub fn opReplay(ctx: *anyopaque, allocator: Allocator, request: api.ReplayReques
     }
     result.frames = frame;
     result.final_digest = runner.stateDigest();
+    try replay_engine.tell(allocator, choice, self.engine_versions_host.ours, had_digests, &result);
+    errdefer freeReplayResult(allocator, result);
     result.digests = try digests.toOwnedSlice(allocator);
     log.info("replayed {d} frames of {s}; final digest {x:0>16}{s}", .{
         result.frames,
@@ -635,7 +674,7 @@ pub fn opListSnapshots(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Sn
                 summary.digest = header.digest;
             } else |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                summary.reason = try allocator.dupe(u8, describeHeaderError(err));
+                summary.reason = try newer_file.reason(allocator, .snapshot, text, describeHeaderError(err));
             }
         } else |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -685,9 +724,11 @@ pub fn opListReplays(ctx: *anyopaque, allocator: Allocator) api.Error![]api.Repl
                 summary.scene = try allocator.dupe(u8, header.header.scene);
                 summary.seed = header.header.seed;
                 summary.frames = harness.replay.scanLastFrame(text) + 1;
+                const made_by = header.header.engine;
+                if (engine_release.validVersion(made_by) and !std.mem.eql(u8, made_by, self.engine_versions_host.ours)) summary.recorded_on = try allocator.dupe(u8, made_by);
             } else |err| {
                 if (err == error.OutOfMemory) return error.OutOfMemory;
-                summary.reason = try allocator.dupe(u8, @errorName(err));
+                summary.reason = try newer_file.reason(allocator, .replay, text, @errorName(err));
             }
         } else |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
@@ -735,6 +776,7 @@ fn freeSummaryStrings(allocator: Allocator, summary: anytype) void {
     allocator.free(summary.name);
     allocator.free(summary.scene);
     allocator.free(summary.reason);
+    if (@TypeOf(summary) == api.ReplaySummary) allocator.free(summary.recorded_on);
 }
 
 /// Byte order, for sorting names (`std.mem.sort`'s less-than).
@@ -768,52 +810,50 @@ fn describeHeaderError(err: HeaderError) []const u8 {
 /// the whole file — a list of twenty snapshots would otherwise build twenty
 /// entity trees to show four numbers — so the scanner skips over it.
 fn readSnapshotHeader(allocator: Allocator, text: []const u8) HeaderError!SnapshotHeader {
-    var scanner = std.json.Scanner.initCompleteInput(allocator, text);
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var scanner = std.json.Scanner.initCompleteInput(arena, text);
     defer scanner.deinit();
     switch (scanner.next() catch return error.Malformed) {
         .object_begin => {},
         else => return error.NotASnapshot,
     }
-    var header = SnapshotHeader{ .scene = "", .frame = 0, .digest = 0 };
-    errdefer if (header.scene.len != 0) allocator.free(header.scene);
-    var declared: ?i64 = null;
+    // Every member but the world, as one file of today's (`formats.today`).
+    var members: std.json.ObjectMap = .empty;
+    const options: std.json.ParseOptions = .{ .allocate = .alloc_if_needed, .max_value_len = text.len };
     while (true) {
-        const key = switch (scanner.next() catch return error.Malformed) {
+        const key = switch (scanner.nextAlloc(arena, .alloc_if_needed) catch |err| return orMalformed(err)) {
             .object_end => break,
             .string, .allocated_string => |value| value,
             else => return error.Malformed,
         };
-        if (std.mem.eql(u8, key, "zigame_snapshot")) {
-            declared = try headerInt(&scanner);
-        } else if (std.mem.eql(u8, key, "scene")) {
-            const scene = try headerString(&scanner);
-            header.scene = try allocator.dupe(u8, scene);
-        } else if (std.mem.eql(u8, key, "frame")) {
-            header.frame = @intCast(@max(0, try headerInt(&scanner)));
-        } else if (std.mem.eql(u8, key, "digest")) {
-            const digest = try headerString(&scanner);
-            header.digest = std.fmt.parseInt(u64, digest, 16) catch 0;
-        } else {
+        if (std.mem.eql(u8, key, "world")) {
             scanner.skipValue() catch return error.Malformed;
+            continue;
         }
+        try members.put(arena, key, std.json.Value.jsonParse(arena, &scanner, options) catch |err| return orMalformed(err));
     }
-    if (declared == null) return error.NotASnapshot;
-    if (declared.? != snapshot_version) return error.UnsupportedVersion;
-    if (header.scene.len == 0) header.scene = try allocator.dupe(u8, "");
+    const document = formats.today(arena, .snapshot, .{ .object = members }) catch |err| return switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NoNumber => error.NotASnapshot,
+        error.NewerFile => error.UnsupportedVersion,
+    };
+    var header = SnapshotHeader{ .scene = "", .frame = 0, .digest = 0 };
+    if (document.object.get("frame")) |value| {
+        if (value != .integer) return error.Malformed;
+        header.frame = @intCast(@max(0, value.integer));
+    }
+    if (document.object.get("digest")) |value| {
+        if (value != .string) return error.Malformed;
+        header.digest = std.fmt.parseInt(u64, value.string, 16) catch 0;
+    }
+    const scene = document.object.get("scene") orelse std.json.Value{ .string = "" };
+    if (scene != .string) return error.Malformed;
+    header.scene = try allocator.dupe(u8, scene.string);
     return header;
 }
 
-fn headerString(scanner: *std.json.Scanner) HeaderError![]const u8 {
-    return switch (scanner.next() catch return error.Malformed) {
-        .string, .allocated_string => |value| value,
-        else => error.Malformed,
-    };
-}
-
-fn headerInt(scanner: *std.json.Scanner) HeaderError!i64 {
-    const text = switch (scanner.next() catch return error.Malformed) {
-        .number, .allocated_number => |value| value,
-        else => return error.Malformed,
-    };
-    return std.fmt.parseInt(i64, text, 10) catch error.Malformed;
+fn orMalformed(err: anyerror) HeaderError {
+    return if (err == error.OutOfMemory) error.OutOfMemory else error.Malformed;
 }

@@ -83,7 +83,9 @@ fn buildOne(world: *World, entity: Entity) !void {
     var binding_buffer: [64]u8 = undefined;
     const binding = bindingOf(&binding_buffer, widget.getSetting());
     var name_buffer: [world_mod.Name.max_len + 1]u8 = undefined;
-    const owner_name = world.getName(entity) orelse "Setting";
+    // A copy: naming the parts below may move the world's names.
+    const name: world_mod.Name = .init(world.getName(entity) orelse "Setting");
+    const owner_name = name.slice();
 
     var label = components.Text{
         .anchor = .left,

@@ -1,0 +1,13 @@
+{
+  "zigame_scene": 1,
+  "entities": [
+    { "id": 0, "name": "Hero", "parent": null, "components": {
+        "Transform": { "position": [0, 1, 0] },
+        "Clasp": { "range": 2.5, "shape": "cube", "note": "Clasp.range is a note",
+          "shows": "Clasp.range, Hero/Clasp.shape,  Grip.distance ",
+          "digits": [ { "width": 0.5, "shape": "cube" }, { "width": 0.75 } ] }
+    } },
+    { "id": 1, "name": "Clasp", "parent": 0, "components": {
+        "Grip": { "distance": 3, "fingers": [] } } }
+  ]
+}
