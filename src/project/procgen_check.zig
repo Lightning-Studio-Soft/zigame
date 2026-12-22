@@ -1,8 +1,9 @@
 //! `zigame check` for the procedural worlds (docs/PROCGEN.md → "The generator
 //! graph" → "What `check` says"): a `Planet` or `TerrainVolume` whose graph
 //! file is missing, is not a graph (an unknown node, a cycle, a parameter out
-//! of range — each with the node's name), whose edit log is not one, or whose
-//! relief is as tall as the planet.
+//! of range — each with the node's name), whose edit log is not one, whose
+//! relief is as tall as the planet, or which is to be set into a landscape and
+//! can't be.
 //!
 //! Called from `validate.zig`'s scene pass with its collector, so every
 //! finding is an ordinary `path: severity: message` diagnostic. A graph
@@ -15,6 +16,8 @@ const project_mod = @import("project.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const planet = @import("../procgen/planet.zig");
 const wfc = @import("../procgen/wfc.zig");
+const window_place = @import("../procgen/window_place.zig");
+const hierarchy = @import("../scene/hierarchy.zig");
 
 const World = world_mod.World;
 const Entity = world_mod.Entity;
@@ -49,13 +52,30 @@ pub fn check(
             try collector.add(.warn, rel, null, "{s}: a TerrainVolume beside a Planet does nothing; the entity is a planet", .{label});
             continue;
         }
-        if (component.max_height * 2 >= component.size[1]) {
+        // One set into a landscape has the landscape's hills.
+        if (!component.cuts_terrain and component.max_height * 2 >= component.size[1]) {
             try collector.add(.warn, rel, null, "{s}: TerrainVolume.max_height ({d}) is half its height ({d}) or more; the hills leave the box", .{ label, component.max_height, component.size[1] });
         }
+        if (component.cuts_terrain) try checkCut(collector, world, rel, label, entity);
         try checkGraph(allocator, collector, project, rel, label, component.getGraph());
         try checkEdits(allocator, collector, project, rel, label, component.getEdits());
         try checkStructures(allocator, collector, project, rel, label, component.getStructures());
     }
+}
+
+/// A volume with `cuts_terrain` is set into the terrain under its middle, the
+/// lowest entity of those with a height map, when the two transforms allow it.
+fn checkCut(collector: anytype, world: *const World, rel: []const u8, label: []const u8, entity: Entity) error{OutOfMemory}!void {
+    const volume = hierarchy.worldTransform(world, entity);
+    var under: ?Entity = null;
+    for (world.entitiesWith(components.Terrain)) |candidate| {
+        if (under) |before| if (before < candidate) continue;
+        const terrain = world.getComponent(candidate, components.Terrain) orelse continue;
+        if (terrain.getHeightmap().len == 0) continue;
+        if (window_place.over(volume, hierarchy.worldTransform(world, candidate), terrain) != null) under = candidate;
+    }
+    const why = if (under) |terrain| window_place.refusal(volume, hierarchy.worldTransform(world, terrain)) orelse return else window_place.Why.nothing_under;
+    try collector.add(.warn, rel, null, "{s}: TerrainVolume.cuts_terrain, but {s}; it stands as a volume of its own", .{ label, why.text() });
 }
 
 /// A named tile set must be inside the project, readable, a tile set, and

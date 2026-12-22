@@ -35,5 +35,12 @@ test "terrain_scatter: a rule grows nothing solid unless asked, names are cut to
     try expect(rule.on_material == -1);
     for (0..terrain_scatter.max_rules) |_| try expect(growth.add(rule) != null);
     try expect(growth.add(rule) == null);
-    try expectEqual(@as(usize, 18), terrain_scatter.rule_fields.len);
+    try expect(rule.solid == .none and rule.trunk_width == 0.4);
+    try expectEqual(@as(usize, 20), terrain_scatter.rule_fields.len);
+    // Both came after the first release: a file, and a digest it was played against,
+    // say nothing of them until they are used. What stops a body is no mere look.
+    for (terrain_scatter.rule_fields[18..], [_][]const u8{ "solid", "trunk_width" }) |field, name| {
+        try expectEqualStrings(name, field.name);
+        try expect(field.omit_default and field.since.len > 0 and !field.presentation);
+    }
 }

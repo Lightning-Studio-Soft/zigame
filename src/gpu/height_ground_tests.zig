@@ -333,3 +333,106 @@ test "height_ground: a picture repeated every 4 m repeats on the ground drawn pl
     try expect(plain_like > 0.7);
     try expect(ground_like < 0.35);
 }
+
+// ─── A picture's bumps ──────────────────────────────────────────────────────
+
+/// Bumps that repeat every `tile` metres, as a picture of how high they are and
+/// one of which way they lean, both of the same lumps.
+fn writeBumps(folder: std.Io.Dir) !void {
+    const picture_side = 128;
+    var heights: [picture_side * picture_side * 4]u8 = undefined;
+    var leans: [picture_side * picture_side * 4]u8 = undefined;
+    for (0..picture_side) |row| for (0..picture_side) |column| {
+        const u = (@as(f32, @floatFromInt(column)) + 0.5) / picture_side * std.math.tau;
+        const v = (@as(f32, @floatFromInt(row)) + 0.5) / picture_side * std.math.tau;
+        const high = (@sin(u + 0.4) * @cos(v) + @sin(2 * v + u + 1.1) + @cos(2 * u - v)) / 3;
+        const along_u = (@cos(u + 0.4) * @cos(v) + @cos(2 * v + u + 1.1) - 2 * @sin(2 * u - v)) / 3;
+        const along_v = (-@sin(u + 0.4) * @sin(v) + 2 * @cos(2 * v + u + 1.1) + @sin(2 * u - v)) / 3;
+        // Red leans the way u grows, green up the picture: to where it falls.
+        const lean = math.normalize3(math.vec3(-along_u * 0.5, along_v * 0.5, 1));
+        const index = (row * picture_side + column) * 4;
+        const grey: u8 = @intFromFloat(@round(128 + 90 * high));
+        heights[index..][0..4].* = .{ grey, grey, grey, 255 };
+        for (0..3) |lane| leans[index + lane] = @intFromFloat(@round((@as([4]f32, lean)[lane] * 0.5 + 0.5) * 255));
+        leans[index + 3] = 255;
+    };
+    for ([_][]const u8{ "assets/bumps.png", "assets/bumps_normal.png" }, [_][]const u8{ &heights, &leans }) |name, rgba| {
+        const bytes = try png.encodeRgba(allocator, picture_side, picture_side, rgba);
+        defer allocator.free(bytes);
+        try folder.writeFile(std.testing.io, .{ .sub_path = name, .data = bytes });
+    }
+    try folder.createDirPath(std.testing.io, "assets/materials");
+    try folder.writeFile(std.testing.io, .{ .sub_path = "assets/materials/bumps.json", .data = "{\"roughness\":1,\"normal_texture\":\"assets/bumps_normal.png\"}" });
+}
+
+/// How much of what `lit` has over `dark` goes with the ground falling along the
+/// picture's columns or rows, as `heights` shows it: 1 all of it, -1 the other way
+/// round.
+fn fallsTowards(heights: []const u8, lit: []const u8, dark: []const u8, rows: bool) f32 {
+    var together: f64 = 0;
+    var spread_a: f64 = 0;
+    var spread_b: f64 = 0;
+    for (height / 8..height * 7 / 8) |row| for (width / 8..width * 7 / 8) |column| {
+        const x: f32 = @floatFromInt(column);
+        const y: u32 = @intCast(row);
+        const falls = if (rows) luma(heights, x, y - 1) - luma(heights, x, y + 1) else luma(heights, x - 1, y) - luma(heights, x + 1, y);
+        const brighter = luma(lit, x, y) - luma(dark, x, y);
+        together += falls * brighter;
+        spread_a += falls * falls;
+        spread_b += brighter * brighter;
+    };
+    return @floatCast(together / @sqrt(spread_a * spread_b));
+}
+
+test "height_ground: a picture's bumps lean the way they lie, however the picture is turned" {
+    const device = try headless.sharedDevice();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPath(std.testing.io, &buffer)];
+    try tmp.dir.createDirPath(std.testing.io, "assets");
+    try writeBumps(tmp.dir);
+    const flat = try allocator.alloc(u16, flat_side * flat_side);
+    @memset(flat, 0);
+    var map = try HeightMap.init(allocator, flat_side, flat);
+    defer map.deinit();
+    // Near enough for a bump to be tens of pixels, over several turns of the picture.
+    const camera = cameraAt(.{ 0, 60, 0.2 }, .{ 0, 0, 0 });
+    // The anisotropic filter of a software GPU goes by the pixels beside it, not by
+    // the gradients it is given, and blurs single pixels where one turn of the
+    // picture hands over to the next. Without anisotropy it reads what a card does.
+    const enough: f32 = if (device.software) 0.7 else 0.9;
+
+    // Worn plainly, repeated as it is, and as a ground material, turned here and there.
+    for ([_]bool{ false, true }) |as_ground| {
+        var pictures: [5][]u8 = undefined;
+        var drawn: usize = 0;
+        defer for (pictures[0..drawn]) |pixels| allocator.free(pixels);
+        // How high it is, and the sun low from +x, -x, +z and -z.
+        for ([_][3]f32{ .{ 0, -1, 0 }, .{ -1, -0.6, 0 }, .{ 1, -0.6, 0 }, .{ 0, -0.6, -1 }, .{ 0, -0.6, 1 } }, 0..) |rays, index| {
+            var world = World.init(allocator);
+            defer world.deinit();
+            try flatWorld(&world, &map, as_ground);
+            const land = world.entitiesWith(components.Terrain)[0];
+            const worn = if (index == 0) "assets/bumps.png" else "assets/materials/bumps.json";
+            if (as_ground) world.getComponentMut(land, components.TerrainMaterials).?.materials[0].setMaterial(worn) else {
+                world.getComponentMut(land, components.Terrain).?.setMaterial(if (index == 0) worn else "#ffffff");
+                if (index > 0) world.getComponentMut(land, components.MaterialComponent).?.setNormalTexture("assets/bumps_normal.png");
+            }
+            const sun = world.entitiesWith(components.LightComponent)[0];
+            world.getComponentMut(sun, Transform).?.rotation = @import("../environment/presets.zig").rotationToward(math.normalize3(math.vec3(rays[0], rays[1], rays[2])));
+            var name: [48]u8 = undefined;
+            pictures[index] = try render(device, &world, camera, root, null, try std.fmt.bufPrint(&name, "ground-bumps-{s}-{d}.png", .{ if (as_ground) "varied" else "plain", index }));
+            drawn += 1;
+        }
+        // Across the picture is x, and down it is z, one way or the other.
+        const middle = pixelOf(camera, math.vec3(0, 0, 0));
+        const right: f32 = if (pixelOf(camera, math.vec3(1, 0, 0))[0] > middle[0]) 1 else -1;
+        const below: f32 = if (pixelOf(camera, math.vec3(0, 0, 1))[1] > middle[1]) 1 else -1;
+        const across = right * fallsTowards(pictures[0], pictures[1], pictures[2], false);
+        const down = below * fallsTowards(pictures[0], pictures[3], pictures[4], true);
+        errdefer std.debug.print("as a ground material {}: lit where it falls towards the sun by {d:.3} across and {d:.3} down\n", .{ as_ground, across, down });
+        if (support.printMode()) std.debug.print("\n[ground] as a ground material {}: lit where it falls towards the sun by {d:.3} across and {d:.3} down\n", .{ as_ground, across, down });
+        try expect(across > enough and down > enough);
+    }
+}

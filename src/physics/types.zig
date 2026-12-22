@@ -112,6 +112,70 @@ pub const StaticCast = struct {
     min_width: f32 = 0,
 };
 
+/// From its low corner to its high one, in the world.
+pub const Box = extern struct {
+    min: [3]f32,
+    max: [3]f32,
+};
+
+/// Where a query looks: a point or a line `along` from `from`, `grow` metres
+/// round about.
+pub const Sweep = struct {
+    from: [3]f32,
+    along: [3]f32 = .{ 0, 0, 0 },
+    grow: f32 = 0,
+
+    /// `max_distance` metres from `origin` along `direction`, whatever its length.
+    pub fn ray(origin: math.Vec, direction: math.Vec, max_distance: f32, grow: f32) Sweep {
+        const length = @sqrt(direction[0] * direction[0] + direction[1] * direction[1] + direction[2] * direction[2]);
+        const scale = if (length > 1e-6) max_distance / length else 0;
+        return .{
+            .from = .{ origin[0], origin[1], origin[2] },
+            .along = .{ direction[0] * scale, direction[1] * scale, direction[2] * scale },
+            .grow = grow,
+        };
+    }
+
+    /// Everything within `radius` of `center`.
+    pub fn around(center: math.Vec, radius: f32) Sweep {
+        return .{ .from = .{ center[0], center[1], center[2] }, .grow = radius };
+    }
+
+    /// Whether it meets the box from `min` to `max`. A question that is not
+    /// finite meets nothing, as in the engines.
+    pub fn meets(self: Sweep, min: [3]f32, max: [3]f32) bool {
+        if (!std.math.isFinite(self.grow)) return false;
+        var enter: f32 = 0;
+        var leave: f32 = 1;
+        for (0..3) |axis| {
+            const low = min[axis] - self.grow;
+            const high = max[axis] + self.grow;
+            const from = self.from[axis];
+            const along = self.along[axis];
+            if (!std.math.isFinite(from) or !std.math.isFinite(along)) return false;
+            if (along == 0) {
+                if (from < low or from > high) return false;
+                continue;
+            }
+            const first = (low - from) / along;
+            const second = (high - from) / along;
+            enter = @max(enter, @min(first, second));
+            leave = @min(leave, @max(first, second));
+            if (enter > leave) return false;
+        }
+        return true;
+    }
+};
+
+/// **Ground that stands up when it is asked for** (docs/PHYSICS.md → "Streamed
+/// terrain chunks"): its owner is told where a query is about to look, and that
+/// a step is about to move things, before either happens.
+pub const GroundHook = struct {
+    ctx: *anyopaque,
+    reach: *const fn (ctx: *anyopaque, sweep: Sweep) void,
+    beforeStep: *const fn (ctx: *anyopaque, dt: f32) void,
+};
+
 /// What a ray hit: the entity, the world-space point, the surface normal and how
 /// far along the ray it was.
 pub const RaycastHit = struct {

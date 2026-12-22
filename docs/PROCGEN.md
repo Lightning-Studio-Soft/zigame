@@ -35,6 +35,7 @@ Both carry numbers and paths only; the live chunks are the Session's side table
 | `resolution` | 16 | Cells along a chunk's side (8 … 32). |
 | `detail` | 5 | Octree levels below the root (0 … 8): each halves the finest chunk. |
 | `lod_distance` | 1.5 | A chunk splits while the camera is closer than this many chunk sizes. |
+| `seamless` | false | Chunks of different detail are one surface where they meet, drawn and solid ("Where detail levels meet"). |
 | `material` | `ground` | What a biome the graph names no material for is drawn with (any `MeshRenderer.material` name). |
 | `cast_shadows`, `receive_shadows` | true | As for a mesh. |
 | `collision` | true | The streamed chunks are static mesh bodies in the physics world (3D). |
@@ -42,7 +43,8 @@ Both carry numbers and paths only; the live chunks are the Session's side table
 
 `TerrainVolume` is the same minus `radius`, plus `size` (a box in metres, `[96, 32, 96]`;
 the ground plane is at half its height, solid from the graph's surface down to the floor, air
-outside the box) and `max_height` 8, `detail` 4. An entity with both is a planet.
+outside the box), `max_height` 8, `detail` 4 and `cuts_terrain`, false: set into the landscape under
+it ("A volume set into a height map"). An entity with both is a planet.
 
 The entity's `Transform` places the world: chunks and edits live in its LOCAL space, so a moved
 planet keeps its craters; a scaled one collides at scale 1 (one warning — use `radius` or
@@ -164,8 +166,96 @@ Two rules keep chunks seamless and identical:
   that placed a shared vertex from their own origins disagreed in the last bits (the seam test
   caught it). The apron makes both neighbours emit the quads across their shared face from the
   same samples, so those quads coincide exactly.
-- Between two **levels** the coarser chunk's apron overlaps the finer surface by a band
-  instead of leaving a hole. Proper transition cells or skirts are part 2.
+- Between two **levels** the two are joined when the world is `seamless` (the next section).
+  Without it the coarser chunk's apron lies over the finer ground in a band.
+
+## Where detail levels meet
+
+`"seamless": true` on a `Planet` or a `TerrainVolume` makes its chunks one surface whatever their
+detail, drawn and solid. It is off by default because it is other triangles: a world made without
+it keeps the ones it has.
+
+Two levels put the same ground at two heights, a little apart. Without `seamless` each chunk is
+drawn with its apron whatever is beside it, so at a border there are two surfaces, each with its
+own light, and where the border runs level through a gentle slope they can miss each other and
+leave a hole, for the eye and for a body. With it (`procgen/chunk_join.zig`):
+
+- **One cover.** The chunks drawn are leaves of one octree: together they are the whole land, and
+  no two share any of it. A leaf the camera wants takes its place when everything that must
+  change with it is built and joined, and what was drawn there stays until then.
+- **One line across a face.** On the face between two levels the finer chunk reads what is between
+  the coarser one's corners, so both cross it along one line, and the last row of the finer one's
+  cells takes up the difference.
+- **One quad an edge.** The quad around an edge on a face is the finest chunk's there, between its
+  own vertices and the coarser chunk's. So every edge of a triangle is another's too, a vertex has
+  one normal wherever it is drawn, and no triangle lies over another.
+
+A chunk is joined again when it changed, or a coarser one that its join reads, or whose the quads
+on its sides are. That is on the job pool, and **a frame's time is for both**, building and joining
+(`frame_budget_ms`): the view the camera asks for is joined over as many frames as it takes and then
+drawn all at once, and until then the one before is, whole. So a camera that travels fast sees new
+detail a little later, never a long frame; the joins are about as much work as the builds. What is
+dug is joined there and then.
+
+The join is over the smallest edges of the octree, as dual contouring's is (Ju, Losasso, Schaefer
+and Warren, 2002). `chunk_join_tests.zig` finds no open edge over several levels of a volume and a
+planet, on the way there and after digs across a border; `chunk_join_render_tests.zig` draws a land
+of dark glass from above and finds one layer at every pixel. `digest()` is of the chunks before they
+are joined.
+
+## A volume set into a height map
+
+A height map has one height a place: no cave, no overhang, nothing to dig. `"cuts_terrain": true` on
+a `TerrainVolume` over a `Terrain` with a `heightmap` (docs/RENDERING.md → "Height maps") makes the
+volume that landscape's ground there. The map is left open in its place, and the volume begins on
+the line where the map ends:
+
+```json
+{"id": 3, "name": "Hill cave", "components": {
+  "Transform": {"position": [120, 34, -60]},
+  "TerrainVolume": {"size": [60, 40, 60], "cuts_terrain": true,
+                    "material": "assets/textures/rock.material.json", "edits": "assets/hill-cave.edits.json"}}}
+```
+
+- **Where.** The square of the map around `size`'s x and z, grown to whole steps of 16 samples (32
+  for one more than 512 samples wide, and so on), since only there every detail level of the map has
+  an edge (`terrain/opening.zig`). `size`'s y is how far below and above the entity it can be dug and
+  filled. The ground is the map's whatever height the entity stands at: the graph's `surface` and
+  `max_height` are not read, its `caves` and `biome` are, and a volume with no `graph` is plain rock.
+  A cell is a sample's step or a half, a quarter … a sixteenth of it, whichever is nearest to what
+  `detail` and `resolution` ask for.
+- **One surface.** Until somebody digs, the volume's ground is the map's, sample for sample
+  (`procgen/terrain_window.zig`), and it ends on the line between the map's own samples whatever
+  detail either is drawn in (`chunk_join.zig`; such a volume is always `seamless`). Past that line
+  each goes on a fiftieth of a sample's step under the other, so that rounding opens no gap for an
+  eye or a body. What is dug fades out over the last sample before the edge: a hole that reaches it
+  has a wall there.
+- **Solid the same way.** The map's height field has no ground in the opening and the volume's
+  chunks stand there. A body crosses the line without a bump (docs/PHYSICS.md → "Streamed terrain
+  chunks").
+- **It looks like the land around it.** Ground nobody touched wears what the terrain wears, the same
+  pictures in the same places. What was dug or carved is rock: the volume's `material`, or its
+  biome's, a picture repeating every four metres along each axis. The turf ends a hand's breadth
+  down the side of a hole, and the edge itself is lit from the map's slope and from the shape of what
+  was dug, so that light and shade part along a line and not in steps from cell to cell. What
+  `TerrainScatter` grew where the ground is gone or buried is gone too, and the rest stands where it
+  stood.
+- **How high it is there.** `zigame.terrain.height` and `normal`, and the ground a crowd walks on,
+  are the topmost ground there is: the bottom of a pit, the top of a heap, the hill over a tunnel
+  (`procgen/window_ground.zig`). It is worked out from the edits over that place alone
+  (`edit_squares.zig`), so a cave of thousands costs no more to ask about than a pit. In the tunnel
+  `zigame.planet.ground(x, y, z)` is the floor under a point.
+
+**What can't be set in stands as a volume of its own**, and the log and `zigame check` say why: no
+terrain with a height map under its middle, turned otherwise than the terrain, scaled, a terrain
+stretched more one way than the other, a map smaller than an opening, or another volume in the same
+square (the lower entity has it). A terrain takes 64. `planet_stats` answers the `terrain` a volume
+is set into.
+
+Put it in the scene: one that comes, moves or goes while the game plays has the whole map's collision
+shape made again (docs/PHYSICS.md → "Height maps"). Digging it does not. From where the map's quads
+are wider than 16 samples, some 1.5 km off at a metre a sample, the opening is cut in whole quads and
+the two overlap by part of one.
 
 ## Streaming
 
@@ -175,7 +265,8 @@ are the leaves this frame **wants** (sorted by key). Leaves not built are queued
 and built within `frame_budget_ms` (6 ms in the Session; at least one a frame), so a walk from
 orbit to the ground never stalls a frame on a whole shell of chunks. While a wanted leaf is not
 built, the nearest built ancestor — or the built descendants it replaces — stands in, so a
-split or a merge never opens a hole; what is neither wanted nor standing in is evicted.
+split or a merge never opens a hole; what is neither wanted nor standing in is evicted. (A
+`seamless` world draws one whole cover: "Where detail levels meet".)
 
 Where the streaming runs: `Session.pump` (every host, every play state). **While playing** it
 streams around the scene's active `Camera` — what the game shows — and stopped or paused
@@ -183,14 +274,31 @@ around the host's **focus**, the editor's fly camera each frame (`Session.setPro
 where the person is looking (`procgen_ops.streamingFocus`; the Seedworld live drive found the
 editor playing on its fly camera while the game camera looked at ground left at the coarsest
 level). While playing, the tick also builds the chunks within two chunk sizes of the
-**active camera** on the frame they are wanted (`ChunkWorld.updateNear`), before the physics
-step — never the host's focus, so what a body stands on is simulation, the same on every
-peer. A screenshot, the CLI and a test build everything
-wanted first (`Session.flushProcgen`, `ChunkWorld.flush`).
+**active camera** on the frame they are wanted (`ChunkWorld.updateNear`) — never the host's
+focus. A camera that stands still walks no octree. A screenshot, the CLI and a test build
+everything wanted first (`Session.flushProcgen`, `ChunkWorld.flush`).
 
-**Threads.** `ChunkWorld.Options.threads` builds one batch on that many threads and stores the
-results in key order; the Session uses 1 today (its counting allocator is single-threaded),
-and the gate proves 1 and 4 give the same digest. This is the seam a jobs system slots into.
+**Under hands and feet.** A coarser chunk's rock is centimetres away from the finer one's, and
+the camera that follows a climber is metres away. So where a limb of a `LimbIk`
+(docs/RENDERING.md → "Limb IK") holds on, or is sent, the ground is the finest there is, half a
+metre around it (times the character's scale), however far the camera is, and joined to the
+coarser land around that as levels are anywhere (`ops/held_ground_ops.zig`,
+`ChunkWorld.keepFine`). The holds are read off the components twice a tick: before the step, with
+the rest of the ground, and again when the scripts have said where the limbs go, before the limbs
+look for it, so a hand sent to far rock finds it on that tick as it will stay. Of more than 64
+holds the 64 nearest to the camera count; stopped, nobody holds on. A climb wants a `seamless`
+world: without it the coarser chunks' aprons lie over the fine rock at its edges.
+
+**Threads.** Chunks are built on the job pool (`util/jobs.zig`, docs/SCALE.md → "The job
+system"), one partition a chunk: the Session makes one pool with its first planet or volume
+(`procgen.threads`, the machine's threads up to eight) and every world borrows it
+(`ChunkWorld.Options.pool`). A worker writes its own chunk's result; the caller stores them in
+the order it asked for them, so 1, 3 and 8 threads give the same chunks byte for byte
+(`chunk_world_tests.zig`, `voxel_ground_ops_tests.zig`). Several threads allocate at once: they
+use `Session.host_allocator`, never the Session's own, which counts for one thread. The budget
+is a deadline every thread looks at before it begins a chunk, and `update` always builds one.
+What a column of samples shares — a volume's ground height is the same all the way up — is
+computed once a column (`field.densityOver`), the same bits as asking point by point.
 
 ## Editing
 
@@ -225,9 +333,10 @@ edit is the running game's: nothing is written and Stop reloads the file. A log 
 on disk (another process, git) is replayed unless it already holds what the file says.
 
 **From a script** (docs/SCRIPTING.md → "Procedural worlds"): `zigame.planet.dig(x, y, z, r)`,
-`fill`, `smooth` (a sphere at a world point, in whichever world holds it; answers the chunks
-rebuilt, 0 when none is there) and `zigame.planet.density(x, y, z)` (negative in rock, nil
-where no world is). Live only, like every script's change. Part 2 adds the reads
+`fill`, `smooth` (a sphere at a world point, in whichever world holds it; answers how many of
+the chunks the game's camera wants it changes — not how many are built, which is up to the
+machine's speed — and 0 when none is there) and `zigame.planet.density(x, y, z)` (negative in
+rock, nil where no world is). Live only, like every script's change. Part 2 adds the reads
 `zigame.planet.ground(x, y, z)` (the surface along the world's up there, edits included),
 `zigame.planet.up(x, y, z)`, and `structures()` / `nearest_structure` ("Structures by rule").
 
@@ -251,11 +360,42 @@ and asserts neither.
 
 ## Collision
 
-With `collision` on, every visible chunk with a mesh is one **static mesh body** in the physics
-world (`PhysicsWorld.setStaticMesh`, a Jolt `MeshShape` at the entity's world position and
-rotation), keyed by entity and chunk and replaced when the chunk is rebuilt; a raycast hit on
-one names the planet's entity, so `zigame.physics.raycast` answers "the ground" the way it
-does for a `Collider`. Standard `Terrain` heightfields are likewise mirrored into the 3D physics
+With `collision` on, a chunk with a mesh is one **static mesh body** in the physics world (a
+Jolt `MeshShape` at the entity's world position and rotation), keyed by entity and chunk; a
+raycast hit on one names the planet's entity, so `zigame.physics.raycast` answers "the ground"
+the way it does for a `Collider`.
+
+**While a game runs, its ground is exactly the chunks its own active camera wants on that
+tick** (`ops/voxel_ground_ops.zig`), and no clock is in it: how fast a machine meshes, what its
+frames, its screenshots or an editor's fly camera build, and how many threads it has change
+nothing a script or a body can tell. A chunk that is wanted and does not stand yet is stood up
+before anything could notice:
+
+- the chunks within two chunk sizes of the camera, and four more a tick, nearest first;
+- before the step, every chunk something that moves could touch in it, however far it is from
+  the camera (`PhysicsWorld.movingNear`: bodies by their bounds and their speed, characters, wheels);
+- before a ray, a cast or an overlap answers, every chunk on its way
+  (`PhysicsWorld.setGroundHook`), so a shot at a hill a kilometre off hits it on the first tick.
+
+The meshes and their shapes are made on the pool; the bodies are made by the tick alone, in key
+order, because Jolt settles a tie between two contacts by the bodies' numbers. A chunk built
+again to the same triangles keeps its body, an entity that moves takes its chunks along, and a
+moved origin or a Stop stands the same shapes up again without making them anew. What sleeps where
+the ground is dug or filled wakes with it; a level of detail that changes wakes nothing. What asks
+outside the tick — a click in the editor, the sound's occlusion — gets the ground that stands.
+When memory runs out for some of it, the log says so, what stood goes on standing and the next
+tick makes the rest. **While stopped**, what is drawn is solid; the first tick of Play begins with
+a physics world that never saw it.
+
+A `seamless` world is solid as it is drawn: a chunk's shape is of its mesh joined to the other
+chunks the camera wants. When one of those gives way to a finer or a coarser one, the chunks
+beside it stand again as they are joined now, before a body, a character or a ray comes to them,
+or in their turn with the four a tick.
+
+A volume with `cuts_terrain` stands in an opening of its terrain's height field ("A volume set into a
+height map"), and a ray on the line between the two meets one of them.
+
+Standard `Terrain` heightfields are likewise mirrored into the 3D physics
 world as static mesh colliders (rebuilt whenever noise parameters or transforms change; one with a
 `heightmap` as height fields, docs/PHYSICS.md → "Height maps"), and
 scripts can query them via `zigame.terrain.height(x, z [, entity])` and `zigame.terrain.normal(x, z [, entity])`.
@@ -502,8 +642,7 @@ chunks (311 at the finest), 326 scatter instances and 8 ruins of 296 pieces at t
 
 ## What is left
 
-Transition cells or skirts at LOD boundaries (today a coarse chunk's apron overlaps the finer
-surface by a band); chunk-relative vertices for planets past 100 km (today a chunk's vertices
+Chunk-relative vertices for planets past 100 km (today a chunk's vertices
 are in the planet's local space: static to a few millimetres at 100 km, never jittering, since
 the floating origin keeps what moves near zero); structures as prefabs or glTF pieces, and
 their collision; scatter that keeps clear of a ruin's footprint (today a pine may grow
@@ -512,6 +651,5 @@ origin, inside any planet bigger than a few metres — Play from here, Ctrl+F5, 
 game's camera) and moving its fly camera with the floating origin; scatter as GPU instances
 with its own LOD; volumetric clouds and weather;
 per-player origins and snapshot interpolation (the server-authoritative model); the graph
-editor beyond the inspector's text field; erosion with analytic derivatives; generation on
-the `crowd` stream's jobs; chunk memory in the perf overlay's budget; splatting by slope inside
-a part instead of one material per biome.
+editor beyond the inspector's text field; erosion with analytic derivatives; chunk memory in
+the perf overlay's budget; splatting by slope inside a part instead of one material per biome.

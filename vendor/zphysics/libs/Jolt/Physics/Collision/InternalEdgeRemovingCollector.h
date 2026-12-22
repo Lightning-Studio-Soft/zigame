@@ -6,6 +6,7 @@
 
 #include <Jolt/Core/QuickSort.h>
 #include <Jolt/Core/STLLocalAllocator.h>
+#include <Jolt/Physics/Body/Body.h>
 #include <Jolt/Physics/Collision/CollisionDispatch.h>
 
 //#define JPH_INTERNAL_EDGE_REMOVING_COLLECTOR_DEBUG
@@ -75,6 +76,11 @@ class InternalEdgeRemovingCollector : public CollideShapeCollector
 	}
 
 public:
+	/// zigame: asked about a hit on an edge of shape 2 (from vertex inFrom to inTo of mShape2Face, or on a vertex when they are the same) that no other face of shape 2
+	/// makes an internal one. False drops it: the surface goes on from there in another body, which this class cannot see. Null, the default, keeps every such hit.
+	using KeepsHit = bool (*)(const Shape *inShape2, const CollideShapeResult &inResult, uint inFrom, uint inTo);
+	inline static KeepsHit	sKeepsHit = nullptr;
+
 	/// Constructor, configures a collector to be called with all the results that do not hit internal edges
 	explicit				InternalEdgeRemovingCollector(CollideShapeCollector &inChainedCollector) :
 		CollideShapeCollector(inChainedCollector),
@@ -99,6 +105,9 @@ public:
 	// See: CollideShapeCollector::OnBody
 	virtual void			OnBody(const Body &inBody) override
 	{
+		// zigame: for sKeepsHit
+		mShape2 = inBody.GetShape();
+
 		// Just forward the call to our chained collector
 		mChainedCollector.OnBody(inBody);
 	}
@@ -212,6 +221,10 @@ public:
 			DebugRenderer::sInstance->DrawMarker(RVec3(r.mShape2Face[best_v2_idx]), IsVoided(r.mSubShapeID1, r.mShape2Face[best_v2_idx])? Color::sRed : Color::sYellow, 0.1f);
 		#endif // JPH_INTERNAL_EDGE_REMOVING_COLLECTOR_DEBUG
 
+			// zigame: a surface that goes on in another body. Its features are not voided, another face of this body may keep them
+			if (!voided && sKeepsHit != nullptr && mShape2 != nullptr && !sKeepsHit(mShape2, r, best_v1_idx, best_v2_idx))
+				continue;
+
 			// No voided features, accept the contact
 			if (!voided)
 				Chain(r);
@@ -239,6 +252,7 @@ public:
 		JPH_ASSERT(inCollideShapeSettings.mCollectFacesMode == ECollectFacesMode::CollectFaces); // Won't work without collecting faces
 
 		InternalEdgeRemovingCollector wrapper(ioCollector);
+		wrapper.mShape2 = inShape2; // zigame: for sKeepsHit
 		CollisionDispatch::sCollideShapeVsShape(inShape1, inShape2, inScale1, inScale2, inCenterOfMassTransform1, inCenterOfMassTransform2, inSubShapeIDCreator1, inSubShapeIDCreator2, inCollideShapeSettings, wrapper, inShapeFilter);
 		wrapper.Flush();
 	}
@@ -254,6 +268,7 @@ private:
 	};
 
 	CollideShapeCollector &	mChainedCollector;
+	const Shape *			mShape2 = nullptr;		// zigame: for sKeepsHit
 	Array<Voided, STLLocalAllocator<Voided, cMaxLocalVoidedFeatures>> mVoidedFeatures;
 	Array<CollideShapeResult, STLLocalAllocator<CollideShapeResult, cMaxLocalDelayedResults>> mDelayedResults;
 };

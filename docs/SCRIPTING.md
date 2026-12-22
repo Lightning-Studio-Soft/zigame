@@ -266,7 +266,7 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `SpriteLighting` | `normal_map` (string), `normal_strength`, `lit` (bool) — how the `Sprite`/`Tilemap` beside it takes the 2D lights |
 | `Terrain` | `size`, `resolution` (int), `height`, `frequency`, `octaves` (int), `seed` (int), `material` (string), `cast_shadows`/`receive_shadows` (bools) — ground generated from noise, docs/RENDERING.md → "Terrain and water" |
 | `TerrainMaterials` | `materials` (a row table: `material`/`mask` (strings), `tile`, `mask_channel` (`"red"`/`"green"`/`"blue"`/`"alpha"`), `slope_min`/`slope_max`/`slope_blend`, `height_min`/`height_max`/`height_blend`) — up to eight materials painted over a height-mapped `Terrain` by slope, height and mask, docs/RENDERING.md → "Ground materials" |
-| `TerrainScatter` | `rules` (a row table: `mesh`/`material`/`mask` (strings), `density`, `spacing`, `slope_min`/`slope_max`, `height_min`/`height_max`, `mask_channel`, `on_material` (int), `scale` (vec3), `scale_jitter`, `sink`, `tilt`, `seed` (int), `draw_distance`, `cast_shadows` (bool)) — grass, rocks and trees grown on a height-mapped `Terrain` by rule, docs/RENDERING.md → "What grows on the ground" |
+| `TerrainScatter` | `rules` (a row table: `mesh`/`material`/`mask` (strings), `density`, `spacing`, `slope_min`/`slope_max`, `height_min`/`height_max`, `mask_channel`, `on_material` (int), `scale` (vec3), `scale_jitter`, `sink`, `tilt`, `seed` (int), `draw_distance`, `cast_shadows` (bool), `solid` (`"none"`/`"whole"`/`"trunk"`), `trunk_width`) — grass, rocks and trees grown on a height-mapped `Terrain` by rule, docs/RENDERING.md → "What grows on the ground" |
 | `Water` | `size` (vec2), `resolution` (int), `color`, `wave_height`, `wave_length`, `wave_speed`, `direction` (degrees), `roughness` — moving water driven by the scene clock |
 | `ReflectionProbe` | `size` (vec3), `intensity`, `resolution` (int), `realtime` (bool) — a local reflection captured at the entity, docs/RENDERING.md → "Reflection probes" |
 | `Occluder` | `enabled` (bool) — marks an opaque cube or plane as hiding what is behind it from the draw lists, docs/RENDERING.md → "Occlusion culling" |
@@ -924,11 +924,11 @@ from a script — a shovel, an explosion, a builder:
 
 | Call | Answers |
 | --- | --- |
-| `zigame.planet.dig(x, y, z, r)` or `dig({x=, y=, z=}, r)` | makes a sphere of `r` metres (1 by default) air, in whichever world holds the world point; the number of chunks rebuilt, 0 when none is there |
+| `zigame.planet.dig(x, y, z, r)` or `dig({x=, y=, z=}, r)` | makes a sphere of `r` metres (1 by default) air, in whichever world holds the world point; the number of chunks changed, of those the camera wants, 0 when no world is there |
 | `zigame.planet.fill(x, y, z, r)` | the same sphere made rock |
 | `zigame.planet.smooth(x, y, z, r)` | the same sphere smoothed |
-| `zigame.planet.dig_box(center, half_extents)` | carves an axis-aligned box; chunks rebuilt |
-| `zigame.planet.fill_box(center, half_extents)` | fills an axis-aligned box; chunks rebuilt |
+| `zigame.planet.dig_box(center, half_extents)` | carves an axis-aligned box; chunks changed |
+| `zigame.planet.fill_box(center, half_extents)` | fills an axis-aligned box; chunks changed |
 | `zigame.planet.density(x, y, z)` | the density at a world point: negative inside rock, positive in air, about 0 on the surface; `nil` where no world is |
 | `zigame.planet.biome(x, y, z)` | biome index (`0..7`) at a world point, or `nil` |
 | `zigame.planet.normal(x, y, z)` | outward surface normal `{x, y, z}` from the density gradient, or `nil` |
@@ -936,8 +936,8 @@ from a script — a shovel, an explosion, a builder:
 | `zigame.planet.up(x, y, z)` | the world's up at the point: away from a planet's centre, a volume's +Y |
 | `zigame.planet.structures()` | every ruin the worlds placed by rule (docs/PROCGEN.md → "Structures by rule"): `{x, y, z, pieces}` each, in world space, in placement order |
 | `zigame.planet.nearest_structure(x, y, z)` | the structure nearest the point: `{x, y, z, pieces, index, distance}`, or `nil` |
-| `zigame.terrain.height(x, z [, entity])` | world Y height of a `Terrain` at `(x, z)`, from its noise or its height map, or `nil` off it |
-| `zigame.terrain.normal(x, z [, entity])` | world-space unit surface normal `{x, y, z}` of a `Terrain` there, or `nil` |
+| `zigame.terrain.height(x, z [, entity])` | world Y height of a `Terrain` at `(x, z)`, from its noise or its height map, or `nil` off it; where a volume is set into the map (docs/PROCGEN.md → "A volume set into a height map"), of the topmost ground there: down in a pit, on the hill over a tunnel |
+| `zigame.terrain.normal(x, z [, entity])` | world-space unit surface normal `{x, y, z}` of a `Terrain` there, of the same ground, or `nil` |
 
 A script's edit is the running game's, like every change a script makes: nothing is written
 and Stop forgets it. The person's and the agent's edits while stopped go through the

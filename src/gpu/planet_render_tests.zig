@@ -99,3 +99,43 @@ test "a planet's visible chunks draw through the forward pipeline, once uploaded
     try std.testing.expectEqual(@as(usize, 0), renderer.chunk_buffers.count());
     try reference_picture.expectSame(empty, gone);
 }
+
+const level_json =
+    \\{"surface": "level", "materials": ["#3f7a34", "#c9b784"], "nodes": [
+    \\  {"name": "level", "kind": "constant", "value": 0}
+    \\]}
+;
+
+test "a planet made anew from another graph is drawn as it is now, not as it was" {
+    const device = try headless.sharedDevice();
+    var world = World.init(allocator);
+    defer world.deinit();
+    try sun(&world);
+    const entity = try world.createNamedEntity("World");
+    try world.setComponent(entity, Transform, .{});
+    var registry = planet.Registry.init(allocator);
+    defer registry.deinit();
+    var renderer = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer renderer.deinit();
+    renderer.chunk_source = &registry;
+    renderer.chunk_stream_on_render = true;
+
+    var pictures: [2][]u8 = undefined;
+    for (&pictures, [_][]const u8{ hills_json, level_json }) |*picture, json| {
+        const spec = planet.Spec{ .kind = .planet, .radius = 40, .seed = 3, .max_height = 4, .resolution = 8, .detail = 3 };
+        const instance = try registry.create(entity, try planet.Graph.parse(allocator, json), spec, .{}, 1);
+        instance.setFallbackMaterial("ground");
+        picture.* = try render(&renderer, &world);
+    }
+    defer for (pictures) |picture| allocator.free(picture);
+    try std.testing.expect(support.differingBytes(pictures[0], pictures[1]) > 1000);
+
+    // What a renderer that never saw the first one draws.
+    var fresh = world_renderer.WorldRenderer.init(allocator, device.device, device.queue);
+    defer fresh.deinit();
+    fresh.chunk_source = &registry;
+    fresh.chunk_stream_on_render = true;
+    const right = try render(&fresh, &world);
+    defer allocator.free(right);
+    try reference_picture.expectSame(right, pictures[1]);
+}

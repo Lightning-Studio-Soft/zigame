@@ -14,6 +14,7 @@
 //! in the vendored package) the same scene produces the same floats on every
 //! platform, which is what lets a test assert an exact resting height.
 const std = @import("std");
+const builtin = @import("builtin");
 const zphy = @import("zphysics");
 const math = @import("../math/vec.zig");
 const world_mod = @import("../ecs/world.zig");
@@ -24,6 +25,7 @@ const mesh_shapes = @import("mesh_shapes.zig");
 const tile_colliders = @import("tile_colliders.zig");
 const jolt_glue = @import("jolt_glue.zig");
 const jolt_height_field = @import("jolt_height_field.zig");
+const jolt_ground_mesh = @import("jolt_ground_mesh.zig");
 const jolt_joints = @import("jolt_joints.zig");
 const jolt_ragdolls = @import("jolt_ragdolls.zig");
 const water_mod = @import("water.zig");
@@ -279,9 +281,17 @@ const LineOfSightFilter = extern struct {
         const self: *const LineOfSightFilter = @alignCast(@fieldParentPtr("filter", filter));
         if (body.isSensor()) return false;
         const entity = entityOf(body);
-        return entity != self.first and entity != self.second;
+        if (entity == self.first or entity == self.second) return false;
+        // What grows stands only near what moves: a sound would be shut out by a
+        // tree on one side of a ball's way and not on the other.
+        return !isGrown(body);
     }
 };
+
+/// Whether a body is what grows on ground (`jolt_growth.zig`).
+fn isGrown(body: *const zphy.Body) bool {
+    return jolt_glue.JPC_ZG_Shape_IsGrown(body.getShape());
+}
 
 /// What may stop a camera's line of sight (`JoltWorld.castStatic`): a
 /// static, solid body, not one the caller names, not thinner than asked.
@@ -305,6 +315,8 @@ const StaticSightFilter = extern struct {
             if (entity == skipped) return false;
         }
         if (self.min_width > 0) {
+            // Each thing has a width of its own (`castStatic`).
+            if (isGrown(body)) return false;
             const bounds = body.getWorldSpaceBounds();
             if (bounds.max[0] - bounds.min[0] < self.min_width and bounds.max[2] - bounds.min[2] < self.min_width) return false;
         }
@@ -489,10 +501,20 @@ fn pointVelocity(body: *const zphy.Body, point: math.Vec) math.Vec {
 /// A general-purpose allocator rather than `std.heap.page_allocator` because
 /// Jolt makes many small 16-byte-aligned allocations and the page allocator
 /// rounds every one of them up to the OS allocation granularity (64 KB on
-/// Windows); rather than `std.heap.smp_allocator` because physics runs on one
-/// thread by design, so its lock-free scaling buys nothing here and it detects
-/// nothing — see `check_jolt_heap_leaks`.
-var jolt_heap: std.heap.DebugAllocator(.{}) = .init;
+/// Windows). In a build with safety checks it is the one that finds leaks (see
+/// `check_jolt_heap_leaks`).
+var checked_heap: std.heap.DebugAllocator(.{}) = .init;
+
+/// The heap `zphy.init` gets. The step runs on one thread, but the shapes of
+/// streamed ground are made on several at once (`jolt_ground_mesh.zig`), each
+/// with thousands of allocations: a release build takes the C library's heap,
+/// which does not send them one by one through a lock.
+fn joltHeap() std.mem.Allocator {
+    const several_threads = builtin.link_libc and !builtin.single_threaded and !builtin.cpu.arch.isWasm();
+    // The C heap reads no context; one that is defined, so that two compare.
+    if (!check_jolt_heap_leaks and several_threads) return .{ .ptr = @ptrCast(&global_refs), .vtable = std.heap.c_allocator.vtable };
+    return checked_heap.allocator();
+}
 
 /// Whether the last `globalRelease` checks Jolt's heap for leaks.
 ///
@@ -511,13 +533,14 @@ fn globalAcquire() !void {
     if (global_refs == 0) {
         // Zero worker threads: jobs run inline on the calling thread. See the
         // file header — that is the design, not a limitation to fix later.
-        try zphy.init(jolt_heap.allocator(), .{ .num_threads = 0 });
+        try zphy.init(joltHeap(), .{ .num_threads = 0 });
         jolt_glue.JPC_ZG_AllowMeshPairs();
+        jolt_glue.JPC_ZG_GroundMesh_Init();
     }
     // The invariant the whole arrangement above exists for, checked on every
     // acquire because it costs one pointer compare: the hook is ours, so it can
     // never be a caller's — and can never be outlived by a world.
-    std.debug.assert(globalHeapIs(jolt_heap.allocator()));
+    std.debug.assert(globalHeapIs(joltHeap()));
     global_refs += 1;
 }
 
@@ -527,7 +550,7 @@ fn globalRelease() void {
     if (global_refs == 0) {
         zphy.deinit();
         if (check_jolt_heap_leaks) {
-            const leaked = jolt_heap.detectLeaks();
+            const leaked = checked_heap.detectLeaks();
             if (leaked != 0) log.err(
                 "Jolt heap: {d} allocation(s) still held after the last physics world was destroyed",
                 .{leaked},
@@ -538,7 +561,7 @@ fn globalRelease() void {
 
 /// Whether Jolt's process-global allocation hook is `candidate`.
 ///
-/// The answer must be "yes" for this module's `jolt_heap` and "no" for every
+/// The answer must be "yes" for this module's `joltHeap` and "no" for every
 /// allocator a caller could hand `JoltWorld.create`; `physics_tests.zig` asserts
 /// both. Exposed because that invariant is the only interesting thing about the
 /// hook, and reading it out of the binding is otherwise destructive
@@ -603,6 +626,7 @@ const StaticMeshRecord = struct {
     id: zphy.BodyId,
     body: *zphy.Body,
     shape: *zphy.Shape,
+    grown: bool = false,
 };
 
 pub const BodyRecord = struct {
@@ -847,10 +871,16 @@ pub const JoltWorld = struct {
     /// a chunk key), outside the entity map — `sync` never touches them, and
     /// a raycast hit on one names the entity it was given.
     static_meshes: std.AutoHashMapUnmanaged(u64, StaticMeshRecord) = .empty,
+    /// How many of those are what grows on ground (`GroundMesh.grown`).
+    grown: usize = 0,
     /// The entities whose height map is ground, one of those bodies each
     /// (`setHeightField`). While there is one, every body that moves by itself
     /// is swept through its step (`createBody`).
     height_fields: std.AutoHashMapUnmanaged(Entity, void) = .empty,
+    /// Who stands streamed ground up when it is asked for (`setGroundHook`).
+    ground_hook: ?types.GroundHook = null,
+    /// Inside `step`.
+    stepping: bool = false,
     /// Every `ActiveRagdoll` by its root, and every `Grab` by its hand
     /// (`jolt_ragdolls.zig`, docs/PHYSICS.md -> "Active ragdolls").
     ragdolls: std.AutoHashMapUnmanaged(Entity, jolt_ragdolls.Record) = .empty,
@@ -1076,6 +1106,7 @@ pub const JoltWorld = struct {
         var static_meshes = self.static_meshes.valueIterator();
         while (static_meshes.next()) |record| self.destroyStaticMesh(record);
         self.static_meshes.clearRetainingCapacity();
+        self.grown = 0;
         self.height_fields.clearRetainingCapacity();
         self.body_to_entity.clearRetainingCapacity();
         self.collisions.clearRetainingCapacity();
@@ -1102,38 +1133,135 @@ pub const JoltWorld = struct {
         if (positions.len < 3 or indices.len < 3) return error.EmptyMesh;
         if (self.bodies.count() + self.static_meshes.count() >= max_bodies) return error.TooManyBodies;
         self.removeStaticMesh(key);
+        const mesh = try jolt_ground_mesh.GroundMesh.build([3]f32, positions, indices, null);
+        defer mesh.release();
+        try self.setGroundMesh(key, entity, mesh, position, rotation);
+    }
+
+    /// `setStaticMesh` from a shape that is made already, on whatever thread:
+    /// the body takes a reference of its own, so `mesh` may go first.
+    pub fn setGroundMesh(self: *JoltWorld, key: u64, entity: Entity, mesh: jolt_ground_mesh.GroundMesh, position: [3]f32, rotation: [4]f32) !void {
+        self.removeStaticMesh(key);
+        if (self.bodies.count() + self.static_meshes.count() >= max_bodies) return error.TooManyBodies;
         try self.static_meshes.ensureUnusedCapacity(self.allocator, 1);
         try self.body_to_entity.ensureUnusedCapacity(self.allocator, 1);
-
-        const settings = try zphy.MeshShapeSettings.create(positions.ptr, @intCast(positions.len), @sizeOf([3]f32), indices);
-        defer settings.asShapeSettings().release();
-        settings.sanitize();
-        const shape = try settings.asShapeSettings().createShape();
-        errdefer shape.release();
 
         const body_interface = self.system.getBodyInterfaceMut();
         const body = try body_interface.createBody(.{
             .position = .{ position[0], position[1], position[2], 1 },
             .rotation = rotation,
-            .shape = shape,
+            .shape = mesh.shape,
             .motion_type = .static,
             .object_layer = ObjectLayer.pack(ObjectLayer.non_moving, 0),
             .user_data = entity,
+            .enhanced_internal_edge_removal = mesh.smooth,
         });
         const body_id = body.getId();
         body_interface.addBody(body_id, .dont_activate);
-        self.static_meshes.putAssumeCapacity(key, .{ .id = body_id, .body = body, .shape = shape });
+        mesh.shape.addRef();
+        self.static_meshes.putAssumeCapacity(key, .{ .id = body_id, .body = body, .shape = mesh.shape, .grown = mesh.grown });
+        self.grown += @intFromBool(mesh.grown);
         self.body_to_entity.putAssumeCapacity(@backingInt(body_id), .{ .entity = entity, .body = body });
-        self.broad_phase_ready = false;
+        // What grows comes and goes a few bodies at a time: the step's own update of
+        // the tree takes those in, where a whole new tree is for a level that opened.
+        if (!mesh.grown) self.broad_phase_ready = false;
+    }
+
+    /// Put the static mesh body `key` somewhere else, if there is one.
+    pub fn moveStaticMesh(self: *JoltWorld, key: u64, position: [3]f32, rotation: [4]f32) void {
+        const record = self.static_meshes.getPtr(key) orelse return;
+        const body_interface = self.system.getBodyInterfaceMut();
+        body_interface.setPosition(record.id, position, .dont_activate);
+        body_interface.setRotation(record.id, rotation, .dont_activate);
+    }
+
+    /// Have `hook` asked for the ground a query or a step is about to meet, or
+    /// nobody with null (docs/PHYSICS.md → "Streamed terrain chunks").
+    pub fn setGroundHook(self: *JoltWorld, hook: ?types.GroundHook) void {
+        self.ground_hook = hook;
+    }
+
+    fn lengthOf(vector: math.Vec) f32 {
+        return @sqrt(vector[0] * vector[0] + vector[1] * vector[1] + vector[2] * vector[2]);
+    }
+
+    /// The ground along `sweep`, before a query looks there. Not from inside a
+    /// step, which has had `beforeStep`.
+    fn reachGround(self: *JoltWorld, sweep: types.Sweep) void {
+        const hook = self.ground_hook orelse return;
+        if (self.stepping) return;
+        hook.reach(hook.ctx, sweep);
+    }
+
+    /// Whether anything that moves may touch the box within the next `dt`
+    /// seconds: a body by its bounds carried along by its own velocity, a
+    /// character by its capsule and the speed it is asked for. `margin` metres
+    /// to spare on every side, for what reaches past those (a wheel, a step
+    /// down).
+    pub fn movingNear(self: *JoltWorld, min: [3]f32, max: [3]f32, dt: f32, margin: f32) bool {
+        if (jolt_glue.JPC_ZG_System_MovingInBox(@ptrCast(self.system), BroadPhaseLayer.moving, &min, &max, dt, margin)) return true;
+        var characters = self.characters.valueIterator();
+        while (characters.next()) |record| {
+            const around = self.characterBox(record, dt);
+            var near = true;
+            for (0..3) |axis| {
+                if (around.max[axis] < min[axis] - margin or around.min[axis] > max[axis] + margin) near = false;
+            }
+            if (near) return true;
+        }
+        return false;
+    }
+
+    /// Where a character may be over the next `dt` seconds, at the speed it has and
+    /// the one it is asked for.
+    fn characterBox(self: *const JoltWorld, record: *const CharacterRecord, dt: f32) types.Box {
+        const position = record.character.getPosition();
+        const velocity = record.character.getLinearVelocity();
+        const speed = @abs(record.pending_vertical orelse 0) + lengthOf(self.gravity) * dt +
+            lengthOf(record.desired) + lengthOf(record.frame) + lengthOf(math.vec3(velocity[0], velocity[1], velocity[2]));
+        const reach = record.tuning.radius + record.tuning.height + speed * dt;
+        var box: types.Box = undefined;
+        for (&box.min, &box.max, 0..) |*low, *high, axis| {
+            const at: f32 = @floatCast(position[axis]);
+            low.* = at - reach;
+            high.* = at + reach;
+        }
+        return box;
+    }
+
+    /// Append to `out` where everything that moves by itself may be over the next
+    /// `dt` seconds: every dynamic body, asleep or not, and every character.
+    pub fn movingBoxes(self: *JoltWorld, allocator: std.mem.Allocator, dt: f32, out: *std.ArrayList(types.Box)) error{OutOfMemory}!void {
+        comptime std.debug.assert(@sizeOf(types.Box) == @sizeOf([6]f32) and @offsetOf(types.Box, "max") == @sizeOf([3]f32));
+        try out.ensureUnusedCapacity(allocator, self.bodies.count() + self.characters.count());
+        while (true) {
+            const free = out.unusedCapacitySlice();
+            const count = jolt_glue.JPC_ZG_System_MovingBoxes(@ptrCast(self.system), dt, @ptrCast(free.ptr), @intCast(free.len));
+            if (count <= free.len) {
+                out.items.len += count;
+                break;
+            }
+            try out.ensureUnusedCapacity(allocator, count);
+        }
+        try out.ensureUnusedCapacity(allocator, self.characters.count());
+        var characters = self.characters.valueIterator();
+        while (characters.next()) |record| out.appendAssumeCapacity(self.characterBox(record, dt));
+    }
+
+    /// Wake whatever sleeps in the box from `min` to `max`: a static body it may
+    /// have leant on is another one or gone, and nothing else tells it.
+    pub fn wakeIn(self: *JoltWorld, min: [3]f32, max: [3]f32) void {
+        jolt_glue.JPC_ZG_System_WakeInBox(@ptrCast(self.system), BroadPhaseLayer.moving, &min, &max);
     }
 
     /// Drop the static mesh body `key`, if there is one.
     pub fn removeStaticMesh(self: *JoltWorld, key: u64) void {
         const record = self.static_meshes.getPtr(key) orelse return;
         _ = self.body_to_entity.remove(@backingInt(record.id));
+        self.grown -= @intFromBool(record.grown);
+        if (!record.grown) self.broad_phase_ready = false;
         self.destroyStaticMesh(record);
         _ = self.static_meshes.remove(key);
-        self.broad_phase_ready = false;
     }
 
     /// Make (or replace) the ground of `entity`: one static body of its height
@@ -2331,6 +2459,10 @@ pub const JoltWorld = struct {
         if (dt <= 0) return;
         self.collisions.clearRetainingCapacity();
         self.contact_point_count = 0;
+        // The ground under whatever is about to move.
+        if (self.ground_hook) |hook| hook.beforeStep(hook.ctx, dt);
+        self.stepping = true;
+        defer self.stepping = false;
         if (!self.broad_phase_ready) {
             self.system.optimizeBroadPhase();
             self.broad_phase_ready = true;
@@ -2773,6 +2905,7 @@ pub const JoltWorld = struct {
         max_distance: f32,
         filter: types.QueryFilter,
     ) ?RaycastHit {
+        self.reachGround(.ray(origin, direction, max_distance, 0));
         const query_ctx = QueryContext{ .world = self, .filter = filter };
         var body_filter = QueryBodyFilter{ .ctx = &query_ctx };
         return self.castRayFiltered(origin, direction, max_distance, .{ .body_filter = &body_filter.filter });
@@ -2788,6 +2921,7 @@ pub const JoltWorld = struct {
         out: []RaycastHit,
     ) usize {
         if (out.len == 0) return 0;
+        self.reachGround(.ray(origin, direction, max_distance, 0));
         // The glue answers the closest 64 (body id breaks a tie); the hits are
         // then put in `closerHit` order, as Box2D's are, before the cap.
         var raw_hits: [64]jolt_glue.QueryHit = undefined;
@@ -2831,6 +2965,7 @@ pub const JoltWorld = struct {
         max_distance: f32,
         filter: types.QueryFilter,
     ) ?RaycastHit {
+        self.reachGround(.ray(origin, direction, max_distance, radius));
         var query_ctx = QueryContext{ .world = self, .filter = filter };
         const origin3 = [3]f32{ origin[0], origin[1], origin[2] };
         const dir3 = [3]f32{ direction[0], direction[1], direction[2] };
@@ -2863,6 +2998,7 @@ pub const JoltWorld = struct {
         out: []Entity,
     ) usize {
         if (out.len == 0) return 0;
+        self.reachGround(.around(center, radius));
         var raw_ids: [overlap_bodies]u32 = undefined;
         var query_ctx = QueryContext{ .world = self, .filter = filter };
         const center3 = [3]f32{ center[0], center[1], center[2] };
@@ -2888,6 +3024,8 @@ pub const JoltWorld = struct {
         out: []Entity,
     ) usize {
         if (out.len == 0) return 0;
+        // However it is turned, the box is inside this sphere.
+        self.reachGround(.around(center, lengthOf(half_extents)));
         var raw_ids: [overlap_bodies]u32 = undefined;
         var query_ctx = QueryContext{ .world = self, .filter = filter };
         const center3 = [3]f32{ center[0], center[1], center[2] };
@@ -2945,10 +3083,30 @@ pub const JoltWorld = struct {
         const delta = to - from;
         const length = @sqrt(delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2]);
         if (!(length > 1e-6)) return null;
+        self.reachGround(.ray(from, delta, length, 0));
         var filter = StaticSightFilter{ .ignore_ptr = options.ignore.ptr, .ignore_len = options.ignore.len, .min_width = options.min_width };
-        const hit = self.castRayFiltered(from, delta, length, .{ .body_filter = &filter.filter }) orelse return null;
-        return std.math.clamp(hit.distance / length, 0, 1);
+        const share: ?f32 = if (self.castRayFiltered(from, delta, length, .{ .body_filter = &filter.filter })) |hit| std.math.clamp(hit.distance / length, 0, 1) else null;
+        if (self.grown == 0 or !(options.min_width > 0)) return share;
+        // What grows is one body for many things: a trunk is looked past, the rock
+        // beside it is not.
+        var grown: f32 = undefined;
+        const start = [3]f32{ from[0], from[1], from[2] };
+        const along = [3]f32{ delta[0], delta[1], delta[2] };
+        var ignore = IgnoredBodies{ .world = self, .entities = options.ignore };
+        if (!jolt_glue.JPC_ZG_Query_CastGrown(@ptrCast(self.system), &start, &along, options.min_width, IgnoredBodies.accept, &ignore, &grown)) return share;
+        return @min(share orelse 1, std.math.clamp(grown, 0, 1));
     }
+
+    const IgnoredBodies = struct {
+        world: *const JoltWorld,
+        entities: []const Entity,
+
+        fn accept(ctx: ?*anyopaque, body_id: u32, _: u16, _: bool) callconv(.c) bool {
+            const self: *const IgnoredBodies = @ptrCast(@alignCast(ctx.?));
+            const reference = self.world.body_to_entity.get(body_id) orelse return false;
+            return std.mem.indexOfScalar(Entity, self.entities, reference.entity) == null;
+        }
+    };
 
     /// `raycast` that never hits a character (or a character's probe) or a trigger.
     pub fn raycastWorld(

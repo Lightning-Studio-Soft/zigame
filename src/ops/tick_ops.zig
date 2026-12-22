@@ -267,6 +267,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     // now, before the step, so no body falls through ground still pending
     // (docs/PROCGEN.md -> "Streaming"). Counted in the physics lap.
     if (!world_frozen) procgen_ops.tick(self);
+    defer if (!world_frozen) procgen_ops.endTick(self);
     if (self.physics) |simulation| {
         if (!world_frozen) {
             // The kit lays its entities out first (a rope's links), so
@@ -342,6 +343,9 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     // same way a button does, and is performed here, after the tick.
     for (behaviour_ctx.requestedScreens()) |request| screen_ops.performScreenRequest(self, request);
     if (behaviour_ctx.quit_requested) self.quit_requested = true;
+    // The rock a hand or a foot looks for is meshed fine before it looks
+    // (docs/PROCGEN.md -> "Streaming").
+    if (!world_frozen) procgen_ops.beforeLimbs(self);
     if (!world_frozen) animation.tickWith(&self.world, script_ops.animationHooks(self), dt);
     lapSystem(self, .animation, &clock);
     // Cloth runs right after animation so skinned skeletons, BoneAttachments,

@@ -7,8 +7,8 @@
 //! (`terrain/scatter.zig`): the same on every machine, and nothing is written
 //! to the project. Each stands on `HeightMap.heightAt`, as a crowd does. What
 //! is near the eye is drawn; further off a rule is thinned and then dropped
-//! (`draw_distance`). Nothing grown is solid: what must stop a body is an entity
-//! of its own.
+//! (`draw_distance`). A rule says what of it stops a body (`solid`), near what
+//! moves and wherever the camera is (docs/PHYSICS.md → "What grows, solid").
 const std = @import("std");
 const component_meta = @import("../ecs/component_meta.zig");
 const math = @import("../math/vec.zig");
@@ -23,11 +23,19 @@ pub const max_rules = 8;
 pub const name_capacity = terrain_materials.name_capacity;
 pub const path_capacity = terrain_materials.path_capacity;
 
-/// What makes a rule's instances solid.
+/// What of a thing that grows stops a body.
+pub const ScatterSolid = enum(u8) {
+    /// None of it: bodies, characters and rays pass through.
+    none,
+    /// All of it, as it is drawn: a rock.
+    whole,
+    /// A post up its middle, as tall as it is: a tree, walked under.
+    trunk,
+};
+
 /// One kind of thing that grows, and where.
 pub const ScatterRule = struct {
-    /// A primitive (`cone`, `sphere`, `cube`, `cylinder`, `capsule`, `plane`) or
-    /// a model under `assets/`.
+    /// A primitive: `cone`, `sphere`, `cube`, `cylinder`, `torus` or `plane`.
     mesh: [name_capacity]u8 = component_meta.fixedString(name_capacity, "cone"),
     mesh_len: u8 = 4,
     /// What it is drawn with: any name `MeshRenderer.material` takes.
@@ -66,6 +74,11 @@ pub const ScatterRule = struct {
     draw_distance: f32 = 150,
     /// Throws a shadow. Off for grass saves a pass over every blade.
     cast_shadows: bool = true,
+    /// What of it stops a body.
+    solid: ScatterSolid = .none,
+    /// Metres across of the post a `trunk` is, at the size `scale` says; a bigger
+    /// one has a thicker trunk.
+    trunk_width: f32 = 0.4,
 
     pub fn getMesh(self: *const ScatterRule) []const u8 {
         return self.mesh[0..@min(self.mesh_len, name_capacity - 1)];
@@ -118,7 +131,7 @@ pub const TerrainScatter = struct {
 };
 
 pub const rule_fields = [_]FieldDescriptor{
-    .{ .name = "mesh", .display_name = "Mesh", .field_type = .string, .len_field = "mesh_len", .tooltip = "A primitive (cone, sphere, cube, cylinder, capsule, plane) or a model under assets/." },
+    .{ .name = "mesh", .display_name = "Mesh", .field_type = .string, .len_field = "mesh_len", .tooltip = "What it looks like: cone, sphere, cube, cylinder, torus or plane." },
     .{ .name = "material", .display_name = "Material", .field_type = .string, .len_field = "material_len", .tooltip = "What it is drawn with: a preset, #rrggbb, a picture or a material file." },
     .{ .name = "density", .display_name = "Density", .field_type = .float, .min = 0, .max = 8, .speed = 0.001, .tooltip = "How many to a square metre where every rule allows it: 2 is grass, 0.01 a wood." },
     .{ .name = "spacing", .display_name = "Spacing", .field_type = .float, .min = 0, .max = 1000, .speed = 0.1, .tooltip = "Metres at least between two of this rule; it caps the density too." },
@@ -136,6 +149,8 @@ pub const rule_fields = [_]FieldDescriptor{
     .{ .name = "seed", .display_name = "Seed", .field_type = .int, .tooltip = "Another seed, other places. The same seed is the same places on every machine." },
     .{ .name = "draw_distance", .display_name = "Draw Distance", .field_type = .float, .min = 1, .max = 20000, .speed = 1, .tooltip = "Metres from the eye it is drawn to; over the last third fewer and fewer are, so it fades out rather than ending on a line." },
     .{ .name = "cast_shadows", .display_name = "Cast Shadows", .field_type = .bool, .tooltip = "Whether each one throws a shadow. Grass in its thousands is cheaper without." },
+    .{ .name = "solid", .display_name = "Solid", .field_type = .enum_field, .omit_default = true, .since = "1.1.0", .tooltip = "What of it stops a body: none, whole (all of it as it is drawn: a rock) or trunk (a post up its middle: a tree)." },
+    .{ .name = "trunk_width", .display_name = "Trunk Width", .field_type = .float, .min = 0.01, .max = 100, .speed = 0.01, .omit_default = true, .since = "1.1.0", .tooltip = "Metres across of the post a trunk is. One that scale_jitter makes bigger has a thicker trunk." },
 };
 
 pub const rows_descriptor = RowsDescriptor{
@@ -154,5 +169,5 @@ pub const rows = [_]RowsDescriptor{rows_descriptor};
 pub const meta = component_meta.describeWithRows(TerrainScatter, .{
     .name = "TerrainScatter",
     .category = "Rendering",
-    .description = "Grass, rocks and trees grown on a height-mapped Terrain beside it by rule (density, spacing, slope, height, a mask or one of its materials, a seed): the same places on every machine, drawn near the eye and thinned far off, never solid.",
+    .description = "Grass, rocks and trees grown on a height-mapped Terrain beside it by rule (density, spacing, slope, height, a mask or one of its materials, a seed): the same places on every machine, drawn near the eye and thinned far off, solid where a rule says so.",
 }, &fields, &rows);

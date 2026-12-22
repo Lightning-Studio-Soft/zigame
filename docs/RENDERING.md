@@ -1054,6 +1054,10 @@ at most 600,000 triangles, copying at most 5 tiles a frame.
 
 A terrain's scale may stretch it; a negative one (a mirror) is not supported on a height map.
 
+**Where a volume is set into it** (docs/PROCGEN.md → "A volume set into a height map") the map is left
+open: a tile that meets the opening has indices of its own, without the quads that lie in it
+(`terrain/opening.zig`), and every other tile shares one index buffer as before.
+
 **A cliff close up.** The ground is shaded by the normals at its samples, blended across each
 quad. Where it turns from flat to steep within one sample, at the foot or the crest of a cliff, the
 line where the sun leaves the wall falls inside one quad, and the quads along the cliff draw it as a
@@ -1072,10 +1076,11 @@ teeth at that distance.
 
 **Ground and growth.** Up to eight materials by slope, height and mask are a `TerrainMaterials`
 beside the terrain ("Ground materials"), and grass, rocks and trees by rule a `TerrainScatter`
-("What grows on the ground"). Caves are a `TerrainVolume`'s.
+("What grows on the ground"). Caves, and ground that can be dug, are a `TerrainVolume` set into the
+map with `cuts_terrain`.
 
 **Left:** the noise terrain wears one material (ground materials are a height map's) and stays one
-mesh of at most 256²; growth is primitives, not models, and nothing grown is solid; a ground
+mesh of at most 256²; growth is primitives, not models; a ground
 material's maps other than its colour and its normal map are not read; water has no refraction,
 depth fade or foam, and floats nothing by itself (`Buoyancy`, a box of water beside it, does:
 docs/PHYSICS.md). It mirrors the sky or a probe, and what is on screen where the camera asks for
@@ -1112,8 +1117,9 @@ into a third (`gpu/height_ground.zig`); again when a picture or a mask changes. 
 
 **No repeat across kilometres.** A picture is read twice, each read turned and shifted by a variant
 that wanders slowly over the ground (a value noise two and a half repeats across), and the two are
-blended as it runs from one variant to the next. A second, larger scale only moves the repeat
-further out; a turn per grid cell needs four reads to hide the cells' edges. In
+blended as it runs from one variant to the next. The lean of its normal map is turned with it, so a
+bump is lit from the side the light is on whichever way its picture lies. A second, larger scale
+only moves the repeat further out; a turn per grid cell needs four reads to hide the cells' edges. In
 `height_ground_tests.zig` a picture repeated every 4 m is 0.99 alike to itself one to three repeats
 along when a terrain wears it plainly, and 0.04 as a ground material.
 
@@ -1123,6 +1129,12 @@ nowhere. The Session hands them to the renderer and to growth through the hidden
 `ground_rules.Masks` on the entity; `terrain/ground_rules.zig` says on the CPU what the shader says
 on the GPU, for growth that keeps to one material. A terrain without the component, or with no
 rows, draws as before, byte for byte.
+
+**The rock of a volume set into the map** (docs/PROCGEN.md → "A volume set into a height map") is
+one more material of the same ground, read along the three axes so that a wall and a roof are not
+smeared (`ground_rock`). It takes a slot the rows leave free, or the row's with the same `material`;
+with all eight rows in use it is the last row that lies on the steepest ground (`slope_max` 90). A
+terrain with no rows keeps its own material, and a ground is made for its volumes' rock alone.
 
 `zigame check` names a mask or a row's picture that is not there, either component on an entity
 with no `Terrain` or on a terrain with no height map, growth kept to a material slot the terrain
@@ -1141,6 +1153,7 @@ has not, and a `mesh` that is no primitive (`project/render_check.zig`).
 | `scale`, `scale_jitter`, `sink`, `tilt` | its size, how much that varies, how far into the ground it stands, and how far it leans with the ground (0 upright, 1 square to it) |
 | `seed` | another seed, other places |
 | `draw_distance`, `cast_shadows` | metres from the eye it is drawn to, and its shadow |
+| `solid`, `trunk_width` | what of it stops a body: `none`, `whole` or `trunk`, a post so many metres across (docs/PHYSICS.md → "What grows, solid") |
 
 **The same places on every machine.** A rule's candidates are a grid over the whole map at its
 pitch (one over the root of the density, or the spacing if wider), each moved within its square so
@@ -1155,7 +1168,9 @@ seen longest ago, and of any not seen for 600 frames (`gpu/height_scatter.zig`).
 instanced draw: whole out to two thirds of its distance, then fewer and fewer by a rank each place
 drew, none past it, so the edge of the growth is a thinning and never a line. A frame draws at most
 1,048,576 things and grows at most 48 cells while the eye moves; a still picture grows all it sees.
-Nothing grown is simulated or solid: a tree a body must stop at is an entity of its own.
+In a volume set into the map nothing stands where the ground was dug, buried or carved, and a dig has
+only the cells it reached grown again (`procgen/window_ground.zig`).
+Nothing grown is simulated: a tree that falls, or a rock that is pushed, is an entity of its own.
 
 ## The winding contract
 
@@ -1974,6 +1989,18 @@ lip, and went farther onto it only with its shoulder 47 cm or more over the edge
 Jolt the numbers are the same, and a second run gives the same solve and the same state
 digest; on a device, each planted hand, seen from its own side, is drawn on its hold or the
 ledge at five moments of the climb, and the mantle from the side, along the wall, at eight.
+**On voxel rock** (`ops/climb_voxel_gate_tests.zig`, `gpu/climb_voxel_render_tests.zig`): the
+same route on a `TerrainVolume` of 6.6 cm cells whose edit log piles up a wall of boulders, a
+knob for each hold and a ledge that is nowhere level, while a camera swings around the climber
+at 2.5 to 6 m and the rock around it changes its level of detail 309 times. In 854 frames no
+limb came late; over 2,322 planted samples none had no surface under it, the farthest contact
+was 0.14 mm off, the largest drift 0.145 mm a frame, palms and soles lay flat within 0.02°, and
+no arm or leg was more than 16.1 mm in the triangles that were solid on that tick (the same
+17.5 mm limit); the second run gave the same solve and digest, and on a device every contact is
+within 4 mm of the rock that is drawn. Three things make a voxel wall climbable: `seamless` on
+the volume, holds larger than a cell (the mesher rounds what is smaller, and the corner between
+a knob and the face behind it by half a cell), and a `step_height` above the rock's unevenness
+(16 cm here: a foot goes over the ledge's edge heel last).
 Measured too (`limb_ik_tests.zig`, `look_at_tests.zig`, `limb_ik_tick_tests.zig`,
 `limb_ik_clear_tests.zig`, `ops/limb_ik_ops_tests.zig`): an arm puts its palm's centre on
 a wall point to a millimetre, flat to within half a degree, both bones their length to
@@ -2040,8 +2067,8 @@ downloaded binary carries them, and THIRD_PARTY_NOTICES.md credits them; under 2
 
 **Left:** a state machine's blend-tree axes from its parameters (a state plays a tree as its `BlendTree` sets it), sub-machines and a transition that waits for a fade to end; a pelvis offset for foot IK (a foot climbs a step but reaches below the entity's
 floor only as far as the leg's slack); for limb IK, a climbing controller (which hold
-next: the route is a script's), the fingers, head and spine kept clear of the rock (the arms and legs are), a smooth
-motion presentation of the planted contacts, and the climb on voxel rock (`TerrainVolume`); root motion's rotation (a
+next: the route is a script's), the fingers, head, spine and heels kept clear of the rock (the arms and legs are), and a
+smooth motion presentation of the planted contacts; root motion's rotation (a
 turning clip's yaw stays in the pose — only horizontal travel moves the entity) and a root
 bone other than the skin's topmost joint; GPU morphing (the CPU writes a morphed copy per
 entity each frame: fine for faces and props, a ceiling for a crowd of morphing characters)

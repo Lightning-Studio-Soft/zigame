@@ -49,18 +49,22 @@ pub const Layer = extern struct {
     height: [4]f32 = .{ -10000, 10000, 0, 1 },
 };
 
-/// A terrain's numbers (`Ground`), 608 bytes.
+/// A terrain's numbers (`Ground`), 640 bytes.
 pub const Params = extern struct {
     /// The terrain's inverse model, the row that gives its own height.
     local_y: [4]f32 = .{ 0, 1, 0, 0 },
-    /// .x the map's side in metres, .y rows in use.
+    /// .x the map's side in metres, .y rows in use, .z 1 when the terrain's own
+    /// material is read as any surface reads it.
     shape: [4]f32 = .{ 1, 0, 0, 0 },
     layers: [slots]Layer = @splat(.{}),
+    /// The other rows of the terrain's inverse model, for the ground of a volume.
+    local_x: [4]f32 = .{ 1, 0, 0, 0 },
+    local_z: [4]f32 = .{ 0, 0, 1, 0 },
 };
 
 comptime {
     std.debug.assert(@sizeOf(Layer) == 64);
-    std.debug.assert(@sizeOf(Params) == 32 + slots * 64);
+    std.debug.assert(@sizeOf(Params) == 64 + slots * 64);
 }
 
 /// What one slot reads besides its numbers.

@@ -10,6 +10,8 @@
 const std = @import("std");
 const graph_mod = @import("graph.zig");
 const chunk_world = @import("chunk_world.zig");
+const terrain_window = @import("terrain_window.zig");
+const opening_mod = @import("../terrain/opening.zig");
 const wfc = @import("wfc.zig");
 
 const Graph = graph_mod.Graph;
@@ -20,11 +22,18 @@ pub const Entity = @import("../ecs/sparse_set.zig").Entity;
 /// One entity's live world.
 pub const Instance = struct {
     entity: Entity,
+    /// Never the same twice in a registry: one made again for its entity is
+    /// another.
+    serial: u64,
     graph: Graph,
     world: ChunkWorld,
     /// The spec, the graph text and the edit file the instance was built
     /// from — equal means nothing to rebuild.
     signature: u64,
+    /// The window in a height map that `world`'s ground is, and the terrain that
+    /// is left open there: a volume with `cuts_terrain`. The instance's own.
+    window: ?*terrain_window.Window = null,
+    terrain: Entity = 0,
     /// The component's `material`: what a biome the graph names no material
     /// for is drawn with.
     fallback_material: [96]u8 = @splat(0),
@@ -107,6 +116,8 @@ pub const Registry = struct {
     /// Bumped whenever an instance is made or dropped, so a reader knows to
     /// look again.
     revision: u32 = 0,
+    /// Instances made so far.
+    made: u64 = 0,
 
     pub fn init(allocator: std.mem.Allocator) Registry {
         return .{ .allocator = allocator };
@@ -128,6 +139,7 @@ pub const Registry = struct {
         errdefer self.allocator.destroy(instance);
         instance.* = .{
             .entity = entity,
+            .serial = self.made + 1,
             .graph = owned_graph,
             .world = undefined,
             .signature = signature,
@@ -137,6 +149,7 @@ pub const Registry = struct {
         if (self.instances.fetchRemove(entity)) |old| self.destroy(old.value);
         try self.instances.put(self.allocator, entity, instance);
         self.revision +%= 1;
+        self.made += 1;
         return instance;
     }
 
@@ -161,6 +174,32 @@ pub const Registry = struct {
         self.revision +%= 1;
     }
 
+    /// Which of the squares a terrain is left open in: those where something
+    /// solid stands, or those whose ground is drawn, all of it.
+    pub const Openings = enum { solid, drawn };
+
+    /// The squares of `terrain`'s height map that worlds set into it are the
+    /// ground of, lowest entity first.
+    pub fn openingsOf(self: *const Registry, terrain: Entity, which: Openings, out: *[opening_mod.most_openings]opening_mod.Opening) []const opening_mod.Opening {
+        var entities: [opening_mod.most_openings]Entity = undefined;
+        var found: usize = 0;
+        var instances = self.instances.valueIterator();
+        while (instances.next()) |entry| {
+            const instance = entry.*;
+            if (instance.window == null or instance.terrain != terrain) continue;
+            const counts = switch (which) {
+                .solid => instance.collision,
+                .drawn => instance.world.whole,
+            };
+            if (!counts or found == entities.len) continue;
+            entities[found] = instance.entity;
+            found += 1;
+        }
+        std.mem.sort(Entity, entities[0..found], {}, std.sort.asc(Entity));
+        for (entities[0..found], out[0..found]) |entity, *opening| opening.* = self.instances.get(entity).?.window.?.opening;
+        return out[0..found];
+    }
+
     pub fn count(self: *const Registry) usize {
         return self.instances.count();
     }
@@ -171,6 +210,7 @@ pub const Registry = struct {
 
     fn destroy(self: *Registry, instance: *Instance) void {
         instance.world.deinit();
+        if (instance.window) |window| window.destroy();
         instance.graph.deinit();
         self.allocator.destroy(instance);
     }

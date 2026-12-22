@@ -13,7 +13,11 @@
 //!   cells, all of them for a still picture.
 //! - **Nothing of the game's.** What is drawn is the scatter's own arithmetic
 //!   on the map; the Session keeps no state of it and nothing here is
-//!   simulated, and nothing grown is solid.
+//!   simulated. What a rule makes solid is worked out from the same places, by
+//!   the tick, wherever the eye is (`ops/solid_growth_ops.zig`).
+//! - **Gone where it was dug** (docs/PROCGEN.md → "A volume set into a height
+//!   map"): the cells over what changed are made again, each when its turn
+//!   comes, and until then it stands as it was.
 const std = @import("std");
 const zm = @import("zmath");
 const math = @import("../math/vec.zig");
@@ -25,6 +29,8 @@ const culling = @import("culling.zig");
 const height_map = @import("../terrain/height_map.zig");
 const ground_rules = @import("../terrain/ground_rules.zig");
 const scatter = @import("../terrain/scatter.zig");
+const planet = @import("../procgen/planet.zig");
+const window_ground = @import("../procgen/window_ground.zig");
 const velocity_pass_mod = @import("velocity_pass.zig");
 const world_renderer = @import("world_renderer.zig");
 const log = @import("../util/log.zig").scoped(.render);
@@ -58,7 +64,7 @@ const Cell = struct {
     /// The lowest and highest ground under its places, metres.
     low: f32,
     high: f32,
-    /// What it was made from (`signatureOf`).
+    /// What it was made from (`scatter.signatureOf`).
     signature: u64,
     seen: u64,
 };
@@ -66,6 +72,10 @@ const Cell = struct {
 /// The renderer's cells, one in every `WorldRenderer`.
 pub const Cache = struct {
     cells: std.AutoHashMapUnmanaged(Key, Cell) = .empty,
+    /// Where the ground under them was changed.
+    watch: window_ground.Watch = .{},
+    /// Metres past its cell the furthest thing stands.
+    overhang: f32 = 0,
     held: usize = 0,
     frame: u64 = 0,
     /// Instances drawn by the last frame, for a test.
@@ -76,7 +86,34 @@ pub const Cache = struct {
         var cells = self.cells.valueIterator();
         while (cells.next()) |cell| allocator.free(cell.placed);
         self.cells.deinit(allocator);
+        self.watch.deinit(allocator);
         self.* = .{};
+    }
+
+    /// Before the growth of `terrain` is collected: the cells over what changed of
+    /// the volumes set into it are to be made again.
+    fn follow(self: *Cache, allocator: std.mem.Allocator, registry: *const planet.Registry, terrain: Entity, scale: height_map.Scale) error{OutOfMemory}!void {
+        var changed: std.ArrayList(window_ground.Square) = .empty;
+        defer changed.deinit(allocator);
+        try self.watch.follow(allocator, registry, terrain, scale, &changed);
+        for (changed.items) |square| self.touch(terrain, scale, square);
+    }
+
+    /// The cells with something on a square of `terrain` are stale.
+    fn touch(self: *Cache, terrain: Entity, scale: height_map.Scale, square: [2][2]f32) void {
+        const across = scatter.cellsAcross(scale);
+        const half = scale.size * 0.5;
+        const low = [2]u32{ cellIndex(square[0][0] + half - self.overhang, across), cellIndex(square[0][1] + half - self.overhang, across) };
+        const high = [2]u32{ cellIndex(square[1][0] + half + self.overhang, across), cellIndex(square[1][1] + half + self.overhang, across) };
+        for (0..components.terrain_scatter_mod.max_rules) |rule| {
+            var row = low[1];
+            while (row <= high[1]) : (row += 1) {
+                var column = low[0];
+                while (column <= high[0]) : (column += 1) {
+                    if (self.cells.getPtr(.{ .entity = terrain, .rule = @intCast(rule), .x = column, .z = row })) |cell| cell.signature = outdated;
+                }
+            }
+        }
     }
 
     /// Before a frame's terrains are collected.
@@ -121,22 +158,8 @@ pub const Cache = struct {
     }
 };
 
-/// What a cell of `rule` on `terrain` is made from: the map, its size, the
-/// rule's numbers, the masks it reads and, for a rule that grows on one
-/// material, the materials.
-fn signatureOf(handle: *const height_map.Handle, terrain: *const components.Terrain, rule: *const components.ScatterRule, rule_index: usize, materials: ?*const components.TerrainMaterials, masks: ?*const ground_rules.Masks) u64 {
-    var hasher = std.hash.Wyhash.init(0x5CA7);
-    hasher.update(std.mem.asBytes(&handle.id));
-    hasher.update(std.mem.asBytes(&terrain.size));
-    hasher.update(std.mem.asBytes(&terrain.height));
-    hasher.update(std.mem.asBytes(&rule_index));
-    inline for (@typeInfo(components.ScatterRule).@"struct".field_names) |name| hasher.update(std.mem.asBytes(&@field(rule.*, name)));
-    if (masks) |held| hasher.update(std.mem.asBytes(&held.id));
-    if (rule.on_material >= 0) if (materials) |set| {
-        for (set.rows()) |*row| inline for (@typeInfo(components.GroundMaterial).@"struct".field_names) |name| hasher.update(std.mem.asBytes(&@field(row.*, name)));
-    };
-    return hasher.final();
-}
+/// The signature of a cell whose ground was changed: no `scatter.signatureOf`.
+const outdated: u64 = 0;
 
 /// Every rule of `entity`'s `TerrainScatter` this frame: the cells around the
 /// eye made or found, culled, thinned with distance and drawn.
@@ -152,6 +175,7 @@ pub fn collect(self: *WorldRenderer, world: *const World, entity: Entity, terrai
     const half = scale.size * 0.5;
     const across = scatter.cellsAcross(scale);
     const still = self.chunk_stream_on_render or self.readback or self.capturing;
+    if (self.chunk_source) |registry| try cache.follow(self.allocator, registry, entity, scale);
     const no_masks: [ground_rules.max_materials]?*const ground_rules.Mask = @splat(null);
     const ground = scatter.Ground{
         .map = handle.map,
@@ -165,7 +189,7 @@ pub fn collect(self: *WorldRenderer, world: *const World, entity: Entity, terrai
         if (scatter.pitchOf(rule) == null) continue;
         const primitive = Primitive.fromName(rule.getMesh()) orelse continue;
         const rule_mask: ?*const ground_rules.Mask = if (masks) |held| held.rules[rule_index] else null;
-        const signature = signatureOf(handle, terrain, rule, rule_index, materials, masks);
+        const signature = scatter.signatureOf(ground, handle.id, if (masks) |held| held.id else 0, rule, @intCast(rule_index));
         const mesh = try self.meshBuffer(primitive);
         const name = if (rule.getMaterial().len > 0) rule.getMaterial() else "white";
         const choice = self.materialChoice(name);
@@ -193,9 +217,10 @@ pub fn collect(self: *WorldRenderer, world: *const World, entity: Entity, terrai
                 const key = Key{ .entity = entity, .rule = @intCast(rule_index), .x = cell_x, .z = cell_z };
                 var cell = cache.cells.getPtr(key);
                 if (cell == null or cell.?.signature != signature) {
-                    if (!still and built >= builds_per_frame) continue;
-                    built += 1;
-                    cell = try makeCell(self, cache, key, ground, rule, rule_mask, signature);
+                    if (still or built < builds_per_frame) {
+                        built += 1;
+                        cell = try makeCell(self, cache, key, ground, rule, rule_mask, signature);
+                    } else if (cell == null or cell.?.signature != outdated) continue;
                 }
                 const there = cell.?;
                 there.seen = cache.frame;
@@ -276,6 +301,11 @@ fn makeCell(self: *WorldRenderer, cache: *Cache, key: Key, ground: scatter.Groun
     var placed: std.ArrayList(scatter.Placed) = .empty;
     errdefer placed.deinit(self.allocator);
     try scatter.place(self.allocator, ground, rule, rule_mask, key.rule, key.x, key.z, &placed);
+    const corner = [2]f32{ @as(f32, @floatFromInt(key.x)) * scatter.cell_size - ground.scale.size * 0.5, @as(f32, @floatFromInt(key.z)) * scatter.cell_size - ground.scale.size * 0.5 };
+    for (placed.items) |place| for (corner, [2]f32{ place.position[0], place.position[2] }) |start, at| {
+        cache.overhang = @max(cache.overhang, start - at, at - start - scatter.cell_size);
+    };
+    if (self.chunk_source) |registry| try window_ground.keepRooted(self.allocator, registry, key.entity, ground.scale, &placed);
     const owned = try placed.toOwnedSlice(self.allocator);
     errdefer self.allocator.free(owned);
     var low: f32 = std.math.inf(f32);

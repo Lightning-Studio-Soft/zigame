@@ -89,8 +89,9 @@ just reset — an out-of-bounds read in the spatial hash. With the check inside 
 cannot return (it waits for `active == 0`) while any worker holds its job, and cannot publish
 the next one before it returns. `jobs_tests.zig` runs 400 short jobs on fresh frames to hold it.
 
-Other systems that split work by index — procedural generation's chunks, a future parallel
-physics broad phase — take the same pool with the same rule.
+Other systems that split work by index take a pool with the same rule: a planet's or a volume's
+chunks, and the shapes they stand as, are built on one the Session keeps for them
+(docs/PROCGEN.md → "Streaming").
 
 ## The crowd (`src/crowd/`)
 

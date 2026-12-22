@@ -577,6 +577,12 @@ pub const ScriptRuntime = struct {
         ctx: *anyopaque,
         /// The map of a terrain entity, loaded, or null when it has none.
         map: *const fn (ctx: *anyopaque, entity: Entity) ?*const HeightMap,
+        /// The ground at a place of a terrain, in its own metres, where a volume
+        /// is set into it; null where the map says it.
+        ground: ?*const fn (ctx: *anyopaque, entity: Entity, x: f32, z: f32) ?Ground = null,
+
+        /// How high it is in the world and the way it faces.
+        pub const Ground = struct { height: f32, normal: [3]f32 };
     };
 
     /// One structure a world placed, as a script sees it.

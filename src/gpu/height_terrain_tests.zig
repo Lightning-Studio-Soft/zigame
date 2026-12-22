@@ -108,7 +108,7 @@ test "height_terrain: the GPU writes the vertices the arithmetic says, and every
     defer shared.deinit();
     var blended: usize = 0;
     for (picks) |pick| {
-        const vertices = try readVertices(field.meshOf(device.device, pick).vertex_buffer);
+        const vertices = try readVertices((try field.meshOf(allocator, device.device, pick)).?.vertex_buffer);
         defer allocator.free(vertices);
         const blend = height_tiles.Blend.of(chosen.grid, chosen.eye, &chosen.reach, pick.key);
         if (blend == .some) blended += 1;

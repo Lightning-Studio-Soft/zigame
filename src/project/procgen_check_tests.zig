@@ -155,3 +155,25 @@ test "structures: a tile set that cannot tile, a broken one, a missing one and a
     try std.testing.expect(mentions(diagnostics, .warn, "tile \"door\": no tile fits its south side"));
     try std.testing.expect(!mentions(diagnostics, .err, "fine.wfc.json"));
 }
+
+test "a volume to be set into a landscape says why it stands by itself, and is quiet where it is set in" {
+    // The files the terrains name are not there; what is asked here is where they stand.
+    const diagnostics = try checkScene(
+        \\{"id": 1, "name": "Land", "components": {"Transform": {"position": [100, 0, 0]}, "Terrain": {"size": 200, "height": 40, "heightmap": "assets/land.r16"}}},
+        \\{"id": 2, "name": "Noise", "components": {"Transform": {"position": [-400, 0, 0]}, "Terrain": {"size": 200}}},
+        \\{"id": 3, "name": "Set in", "components": {"Transform": {"position": [120, 10, -30]}, "TerrainVolume": {"size": [40, 12, 40], "cuts_terrain": true}}},
+        \\{"id": 4, "name": "Beside", "components": {"Transform": {"position": [-30, 10, 0]}, "TerrainVolume": {"size": [40, 32, 40], "cuts_terrain": true}}},
+        \\{"id": 5, "name": "On noise", "components": {"Transform": {"position": [-400, 10, 0]}, "TerrainVolume": {"size": [40, 32, 40], "cuts_terrain": true}}},
+        \\{"id": 6, "name": "Askew", "components": {"Transform": {"position": [60, 10, 40], "rotation": [0, 0.05, 0, 0.99875]}, "TerrainVolume": {"size": [40, 32, 40], "cuts_terrain": true}}},
+        \\{"id": 7, "name": "Large", "components": {"Transform": {"position": [60, 10, -60], "scale": [2, 2, 2]}, "TerrainVolume": {"size": [40, 32, 40], "cuts_terrain": true}}},
+        \\{"id": 8, "name": "By itself", "components": {"Transform": {"position": [-30, 10, 90]}, "TerrainVolume": {"size": [40, 32, 40]}}}
+    , &.{});
+    defer validate.freeDiagnostics(allocator, diagnostics);
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Beside\" (id 4): TerrainVolume.cuts_terrain, but no Terrain with a height map is under its middle"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"On noise\" (id 5): TerrainVolume.cuts_terrain, but no Terrain with a height map is under its middle"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Askew\" (id 6): TerrainVolume.cuts_terrain, but it is turned another way than the terrain"));
+    try std.testing.expect(mentions(diagnostics, .warn, "\"Large\" (id 7): TerrainVolume.cuts_terrain, but it is scaled"));
+    // Nor does a flat box warn of hills it takes from the landscape.
+    try std.testing.expect(!mentions(diagnostics, .warn, "\"Set in\""));
+    try std.testing.expect(!mentions(diagnostics, .warn, "\"By itself\""));
+}

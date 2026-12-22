@@ -297,3 +297,23 @@ test "height_terrain: a crowd's ground is the map" {
     }
     try expect(checked > 100);
 }
+
+test "height_terrain: other physics settings, and another engine and back, leave the map solid" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const ops = fixture.session.ops();
+    _ = try ops.spawn(.{ .name = "Land", .components_json = land_json });
+    for ([_][]const u8{ "{\"gravity\":[0,-3,0]}", "{\"mode\":\"2d\"}", "{\"mode\":\"3d\"}" }) |settings| {
+        for ([_]api.PlayState{ .playing, .stopped }) |play_state| {
+            try ops.setPlayState(play_state);
+            if (play_state == .stopped) break;
+            _ = fixture.session.pump();
+            try ops.step(1);
+            const simulation = fixture.session.physics.?;
+            if (simulation.engine() == .two_d) continue;
+            const hit = simulation.raycast(math.vec3(40, 300, 60), math.vec3(0, -1, 0), 600) orelse return error.TestUnexpectedResult;
+            try std.testing.expectApproxEqAbs(fixture.groundAt(40, 60).?, hit.point[1], 0.02);
+        }
+        try ops.setPhysicsSettings(settings);
+    }
+}

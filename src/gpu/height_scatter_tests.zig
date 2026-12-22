@@ -1,7 +1,8 @@
 //! **What grows on the ground, on a real device** (docs/RENDERING.md → "What
 //! grows on the ground"): red cones grown by rule on a flat map are drawn
 //! near the eye, fewer where the eye stands far enough that the growth thins,
-//! none past its draw distance; a cell nobody looks at is let go.
+//! none past its draw distance; a cell nobody looks at is let go. And what is
+//! drawn is the shape that stops a body, corner for corner.
 const std = @import("std");
 const headless = @import("headless.zig");
 const support = @import("render_test_support.zig");
@@ -12,6 +13,7 @@ const png = @import("../image/png.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const components = @import("../components/mod.zig");
 const height_map = @import("../terrain/height_map.zig");
+const solid_forms = @import("../physics/growth.zig");
 const math = @import("../math/vec.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const World = @import("../ecs/world.zig").World;
@@ -71,6 +73,77 @@ fn look(device: *headless.HeadlessDevice, renderer: *world_renderer.WorldRendere
 fn reachOf(world: *World, metres: f32) void {
     const land = world.entitiesWith(components.TerrainScatter)[0];
     world.getComponentMut(land, components.TerrainScatter).?.rules[0].draw_distance = metres;
+}
+
+fn apart(one: [3]f32, other: [3]f32) f32 {
+    const off = [3]f32{ one[0] - other[0], one[1] - other[1], one[2] - other[2] };
+    return @sqrt(off[0] * off[0] + off[1] * off[1] + off[2] * off[2]);
+}
+
+fn middleOf(corners: [3][3]f32) [3]f32 {
+    var middle: [3]f32 = undefined;
+    for (&middle, corners[0], corners[1], corners[2]) |*lane, one, two, three| lane.* = (one + two + three) / 3;
+    return middle;
+}
+
+test "height_scatter: what is drawn is the shape that stops a body, corner for corner" {
+    for ([_]struct { mesh: world_renderer.Primitive, form: solid_forms.Form }{
+        .{ .mesh = .cylinder, .form = .drum },
+        .{ .mesh = .cone, .form = .cone },
+        .{ .mesh = .sphere, .form = .boulder },
+        .{ .mesh = .torus, .form = .ring },
+    }) |case| {
+        errdefer std.debug.print("a {s} is not the {s}\n", .{ @tagName(case.mesh), @tagName(case.form) });
+        var mesh = try case.mesh.build(allocator);
+        defer mesh.deinit();
+        const solid = (try solid_forms.solidOf(allocator, case.form)) orelse return error.TestUnexpectedResult;
+        defer solid.deinit(allocator);
+        for (mesh.vertices) |vertex| {
+            const drawn = [3]f32{ vertex.px, vertex.py, vertex.pz };
+            // The middle of a cap, which is no corner of anything.
+            if (drawn[0] == 0 and drawn[2] == 0 and case.form == .drum) continue;
+            if (drawn[0] == 0 and drawn[2] == 0 and drawn[1] < 0 and case.form == .cone) continue;
+            var nearest: f32 = 1;
+            for (solid.corners) |corner| nearest = @min(nearest, apart(drawn, corner));
+            try expect(nearest < 1e-5);
+        }
+        for (solid.corners) |corner| {
+            var nearest: f32 = 1;
+            for (mesh.vertices) |vertex| nearest = @min(nearest, apart(corner, .{ vertex.px, vertex.py, vertex.pz }));
+            try expect(nearest < 1e-5);
+        }
+        if (solid.triangles.len == 0) continue;
+        // Cut the same way too: the other diagonal of a face lies deeper.
+        var middles: std.ArrayList([3]f32) = .empty;
+        defer middles.deinit(allocator);
+        var index: usize = 0;
+        while (index < solid.triangles.len) : (index += 3) {
+            const corners = solid.triangles[index..][0..3];
+            try middles.append(allocator, middleOf(.{ solid.corners[corners[0]], solid.corners[corners[1]], solid.corners[corners[2]] }));
+        }
+        var drawn: usize = 0;
+        index = 0;
+        while (index < mesh.indices.len) : (index += 3) {
+            var corners: [3][3]f32 = undefined;
+            for (&corners, mesh.indices[index..][0..3]) |*corner, at| corner.* = .{ mesh.vertices[at].px, mesh.vertices[at].py, mesh.vertices[at].pz };
+            // At a pole two corners of a face are one.
+            if (apart(corners[0], corners[1]) < 1e-5 or apart(corners[1], corners[2]) < 1e-5 or apart(corners[2], corners[0]) < 1e-5) continue;
+            drawn += 1;
+            var nearest: f32 = 1;
+            for (middles.items) |middle| nearest = @min(nearest, apart(middle, middleOf(corners)));
+            try expect(nearest < 1e-5);
+        }
+        try std.testing.expectEqual(middles.items.len, drawn);
+    }
+    // A box and a sheet have their size alone.
+    for ([_]struct { mesh: world_renderer.Primitive, half: [3]f32 }{
+        .{ .mesh = .cube, .half = .{ 0.5, 0.5, 0.5 } },
+        .{ .mesh = .plane, .half = .{ 5, 0, 5 } },
+    }) |case| {
+        var mesh = try case.mesh.build(allocator);
+        defer mesh.deinit();
+        for (mesh.vertices) |vertex| for ([3]f32{ vertex.px, vertex.py, vertex.pz }, case.half) |lane, half| try expect(@abs(lane) == half);
+    }
 }
 
 test "height_scatter: the growth is drawn near the eye, thinned farther off and gone past its draw distance" {

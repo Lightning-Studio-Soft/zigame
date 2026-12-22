@@ -21,6 +21,14 @@
 //! is within a 510th of a block's own height of the map's. Under two bytes a
 //! sample of that square, where a triangle mesh keeps about forty.
 //!
+//! **Left open where a volume is set into it** (`terrain/opening.zig`,
+//! docs/PROCGEN.md → "A volume set into a height map"): there the volume's
+//! chunks are the ground. An edge with ground on one side only is a sharp edge
+//! to Jolt as well, and two such edges may leave a ray between them, so neither
+//! ground ends on the line they share: this one goes on for a quad inside it,
+//! sinking a little under the volume's, and the volume's goes on under this one
+//! as far (`procgen/chunk_join.zig`).
+//!
 //! The shape is built once for a map at a size (on the loader's thread, never
 //! the frame's) and kept apart from the body: Stop and a moved origin make the
 //! body again and reuse it.
@@ -28,9 +36,11 @@ const std = @import("std");
 const zphy = @import("zphysics");
 const jolt_glue = @import("jolt_glue.zig");
 const height_map = @import("../terrain/height_map.zig");
+const opening_mod = @import("../terrain/opening.zig");
 
 const Allocator = std.mem.Allocator;
 const HeightMap = height_map.HeightMap;
+const Opening = opening_mod.Opening;
 
 /// The smallest and largest block Jolt is given (it takes 2 to 8).
 const smallest_block: u32 = 4;
@@ -58,8 +68,9 @@ pub const HeightField = struct {
     shape: *zphy.Shape,
 
     /// Build the shape of `map` at `scale`, every axis stretched by `stretch`
-    /// (the entity's scale). A physics world must exist, and outlive it.
-    pub fn build(allocator: Allocator, map: *const HeightMap, scale: height_map.Scale, stretch: [3]f32) !*HeightField {
+    /// (the entity's scale), left open in each of `openings`. A physics world
+    /// must exist, and outlive it.
+    pub fn build(allocator: Allocator, map: *const HeightMap, scale: height_map.Scale, stretch: [3]f32, openings: []const Opening) !*HeightField {
         const square = squareOf(map.side);
         const step = scale.step(map);
         const half = scale.size * 0.5;
@@ -68,7 +79,11 @@ pub const HeightField = struct {
         // then nanometres, which nobody stands on.
         const offset = [3]f32{ -half * stretch[0], 0, -half * stretch[2] };
         const sizes = [3]f32{ step * stretch[0], @max(scale.unit() * stretch[1], 1.0e-9), step * stretch[2] };
-        const made = jolt_glue.JPC_ZG_HeightField_Create(map.samples.ptr, map.side, square.side, square.block, 8, &offset, &sizes) orelse return error.HeightFieldFailed;
+        const squares = try allocator.alloc([3]u32, openings.len);
+        defer allocator.free(squares);
+        for (openings, squares) |opening, *given| given.* = .{ opening.column, opening.row, opening.quads };
+        const sunk = opening_mod.overlap_depth * sizes[0] / sizes[1];
+        const made = jolt_glue.JPC_ZG_HeightField_Create(map.samples.ptr, map.side, square.side, square.block, 8, &offset, &sizes, squares.ptr, @intCast(squares.len), sunk) orelse return error.HeightFieldFailed;
         const shape: *zphy.Shape = @ptrCast(@alignCast(made));
         errdefer shape.release();
         const self = try allocator.create(HeightField);

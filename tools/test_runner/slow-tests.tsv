@@ -11,13 +11,16 @@
 110079323100	editor.gate7_tests
 100393570900	project.art_styles_tests
 93889510700	editor.gate16_tests
+88600000000	ops.hillside_tests
 87400000000	editor.chat_scroll_tests
+74900000000	ops.climb_voxel_gate_tests
 74761543200	net.gate28_tests
 74080102500	ops.gate14_tests
 72397810500	editor.gate14_tests
 67594788500	editor.keyboard_nav_tests
 61027214500	net.gate26_tests
 57464996000	ops.history_ops_tests
+53300000000	ops.voxel_ground_ops_tests
 52544276600	crowd.gate25c_tests
 51649508600	editor.type_scale_tests
 49768100800	editor.history_sheet_tests
@@ -26,6 +29,7 @@
 47404317000	editor.drawer_width_tests
 47117566500	editor.gate10_tests
 45221297600	ops.publish_ops_tests
+45000000000	procgen.chunk_join_tests
 42600000000	editor.chat_scroll_hand_tests
 38738133800	editor.gate13_tests
 37708031700	editor.chrome_tests
@@ -34,6 +38,7 @@
 34803050100	ops.examples_tests
 34178610800	editor.welcome_tests
 33181505100	net.many_actions_net_tests
+32200000000	gpu.climb_voxel_render_tests
 31976458700	ops.package_ops_tests
 31117942700	editor.chat_viewers_tests
 30427671300	fighting.gate24_tests
@@ -55,12 +60,14 @@
 25689784100	crowd.gate25a_tests
 25639800700	editor.reauth_tests
 25173704100	editor.contrast_tests
+25000000000	ops.terrain_window_ops_tests
 24401765000	ops.gate10_tests
 24320443700	ops.harness_ops_tests
 24203254800	editor.time_controls_tests
 23465875000	editor.input_sheet_tests
 23301319300	agent.gemini_bridge_tests
 22974371400	editor.drawer_grid_tests
+22700000000	gpu.height_window_tests
 22140358800	editor.ui_shots_tests
 22002808400	editor.drawer_behaviours_tests
 22001706800	ops.art_style_ops_tests
@@ -71,6 +78,7 @@
 20797180300	editor.prompt_chips_tests
 20668601000	editor.history_flow_tests
 20661322800	editor.chat_turn_tests
+20300000000	procgen.terrain_window_tests
 20262910800	blender.art_checks_tests
 20192640100	net.bandwidth_tests
 19781049900	ops.gate13_tests
@@ -79,6 +87,7 @@
 19142421200	editor.gate9_tests
 18912232500	net.rollback_bandwidth_tests
 18877135900	gpu.gate25b_tests
+18500000000	ops.solid_growth_ops_tests
 17844680600	lanes.keep_tests
 17780043300	ops.swarmling_art_tests
 17644761900	editor.checkpoint_summary_tests
@@ -91,6 +100,7 @@
 16844211700	package.package_tests
 16792150900	editor.permissions_slash_tests
 16764757400	editor.slash_dispatch_tests
+16700000000	gpu.hillside_render_tests
 15389174800	ops.gate9_tests
 15377832400	ops.time_controls_ops_tests
 15093585200	editor.perf_overlay_tests
@@ -139,6 +149,7 @@
 10477170700	runtime.standalone_tests
 10272787400	editor.gizmo_follow_tests
 10108567400	editor.provider_picker_tests
+10100000000	physics.height_field_tests
 10005158100	net.sim_harness_tests
 10004332600	editor.drawer_window_tests
 9935329100	package.native_package_tests
@@ -200,6 +211,7 @@
 6065864000	editor.command_enter_tests
 6006367300	editor.perf_overlay_idle_tests
 5967752300	editor.ask_person_card_tests
+5900000000	procgen.flight_tests
 5844274400	ops.asset_render_gpu_tests
 5802804700	editor.console_tests
 5801135000	editor.permissions_card_tests
@@ -232,6 +244,7 @@
 4961126300	editor.ui_dump_tests
 4939187800	project.ui_validate_tests
 4911082700	gpu.draw_order_tests
+4900000000	procgen.chunk_world_tests
 4838930300	editor.run_lua_turn_tests
 4822945100	package.web_tests
 4822779100	assets.compressed.draco_tests
@@ -302,6 +315,7 @@
 2895249600	gpu.art_style_render_tests
 2877177700	mcp.allow_game_network_tool_tests
 2830112300	cli.permissions_command_tests
+2800000000	ops.height_terrain_ops_tests
 2788826700	gpu.overlay_render_tests
 2777644600	editor.play_camera_tests
 2755097500	ops.prefab_ops_tests
@@ -315,6 +329,7 @@
 2591433600	util.repo_template_tests
 2573579700	ops.blender_background_tests
 2550247400	mcp.lane_tools_tests
+2500000000	procgen.edit_squares_tests
 2493944700	project.agent_guide_tests
 2491329800	editor.edit_trail_tests
 2454959000	ops.project_tool_ops_tests
@@ -343,6 +358,7 @@
 2082409800	gpu.surface_layers_render_tests
 2080011500	lanes.forward_tests
 2038925200	knowhow.knowhow_lua_tests
+2000000000	ops.held_ground_ops_tests
 1968089100	gpu.post_fxaa_render_tests
 1944766500	ops.debug_draw_ops_tests
 1944743100	assets.compressed.webp_tests
@@ -382,7 +398,6 @@
 1450409700	assets.async_render_tests
 1436457200	editor.console_card_tests
 1422981300	gpu.shared_device_scan_tests
-1413623200	procgen.chunk_world_tests
 1383826100	crowd.demo_tests
 1333900300	assets.vat_tests
 1317674700	mcp.checkpoint_reminder_tests
@@ -406,6 +421,7 @@
 1119207100	history.git_tests
 1113238600	editor.theme_accent_tests
 1110061300	editor.script_sheet_tests
+1100000000	gpu.height_ground_tests
 1075071100	gpu.animation_render_tests
 1065196200	mcp.net_tools_tests
 1065182300	mcp.run_lua_tool_tests
@@ -434,10 +450,13 @@
 828847800	package.icon_formats_tests
 823198600	harness.test_runner_tests
 806502300	editor.environment_icon_tests
+800000000	physics.ground_border_tests
 772825800	sound_design.sfx_tests
 740772900	gpu.bench_render_tests
 738234200	net.bot_tests
 719864100	gpu.mesh_order_render_tests
+700000000	gpu.chunk_join_render_tests
+700000000	gpu.height_scatter_tests
 699904100	fighting.afterimage_tests
 690693300	project.procgen_check_tests
 682654700	assets.fbx_vector_tests
@@ -477,6 +496,8 @@
 422361300	mcp.eval_tool_tests
 414294700	physics.mesh_shapes_tests
 412822000	util.copy_file_tests
+400000000	gpu.planet_render_tests
+400000000	procgen.window_ground_tests
 397779600	mcp.server_tests
 388109100	blender.discover_tests
 385703600	util.crash_report_tests
@@ -525,6 +546,7 @@
 217564500	assets.sync_identity_tests
 214603200	net.lockstep_tests
 205408600	gpu.probe_render_tests
+200000000	physics.static_mesh_tests
 198766700	blender.install_tests
 197583400	editor.assets_sheet_tests
 194237100	mcp.audio_tools_tests
@@ -538,7 +560,6 @@
 173180200	physics.joints_tests
 171202600	gpu.hierarchy_render_tests
 169158200	ops.test_children_tests
-167398700	gpu.planet_render_tests
 164439200	editor.window_corners_tests
 161412700	gpu.face_shading_render_tests
 159417700	assets.cooked_tests
@@ -566,3 +587,4 @@
 104891400	scripting.lua_patch_tests
 104168400	util.program_path_tests
 104053800	gpu.transparency_render_tests
+100000000	physics.growth_tests

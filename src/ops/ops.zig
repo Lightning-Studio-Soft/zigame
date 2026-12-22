@@ -1117,7 +1117,7 @@ pub const Session = struct {
                 .normal = procgen_ops.scriptNormal,
             };
             // …and `zigame.terrain.*` the height map a terrain stands on.
-            scripts.height_map_hook = .{ .ctx = self, .map = height_terrain_ops.scriptMap };
+            scripts.height_map_hook = .{ .ctx = self, .map = height_terrain_ops.scriptMap, .ground = procgen_ops.scriptWindowGround };
             scripts.break_now_hook = .{ .ctx = self, .call = script_ops.scriptBreakNow };
             scripts.fight_library = &self.fight_library;
             scripts.animation_library = &self.animation_library;
@@ -2394,6 +2394,7 @@ test {
     _ = @import("limb_ik_ops_tests.zig");
     // The limb IK gate through a Session: the climb against Jolt's mesh collider.
     _ = @import("climb_gate_tests.zig");
+    _ = @import("climb_voxel_gate_tests.zig");
     // The Phase 10 gate as a scenario test.
     // Core tier: every step of it is data, ops and Lua.
     _ = @import("gate10_tests.zig");

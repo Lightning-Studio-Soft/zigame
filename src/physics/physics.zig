@@ -33,6 +33,19 @@ pub const state = @import("state.zig");
 /// The simulation the engine talks to, over whichever backend the project picked.
 pub const PhysicsWorld = world.PhysicsWorld;
 pub const HeightField = world.HeightField;
+/// One chunk of voxel ground as a shape, made on any thread.
+pub const GroundMesh = world.GroundMesh;
+/// Which corners of such a chunk's triangles another chunk goes on from.
+pub const ground_border = @import("ground_border.zig");
+/// What grows, as shapes a body meets, and the shapes it is made of.
+pub const growth = @import("growth.zig");
+pub const GrowthForms = world.GrowthForms;
+/// Who stands ground up when a query or a step is about to meet it.
+pub const GroundHook = types.GroundHook;
+/// Where a query looks.
+pub const Sweep = types.Sweep;
+/// A box in the world.
+pub const Box = types.Box;
 /// Which engine a project runs.
 pub const Engine = types.Engine;
 /// One contact starting or ending between two entities.
@@ -73,6 +86,8 @@ test {
     _ = @import("reset_tests.zig");
     // Streamed terrain chunks as static mesh bodies (docs/PROCGEN.md).
     _ = @import("static_mesh_tests.zig");
+    _ = @import("ground_border.zig");
+    _ = @import("growth.zig");
     // The ground of a height map (docs/PHYSICS.md).
     _ = @import("height_field_tests.zig");
     _ = @import("state.zig");

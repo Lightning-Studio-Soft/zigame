@@ -395,6 +395,20 @@ pub const Clearance = struct {
     mantle: Mantle = .{},
     /// How deep a point lies in the rock (0 outside it), metres.
     depth_of: *const fn ([3]f32) f32 = climb.depthInRock,
+    /// Rock that has to be asked about a whole box at a time, instead.
+    rock: ?Rock = null,
+
+    /// Rock no formula says the shape of (`ops/climb_voxel_fixture.zig`).
+    pub const Rock = struct {
+        ctx: *anyopaque,
+        /// The deepest point of a box (`centre` and `half` from its joint at
+        /// rest) placed by `matrix`; anything no deeper than `at_least` may be
+        /// answered as 0.
+        deepest: *const fn (ctx: *anyopaque, centre: [3]f32, half: [3]f32, matrix: math.Mat, at_least: f32) Sample,
+    };
+
+    /// A point in a bone's box, and how deep in the rock it is.
+    pub const Sample = struct { depth: f32 = 0, at: [3]f32 = .{ 0, 0, 0 } };
 
     /// How deep a bone may go: a quarter of the thinnest arm or leg box (the
     /// forearm's 7 cm), the skin's slack, not a limb through rock.
@@ -424,7 +438,11 @@ pub const Clearance = struct {
         for (segments, 0..) |name, index| {
             const node = limb_ik.nodeNamed(model, name) orelse continue;
             const spec = climb.nodes[node];
-            const found = deepestOf(spec.box_centre, spec.box_half, math.mul(bones[node], to_world), self.depth_of);
+            const placed = math.mul(bones[node], to_world);
+            const found = if (self.rock) |rock|
+                rock.deepest(rock.ctx, spec.box_centre, spec.box_half, placed, @min(self.deepest[index].depth, limit))
+            else
+                deepestOf(spec.box_centre, spec.box_half, placed, self.depth_of);
             if (found.depth >= limit) self.moves |= @as(u64, 1) << @intCast(@min(move, 63));
             if (!(found.depth > self.deepest[index].depth)) continue;
             self.deepest[index] = .{ .depth = found.depth, .frame = self.frames, .move = @intCast(move), .at = found.at };
@@ -463,7 +481,7 @@ pub const Clearance = struct {
 
     /// The deepest sample of a box (`centre` and `half` from its joint at
     /// rest) placed by its joint's world matrix `matrix`.
-    fn deepestOf(centre: [3]f32, half: [3]f32, matrix: math.Mat, depth_of: *const fn ([3]f32) f32) struct { depth: f32, at: [3]f32 } {
+    fn deepestOf(centre: [3]f32, half: [3]f32, matrix: math.Mat, depth_of: *const fn ([3]f32) f32) Sample {
         var counts: [3]u32 = undefined;
         for (0..3) |lane| counts[lane] = @max(1, @as(u32, @intFromFloat(@ceil(2 * half[lane] / clearance_spacing))));
         var best: f32 = 0;
@@ -497,6 +515,8 @@ pub const Mantle = struct {
     /// a centimetre past the wrist over the edge.
     pub const lip_reach: f32 = 0.095;
 
+    /// The ledge it goes over.
+    ledge: Ledge = .{},
     /// Frames a hand held the top with its shoulder below the edge.
     below: u32 = 0,
     /// The farthest onto the top such a hand held, metres from the lip.
@@ -507,18 +527,32 @@ pub const Mantle = struct {
     /// The lowest a shoulder was over the edge on such a frame, metres.
     onto_lowest: f32 = std.math.inf(f32),
 
+    /// What a hand is on when it is on the ledge's top.
+    pub const Ledge = struct {
+        height: f32 = climb.height,
+        /// How far from `height` its top is anywhere, and how level.
+        within: f32 = 0.01,
+        level: f32 = 0.95,
+        /// How far out its edge is at `x`, or null beside it.
+        lip: *const fn (x: f32) ?f32 = meshLip,
+
+        fn meshLip(x: f32) ?f32 {
+            return climb.meshFaceZ(x, climb.height);
+        }
+    };
+
     /// One frame of `hand`, whose shoulder is `shoulder_y` high (world).
     fn add(self: *Mantle, hand: *const components.LimbIkLimb, shoulder_y: f32) void {
         if (!hand.planted or hand.stepping()) return;
-        if (hand.goal_normal[1] < 0.95 or @abs(hand.goal[1] - climb.height) > 0.01) return;
-        const lip = climb.meshFaceZ(hand.goal[0], climb.height) orelse return;
+        if (hand.goal_normal[1] < self.ledge.level or @abs(hand.goal[1] - self.ledge.height) > self.ledge.within) return;
+        const lip = self.ledge.lip(hand.goal[0]) orelse return;
         const onto = hand.goal[2] - lip;
-        if (shoulder_y < climb.height) {
+        if (shoulder_y < self.ledge.height) {
             self.below += 1;
             self.below_most = @max(self.below_most, onto);
         } else if (onto > lip_reach) {
             self.onto += 1;
-            self.onto_lowest = @min(self.onto_lowest, shoulder_y - climb.height);
+            self.onto_lowest = @min(self.onto_lowest, shoulder_y - self.ledge.height);
         }
     }
 

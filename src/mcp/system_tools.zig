@@ -53,6 +53,10 @@ fn writePlanetStats(json: *Stringify, row: api.PlanetStats) Stringify.Error!void
         try json.objectField(field);
         try json.write(@field(row, field));
     }
+    if (row.terrain) |terrain| {
+        try json.objectField("terrain");
+        try json.write(terrain);
+    }
     try json.objectField("per_level");
     try json.write(row.per_level);
     try json.objectField("digest");

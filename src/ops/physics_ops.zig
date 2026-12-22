@@ -96,6 +96,7 @@ pub fn opSetPhysicsSettings(ctx: *anyopaque, json: []const u8) api.Error!void {
 /// Stopped only: what `set_physics_settings` and a hand edit of
 /// `project.json` (`hot_reload_ops`) both end in.
 pub fn installPhysics(self: *Session, replacement: *physics.PhysicsWorld) void {
+    procgen_ops.forgetPhysics(self);
     const previous = self.physics;
     self.physics = replacement;
     if (self.scripts) |scripts| scripts.physics = replacement;

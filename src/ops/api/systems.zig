@@ -56,6 +56,9 @@ pub const PlanetStats = struct {
     digest: u64,
     /// Static mesh bodies its chunks stand as in the physics world.
     collision_bodies: u32,
+    /// The terrain a volume with `cuts_terrain` is set into; null for one that
+    /// stands by itself.
+    terrain: ?Entity = null,
     /// Scatter instances (foliage, rocks) on the visible chunks.
     scatter_instances: u32 = 0,
     /// Structures placed by rule, and their pieces (docs/PROCGEN.md).

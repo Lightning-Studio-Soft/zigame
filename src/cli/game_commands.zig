@@ -351,7 +351,7 @@ pub fn runPlanet(init: std.process.Init, invocation: Invocation, out: *Writer) !
                 try out.writeAll("[");
                 for (rows, 0..) |row, index| {
                     if (index > 0) try out.writeAll(",");
-                    try out.print("{{\"entity\":{d},\"name\":{f},\"kind\":\"{s}\",\"seed\":{d},\"radius\":{d},\"wanted\":{d},\"visible\":{d},\"cached\":{d},\"pending\":{d},\"triangles\":{d},\"chunk_builds\":{d},\"sample_ms\":{d:.2},\"mesh_ms\":{d:.2},\"edits\":{d},\"collision_bodies\":{d},\"scatter_instances\":{d},\"structures\":{d},\"structure_pieces\":{d},\"digest\":\"{x:0>16}\",\"world_digest\":\"{x:0>16}\",\"graph\":{f},\"edits_path\":{f}}}", .{
+                    try out.print("{{\"entity\":{d},\"name\":{f},\"kind\":\"{s}\",\"seed\":{d},\"radius\":{d},\"wanted\":{d},\"visible\":{d},\"cached\":{d},\"pending\":{d},\"triangles\":{d},\"chunk_builds\":{d},\"sample_ms\":{d:.2},\"mesh_ms\":{d:.2},\"edits\":{d},\"collision_bodies\":{d},\"scatter_instances\":{d},\"structures\":{d},\"structure_pieces\":{d},\"digest\":\"{x:0>16}\",\"world_digest\":\"{x:0>16}\",\"graph\":{f},\"edits_path\":{f}", .{
                         row.entity,                        std.json.fmt(row.getName(), .{}), @tagName(row.kind),
                         row.seed,                          row.radius,                       row.wanted,
                         row.visible,                       row.cached,                       row.pending,
@@ -361,6 +361,8 @@ pub fn runPlanet(init: std.process.Init, invocation: Invocation, out: *Writer) !
                         row.digest,                        row.world_digest,                 std.json.fmt(row.getGraph(), .{}),
                         std.json.fmt(row.getEdits(), .{}),
                     });
+                    if (row.terrain) |terrain| try out.print(",\"terrain\":{d}", .{terrain});
+                    try out.writeAll("}");
                 }
                 try out.writeAll("]\n");
                 return exit_ok;
@@ -384,6 +386,7 @@ pub fn runPlanet(init: std.process.Init, invocation: Invocation, out: *Writer) !
                 if (row.scatter_instances > 0 or row.structures > 0) {
                     try out.print("  {d} scatter instance(s); {d} structure(s) of {d} piece(s); world digest {x:0>16}\n", .{ row.scatter_instances, row.structures, row.structure_pieces, row.world_digest });
                 }
+                if (row.terrain) |terrain| try out.print("  set into the ground of entity {d}\n", .{terrain});
             }
         },
         .regenerate => {

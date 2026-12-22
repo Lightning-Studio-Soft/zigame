@@ -4,18 +4,6 @@ const assert = std.debug.assert;
 const options = @import("zphysics_options");
 const c = @import("c");
 
-/// SPIKE: std.Io.Mutex requires an `Io` instance to lock; these callbacks are
-/// called from Jolt's C threads with no Io available. A spinlock is equivalent here.
-const SpinMutex = struct {
-    flag: std.atomic.Value(bool) = .init(false),
-    pub fn lock(m: *SpinMutex) void {
-        while (m.flag.cmpxchgWeak(false, true, .acquire, .monotonic) != null) std.atomic.spinLoopHint();
-    }
-    pub fn unlock(m: *SpinMutex) void {
-        m.flag.store(false, .release);
-    }
-};
-
 pub const Real = c.JPC_Real;
 comptime {
     assert(if (options.use_double_precision) Real == f64 else Real == f32);
@@ -1215,15 +1203,9 @@ pub const DebugRenderer = if (!debug_renderer_enabled) extern struct {} else ext
 // Init/deinit and global state
 //
 //--------------------------------------------------------------------------------------------------
-const SizeAndAlignment = packed struct(u64) {
-    size: u48,
-    alignment: u16,
-};
 const mem_alignment = 16;
 pub const GlobalState = struct {
     mem_allocator: std.mem.Allocator,
-    mem_allocations: std.AutoHashMap(usize, SizeAndAlignment),
-    mem_mutex: SpinMutex = .{},
 
     temp_allocator: *TempAllocator,
     job_system: *JobSystem,
@@ -1248,12 +1230,9 @@ pub fn init(allocator: std.mem.Allocator, args: struct {
 
     state = .{
         .mem_allocator = allocator,
-        .mem_allocations = std.AutoHashMap(usize, SizeAndAlignment).init(allocator),
         .temp_allocator = undefined,
         .job_system = undefined,
     };
-
-    state.?.mem_allocations.ensureTotalCapacity(32) catch unreachable;
 
     c.JPC_RegisterCustomAllocator(zphysicsAlloc, zphysicsRealloc, zphysicsFree, zphysicsAlignedAlloc, zphysicsFree);
 
@@ -1275,7 +1254,6 @@ pub fn postReload(allocator: std.mem.Allocator, prev_state: GlobalState) void {
 
     state = prev_state;
     state.?.mem_allocator = allocator;
-    state.?.mem_allocations.allocator = allocator;
 
     c.JPC_RegisterCustomAllocator(zphysicsAlloc, zphysicsRealloc, zphysicsFree, zphysicsAlignedAlloc, zphysicsFree);
 }
@@ -1285,7 +1263,6 @@ pub fn deinit() void {
     c.JPC_TempAllocator_Destroy(@as(*c.JPC_TempAllocator, @ptrCast(state.?.temp_allocator)));
     c.JPC_DestroyFactory();
 
-    state.?.mem_allocations.deinit();
     state = null;
 }
 
@@ -3749,85 +3726,64 @@ pub const Constraint = opaque {
 // Memory allocation
 //
 //--------------------------------------------------------------------------------------------------
+/// PORT: what stands in front of every block Jolt holds, for the free that
+/// comes without a size. Upstream keeps one table for the process behind one
+/// lock, and threads that build shapes at the same time spend their time
+/// waiting for it; a header needs neither. `mem_allocator` must serve several
+/// threads by itself.
+const BlockHeader = extern struct {
+    size: u64,
+    alignment: u64,
+
+    /// How far into its allocation a block begins.
+    fn offset(alignment: usize) usize {
+        return @max(alignment, @sizeOf(BlockHeader));
+    }
+
+    fn of(block: *anyopaque) *BlockHeader {
+        return @ptrCast(@alignCast(@as([*]u8, @ptrCast(block)) - @sizeOf(BlockHeader)));
+    }
+};
+comptime {
+    assert(@sizeOf(BlockHeader) == mem_alignment);
+}
+
+fn allocBlock(size: usize, alignment: usize, return_address: usize) *anyopaque {
+    const offset = BlockHeader.offset(alignment);
+    const base = state.?.mem_allocator.rawAlloc(offset + size, .fromByteUnits(offset), return_address) orelse
+        @panic("zphysics: out of memory");
+    const block: *anyopaque = @ptrCast(base + offset);
+    BlockHeader.of(block).* = .{ .size = size, .alignment = alignment };
+    return block;
+}
+
 fn zphysicsAlloc(size: usize) callconv(.c) ?*anyopaque {
-    state.?.mem_mutex.lock();
-    defer state.?.mem_mutex.unlock();
-
-    const ptr = state.?.mem_allocator.rawAlloc(
-        size,
-        std.mem.Alignment.fromByteUnits(mem_alignment),
-        @returnAddress(),
-    );
-    if (ptr == null) @panic("zphysics: out of memory");
-
-    state.?.mem_allocations.put(
-        @intFromPtr(ptr),
-        .{ .size = @as(u48, @intCast(size)), .alignment = mem_alignment },
-    ) catch @panic("zphysics: out of memory");
-
-    return ptr;
+    return allocBlock(size, mem_alignment, @returnAddress());
 }
 
 fn zphysicsRealloc(maybe_ptr: ?*anyopaque, reported_old_size: usize, new_size: usize) callconv(.c) ?*anyopaque {
-    state.?.mem_mutex.lock();
-    defer state.?.mem_mutex.unlock();
-
-    const old_size = if (maybe_ptr != null) reported_old_size else 0;
-
-    const old_mem = if (old_size > 0)
-        @as([*]align(mem_alignment) u8, @ptrCast(@alignCast(maybe_ptr)))[0..old_size]
-    else
-        @as([*]align(mem_alignment) u8, undefined)[0..0];
-
-    const mem = state.?.mem_allocator.realloc(old_mem, new_size) catch @panic("zphysics: out of memory");
-
-    if (maybe_ptr != null) {
-        const removed = state.?.mem_allocations.remove(@intFromPtr(maybe_ptr.?));
-        std.debug.assert(removed);
-    }
-
-    state.?.mem_allocations.put(
-        @intFromPtr(mem.ptr),
-        .{ .size = @as(u48, @intCast(new_size)), .alignment = mem_alignment },
-    ) catch @panic("zphysics: out of memory");
-
-    return mem.ptr;
+    const ptr = maybe_ptr orelse return allocBlock(new_size, mem_alignment, @returnAddress());
+    const header = BlockHeader.of(ptr);
+    assert(header.size == reported_old_size and header.alignment == mem_alignment);
+    const offset = comptime BlockHeader.offset(mem_alignment);
+    const base: [*]align(mem_alignment) u8 = @ptrCast(@alignCast(@as([*]u8, @ptrCast(ptr)) - offset));
+    const moved = state.?.mem_allocator.realloc(base[0 .. offset + reported_old_size], offset + new_size) catch
+        @panic("zphysics: out of memory");
+    const block: *anyopaque = @ptrCast(moved.ptr + offset);
+    BlockHeader.of(block).size = new_size;
+    return block;
 }
 
 fn zphysicsAlignedAlloc(size: usize, alignment: usize) callconv(.c) ?*anyopaque {
-    state.?.mem_mutex.lock();
-    defer state.?.mem_mutex.unlock();
-
-    const ptr = state.?.mem_allocator.rawAlloc(
-        size,
-        std.mem.Alignment.fromByteUnits(alignment),
-        @returnAddress(),
-    );
-    if (ptr == null) @panic("zphysics: out of memory");
-
-    state.?.mem_allocations.put(
-        @intFromPtr(ptr),
-        .{ .size = @as(u32, @intCast(size)), .alignment = @as(u16, @intCast(alignment)) },
-    ) catch @panic("zphysics: out of memory");
-
-    return ptr;
+    return allocBlock(size, alignment, @returnAddress());
 }
 
 fn zphysicsFree(maybe_ptr: ?*anyopaque) callconv(.c) void {
-    if (maybe_ptr) |ptr| {
-        state.?.mem_mutex.lock();
-        defer state.?.mem_mutex.unlock();
-
-        const info = state.?.mem_allocations.fetchRemove(@intFromPtr(ptr)).?.value;
-
-        const mem = @as([*]u8, @ptrCast(ptr))[0..@intCast(info.size)];
-
-        state.?.mem_allocator.rawFree(
-            mem,
-            std.mem.Alignment.fromByteUnits(info.alignment),
-            @returnAddress(),
-        );
-    }
+    const ptr = maybe_ptr orelse return;
+    const header = BlockHeader.of(ptr).*;
+    const offset = BlockHeader.offset(@intCast(header.alignment));
+    const base = @as([*]u8, @ptrCast(ptr)) - offset;
+    state.?.mem_allocator.rawFree(base[0 .. offset + @as(usize, @intCast(header.size))], .fromByteUnits(offset), @returnAddress());
 }
 //--------------------------------------------------------------------------------------------------
 //

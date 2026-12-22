@@ -34,6 +34,12 @@ const components = @import("../components/mod.zig");
 const camera_component = @import("../components/camera.zig");
 const hierarchy = @import("../scene/hierarchy.zig");
 const math = @import("../math/vec.zig");
+const jobs = @import("../util/jobs.zig");
+const voxel_ground_ops = @import("voxel_ground_ops.zig");
+const held_ground_ops = @import("held_ground_ops.zig");
+const terrain_window_ops = @import("terrain_window_ops.zig");
+const solid_growth_ops = @import("solid_growth_ops.zig");
+const physics = @import("../physics/physics.zig");
 const log = @import("../util/log.zig").scoped(.procgen);
 
 const Session = ops_mod.Session;
@@ -43,19 +49,18 @@ const Allocator = std.mem.Allocator;
 /// Largest graph or edit-log file the ops read.
 const max_file_bytes: usize = 4 * 1024 * 1024;
 
-/// How far from the focus a chunk is built on the frame it is wanted while
-/// playing, in finest chunk sizes.
-const collision_reach_chunks: f32 = 2;
-
 /// The Session's procgen state.
 pub const State = struct {
     registry: planet.Registry,
     /// Where the host streams around, in world space (the editor's fly
     /// camera); null streams around the scene's active camera.
     focus: ?[3]f32 = null,
-    /// The static mesh bodies this state put in the physics world, by
-    /// (entity, chunk) with the chunk version they were built from.
-    bodies: std.AutoHashMapUnmanaged(BodyKey, u32) = .empty,
+    /// The job pool chunks are built on, made with the first world, and the
+    /// threads it is made with: more or fewer build the same chunks.
+    pool: ?jobs.Pool = null,
+    threads: u32,
+    /// The chunks that stand in the physics world.
+    ground: voxel_ground_ops.State = .{},
     /// Static mesh bodies built for standard `Terrain` heightfield entities,
     /// keyed by entity -> parameter/transform signature hash.
     terrain_bodies: std.AutoHashMapUnmanaged(Entity, u64) = .empty,
@@ -63,23 +68,32 @@ pub const State = struct {
     height_maps: height_terrain_ops.State = .{},
     /// The masks of terrains' materials and growth.
     ground_masks: terrain_ground_ops.State = .{},
+    /// The volumes that are set into terrains with a height map.
+    windows: terrain_window_ops.State = .{},
+    /// What grows on such terrains and stops a body.
+    growth: solid_growth_ops.State = .{},
     /// The physics world was reset: every body is gone, add them again.
     bodies_stale: bool = false,
-    warned_2d: bool = false,
-    warned_scale: bool = false,
-
-    pub const BodyKey = struct { entity: Entity, chunk: u64 };
 
     pub fn init(allocator: Allocator) State {
-        return .{ .registry = planet.Registry.init(allocator) };
+        return .{ .registry = planet.Registry.init(allocator), .threads = jobs.defaultThreadCount() };
     }
 
     pub fn deinit(self: *State) void {
-        self.bodies.deinit(self.registry.allocator);
+        self.ground.deinit(self.registry.allocator);
+        self.growth.deinit(self.registry.allocator);
         self.terrain_bodies.deinit(self.registry.allocator);
         self.height_maps.deinit(self.registry.allocator);
         self.ground_masks.deinit(self.registry.allocator);
+        self.windows.deinit(self.registry.allocator);
         self.registry.deinit();
+        if (self.pool) |*pool| pool.deinit();
+    }
+
+    /// The pool, or null on a machine with no thread to give: the caller's then.
+    pub fn poolOf(self: *State, session: *const Session) ?*jobs.Pool {
+        if (self.pool == null) self.pool = jobs.Pool.init(session.host_allocator, session.io, self.threads) catch return null;
+        return &self.pool.?;
     }
 };
 
@@ -92,7 +106,7 @@ pub fn update(session: *Session) void {
     terrain_ground_ops.update(session);
     syncInstances(session);
     if (session.procgen.registry.count() == 0) {
-        syncPhysics(session);
+        lookAround(session);
         return;
     }
     const focus = streamingFocus(session);
@@ -102,29 +116,87 @@ pub fn update(session: *Session) void {
         const local = localFocus(session, instance, focus);
         instance.world.update(local) catch |err| log.warn("entity {d}: streaming failed ({s})", .{ instance.entity, @errorName(err) });
     }
-    syncPhysics(session);
+    lookAround(session);
 }
 
-/// From the tick while playing: the chunks within reach of the focus are
-/// built now, before the step — a body must never fall through ground that
-/// was still pending. The rest streams within the budget in `pump`.
+/// While stopped, what is drawn is solid. A game's physics world is its
+/// ticks' alone.
+fn lookAround(session: *Session) void {
+    if (session.play_state != .stopped) return;
+    takeReset(session);
+    syncTerrainPhysics(session);
+    voxel_ground_ops.look(session);
+    const simulation = session.physics orelse return;
+    simulation.setGroundHook(if (solid_growth_ops.look(session)) .{ .ctx = session, .reach = lookHook, .beforeStep = noStep } else null);
+}
+
+/// From the tick while playing: the chunks within reach of the game's camera
+/// are built now, and the ground is what it wants of them, however far the
+/// frames' streaming has got (`voxel_ground_ops.zig`).
 pub fn tick(session: *Session) void {
-    height_terrain_ops.tick(session);
+    voxel_ground_ops.beginTick(session);
+    takeReset(session);
+    // Which volumes are set into a height map is known first: it is left open
+    // where they are.
+    height_terrain_ops.load(session);
     terrain_ground_ops.update(session);
     syncInstances(session);
+    height_terrain_ops.tick(session);
     if (session.procgen.registry.count() > 0) {
         // The game's own camera, always: what a frame builds is simulation
         // (a body stands on it), never where a host happens to look.
         const focus = cameraFocus(session) orelse session.procgen.focus;
+        held_ground_ops.tell(session);
         var instances = session.procgen.registry.iterator();
         while (instances.next()) |entry| {
             const instance = entry.*;
             const local = localFocus(session, instance, focus);
-            const reach = collision_reach_chunks * instance.world.chunkSize(0);
+            const reach = voxel_ground_ops.reach_chunks * instance.world.chunkSize(0);
             instance.world.updateNear(local, reach) catch |err| log.warn("entity {d}: build failed ({s})", .{ instance.entity, @errorName(err) });
         }
     }
-    syncPhysics(session);
+    syncTerrainPhysics(session);
+    const voxels = voxel_ground_ops.tick(session);
+    const grown = solid_growth_ops.tick(session);
+    // Until `endTick`, whatever asks the physics world finds the ground there, and
+    // what grows on it.
+    const simulation = session.physics orelse return;
+    if (voxels or grown) simulation.setGroundHook(.{ .ctx = session, .reach = reachHook, .beforeStep = stepHook });
+}
+
+fn reachHook(ctx: *anyopaque, sweep: physics.Sweep) void {
+    const session: *Session = @ptrCast(@alignCast(ctx));
+    // A save loaded by this tick's scripts emptied the world.
+    if (session.procgen.bodies_stale) return;
+    voxel_ground_ops.reach(session, sweep);
+    solid_growth_ops.reach(session, sweep);
+}
+
+fn stepHook(ctx: *anyopaque, dt: f32) void {
+    const session: *Session = @ptrCast(@alignCast(ctx));
+    voxel_ground_ops.beforeStep(session, dt);
+    solid_growth_ops.beforeStep(session, dt);
+}
+
+fn lookHook(ctx: *anyopaque, sweep: physics.Sweep) void {
+    const session: *Session = @ptrCast(@alignCast(ctx));
+    if (session.procgen.bodies_stale) return;
+    solid_growth_ops.reach(session, sweep);
+}
+
+/// Nothing moves while the game is stopped.
+fn noStep(_: *anyopaque, _: f32) void {}
+
+/// From the tick, before the limbs look for their holds.
+pub fn beforeLimbs(session: *Session) void {
+    held_ground_ops.tellAgain(session);
+}
+
+/// The tick that `tick` began is over: what asks now, a picker or the sound's
+/// occlusion, is not the game, and gets the ground that stands.
+pub fn endTick(session: *Session) void {
+    const simulation = session.physics orelse return;
+    simulation.setGroundHook(null);
 }
 
 /// From the tick while playing, after every system moved things: **keep the
@@ -162,8 +234,11 @@ pub fn recentreOrigin(session: *Session) void {
         simulation.sync(&session.world);
         for (speeds.items) |speed| _ = simulation.setVelocity(speed.entity, speed.velocity);
         session.procgen.bodies_stale = true;
+        takeReset(session);
         height_terrain_ops.tick(session);
-        syncPhysics(session);
+        syncTerrainPhysics(session);
+        voxel_ground_ops.standAgain(session);
+        solid_growth_ops.moved(session);
     }
     const now = floating_origin.stateOf(&session.world) orelse return;
     log.info("floating origin: moved {d}, {d}, {d} cell(s) of {d} m; the origin is now ({d}, {d}, {d}) cells, shift {d}", .{
@@ -199,13 +274,14 @@ pub fn flushAll(session: *Session, focus_world: ?[3]f32) void {
         };
         instance.world.flush() catch |err| log.warn("entity {d}: build failed ({s})", .{ instance.entity, @errorName(err) });
     }
-    syncPhysics(session);
+    lookAround(session);
 }
 
 /// Stop and every scene load: the physics world is new (add the bodies
 /// again), and an edit log changed while playing goes back to its file.
 pub fn onReset(session: *Session) void {
     session.procgen.bodies_stale = true;
+    held_ground_ops.letGo(session);
     var instances = session.procgen.registry.iterator();
     while (instances.next()) |entry| {
         const instance = entry.*;
@@ -263,6 +339,13 @@ pub fn sync(session: *Session) void {
     syncInstances(session);
 }
 
+/// Every instance there is to be, for a door that is asked for one now: the
+/// height map a volume is set into is waited for.
+fn needInstances(session: *Session) void {
+    height_terrain_ops.load(session);
+    syncInstances(session);
+}
+
 fn syncInstances(session: *Session) void {
     const world = &session.world;
     for (world.entitiesWith(components.Planet)) |entity| {
@@ -275,30 +358,28 @@ fn syncInstances(session: *Session) void {
             .resolution = component.resolution,
             .detail = @intCast(@min(component.detail, planet.field.max_detail)),
             .lod_distance = component.lod_distance,
+            .seamless = component.seamless,
         }, .{
             .graph = component.getGraph(),
             .edits = component.getEdits(),
             .structures = component.getStructures(),
-        }, component.getMaterial(), component.cast_shadows, component.receive_shadows, component.collision);
+        }, component.getMaterial(), component.cast_shadows, component.receive_shadows, component.collision, null);
     }
+    var set_in = false;
     for (world.entitiesWith(components.TerrainVolume)) |entity| {
         // An entity with both is a planet.
         if (world.hasComponent(entity, components.Planet)) continue;
         const component = world.getComponent(entity, components.TerrainVolume) orelse continue;
-        ensureInstance(session, entity, .{
-            .kind = .volume,
-            .size = .{ component.size[0], component.size[1], component.size[2] },
-            .seed = component.seed,
-            .max_height = component.max_height,
-            .resolution = component.resolution,
-            .detail = @intCast(@min(component.detail, planet.field.max_detail)),
-            .lod_distance = component.lod_distance,
-        }, .{
-            .graph = component.getGraph(),
-            .edits = component.getEdits(),
-            .structures = component.getStructures(),
-        }, component.getMaterial(), component.cast_shadows, component.receive_shadows, component.collision);
+        if (component.cuts_terrain) set_in = true else ensureVolume(session, entity, component, null);
     }
+    if (set_in) for (terrain_window_ops.begin(session)) |entity| {
+        const component = world.getComponent(entity, components.TerrainVolume) orelse continue;
+        switch (terrain_window_ops.settle(session, entity, volumeSpec(component))) {
+            .waits => {},
+            .alone => ensureVolume(session, entity, component, null),
+            .set => |set| ensureVolume(session, entity, component, set),
+        }
+    };
     // Drop what no entity carries any more, a few at a time.
     while (true) {
         var doomed: [32]Entity = undefined;
@@ -315,6 +396,30 @@ fn syncInstances(session: *Session) void {
         if (count == 0) break;
         for (doomed[0..count]) |entity| session.procgen.registry.remove(entity);
     }
+}
+
+fn volumeSpec(component: *const components.TerrainVolume) planet.Spec {
+    return .{
+        .kind = .volume,
+        .size = .{ component.size[0], component.size[1], component.size[2] },
+        .seed = component.seed,
+        .max_height = component.max_height,
+        .resolution = component.resolution,
+        .detail = @intCast(@min(component.detail, planet.field.max_detail)),
+        .lod_distance = component.lod_distance,
+        .seamless = component.seamless,
+    };
+}
+
+/// The instance of a volume that stands by itself or is `set` into a landscape.
+fn ensureVolume(session: *Session, entity: Entity, component: *const components.TerrainVolume, set: ?terrain_window_ops.Set) void {
+    var spec = volumeSpec(component);
+    if (set) |found| spec.window = found.window;
+    ensureInstance(session, entity, spec, .{
+        .graph = component.getGraph(),
+        .edits = component.getEdits(),
+        .structures = component.getStructures(),
+    }, component.getMaterial(), component.cast_shadows, component.receive_shadows, component.collision, set);
 }
 
 /// The files a world is made from, as its component names them.
@@ -335,7 +440,7 @@ fn signatureOf(spec: planet.Spec, paths: Paths) u64 {
     return hasher.final() | 1;
 }
 
-fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: Paths, material: []const u8, cast_shadows: bool, receive_shadows: bool, collision: bool) void {
+fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: Paths, material: []const u8, cast_shadows: bool, receive_shadows: bool, collision: bool, set: ?terrain_window_ops.Set) void {
     const graph_path = paths.graph;
     const edits_path = paths.edits;
     const signature = signatureOf(spec, paths);
@@ -345,18 +450,30 @@ fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: P
             existing.cast_shadows = cast_shadows;
             existing.receive_shadows = receive_shadows;
             existing.collision = collision;
+            if (set) |found| found.adopt(existing);
             return;
         }
     }
-    const graph = loadGraph(session, entity, graph_path) orelse return;
+    // In a landscape the land is there already, and only what is named carves it.
+    const graph = loadGraph(session, entity, graph_path, if (set == null) planet.default_graph_json else terrain_window_ops.rock_json) orelse {
+        if (set) |found| found.drop();
+        return;
+    };
     const instance = session.procgen.registry.create(entity, graph, spec, .{
-        .threads = 1,
+        .pool = session.procgen.poolOf(session),
+        // The workers' memory: the Session's own counts for one thread.
+        .chunk_allocator = session.host_allocator,
         .frame_budget_ms = frame_budget_ms,
         .io = session.io,
     }, signature) catch |err| {
         log.warn("entity {d}: no world ({s})", .{ entity, @errorName(err) });
+        if (set) |found| found.drop();
         return;
     };
+    if (set) |found| {
+        instance.window = found.window;
+        instance.terrain = found.terrain;
+    }
     instance.setFallbackMaterial(material);
     instance.setGraphPath(graph_path);
     instance.setEditsPath(edits_path);
@@ -367,16 +484,22 @@ fn ensureInstance(session: *Session, entity: Entity, spec: planet.Spec, paths: P
     loadEdits(session, instance);
     loadStructures(session, instance);
     const kind_name = if (spec.kind == .planet) "planet" else "terrain volume";
+    if (set) |found| {
+        const opening = found.window.opening;
+        log.info("entity {d}: {s} set into terrain {d}, {d} quads a side from sample {d}, {d} ({s})", .{ entity, kind_name, found.terrain, opening.quads, opening.column, opening.row, if (graph_path.len == 0) "plain rock" else graph_path });
+        return;
+    }
     log.info("entity {d}: {s} from seed {d} ({s})", .{ entity, kind_name, spec.seed, if (graph_path.len == 0) "the default graph" else graph_path });
 }
 
-/// Milliseconds of chunk building one frame may spend.
+/// Milliseconds a frame may spend on building chunks, and on joining them in a
+/// `seamless` world.
 const frame_budget_ms: f32 = 6;
 
-/// The parsed graph for `path` — the default when the path is empty, and
-/// the default with a warning when the file cannot be read or parsed (the
+/// The parsed graph for `path` — `default` when the path is empty, and
+/// `default` with a warning when the file cannot be read or parsed (the
 /// planet still shows; `check` names the problem).
-fn loadGraph(session: *Session, entity: Entity, path: []const u8) ?planet.Graph {
+fn loadGraph(session: *Session, entity: Entity, path: []const u8, default: []const u8) ?planet.Graph {
     const allocator = session.allocator;
     if (path.len > 0) read: {
         const text = session.project.readFile(allocator, path, max_file_bytes) catch |err| {
@@ -398,7 +521,7 @@ fn loadGraph(session: *Session, entity: Entity, path: []const u8) ?planet.Graph 
         };
         return graph;
     }
-    return planet.Graph.parse(allocator, planet.default_graph_json) catch null;
+    return planet.Graph.parse(allocator, default) catch null;
 }
 
 /// Stand the structures the instance's tile set file describes (none when it
@@ -457,7 +580,7 @@ fn loadEdits(session: *Session, instance: *planet.Instance) void {
 // ─── Where the camera is ───────────────────────────────────────────────────
 
 /// The scene's active camera's world position, or null without one.
-fn cameraFocus(session: *Session) ?[3]f32 {
+pub fn cameraFocus(session: *Session) ?[3]f32 {
     const entity = camera_component.activeEntity(&session.world) orelse return null;
     const matrix = hierarchy.worldMatrix(&session.world, entity);
     return .{ matrix[3][0], matrix[3][1], matrix[3][2] };
@@ -499,67 +622,31 @@ pub fn toWorld(session: *Session, entity: Entity, point: [3]f32) [3]f32 {
 
 // ─── Physics ───────────────────────────────────────────────────────────────
 
-/// Every visible chunk with collision is one static mesh body; a chunk
-/// that went away takes its body with it.
-fn syncPhysics(session: *Session) void {
+/// The physics world was made again since the last look: nothing of ours is in
+/// it.
+fn takeReset(session: *Session) void {
     const state = &session.procgen;
-    const simulation = session.physics orelse return;
-    const allocator = session.allocator;
-    if (state.bodies_stale) {
-        state.bodies.clearRetainingCapacity();
-        state.terrain_bodies.clearRetainingCapacity();
-        state.bodies_stale = false;
-    }
-    syncTerrainPhysics(session);
-    var wanted = std.AutoHashMapUnmanaged(State.BodyKey, void).empty;
-    defer wanted.deinit(allocator);
-    var instances = state.registry.iterator();
-    while (instances.next()) |entry| {
-        const instance = entry.*;
-        if (!instance.collision) continue;
-        if (simulation.engine() == .two_d) {
-            if (!state.warned_2d) {
-                state.warned_2d = true;
-                log.warn("entity {d}: a Planet or TerrainVolume has no collision in a 2D project (Box2D has no mesh bodies)", .{instance.entity});
-            }
-            continue;
-        }
-        const transform = hierarchy.worldTransform(&session.world, instance.entity);
-        if (!state.warned_scale and (@abs(transform.scale[0] - 1) > 1e-4 or @abs(transform.scale[1] - 1) > 1e-4 or @abs(transform.scale[2] - 1) > 1e-4)) {
-            state.warned_scale = true;
-            log.warn("entity {d}: a scaled Planet or TerrainVolume collides at scale 1; use radius or size instead", .{instance.entity});
-        }
-        const position = [3]f32{ transform.position[0], transform.position[1], transform.position[2] };
-        const rotation = [4]f32{ transform.rotation[0], transform.rotation[1], transform.rotation[2], transform.rotation[3] };
-        for (instance.world.visibleChunks()) |key| {
-            const chunk = instance.world.chunkAt(key) orelse continue;
-            const mesh = if (chunk.mesh) |*live| live else continue;
-            const body_key = State.BodyKey{ .entity = instance.entity, .chunk = key.pack() };
-            wanted.put(allocator, body_key, {}) catch return;
-            if (state.bodies.get(body_key)) |version| {
-                if (version == chunk.version) continue;
-            }
-            const positions = allocator.alloc([3]f32, mesh.vertices.len) catch return;
-            defer allocator.free(positions);
-            for (mesh.vertices, positions) |vertex, *out| out.* = .{ vertex.px, vertex.py, vertex.pz };
-            simulation.setStaticMesh(bodyId(body_key), instance.entity, positions, mesh.indices, position, rotation) catch |err| {
-                log.warn("entity {d}: chunk collision not built ({s})", .{ instance.entity, @errorName(err) });
-                continue;
-            };
-            state.bodies.put(allocator, body_key, chunk.version) catch return;
-        }
-    }
-    var doomed: std.ArrayList(State.BodyKey) = .empty;
-    defer doomed.deinit(allocator);
-    var bodies = state.bodies.keyIterator();
-    while (bodies.next()) |key| {
-        if (wanted.contains(key.*)) continue;
-        doomed.append(allocator, key.*) catch break;
-    }
-    for (doomed.items) |key| {
-        simulation.removeStaticMesh(bodyId(key));
-        _ = state.bodies.remove(key);
-    }
+    if (!state.bodies_stale) return;
+    state.bodies_stale = false;
+    state.terrain_bodies.clearRetainingCapacity();
+    voxel_ground_ops.fell(session);
+    solid_growth_ops.fell(session);
+}
+
+/// The physics world is about to go for good, and its engine with it when it
+/// was the last one: the ground's shapes are that engine's, and go first.
+pub fn forgetPhysics(session: *Session) void {
+    voxel_ground_ops.forget(session);
+    solid_growth_ops.forget(session);
+    height_terrain_ops.forget(session);
+    session.procgen.bodies_stale = true;
+}
+
+/// Chunks were built or dropped outside the streaming, by a dig, a peer's or
+/// `regenerate_region`: the ground that stands is what they are now.
+fn syncPhysics(session: *Session) void {
+    if (session.play_state == .stopped) return lookAround(session);
+    voxel_ground_ops.refresh(session);
 }
 
 fn terrainBodyKey(entity: Entity) u64 {
@@ -646,27 +733,10 @@ fn syncTerrainPhysics(session: *Session) void {
     }
 }
 
-fn bodyId(key: State.BodyKey) u64 {
-    var hasher: std.hash.Wyhash = .init(0xB0D1_0000_0000_0027);
-    hasher.update(std.mem.asBytes(&key.entity));
-    hasher.update(std.mem.asBytes(&key.chunk));
-    return hasher.final();
-}
-
-/// How many static bodies `entity`'s chunks stand as.
-fn bodyCount(session: *Session, entity: Entity) u32 {
-    var count: u32 = 0;
-    var bodies = session.procgen.bodies.keyIterator();
-    while (bodies.next()) |key| {
-        if (key.entity == entity) count += 1;
-    }
-    return count;
-}
-
 // ─── The ops ───────────────────────────────────────────────────────────────
 
 fn instanceFor(session: *Session, entity: Entity) api.Error!*planet.Instance {
-    syncInstances(session);
+    needInstances(session);
     return session.procgen.registry.get(entity) orelse {
         log.warn("entity {d} carries no Planet or TerrainVolume", .{entity});
         return error.NotFound;
@@ -676,7 +746,7 @@ fn instanceFor(session: *Session, entity: Entity) api.Error!*planet.Instance {
 /// `planet_stats`: the numbers of every instance (or one), in entity order.
 /// Free with `Session.freePlanetStats`.
 pub fn stats(session: *Session, allocator: Allocator, request: api.PlanetStatsRequest) api.Error![]api.PlanetStats {
-    syncInstances(session);
+    needInstances(session);
     var entities: std.ArrayList(Entity) = .empty;
     defer entities.deinit(allocator);
     var instances = session.procgen.registry.iterator();
@@ -725,7 +795,8 @@ fn statsOf(session: *Session, instance: *planet.Instance) api.PlanetStats {
         .last_edit_chunks = numbers.last_edit_chunks,
         .last_edit_ms = @as(f32, @floatFromInt(numbers.last_edit_ns)) / 1e6,
         .digest = instance.world.digest(),
-        .collision_bodies = bodyCount(session, instance.entity),
+        .collision_bodies = session.procgen.ground.bodyCount(instance.entity),
+        .terrain = if (instance.window != null) instance.terrain else null,
         .scatter_instances = numbers.scatter_instances,
         .structures = numbers.structures,
         .structure_pieces = numbers.structure_pieces,
@@ -892,9 +963,7 @@ fn instanceAt(session: *Session, point: [3]f32) ?*planet.Instance {
     var instances = session.procgen.registry.iterator();
     while (instances.next()) |entry| {
         const instance = entry.*;
-        const local = toLocal(session, instance.entity, point);
-        const half = instance.world.root_half;
-        if (@abs(local[0]) <= half and @abs(local[1]) <= half and @abs(local[2]) <= half) return instance;
+        if (instance.world.holds(toLocal(session, instance.entity, point))) return instance;
     }
     return null;
 }
@@ -925,7 +994,7 @@ fn instanceNear(session: *Session, point: [3]f32) ?*planet.Instance {
 
 /// Exposed for `net/live.zig` so `EditSync` attaches as soon as a world exists.
 pub fn syncInstancesForNet(session: *Session) void {
-    syncInstances(session);
+    needInstances(session);
 }
 
 /// Exposed for `net/live.zig` so remote ordered edits refresh chunk colliders immediately.
@@ -938,7 +1007,7 @@ pub fn syncPhysicsForNet(session: *Session) void {
 /// `EditSync`, routes the edit through the host's ordered edit log.
 pub fn scriptEdit(ctx: *anyopaque, op: edits_mod.Op, center: [3]f32, radius: f32) ?u32 {
     const session: *Session = @ptrCast(@alignCast(ctx));
-    syncInstances(session);
+    needInstances(session);
     const instance = instanceAt(session, center) orelse return null;
     const change = planet.Edit{ .op = op, .shape = .sphere, .center = toLocal(session, instance.entity, center), .radius = radius };
     return applyScriptChange(session, instance, change);
@@ -947,7 +1016,7 @@ pub fn scriptEdit(ctx: *anyopaque, op: edits_mod.Op, center: [3]f32, radius: f32
 /// `zigame.planet.dig_box/fill_box`: an axis-aligned box edit at a world point.
 pub fn scriptEditBox(ctx: *anyopaque, op: edits_mod.Op, center: [3]f32, half_extents: [3]f32) ?u32 {
     const session: *Session = @ptrCast(@alignCast(ctx));
-    syncInstances(session);
+    needInstances(session);
     const instance = instanceAt(session, center) orelse return null;
     const change = planet.Edit{ .op = op, .shape = .box, .center = toLocal(session, instance.entity, center), .half_extents = half_extents };
     return applyScriptChange(session, instance, change);
@@ -973,13 +1042,15 @@ fn applyScriptChange(session: *Session, instance: *planet.Instance, change: plan
     const result = instance.world.edit(change) catch return null;
     instance.edits_dirty = true;
     syncPhysics(session);
-    return result.chunks;
+    // Of the chunks the camera wants, not of those built by now: a script must
+    // read the same number on every machine.
+    return result.reached;
 }
 
 /// `zigame.planet.biome`: biome index (0..7) at a world point, or null.
 pub fn scriptBiome(ctx: *anyopaque, point: [3]f32) ?u8 {
     const session: *Session = @ptrCast(@alignCast(ctx));
-    syncInstances(session);
+    needInstances(session);
     const instance = instanceNear(session, point) orelse return null;
     return instance.world.field.biomeAt(toLocal(session, instance.entity, point));
 }
@@ -987,7 +1058,7 @@ pub fn scriptBiome(ctx: *anyopaque, point: [3]f32) ?u8 {
 /// `zigame.planet.normal`: surface normal from the density gradient at a world point, or null.
 pub fn scriptNormal(ctx: *anyopaque, point: [3]f32) ?[3]f32 {
     const session: *Session = @ptrCast(@alignCast(ctx));
-    syncInstances(session);
+    needInstances(session);
     const instance = instanceNear(session, point) orelse return null;
     const local = toLocal(session, instance.entity, point);
     const h = @max(instance.world.cellSize(0) * 0.5, 0.05);
@@ -1021,7 +1092,7 @@ pub fn crowdGroundHook(session: *Session) ?crowd_system.GroundHook {
 
 fn crowdProcgenSignature(ctx: *anyopaque) u64 {
     const session: *Session = @ptrCast(@alignCast(ctx));
-    syncInstances(session);
+    needInstances(session);
     var hasher: std.hash.Wyhash = .init(0xC20D_920C);
     var iter = session.procgen.registry.iterator();
     var count: u64 = 0;
@@ -1038,10 +1109,11 @@ fn crowdProcgenSignature(ctx: *anyopaque) u64 {
     return hasher.final();
 }
 
+/// Asked for every cell of a crowd's field right after the signature, which saw to
+/// the instances.
 fn crowdProcgenHeightAt(ctx: *anyopaque, x: f32, z: f32, ref_y: f32) ?f32 {
     const session: *Session = @ptrCast(@alignCast(ctx));
     if (height_terrain_ops.crowdHeightAt(session, x, z)) |height| return height;
-    syncInstances(session);
     const instance = instanceNear(session, .{ x, ref_y, z }) orelse return null;
     var local = toLocal(session, instance.entity, .{ x, ref_y, z });
     const spec = instance.world.currentSpec();
@@ -1049,7 +1121,7 @@ fn crowdProcgenHeightAt(ctx: *anyopaque, x: f32, z: f32, ref_y: f32) ?f32 {
     const step = instance.world.cellSize(0);
     switch (spec.kind) {
         .volume => {
-            if (@abs(local[0]) > spec.size[0] * 0.5 or @abs(local[2]) > spec.size[2] * 0.5) return null;
+            if (!instance.world.field.covers(local)) return null;
             local[1] = shell.outer + step;
         },
         .planet => {
@@ -1066,11 +1138,20 @@ fn crowdProcgenHeightAt(ctx: *anyopaque, x: f32, z: f32, ref_y: f32) ?f32 {
     return toWorld(session, instance.entity, found)[1];
 }
 
+/// `ScriptRuntime.height_map_hook`: the ground of a terrain where a volume is set
+/// into it.
+pub fn scriptWindowGround(ctx: *anyopaque, terrain: Entity, x: f32, z: f32) ?terrain_window_ops.Ground {
+    const session: *Session = @ptrCast(@alignCast(ctx));
+    if (session.world.entitiesWith(components.TerrainVolume).len == 0) return null;
+    needInstances(session);
+    return terrain_window_ops.groundAt(session, terrain, x, z);
+}
+
 /// `zigame.planet.density`: the density at a world point (negative inside
 /// rock), or null when no world holds it.
 pub fn scriptDensity(ctx: *anyopaque, point: [3]f32) ?f32 {
     const session: *Session = @ptrCast(@alignCast(ctx));
-    syncInstances(session);
+    needInstances(session);
     const instance = instanceAt(session, point) orelse return null;
     return instance.world.density(toLocal(session, instance.entity, point));
 }
@@ -1117,7 +1198,7 @@ pub fn rewindEdits(session: *Session, marks: *const EditMarks) void {
 /// space; null when no world holds the point.
 pub fn scriptGround(ctx: *anyopaque, point: [3]f32) ?[3]f32 {
     const session: *Session = @ptrCast(@alignCast(ctx));
-    syncInstances(session);
+    needInstances(session);
     const instance = instanceNear(session, point) orelse return null;
     const local = toLocal(session, instance.entity, point);
     const found = groundAlong(&instance.world, local) orelse return null;
@@ -1127,7 +1208,7 @@ pub fn scriptGround(ctx: *anyopaque, point: [3]f32) ?[3]f32 {
 /// `zigame.planet.up`: the world's up at a world point, or null.
 pub fn scriptUp(ctx: *anyopaque, point: [3]f32) ?[3]f32 {
     const session: *Session = @ptrCast(@alignCast(ctx));
-    syncInstances(session);
+    needInstances(session);
     const instance = instanceNear(session, point) orelse return null;
     const local = toLocal(session, instance.entity, point);
     const up_local = upOf(&instance.world, local) orelse return null;
@@ -1144,7 +1225,7 @@ pub fn scriptUp(ctx: *anyopaque, point: [3]f32) ?[3]f32 {
 /// order, then placement order) as world positions and piece counts.
 pub fn scriptStructures(ctx: *anyopaque, out: []@import("../scripting/runtime.zig").ScriptRuntime.StructureSite) usize {
     const session: *Session = @ptrCast(@alignCast(ctx));
-    syncInstances(session);
+    needInstances(session);
     var entities: [64]Entity = undefined;
     var entity_count: usize = 0;
     var instances = session.procgen.registry.iterator();
@@ -1271,4 +1352,6 @@ pub fn flushProcgen(self: *Session, focus: ?[3]f32) void {
 
 test {
     _ = @import("procgen_ops_tests.zig");
+    _ = voxel_ground_ops;
+    _ = terrain_window_ops;
 }

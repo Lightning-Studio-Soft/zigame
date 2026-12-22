@@ -3680,6 +3680,7 @@ fn sampleTerrainWorld(self: *ScriptRuntime, entity: Entity, world_x: f32, world_
     const local_h, const local_n = if (terrain.getHeightmap().len > 0) mapped: {
         const hook = self.height_map_hook orelse return null;
         const map = hook.map(hook.ctx, entity) orelse return null;
+        if (hook.ground) |ask| if (ask(hook.ctx, entity, local_x, local_z)) |ground| return .{ .height = ground.height, .normal = ground.normal };
         const scale = height_map.Scale.of(terrain.size, terrain.height);
         break :mapped .{ map.heightAt(scale, local_x, local_z) orelse return null, map.normalAt(scale, local_x, local_z) orelse return null };
     } else noise: {

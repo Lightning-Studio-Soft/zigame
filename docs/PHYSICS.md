@@ -1064,7 +1064,8 @@ which the first wall stands, or null. A trigger, a character's probe and anythin
 moving platform under the player is not a wall. `ignore` names what the line passes through
 (the camera's target and everything under it, the camera itself); `min_width` passes through
 posts and trunks, a body whose world box is narrower than it on both x and z
-(`body.getWorldSpaceBounds`). A planet's streamed chunks are static mesh bodies, so terrain
+(`body.getWorldSpaceBounds`), and each thing that grows by its own width
+([What grows, solid](#what-grows-solid)). A planet's streamed chunks are static mesh bodies, so terrain
 counts. **2D answers null** — no camera line stands in Box2D's plane, and a `FollowCamera` over
 a 2D game never pulls in.
 
@@ -1288,9 +1289,12 @@ counted"), and it is freed when the world is destroyed.
 `operator new` inside Jolt — is not. `zphy.init` registers **process-global** allocation
 hooks, and Jolt reads them on every allocation for as long as any physics system exists.
 So they are backed by an allocator this module owns for the lifetime of the process
-(`jolt_world.zig` → "Global Jolt state"): a `std.heap.DebugAllocator` that is created
-once and never destroyed. `globalAcquire` takes **no allocator argument at all**, so
-there is no way to offer Jolt one that can die.
+(`jolt_world.zig` → "Global Jolt state"): in a build with safety checks a
+`std.heap.DebugAllocator` that is created once and never destroyed, in a release build the C
+library's heap, because the shapes of streamed ground are made on several threads at once
+("Streamed terrain chunks") and one lock behind every allocation would have them wait for each
+other. `globalAcquire` takes **no allocator argument at all**, so there is no way to offer Jolt one
+that can die.
 
 That is not a stylistic preference. The hook used to be whichever allocator created the
 *first* world in the process, and since `ops.Session` began wrapping its allocator in a
@@ -1577,17 +1581,36 @@ to where it will hold its target.
 
 ## Streamed terrain chunks
 
-A `Planet` or `TerrainVolume` (docs/PROCGEN.md) with `collision` on puts every visible
-chunk that holds a surface into the 3D world as one **static mesh body**
-(`PhysicsWorld.setStaticMesh`: a Jolt `MeshShape` from the chunk's triangles in the
-entity's space, placed at its world position and rotation, non-moving layer 0), keyed by
-entity and chunk and replaced when the chunk is rebuilt — a dig is solid the frame it lands.
-A raycast hit on one names the planet's entity. The chunks within two chunk sizes of the
-camera are built on the frame they are wanted, before the step, so a body never falls
-through ground still pending; `reset` (Stop, a scene load) drops them with every other body
-and the next frame adds them again. Box2D has no mesh bodies: a 2D project's planet does not
-collide (one warning). A scaled entity collides at scale 1 (one warning). Tests:
-`physics/static_mesh_tests.zig`, `ops/procgen_ops_tests.zig`.
+A `Planet` or `TerrainVolume` (docs/PROCGEN.md → "Collision") with `collision` on puts its
+chunks into the 3D world, each that holds a surface as one **static mesh body** (a Jolt
+`MeshShape` from the chunk's triangles in the entity's space, placed at its world position and
+rotation, non-moving layer 0), keyed by entity and chunk and replaced when a dig changes it —
+solid the moment the dig answers. A raycast hit on one names the planet's entity.
+
+**Nothing falls through ground still on its way, and nothing in the game can tell some is.**
+The chunks the game's camera wants are its ground; the world asks for one that does not stand
+yet through its **ground hook** (`PhysicsWorld.setGroundHook`, set for the length of a tick by
+`ops/voxel_ground_ops.zig`): before `step`, for the chunks something that moves could touch
+(`movingNear`: bodies by their bounds and their speed over the step, characters), and before every
+query, for the chunks on its way (`types.Sweep`). So a body a kilometre from the camera lands on the
+same ground on a slow machine as on a fast one.
+
+**No bump from one chunk to the next** in a `seamless` world. Jolt forgives a body the edges between
+the triangles of one mesh and knows nothing of the next mesh's, so whatever rolls or walks over the
+border of two chunks is sent up by an edge that is not there. A triangle on the border of such a
+world's chunk carries a mark that says which of its corners are on it and how far the ground bends
+down there (`physics/ground_border.zig`): a contact on that edge counts only as far as the bend, and
+the next chunk's own triangles hold the rest. Over strips of level ground a rolling ball left its
+height by 9 cm and a walking character by 8 mm; now they stay within 2 mm and 1 mm. A world that is
+not `seamless` has two surfaces at a border and keeps the contacts it had.
+
+The shape is made apart from its body (`GroundMesh.build`, `physics/jolt_ground_mesh.zig`, on
+any thread) and stood up by `setGroundMesh`; `moveStaticMesh` moves a chunk with its entity.
+`reset` (Stop, a scene load, a moved origin) drops the bodies and the shapes stand again.
+`lineBlocked`, the sound's occlusion, asks for nothing: what is heard is not simulation.
+Box2D has no mesh bodies: a 2D project's planet does not collide (one warning). A scaled entity
+collides at scale 1 (one warning). Tests: `physics/static_mesh_tests.zig`,
+`physics/ground_border_tests.zig`, `ops/voxel_ground_ops_tests.zig`, `ops/procgen_ops_tests.zig`.
 
 ## Height maps
 
@@ -1620,10 +1643,57 @@ read the map itself.
   normal. Without it a ball a metre across set rolling at 6 m/s hopped 10 cm crossing a vertex, as
   it still does on a noise `Terrain`'s mesh (an old project rolls as it did). A character has its
   own and never did.
+- **It is open where a volume is set into it** (docs/PROCGEN.md → "A volume set into a height map"):
+  the shape has no ground in the volume's square, whose chunks stand there in its place. Another
+  set of squares is another shape of the whole map, made as for another size. A dig in the volume
+  changes only its chunks.
 - No `Collider` is needed. A `Planet`'s chunks and a noise `Terrain` are static meshes as before.
 - Box2D has no height fields: in a 2D project a map is drawn and is not solid (one warning).
 
-Tests: `physics/height_field_tests.zig`, `ops/height_terrain_ops_tests.zig`.
+Tests: `physics/height_field_tests.zig`, `ops/height_terrain_ops_tests.zig`,
+`ops/terrain_window_ops_tests.zig`.
+
+## What grows, solid
+
+A `TerrainScatter` rule (docs/RENDERING.md → "What grows on the ground") stops bodies when it says
+so. `solid` is `none`, the default; `whole`, all of a thing as it is drawn, for rocks; or `trunk`,
+an upright post up its middle as tall as the thing and `trunk_width` metres across, for trees whose
+crown one walks under. The thing `scale_jitter` makes bigger has the thicker trunk.
+
+**It is what is drawn.** The places are the renderer's own (`terrain/scatter.zig`), and
+`physics/growth.zig` puts a form on each where it is drawn, turned, sized, leaning and stretched
+with its terrain: a box, a cone, a cylinder, a torus and a sheet are the drawn mesh to the
+millimetre, and so is a sphere more than 1.5 m in radius (a smaller one is round, within a
+hundredth of its radius). `gpu/height_scatter_tests.zig` holds them against the meshes corner for
+corner. What is drawn thinner far from the eye is solid all the same: the eye decides nothing here.
+
+**Only near what moves** (`ops/solid_growth_ops.zig`). A landscape grows a hundred thousand trees
+and a physics world takes 4,096 bodies, so growth stands by squares of 32 m, one static body each:
+
+- Before a step, the squares with something a body may meet in it: every dynamic body, asleep or
+  not, and every character, with 3 m around it. Before a ray, a cast or an overlap looks, the
+  squares on its way, however far off. A question looks at 4,096 squares at most, so what is wider
+  than 2 km passes through growth and meets the ground.
+- A square nothing came near for 120 ticks is taken down, and its shape is kept for 600 more. At
+  most 1,024 stand at once; past that the longest unneeded go first.
+- A square is made on the job pool and stood up in the order of the squares, on the tick that
+  needs it. Neither a camera, a frame nor a clock is asked, so every peer, a replay and a host that
+  draws nothing hold the same bodies with the same numbers, on any number of threads.
+
+**The ground under it.** What stood on ground that a volume's dig took away goes on that tick, with
+whatever leant on it awake. A changed rule, a changed map, a moved terrain, a Stop, a loaded save, a
+moved origin and other physics settings all leave growth where it is drawn.
+
+**What asks.** A ray, a shape cast and an overlap meet growth as they meet a wall, and a hit names
+the terrain. `castStatic` measures each thing by itself: with `min_width` 1 a camera looks past a
+trunk and not past the rock beside it, and it is never pulled in by a whole square. A sound is not
+shut out by growth (`lineBlocked` looks through it).
+
+*Left:* a crowd, a cloth and `zigame.nav.find_path` do not know what grows; a 2D project has no
+height map to grow it on; growth over a camera's line is not faded (`fade_occluders` fades
+entities).
+
+Tests: `physics/growth_tests.zig`, `ops/solid_growth_ops_tests.zig`.
 
 ## Spatial queries, dynamics, CCD, and character contacts
 
