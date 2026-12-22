@@ -21,6 +21,7 @@
 const std = @import("std");
 const input_mod = @import("input.zig");
 const HostInput = @import("../runtime/input_map.zig").HostInput;
+const json_depth = @import("../util/json_depth.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -501,6 +502,9 @@ const frame_key = "\"frame\"";
 /// One header line as an empty `Replay`. Shared by `parse` and `parseHeader`,
 /// so the two can never disagree about what a header means.
 fn headerFromLine(allocator: Allocator, header_line: []const u8) ParseError!Replay {
+    // A recording may come from anybody, and `player_settings` is written out
+    // again below, which walks down every level of it.
+    if (json_depth.exceeds(header_line, json_depth.max_depth)) return error.Malformed;
     var header_parsed = std.json.parseFromSlice(std.json.Value, allocator, header_line, .{ .allocate = .alloc_always }) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return error.NotAReplay,
