@@ -2722,7 +2722,8 @@ a job a newer merge's replaced while it waited counts as neither passed nor fail
 runs it again only when Zig's fetch printed a network failure at a `build.zig.zon` line (a
 dropped connection, a mirror's 502), with a `::warning::` that names it; a compile error or a
 failing test fails at once, even one that prints the same words, and so does a build that runs
-past its limit, after printing every process still alive and stopping its own, each parent
+past its limit, after printing every process still alive (on a Mac with the stack of each test
+process, which names the test that never ended) and stopping its own, each parent
 before what it started: a build runner whose test process ends first starts another, and the
 times files would show a test that ended its process (`bash tools/ci/retry_test.sh` tests
 it). It keeps that limit's clock itself, so it holds on a Mac too, which has no `timeout`
