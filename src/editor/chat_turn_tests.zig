@@ -32,7 +32,6 @@ const Context = @import("context.zig").Context;
 const harness_mod = @import("pane_test_harness.zig");
 const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 
 const ChatPane = chat_pane.ChatPane;
 const AgentSession = session_mod.AgentSession;
@@ -312,7 +311,7 @@ const Fixture = struct {
 /// measured. Off by default — a normal run writes nothing.
 fn maybeShot(harness: *Harness, name: []const u8) !void {
     const folder = std.c.getenv("ZIGAME_TURN_SHOTS") orelse return;
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const path = try std.fmt.bufPrint(&path_buffer, "{s}/{s}@{d:.2}.png", .{ std.mem.span(folder), name, harness.scale });
@@ -322,6 +321,7 @@ fn maybeShot(harness: *Harness, name: []const u8) !void {
 fn openHarness(scale: f32, width: u32, height: u32) !Harness {
     var harness = try harness_mod.openShared(allocator, width, height);
     harness.scale = scale;
+    harness.drawn = std.c.getenv("ZIGAME_TURN_SHOTS") != null;
     return harness;
 }
 

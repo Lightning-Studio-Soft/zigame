@@ -2778,13 +2778,16 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   `close`), as a window's present does with two frames in flight: on a software adapter nothing
   else holds a test back, and a test that recorded frames faster than they were drawn kept every
   frame's capture targets alive until the runner ran out of memory.
-- A pane test that asks where things are and never reads a pixel sets `Harness.drawn = false`: the
-  frame is laid out and answers its input as ever, and its drawing never reaches the GPU. The
-  chat's scroll tests, thousands of frames each, do.
+- A pane test's frames are only measured unless it asks (`Harness.drawn`, false by default): laid
+  out, answering input, every draw call a no-op. A test that looks at pixels, or counts what drawing
+  makes, sets `harness.drawn = true` two frames before the one it needs (a blur shows a frame late);
+  `Harness.readback`, the one way to the pixels, fails on a frame that was not drawn.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
-  The two window-icon tests and the window-surface test skip under it, since it has no window
-  icons and gives a window no native handles; the Windows set runs them.
+  On macOS it is `SDL_VIDEO_DRIVER=dummy`: SDL gives an offscreen window an OpenGL context there,
+  which fails, so every pane test skips. The two window-icon tests and the window-surface test skip
+  under both, which have no window icons and give a window no native handles
+  (`platform/window_test_support.zig`); the Windows set runs them.
 - Each job writes every test's time (`-Dtest-times`), prints `tools/ci/test_times.sh`'s summary
   even after a time-out (each shard finished or the test it stopped in, each test whose process
   ended in it, the slowest, then each shard's peak memory and the tests that added to it or raised

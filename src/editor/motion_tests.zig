@@ -478,6 +478,7 @@ test "motion pictures and costs, on request: the F1 sheet part way in, and a fra
     try session.loadDefaultScene();
     var run = try ui_dump.Run.open(allocator, session, .preview, 1.75, .rest);
     defer run.deinit();
+    run.harness.drawn = true;
     run.harness.fixed_clock = true;
     run.harness.motion = true;
     try run.settle(ui_dump.Run.settle_frames);

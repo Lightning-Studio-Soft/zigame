@@ -11,12 +11,7 @@ test "the editor's window gets the editor's icon on Windows and Linux, not on ma
     // down the video subsystem `headless.sharedDevice` holds for the whole test
     // binary (see `platform/gamepad_tests.zig`).
     defer sdl3.quit(.{ .video = true });
-    // SDL's offscreen driver (CI's software-GPU jobs: docs/TESTING.md -> "CI") has no
-    // window icon to set; this needs a real window.
-    if (std.mem.eql(u8, sdl3.video.getCurrentDriverName() orelse "", "offscreen")) {
-        std.debug.print("SDL's offscreen video driver has no window icons; skipping the editor icon test\n", .{});
-        return error.SkipZigTest;
-    }
+    if (window_icon.sets_icon) try @import("../platform/window_test_support.zig").needRealWindow("window icons");
     const window = try sdl3.video.Window.init("Editor icon", 100, 100, .{ .hidden = true });
     defer window.deinit();
     if (builtin.os.tag == .windows) {

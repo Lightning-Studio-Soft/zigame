@@ -398,6 +398,7 @@ test "nothing the editor draws covers the game's own HUD corner" {
     // defect disappears from the measurement while staying in the product.
     var fixture = try HudFixture.open();
     defer fixture.deinit();
+    try fixture.harness.drawPicture(&fixture.scene);
 
     var dump = try ui_dump.captureUi(allocator, &fixture.harness, &fixture.scene, .{
         .pane = .preview,
@@ -434,13 +435,7 @@ const min_label_pixels: usize = 40;
 /// The whole window as pixels, for a fixture that owns its own harness rather
 /// than a `ui_dump.Run`.
 fn readWindow(harness: *harness_mod.Harness) !ui_dump.Shot {
-    const pixels = try headless.readback(
-        allocator,
-        harness.device.instance,
-        harness.device.device,
-        harness.device.queue,
-        &harness.target,
-    );
+    const pixels = try harness.readback(allocator);
     return .{ .pixels = pixels, .width = harness.width, .height = harness.height };
 }
 
@@ -566,6 +561,7 @@ const HudFixture = struct {
 test "the compact toolbar at 1.75 aligns with the game and leaves a visible gutter" {
     var fixture = try HudFixture.open();
     defer fixture.deinit();
+    try fixture.harness.drawPicture(&fixture.scene);
     // The game texture is already rendered. Capture just the editor window:
     // a nested HUD render owns another dvui window and another capture frame.
     fixture.scene.live_preview_2d = false;
@@ -580,7 +576,7 @@ test "the compact toolbar at 1.75 aligns with the game and leaves a visible gutt
     try std.testing.expectApproxEqAbs(picture.x, lead.x, 1);
     try std.testing.expectApproxEqAbs(@round(ds.tokens.current.preview_inset * report_scale), picture.y - bar.bottom(), 1);
     try std.testing.expectEqual(@as(usize, 0), measured.findings.items.len);
-    const pixels = try headless.readback(allocator, fixture.harness.device.instance, fixture.harness.device.device, fixture.harness.device.queue, &fixture.harness.target);
+    const pixels = try fixture.harness.readback(allocator);
     defer allocator.free(pixels);
     try ui_dump.writeShot(allocator, .{ .width = report_width, .height = report_height, .pixels = pixels }, ".zig-cache/ui-review/toolbar-175.png");
 }
@@ -747,6 +743,7 @@ test "the glass surfaces cost less than a millisecond a frame" {
         const pixels_h: u32 = @intFromFloat(@round(860 * scale));
         var harness = try harness_mod.openShared(allocator, pixels_w, pixels_h);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
 
         var body: Surfaces = .{};
@@ -993,6 +990,7 @@ test "the render backend hands its views back: a capture a frame holds the same 
     // capture every frame, and both counts identical frame after frame.
     var harness = try harness_mod.openShared(allocator, 1400, 860);
     defer harness.deinit();
+    harness.drawn = true;
 
     // The synthetic clock, because dvui's own animations run on
     // `Window.begin`'s timestamp and a panel that is still fading in captures
@@ -1043,6 +1041,7 @@ test "headless frames are paced: each waits for the GPU to finish the one two be
     // this file draws.
     var harness = try harness_mod.openShared(allocator, 2450, 1505);
     defer harness.deinit();
+    harness.drawn = true;
     harness.scale = 1.75;
     var body: Surfaces = .{ .mode = .capturing };
     try harness.settle(&body, 2);
@@ -1102,6 +1101,7 @@ test "fifty harness open/close cycles with glass leave the device exactly as the
     {
         var warm = try harness_mod.openShared(allocator, 700, 500);
         warm.fixed_clock = true;
+        warm.drawn = true;
         try warm.settle(&body, 12);
         warm.deinit();
     }
@@ -1110,6 +1110,7 @@ test "fifty harness open/close cycles with glass leave the device exactly as the
     for (0..50) |cycle| {
         var harness = try harness_mod.openShared(allocator, 700, 500);
         harness.fixed_clock = true;
+        harness.drawn = true;
         body = .{ .mode = .capturing };
         try harness.settle(&body, 12);
         harness.deinit();
@@ -1364,13 +1365,7 @@ const ErrorScope = struct {
 
 /// One frame's colour target, read back as RGBA. The caller frees it.
 fn readShot(harness: *harness_mod.Harness) !ui_dump.Shot {
-    const pixels = try headless.readback(
-        allocator,
-        harness.device.instance,
-        harness.device.device,
-        harness.device.queue,
-        &harness.target,
-    );
+    const pixels = try harness.readback(allocator);
     return .{ .pixels = pixels, .width = harness.width, .height = harness.height };
 }
 
@@ -1383,6 +1378,7 @@ test "a glass panel blurs the step behind it, and the fallback does not" {
     // and this test is red.
     var harness = try harness_mod.openShared(allocator, 800, 600);
     defer harness.deinit();
+    harness.drawn = true;
 
     const scope = ErrorScope.push(harness.device.device, harness.device.instance);
 
@@ -1486,6 +1482,7 @@ fn drawerArm(session: *Session, capture: bool, scale: f32) !DrawerArm {
     theme_dvui.setBackdropCapture(capture);
     var run = try ui_dump.Run.open(allocator, session, .drawer, scale, .rest);
     defer run.deinit();
+    run.harness.drawn = true;
     run.scene.live_preview = true;
     run.scene.preview.drawer.reveal = 1;
     // Long enough for the resize debounce, the render target and the first
@@ -1614,6 +1611,7 @@ test "every glass surface in the editor is open at once without exhausting the u
 
     var run = try ui_dump.Run.open(allocator, session, .shell, 1.75, .hover);
     defer run.deinit();
+    run.harness.drawn = true;
     const scope = ErrorScope.push(run.harness.device.device, run.harness.device.instance);
     run.scene.live_preview = true;
     run.scene.openDrawer();
@@ -1954,11 +1952,12 @@ test "the glass hairline is one whole physical pixel on the GPU, at 1.0, 1.75 an
         const height: u32 = @intFromFloat(@round(170 * scale));
         var harness = try harness_mod.openShared(allocator, width, height);
         defer harness.deinit();
+        harness.drawn = true;
         harness.scale = scale;
         harness.fixed_clock = true;
         var body: GlassEdges = .{};
         try harness.settle(&body, 6);
-        const full = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const full = try harness.readback(allocator);
         defer allocator.free(full);
         const shot: ui_dump.Shot = .{ .pixels = full, .width = width, .height = height };
 

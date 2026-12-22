@@ -24,7 +24,6 @@ const harness_mod = @import("pane_test_harness.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 const ui_dump = @import("ui_dump.zig");
 const ui_lint = @import("ui_lint.zig");
-const headless = @import("../gpu/headless.zig");
 const keyboard_focus = @import("keyboard_focus.zig");
 
 const ChatPane = chat_pane.ChatPane;
@@ -299,7 +298,7 @@ fn tabIntoTranscript(fixture: *Fixture, harness: *Harness) !void {
 
 /// The pane as a PNG in `.zig-cache/ui-review/`, for a person to look at.
 fn writeReview(harness: *Harness, name: []const u8) !void {
-    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    const pixels = try harness.readback(allocator);
     defer allocator.free(pixels);
     var path: [96]u8 = undefined;
     try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, try std.fmt.bufPrint(&path, ".zig-cache/ui-review/{s}", .{name}));
@@ -405,6 +404,7 @@ test "after Install finds the CLI, the card stays with Sign in and Check again, 
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var fixture = try Fixture.create();
         defer fixture.destroy();
         try harness.settle(fixture, 6);
@@ -488,6 +488,7 @@ test "a sign-in whose browser never opens: the whole link with Open and Copy lin
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         var fixture = try Fixture.create();
         defer fixture.destroy();
         // Open link and Copy link reach this, never the desktop's browser or
@@ -595,6 +596,7 @@ test "the keyboard's focus ring stays inside the list: a focused button scrolled
     for (scales) |scale| {
         var harness = try openHarness(scale);
         defer harness.deinit();
+        harness.drawn = true;
         harness.fixed_clock = true;
         var fixture = try Fixture.create();
         defer fixture.destroy();
@@ -646,14 +648,14 @@ test "the keyboard's focus ring stays inside the list: a focused button scrolled
         list_rect = (dvui.tagGet(chat_pane.messages_tag) orelse return error.NoList).rect;
         fixture.draw();
         try harness.close();
-        const focused = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const focused = try harness.readback(allocator);
         defer allocator.free(focused);
         try harness.open();
         dvui.focusWidget(null, null, null);
         fixture.draw();
         try harness.close();
         try harness.settle(fixture, 3);
-        const unfocused = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        const unfocused = try harness.readback(allocator);
         defer allocator.free(unfocused);
 
         const outside = differOutside(focused, unfocused, harness.width, list_rect);

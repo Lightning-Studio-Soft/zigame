@@ -1067,6 +1067,7 @@ fn runGate(scale: f32) !void {
 fn deviceCycle() !void {
     const opened = try open(1.75);
     defer close(opened);
+    opened.harness.drawn = true;
     const gate = opened.gate;
     try gate.clickTag(prompt_chips.chip_tags[0]);
     try gate.clickTag(chat_pane.composer_tag);

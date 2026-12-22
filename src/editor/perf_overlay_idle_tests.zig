@@ -67,6 +67,8 @@ const IdleShell = struct {
         errdefer self.session.deinit();
         try self.session.loadDefaultScene();
         self.run = try ui_dump.Run.open(allocator, self.session, .shell, 1.75, .rest);
+        // The drawing is what is timed and counted here.
+        self.run.harness.drawn = true;
     }
 
     fn close(self: *IdleShell) void {

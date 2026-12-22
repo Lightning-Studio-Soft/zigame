@@ -13,7 +13,6 @@ const perf_fixture = @import("perf_test_fixture.zig");
 const perf_overlay = @import("perf_overlay.zig");
 const preview_pane = @import("preview_pane.zig");
 const ui_dump = @import("ui_dump.zig");
-const headless = @import("../gpu/headless.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const harness = @import("../harness/harness.zig");
 
@@ -128,12 +127,13 @@ test "the overlay is sized to its content and measures clean at 1.0 and 1.75" {
 test "the overlay looks like its fixture" {
     const fixture = try openFixture(1.75);
     defer fixture.deinit();
+    fixture.harness().drawn = true;
     try playSlow(fixture, 90);
     var dump = try fixture.capture();
     defer dump.deinit();
     const panel = perf_fixture.tagged(&dump, perf_overlay.panel_tag) orelse return error.NoOverlay;
     const run_harness = fixture.harness();
-    const full = try headless.readback(allocator, run_harness.device.instance, run_harness.device.device, run_harness.device.queue, &run_harness.target);
+    const full = try run_harness.readback(allocator);
     defer allocator.free(full);
     var shot = try cropTo(full, run_harness.width, run_harness.height, panel.physical);
     defer shot.deinit(allocator);

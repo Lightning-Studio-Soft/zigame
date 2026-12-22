@@ -664,6 +664,7 @@ test "the F1 sheet has room for its widest row, both columns" {
 fn drawerCycle(body: *Body) !void {
     var harness = try harness_mod.openShared(allocator, 420, 900);
     defer harness.deinit();
+    harness.drawn = true;
     try harness.settle(body, 3);
 }
 
