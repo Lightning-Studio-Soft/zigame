@@ -59,6 +59,14 @@ test "reading and writing through the world" {
     try expect(variables.setNumber(&world, "coins", 0) != null);
     try expectEqual(@as(?f64, 0), variables.getNumber(&world, "coins"));
 
+    // A line too long for its variable, cut before a letter that would be
+    // half: set to it again, it is what it was.
+    const long = "Мост у мельницы рухнул, и никто не перейдёт реку этой ночью.";
+    try expect(long.len > variables.max_text_len);
+    try expect(variables.setText(&world, "coins", long).?.different);
+    try expect(!variables.setText(&world, "coins", long).?.different);
+    try expect(variables.setText(&world, "coins", long[0..40]).?.different);
+
     // A name nothing declared is a typo, not a new variable: the write is
     // refused and the table is unchanged.
     try expect(variables.addNumber(&world, "coinz", 1) == null);

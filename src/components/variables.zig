@@ -248,7 +248,7 @@ pub fn setText(world: *World, name: []const u8, value: []const u8) ?Change {
     const entity = owner(world) orelse return null;
     const vars = world.getComponentMut(entity, Variables) orelse return null;
     const row = vars.find(name) orelse return null;
-    const different = row.kind != .text or !std.mem.eql(u8, row.getText(), value[0..@min(value.len, max_text_len)]);
+    const different = row.kind != .text or !std.mem.eql(u8, row.getText(), letters.whole(value, max_text_len));
     row.kind = .text;
     row.setText(value);
     return .{ .entity = entity, .number = 0, .different = different };
