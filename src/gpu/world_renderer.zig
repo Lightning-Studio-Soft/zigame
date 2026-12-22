@@ -1081,6 +1081,7 @@ pub const WorldRenderer = struct {
         // here: `environment_maps.prepare` uploads them right before the bind
         // below, since the pipeline names the old ones until then.
         self.assets.pump();
+        if (self.assets.loading == .synchronous) self.assets.finishPending();
         self.environment_maps.pump();
 
         // Locals in the file, worlds in the frame: one pass, before anything
