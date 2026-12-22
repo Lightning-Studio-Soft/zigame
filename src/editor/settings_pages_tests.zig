@@ -4,8 +4,10 @@
 //! `.zig-cache/ui-review/settings/`, to look at.
 const std = @import("std");
 const dvui = @import("dvui");
+const ds = @import("dvui_ds");
 const settings_sheet = @import("settings_sheet.zig");
 const settings_nav = @import("settings_nav.zig");
+const input_sheet = @import("input_sheet.zig");
 const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
 const blur = @import("sheet_blur_tests.zig");
@@ -92,4 +94,65 @@ test "settings_pages: every page is whole and on its pixels in a usual window, a
 
 test "settings_pages: every page is whole and on its pixels in a small window, at 1.0 and 1.75" {
     try sweep(small);
+}
+
+/// The one visible widget `file` drew whose words end in `words`, or whose tag
+/// that is.
+fn drawn(widgets: []const ui_lint.Widget, file: []const u8, words: []const u8) !*const ui_lint.Widget {
+    for (widgets) |*widget| {
+        if (!widget.visible or !std.mem.eql(u8, widget.src_file, file)) continue;
+        if (std.mem.eql(u8, widget.tag, words) or std.mem.endsWith(u8, widget.text, words)) return widget;
+    }
+    std.debug.print("{s} drew no \"{s}\"\n", .{ file, words });
+    return error.NotDrawn;
+}
+
+/// The filled box around `widget`, or itself when it is one.
+fn filled(widgets: []const ui_lint.Widget, widget: *const ui_lint.Widget) *const ui_lint.Widget {
+    var at = widget;
+    while (!at.background) at = &widgets[at.parent orelse return at];
+    return at;
+}
+
+/// What `box` holds first.
+fn first(widgets: []const ui_lint.Widget, box: *const ui_lint.Widget) *const ui_lint.Widget {
+    for (widgets) |*widget| {
+        if (&widgets[widget.parent orelse continue] == box) return widget;
+    }
+    return box;
+}
+
+test "settings_pages: the Input page's words start and its boxes end where every page's do" {
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const editor = try blur.Editor.create("platformer_game", usual.width, usual.height, scale);
+        defer editor.destroy();
+        const preview = &editor.scene.preview;
+        try editor.frames(8);
+        preview.openSettings();
+        preview.settings_sheet.go(.input, editor.session, allocator);
+        try editor.frames(20);
+        editor.scene.pass = .only;
+        var lint = try editor.harness.lintUi(&editor.scene, allocator);
+        defer lint.dump.deinit();
+        defer lint.findings.deinit();
+        const widgets = lint.dump.frame.widgets;
+
+        const title = try drawn(widgets, "settings_sheet.zig", Page.input.title());
+        const count = try drawn(widgets, "input_sheet.zig", " actions");
+        try std.testing.expectApproxEqAbs(title.content.x, count.content.x, 0.6);
+
+        const page = try drawn(widgets, "settings_sheet.zig", settings_sheet.content_tag);
+        // `settings_rows.gutter`, which only a frame can ask for.
+        const gutter = @round(ds.tokens.current.space_md * scale) / scale;
+        const edge = page.border.x + page.border.w - gutter;
+        const boxes = [_]*const ui_lint.Widget{
+            try drawn(widgets, "input_sheet.zig", input_sheet.reset_tag),
+            first(widgets, try drawn(widgets, "input_sheet.zig", input_sheet.filter_tag)),
+            filled(widgets, try drawn(widgets, "input_sheet.zig", "Horizontal")),
+        };
+        for (boxes) |box| {
+            errdefer std.debug.print("@{d}: {s} at {s}:{d}\n", .{ scale, box.label(), box.src_file, box.src_line });
+            try std.testing.expectApproxEqAbs(edge, box.border.x + box.border.w, 0.6);
+        }
+    }
 }
