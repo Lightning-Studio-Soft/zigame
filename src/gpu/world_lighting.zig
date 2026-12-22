@@ -211,16 +211,26 @@ pub fn prepareProbeGroups(self: *WorldRenderer, scene: ?*const env_uniforms.EnvU
 /// origin, or null (the scene's) — and always null while capturing, so a
 /// probe never sees its own reflection.
 pub fn probeGroupFor(self: *const WorldRenderer, model: Mat) ?wgpu.WGPUBindGroup {
-    if (self.capturing or self.probes.count() == 0) return null;
+    if (self.capturing) return null;
+    const capture = self.probes.getPtr(self.probeFor(model) orelse return null) orelse return null;
+    return capture.scene_group;
+}
+
+/// The smallest captured probe whose box holds `model`'s origin.
+pub fn probeFor(self: *const WorldRenderer, model: Mat) ?Entity {
+    if (self.probes.count() == 0) return null;
     const origin = math.vec3(model[3][0], model[3][1], model[3][2]);
-    var best: ?*const reflection_probes.Capture = null;
-    var iterator = self.probes.valueIterator();
-    while (iterator.next()) |capture| {
-        if (capture.scene_group == null or capture.captured_key == null) continue;
-        if (!capture.contains(origin)) continue;
-        if (best == null or capture.volume < best.?.volume) best = capture;
+    var best: ?Entity = null;
+    var volume: f32 = undefined;
+    var iterator = self.probes.iterator();
+    while (iterator.next()) |entry| {
+        const capture = entry.value_ptr;
+        if (capture.captured_key == null or !capture.contains(origin)) continue;
+        if (best != null and !(capture.volume < volume)) continue;
+        best = entry.key_ptr.*;
+        volume = capture.volume;
     }
-    return if (best) |capture| capture.scene_group else null;
+    return best;
 }
 
 /// What a sprite's or tile map's `SpriteLighting` asks of the 2D lights:

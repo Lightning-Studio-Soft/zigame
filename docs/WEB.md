@@ -244,11 +244,11 @@ fails on any WGSL error.
 ### What the check does, and what it measured
 
 On a test machine (Chrome 154 headless, NVIDIA Lovelace adapter, not the fallback;
-preferred canvas format `bgra8unorm`), 37 checks:
+preferred canvas format `bgra8unorm`), 37 checks, and one more since:
 
 - **layout** — the generated files are current; the wasm32 layout tests pass (6/6).
 - **imports** — every implemented function's JS arity equals its wasm import's (all 228
-  through `wgpu_imports_probe.zig`), every i64 result is a BigInt, all 73 functions `src/gpu`,
+  through `wgpu_imports_probe.zig`), every i64 result is a BigInt, all 85 functions `src/gpu`,
   `src/runtime`, `src/platform`, `src/assets` and dvui's wgpu backend call are implemented,
   and a `-1n` size means the whole buffer.
 - **(a) `wgpu_smoke.wasm`** (12 KB) — adapter and device before their calls return; a clear
@@ -270,10 +270,16 @@ preferred canvas format `bgra8unorm`), 37 checks:
   pass (`gpu/surface_present.zig`, `present.wgsl` through Tint) and the BGRA canvas equals
   the offscreen frame channel for channel. A frame encodes and submits in ~0.2 ms (median
   of 30, pipelines built).
+- **the wall** (the same program, `hidingCheck` in `page.js`) — 2,400 boxes behind a wall, drawn
+  whole, then kept on the GPU with what the wall hides left out by it
+  (docs/RENDERING.md → "What hides what"): 624 of the 1,911 instances in view are drawn, and no byte
+  of the picture differs. Drawing with arguments the GPU wrote takes no feature a browser may lack:
+  the first instance is always 0, and a draw's instances are bound where they begin.
 
-**On Linux and macOS too**: 37/37 on a Radeon 8060S (Chromium 154 headless on
-NixOS, adapter `amd rdna-3`) and on an Apple M5 (Chrome 155 headless, `apple metal-3`), the
-browser's frame equal to `zigame screenshot` (mean 0.000, max 0) on both. Chrome on Linux
+**On Linux and macOS too**: 38/38 on a Radeon 8060S (Chromium 154 headless on
+NixOS, adapter `amd rdna-3`) and, before the wall was one of them, 37/37 on an Apple M5
+(Chrome 155 headless, `apple metal-3`), the browser's frame equal to `zigame screenshot`
+(mean 0.000, max 0) on both. Chrome on Linux
 leaves its Vulkan path off, and without it the page gets SwiftShader, the software fallback,
 on which test (b)'s readback failed; so every web tool passes `--enable-features=Vulkan
 --use-angle=vulkan --ignore-gpu-blocklist` there (`tools/web/chrome.mjs` → `gpuSwitches`).
@@ -288,10 +294,10 @@ page as a person sees it, taken over the DevTools protocol).
 
 ### Not implemented
 
-113 of the module's 228 functions are stubs that throw *"wgpuX is not implemented by the
-WebGPU bridge"* — none is called by the engine or dvui: labels (`*SetLabel`), debug markers
+111 of the module's 228 functions are stubs that throw *"wgpuX is not implemented by the
+WebGPU bridge"* — the engine and dvui call none in a browser: labels (`*SetLabel`), debug markers
 and groups, render bundles, query sets and timestamps, occlusion and pipeline-statistics
-queries, indirect and multi-draw, `ClearTexture`, async pipeline creation,
+queries, indirect dispatch and multi-draw, `ClearTexture`, async pipeline creation,
 `ShaderModuleGetCompilationInfo` (the bridge reads compilation messages itself),
 `InstanceWaitAny`, `QueueSubmitForIndex`, limit/feature/WGSL-feature enumeration,
 `BufferRead/WriteMappedRange`, external textures, immediates (push constants), SPIR-V and

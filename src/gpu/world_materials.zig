@@ -469,6 +469,11 @@ pub fn stylizeMaterial(
 /// The index of `style` in this frame's buffer, adding it once; 0 (PBR)
 /// when the buffer's reserved room is used up (logged once).
 pub fn internStyle(self: *WorldRenderer, style: gpu_types.StyleParams) u32 {
+    // A kept draw holds its own entry: any number but the plain surface's does.
+    if (self.kept.recorder) |into| {
+        into.style = style;
+        return 1;
+    }
     const digest = std.hash.Wyhash.hash(0x5713e, std.mem.asBytes(&style));
     if (self.style_lookup.get(digest)) |index| {
         if (std.mem.eql(u8, std.mem.asBytes(&self.styles.items[index]), std.mem.asBytes(&style))) return index;

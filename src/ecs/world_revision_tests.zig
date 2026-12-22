@@ -8,6 +8,9 @@
 //! comptime walk over `World`'s declarations fails the build of this file
 //! the moment a method is added to neither list, which is how "a new
 //! mutating call cannot be forgotten" is enforced rather than hoped for.
+//! The same table holds the finer record to the rule: whoever moves the
+//! revision also names what it wrote (`changesSince`, `entityChangesSince`;
+//! `world_changes_tests.zig` has the detail).
 const std = @import("std");
 const world_mod = @import("world.zig");
 const component_meta = @import("component_meta.zig");
@@ -196,6 +199,21 @@ const read_cases = [_]Case{
             try std.testing.expect(!fixture.world.bornAfter(fixture.first, fixture.world.write_revision));
         }
     }.run },
+    .{ .name = "changesSince", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expect(fixture.world.changesSince(Health, fixture.world.write_revision) == .none);
+        }
+    }.run },
+    .{ .name = "changesOfTypeSince", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expect(fixture.world.changesOfTypeSince(speed_meta.type_id, fixture.world.write_revision) == .none);
+        }
+    }.run },
+    .{ .name = "entityChangesSince", .run = struct {
+        fn run(fixture: *Fixture) !void {
+            try std.testing.expect(fixture.world.entityChangesSince(fixture.world.write_revision) == .none);
+        }
+    }.run },
     .{ .name = "entityCount", .run = struct {
         fn run(fixture: *Fixture) !void {
             try std.testing.expectEqual(@as(usize, 4), fixture.world.entityCount());
@@ -369,6 +387,23 @@ test "every mutating call bumps write_revision" {
     }
 }
 
+test "every mutating call names what it wrote" {
+    for (mutating_cases) |case| {
+        var fixture = try Fixture.init();
+        defer fixture.deinit();
+        const before = fixture.world.write_revision;
+        try case.run(&fixture);
+        var named = fixture.world.entityChangesSince(before) != .none;
+        for (fixture.world.allStores()) |store| {
+            if (fixture.world.changesOfTypeSince(store.type_id, before) != .none) named = true;
+        }
+        if (!named) {
+            std.debug.print("World.{s} changed the world and named nothing\n", .{case.name});
+            return error.ChangeNotNamed;
+        }
+    }
+}
+
 test "no read bumps write_revision" {
     for (read_cases) |case| {
         var fixture = try Fixture.init();
@@ -400,6 +435,8 @@ test "a call that changes nothing leaves the revision alone" {
     try std.testing.expect(world.getComponentByMetaMut(fixture.first, &speed_meta) == null);
     world.removeName(fixture.second);
     try std.testing.expectEqual(before, world.write_revision);
+    try std.testing.expect(world.entityChangesSince(before) == .none);
+    try std.testing.expect(world.changesSince(Health, before) == .none);
 }
 
 test "two worlds never share a revision, so a cache keyed on one cannot mistake the other" {

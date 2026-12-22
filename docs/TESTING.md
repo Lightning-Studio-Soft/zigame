@@ -939,6 +939,33 @@ Allocations a frame, by `bench`: 609, 553, 341 and 163 in four script-heavy game
 (`scripting/block_pool.zig`). Opening a project in the editor did not change: a cold driver cache costs 1.4-2.1 s,
 nearly all of it making pipelines, a warm one 0.3-0.5 s.
 
+### Targets
+
+The scenes that drawing and loading are measured on. `zig build fixtures` writes each into a project
+that is there (`zigame new` makes one); none is committed, and the same command writes the same bytes on
+every machine.
+
+| scene | `tools/zig build fixtures --` | what is in it | what it is for |
+| --- | --- | --- | --- |
+| `scenes/scale.json` | `--scale <project> [--static N] [--scripted N] [--asset-mb N]` | 10,000 cubes that stand still, 500 balls moved by a script each, pictures by the megabyte | what an entity costs, and a project's loading |
+| `scenes/dense.json`, `scenes/dense_high.json` | `--dense <project>` | a town in a forest: a few thousand placed models, 36 of them distinct, seen from a street and from a hill | a full picture: the order of a mesh's triangles, detail levels, what is hidden |
+| `scenes/street.json` | `--street <project> [--objects N]` | 100,000 still objects in a town of small houses, and a camera that walks down the street | what stands still, and what a wall hides |
+| `scenes/land.json` | `--land <project> [--side N]` | hills eight kilometres across with a forest, rocks and bushes, and a camera that flies low between them | height maps and what grows on them |
+| `scenes/crowd.json` | `--crowd <project>` | 100,000 units on their way to a fort | docs/SCALE.md |
+
+| at 1080p | draw calls | triangles | the GPU | drawing, on the processor | with everything collected anew |
+| --- | --- | --- | --- | --- | --- |
+| `scale` | 2 | 0.76 M | 0.6 ms | 0.7 ms | 5.0 ms |
+| `street` | 6 | 20.4 M | 5.0 ms | 2.5 ms | 44 ms |
+| `dense` | 119 | 7.8 M | 2.4 ms | 1.5 ms | 6.8 ms |
+| `dense_high` | 132 | 10.1 M | 5.0 ms | 1.4 ms | 8.0 ms |
+| `land` | 59 | 7.5 M | 9.3 ms | 2.6 ms | 4.5 ms |
+
+(ReleaseFast, a Radeon 8060S. Best frames: a light scene runs on a slower clock, and an average moves by
+half. The GPU is its passes together, `bench --render`. Drawing is the time around
+`WorldRenderer.renderWithSettings`, its submissions included; `bench`'s own `render` waits for the GPU as
+well. The last column is the same with `keep_draws` off and `hiding.mode` at `never`.)
+
 ### A timeline: the Chrome trace
 
 ```bash

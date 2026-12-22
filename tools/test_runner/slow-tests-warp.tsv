@@ -33,10 +33,13 @@
 986318375800	editor.gate20_native_tests
 967455620800	editor.drawer_window_tests
 950499534200	editor.chat_top_row_tests
+822000000000	gpu.kept_draws_render_tests
 773128134700	editor.settings_scroll_tests
 741821372500	editor.window_keys_tests
 662337642700	editor.play_keys_tests
 652519602100	editor.signing_settings_tests
+652000000000	gpu.kept_growth_render_tests
+650000000000	gpu.world_occlusion_render_tests
 647623982400	editor.gate10_tests
 604910234900	editor.drawer_grid_tests
 585559201700	editor.approval_card_tests
@@ -52,6 +55,7 @@
 346335758100	gpu.gate22_tests
 345695409500	editor.style_sheet_tests
 333846290300	editor.chat_turn_tests
+327000000000	gpu.unseen_render_tests
 322529027700	editor.settings_compact_tests
 311799084200	editor.drawer_sections_tests
 293143127100	editor.lane_views_tests
@@ -76,6 +80,7 @@
 172591834500	editor.hdri_live_tests
 168241776800	editor.drawer_small_window_tests
 162382484800	net.gate28_tests
+161000000000	gpu.culling_render_tests
 159065855400	editor.scenes_sheet_tests
 148470764800	gpu.height_terrain_flight_tests
 147342260100	gpu.gate25b_tests
@@ -454,7 +459,6 @@
 1768598100	net.state_sync_tests
 1755333900	cli.permissions_command_tests
 1753119700	gpu.transparency_render_tests
-1749367300	gpu.culling_render_tests
 1711002000	assets.sync_identity_tests
 1701540700	save.review_save_tests
 1698232200	ops.animation_graph_ops_tests
@@ -546,6 +550,7 @@
 608253000	ops.vat_ops_tests
 606997000	net.ws_tests
 601472300	gpu.winding_render_tests
+600000000	gpu.kept_draws_tests
 572881100	tripo.http_send_tests
 569548900	editor.chat_log_tests
 564225500	ops.environment_ops_tests

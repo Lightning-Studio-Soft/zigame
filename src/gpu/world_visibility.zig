@@ -14,6 +14,7 @@ const shadow = @import("shadow_system.zig");
 const world_matrices_mod = @import("../scene/world_matrices.zig");
 const asset_path = @import("../assets/asset_path.zig");
 const gltf = @import("../assets/gltf.zig");
+const constants = @import("constants.zig");
 const culling = @import("culling.zig");
 const occlusion_mod = @import("occlusion.zig");
 const occluder_fade = @import("occluder_fade.zig");
@@ -77,33 +78,75 @@ fn unionBox(left: culling.Box, right: culling.Box) culling.Box {
     return out;
 }
 
+/// How many of a map's texels from where a point lies its shadow is looked up
+/// at most (`pbr.wgsl`): the widest tent and the comparison's own texel, the
+/// offset along the normal, and more than one to spare.
+const hard_texels = 6;
+/// The same where shadows are soft: they search 64.
+const soft_texels = 68;
+
 /// Set this frame's culling volumes (docs/RENDERING.md → "Culling"): the
-/// camera's frustum from the very view-projection the frame draws with,
-/// the sun's cascade volume when a directional light casts, and the
-/// sphere of every point light that owns a cube map. With
-/// `culling_enabled` off there is no view, and nothing is culled.
+/// camera's frustum, and every light with a shadow map, with whose shadow under
+/// it can be seen. `view_proj` is without TAA's shift: that is less than half a
+/// pixel, and a pixel shows what is at its middle, so what the shifted picture
+/// shows at its very edge is still inside. With `culling_enabled` off there is no
+/// view, and nothing is culled.
 pub fn prepareCulling(self: *WorldRenderer, view_proj: Mat, frame: *const shadow.ShadowFrameData, lights: []const @import("../scene/light/light.zig").GpuLight) void {
     self.cull_stats = .{};
     self.view_depth = .{ view_proj[0][3], view_proj[1][3], view_proj[2][3], view_proj[3][3] };
+    self.view_up = math.length3(math.vec3(view_proj[0][1], view_proj[1][1], view_proj[2][1]))[0];
     if (!self.culling_enabled) {
         self.cull_view = null;
         self.cull_reach = .{};
         return;
     }
     self.cull_view = culling.Frustum.fromViewProj(view_proj);
+    const sight = culling.Sight.of(view_proj);
     var count: usize = 0;
-    for (frame.local_shadows[0..@min(frame.local_shadow_count, self.cull_spheres.len)]) |local| {
+    if (frame.has_directional) {
+        const cascades = frame.cascades[0..std.math.clamp(frame.cascade_count, 1, constants.MAX_SUN_CASCADES)];
+        const volumes = self.cull_volumes[0..cascades.len];
+        var texel: f32 = 0;
+        for (cascades, volumes) |*cascade, *volume| {
+            volume.* = .fromViewProj(cascade.view_proj);
+            texel = @max(texel, cascade.texel_world);
+        }
+        // The sun shines the way the depth of its maps grows.
+        const depth = &cascades[0].view_proj;
+        const margin = texel * @as(f32, if (frame.sun_penumbra > 0) soft_texels else hard_texels);
+        self.cull_lights[count] = .{ .seen = culling.castersInto(&sight, .{ -depth[0][2], -depth[1][2], -depth[2][2], 0 }, margin), .holds = .{ .boxes = volumes } };
+        count += 1;
+    }
+    for (frame.spot_shadows[0..@min(frame.spot_shadow_count, constants.MAX_SPOT_SHADOWS)], 0..) |*spot, slot| {
+        if (spot.light_index >= lights.len) continue;
+        const light = lights[spot.light_index];
+        const volume = &self.cull_volumes[constants.MAX_SUN_CASCADES + slot];
+        volume.* = .fromViewProj(spot.view_proj);
+        const texel = 2 * spot.far * spot.tan_half_fov / @as(f32, constants.SPOT_SHADOW_SIZE);
+        const margin = texel * @as(f32, if (spot.radius > 0) soft_texels else hard_texels);
+        self.cull_lights[count] = .{ .seen = culling.castersInto(&sight, .{ light.pos_x, light.pos_y, light.pos_z, 1 }, margin), .holds = .{ .boxes = volume[0..1] } };
+        count += 1;
+    }
+    for (frame.local_shadows[0..@min(frame.local_shadow_count, constants.MAX_SHADOW_CASTING_LIGHTS)]) |local| {
         if (local.light_index >= lights.len) continue;
         const light = lights[local.light_index];
         // The cube map's far plane is the range (at least 0.2 m, as
         // `shadow_system.buildPointLightMatrices` clamps it).
-        self.cull_spheres[count] = .{ .center = .{ light.pos_x, light.pos_y, light.pos_z }, .radius = @max(local.range, 0.2) };
+        const range = @max(local.range, 0.2);
+        const margin = 2 * range / @as(f32, constants.POINT_SHADOW_SIZE) * hard_texels;
+        self.cull_lights[count] = .{
+            .seen = culling.castersInto(&sight, .{ light.pos_x, light.pos_y, light.pos_z, 1 }, margin),
+            .holds = .{ .ball = .{ .center = .{ light.pos_x, light.pos_y, light.pos_z }, .radius = range } },
+        };
         count += 1;
     }
-    self.cull_reach = .{
-        .sun = if (frame.has_directional) culling.Frustum.fromViewProj(frame.sun.view_proj) else null,
-        .points = self.cull_spheres[0..count],
+    // A shader of a person's own may look up the shadow of any place, in view or
+    // not (docs/RENDERING.md → "Custom materials"): from the frame after it is
+    // built, every caster its light's maps hold is drawn into them.
+    if (self.custom_pipelines.count() > 0) for (self.cull_lights[0..count]) |*light| {
+        light.seen = .{};
     };
+    self.cull_reach = .{ .lights = self.cull_lights[0..count] };
 }
 
 /// Where a draw bounded by `local_bounds` (null: never culled) placed by
@@ -116,6 +159,19 @@ pub fn visibilityOf(self: *WorldRenderer, local_bounds: ?culling.Box, model: Mat
     if (visibility != .drawn or !self.occludedBox(box)) return visibility;
     // In the frustum but behind a wall: the shadow passes may still want it.
     return if (casts and self.cull_reach.reaches(box)) .shadow_only else .culled;
+}
+
+/// Whether nothing of a draw shows this frame, nor its shadow: `visibilityOf`'s
+/// `.culled`, asked before the work of making the draw (a pose, a morph, an
+/// upload). Counted as left out when it says so, else not: the draw will be.
+pub fn isUnseen(self: *WorldRenderer, local_bounds: ?culling.Box, model: Mat, casts: bool) bool {
+    const counted = self.cull_stats;
+    if (self.visibilityOf(local_bounds, model, casts) == .culled) {
+        self.cull_stats.meshes +|= 1;
+        return true;
+    }
+    self.cull_stats = counted;
+    return false;
 }
 
 /// Whether `box` (world space) is wholly hidden behind this frame's

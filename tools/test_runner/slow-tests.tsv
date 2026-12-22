@@ -23,6 +23,7 @@
 49768100800	editor.history_sheet_tests
 49710144800	editor.approval_card_tests
 48250777000	editor.gate12_tests
+47700000000	gpu.kept_draws_render_tests
 47404317000	editor.drawer_width_tests
 47117566500	editor.gate10_tests
 45221297600	ops.publish_ops_tests
@@ -91,8 +92,10 @@
 16844211700	package.package_tests
 16792150900	editor.permissions_slash_tests
 16764757400	editor.slash_dispatch_tests
+15400000000	gpu.world_occlusion_render_tests
 15389174800	ops.gate9_tests
 15377832400	ops.time_controls_ops_tests
+15200000000	gpu.kept_growth_render_tests
 15093585200	editor.perf_overlay_tests
 15053301100	scripting.review_lua_tests
 15013965100	editor.game_screen_picture_tests
@@ -103,6 +106,7 @@
 14112969400	net.ws_live_tests
 13957863800	editor.permissions_settings_tests
 13891945100	editor.tripo_settings_tests
+13600000000	gpu.unseen_render_tests
 13597185400	editor.snapshot_buttons_tests
 13468391100	ops.undo_redo_tests
 13330230000	editor.tripo_card_tests
@@ -295,6 +299,7 @@
 3084005900	editor.photo_mode_tests
 3023629200	ops.tag_colors_ops_tests
 3017273000	ops.audio_host_tests
+3000000000	gpu.culling_render_tests
 2979426800	package.update_tests
 2935333900	project.environment_check_tests
 2934254800	editor.palette_row_tests
@@ -477,6 +482,7 @@
 422361300	mcp.eval_tool_tests
 414294700	physics.mesh_shapes_tests
 412822000	util.copy_file_tests
+400000000	gpu.kept_draws_tests
 397779600	mcp.server_tests
 388109100	blender.discover_tests
 385703600	util.crash_report_tests

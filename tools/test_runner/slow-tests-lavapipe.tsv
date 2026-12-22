@@ -50,6 +50,7 @@
 136647592390	editor.appearance_tests
 136029878733	editor.drawer_window_tests
 131725752413	editor.perf_overlay_tests
+129100000000	gpu.kept_draws_render_tests
 128535646905	crowd.gate25c_tests
 127913518009	editor.closing_question_tests
 127502080753	editor.play_keys_tests
@@ -68,6 +69,8 @@
 105855879257	editor.window_keys_tests
 103620936419	net.many_actions_net_tests
 103604676014	editor.signing_settings_tests
+102400000000	gpu.kept_growth_render_tests
+102000000000	gpu.world_occlusion_render_tests
 98827004600	editor.merge_sheet_tests
 98432752733	terrain.height_tiles_tests
 96901516110	editor.gate20_native_tests
@@ -91,6 +94,7 @@
 53010677210	editor.selection_sync_tests
 52318421936	editor.chat_viewers_tests
 51392646158	editor.sound_sheet_tests
+51300000000	gpu.unseen_render_tests
 50231116966	project.art_styles_tests
 48967700471	sound_design.music_tests
 47322918147	editor.reactions_editor_tests
@@ -124,6 +128,7 @@
 26996892076	ops.gate13_tests
 26772612685	editor.palette_row_tests
 26410278962	editor.update_notice_tests
+25300000000	gpu.culling_render_tests
 24835983977	mcp.spawner_tools_tests
 24804818061	editor.settings_trusted_tests
 24731360004	ops.ops_tests
@@ -454,7 +459,6 @@
 1315952430	ops.animation_graph_ops_tests
 1296799290	mcp.project_tools_tool_tests
 1291942350	gpu.probe_render_tests
-1287814114	gpu.culling_render_tests
 1286470153	cli.upgrade_commands_tests
 1281478372	physics.limits_tests
 1277773017	package.prune_tests
@@ -598,6 +602,7 @@
 411932951	physics.upgrades_tests
 406417356	terrain.height_map_tests
 406291815	ops.capture_ops_tests
+400000000	gpu.kept_draws_tests
 397891021	project.procgen_check_tests
 389346081	gpu.forward_pipeline_tests
 384816861	terrain.scatter_tests

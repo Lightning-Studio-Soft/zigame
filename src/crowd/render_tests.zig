@@ -15,6 +15,7 @@ const crowd = @import("crowd.zig");
 const reference_picture = @import("../gpu/reference_picture.zig");
 const render_support = @import("../gpu/render_test_support.zig");
 const crowd_draw_mod = @import("../gpu/crowd_draw.zig");
+const gpu_errors = @import("../gpu/gpu_errors.zig");
 
 const allocator = std.testing.allocator;
 const width: u32 = 160;
@@ -369,7 +370,7 @@ test "occlusion: a wall hides part of a swarm, the cull pass leaves those units 
         const hidden = try headless.renderToPixels(allocator, &renderer, device.instance, &scene.world, camera.camera(), wide, tall, 0, null);
         defer allocator.free(hidden);
         const tested = try renderer.crowd_draw.readCountsNow(device.instance, scene.swarm);
-        const occluders = renderer.crowd_draw.hiz.occluders;
+        const occluders = renderer.hiding.pyramid.occluders;
         renderer.crowd_hiz = false;
         const plain = try headless.renderToPixels(allocator, &renderer, device.instance, &scene.world, camera.camera(), wide, tall, 0, null);
         defer allocator.free(plain);
@@ -419,6 +420,45 @@ test "occlusion: a wall hides part of a swarm, the cull pass leaves those units 
     std.debug.print("crowd occlusion (two followers each): {d} instances, {d} drawn, {d} occluded (units alone: {d} occluded)\n", .{ followed.considered, followed.drawn(), followed.occluded, alone.occluded });
     try std.testing.expectEqual(alone.considered * 3, followed.considered);
     try std.testing.expect(followed.occluded > alone.occluded * 2);
+}
+
+test "occlusion: the picture after one that a GPU error spoiled has the crowd and what is kept where they are" {
+    const device = try headless.sharedDevice();
+    gpu_errors.resetForTest();
+    defer gpu_errors.resetForTest();
+    gpu_errors.test_expects_errors = true;
+    const camera = world_renderer.EntityCamera.lookingAt(math.vec3(-3, 1.6, 18), math.vec3(-3, 0.6, -2));
+    var scene = try walledSwarm(false);
+    defer scene.deinit();
+    const wall = scene.world.entitiesWith(components.MeshRenderer)[1];
+    // One keeps its draws and hides what the wall does, the other neither.
+    var renderers: [2]world_renderer.WorldRenderer = undefined;
+    for (&renderers) |*renderer| renderer.* = .init(allocator, device.device, device.queue);
+    defer for (&renderers) |*renderer| renderer.deinit();
+    renderers[0].kept.gather_from = 1;
+    renderers[0].hiding.mode = .always;
+    renderers[1].keep_draws = false;
+    renderers[1].hiding.mode = .never;
+    var last = try allocator.alloc(u8, 0);
+    defer allocator.free(last);
+    for (0..4) |step| {
+        // The wall moves once, in the picture that is spoiled.
+        if (step == 2) scene.world.getComponentMut(wall, Transform).?.position[1] += 0.6;
+        var pictures: [2][]u8 = undefined;
+        for (&renderers, &pictures) |*renderer, *picture| {
+            if (step == 2) gpu_errors.report("validation", "one a test makes");
+            picture.* = try headless.renderToPixels(allocator, renderer, device.instance, &scene.world, camera.camera(), 320, 240, 0, null);
+        }
+        defer allocator.free(pictures[1]);
+        defer {
+            allocator.free(last);
+            last = pictures[0];
+        }
+        // The spoiled one is the last again: nothing of it had come.
+        try reference_picture.expectSame(if (step == 2) last else pictures[1], pictures[0]);
+    }
+    try std.testing.expect(renderers[0].kept.gather != null);
+    try std.testing.expectEqual(2, gpu_errors.droppedSubmits());
 }
 
 /// Debugging aid: a frame as a PNG under `ZIGAME_CROWD_DUMP`, when set.
