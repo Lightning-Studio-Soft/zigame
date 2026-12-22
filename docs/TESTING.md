@@ -2104,6 +2104,28 @@ names the programs its tests left running, then writes every five seconds which 
 ending it is in (leaving its world, exiting) and what its job still holds, so the output of
 a shard `zig build` gave up on shows where it stopped.
 
+## Seconds after a save: `tools/watch.sh`
+
+A filtered build compiles its test binary from the start each time: half a minute on an idle machine, minutes on a busy
+one. The pinned compiler can also keep the binary and patch in what an edit changed (`-fincremental --watch`), and
+`tools/watch.sh` puts that in three words:
+
+```bash
+tools/watch.sh start test:engine taa_render_tests culling_render_tests   # in a terminal of its own, or the background
+tools/watch.sh wait       # after saving: waits for that save's result, prints compile errors and failed tests; exit 0, 1 (failed),
+                          # 2 (still building after 100 s, or the seconds you give), 3 (no watch runs)
+tools/watch.sh stop
+```
+
+Measured on Linux with two render test files (687 tests with what the filter pulls in): the first build 150 s with a cold
+cache, then 3 s after an edit to `world_renderer.zig`, 3 s after one to `pbr.wgsl`, 1 to 2 s for a test. It keeps about
+3 GB while it runs, 1 GB for `test:core`, and a cache of its own in `.zig-cache/watch`.
+
+⚠ Incremental compiling is young, so it is for the loop and not for the verdict: run the same filters once with
+`tools/zig build` before a commit. If the two disagree, the ordinary build is right; remove `.zig-cache/watch` and start again.
+
+`bash tools/ci/watch_test.sh` tests the script with a stand-in for the compiler.
+
 ## A test file nobody imports
 
 **Every `*_tests.zig` under `src/` is in the `zig build test:all` binary**, kept there by
