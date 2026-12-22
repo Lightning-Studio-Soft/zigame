@@ -9,6 +9,7 @@ const control_rows = @import("../runtime/control_rows.zig");
 const player_options = @import("../runtime/player_options.zig");
 const player_settings = @import("../runtime/player_settings.zig");
 const settings_page = @import("settings_page.zig");
+const stack = @import("stack.zig");
 
 const Page = page_mod.Page;
 const allocator = std.testing.allocator;
@@ -57,6 +58,14 @@ const Rig = struct {
 
     fn widget(self: *Rig) *components.SettingsPage {
         return self.world.getComponentMut(self.page, components.SettingsPage).?;
+    }
+
+    /// Choose one of its widgets, as a key does.
+    fn press(self: *Rig, known: *const settings_page.Facts, button: settings_page.Entity) !void {
+        self.focus = button;
+        var frame: stack.Input = .{ .accept = true };
+        try expect(try settings_page.input(self.arena.allocator(), &self.world, self.page, known, &.{}, &self.focus, &frame, .{}) == null);
+        try self.fill(known);
     }
 
     fn lines(self: *Rig, known: *const settings_page.Facts) ![]settings_page.Line {
@@ -179,6 +188,27 @@ test "a value is on one of its steps wherever the pointer is, and a choice goes 
     const last: f32 = @floatFromInt(player_options.Option.colors.info().kind.choice.len - 1);
     try expectEqual(last, settings_page.valueStepped(.colors, 0, -1));
     try expectEqual(@as(f32, 0), settings_page.valueStepped(.colors, last, 1));
+}
+
+test "the two buttons move the list to either end, however few rows are in view" {
+    for ([_]u8{ 1, 2, 4 }) |rows| {
+        var rig = try Rig.init(plain, .{ .rows = rows });
+        defer rig.deinit();
+        const known = rig.facts();
+        try rig.fill(&known);
+        settings_page.open(rig.widget(), .seeing, rig.focus);
+        try rig.fill(&known);
+        const buttons = rig.widget().widgets;
+        const count = (try rig.lines(&known)).len;
+        try expect(count > 4);
+        for (0..count) |_| try rig.press(&known, buttons.down);
+        try expectEqual(count - rows, rig.widget().top);
+        for (0..count) |_| try rig.press(&known, buttons.up);
+        try expectEqual(@as(u16, 0), rig.widget().top);
+        // One line of what was in view stays, to go on reading from.
+        try rig.press(&known, buttons.down);
+        try expectEqual(@min(count - rows, @max(1, rows - 1)), rig.widget().top);
+    }
 }
 
 test "the first time the focus is on the first line, and it stays on its line when the list moves" {

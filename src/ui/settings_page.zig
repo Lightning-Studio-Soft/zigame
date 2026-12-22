@@ -1113,9 +1113,10 @@ pub fn input(arena: Allocator, world: *World, entity: Entity, facts: *const Fact
         if (pressed == tab and tab != null_entity) return .{ .open = page };
     }
     const lines = try linesOf(arena, widget, facts);
-    const room = widget.inView();
-    if (pressed != null_entity and pressed == widget.widgets.up) return scrolled(widget, lines, -@as(i32, @intCast(room - 1)), null);
-    if (pressed != null_entity and pressed == widget.widgets.down) return scrolled(widget, lines, @intCast(room - 1), null);
+    // One line of what was in view stays there, unless it is the only one.
+    const by: i32 = @intCast(@max(1, widget.inView() - 1));
+    if (pressed != null_entity and pressed == widget.widgets.up) return scrolled(widget, lines, -by, null);
+    if (pressed != null_entity and pressed == widget.widgets.down) return scrolled(widget, lines, by, null);
     if (extra.scroll != 0) return scrolled(widget, lines, extra.scroll, focus);
 
     const spot = spotOf(widget, if (pressed != null_entity) pressed else focus.*) orelse return null;
