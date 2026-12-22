@@ -14,6 +14,7 @@ const components = @import("../components/mod.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
 const forward = @import("forward_pipeline.zig");
 const smooth_motion = @import("../scene/smooth_motion.zig");
+const fight_camera = @import("../fighting/camera.zig");
 const camera_mod = @import("../scene/camera/camera.zig");
 const material_file = @import("../assets/material_file.zig");
 const post_pipeline_mod = @import("post_pipeline.zig");
@@ -133,11 +134,18 @@ pub fn gameCamera(world: *const World) EntityCamera {
 /// is `gameCamera` exactly.
 pub fn gameCameraAt(world: *const World, presentation: ?smooth_motion.Presentation) EntityCamera {
     const entity = activeCameraEntity(world) orelse return EntityCamera.fallback();
-    const cam = world.getComponent(entity, components.CameraComponent).?;
+    var cam = world.getComponent(entity, components.CameraComponent).?.*;
     // The camera's WORLD transform: a camera parented to the player has to
     // follow it, and this is a free function every host calls outside
     // `render`, so it takes the stateless door rather than the frame pass.
-    return EntityCamera.fromTransform(smooth_motion.transformOf(world, presentation, entity), cam.*);
+    var transform = smooth_motion.transformOf(world, presentation, entity);
+    // As much of the shake as whoever looks has asked for.
+    const share = world.viewer.shake;
+    if (share != 1) {
+        cam.shake_intensity *= share;
+        if (fight_camera.shownAt(world, entity, share)) |calmer| transform = calmer;
+    }
+    return EntityCamera.fromTransform(transform, cam);
 }
 
 /// The active camera's `PostProcess`, converted for `post_pipeline.PostPipeline`,
@@ -155,6 +163,12 @@ pub fn activePostParams(world: *const World, time: f32) ?post_pipeline_mod.Param
 /// A camera component overrides the whole project fallback, even when disabled.
 /// Without a camera component (or an active camera), use the saved defaults.
 pub fn activePostParamsWithSettings(world: *const World, time: f32, settings: rendering_settings.Settings) ?post_pipeline_mod.Params {
+    var params = postParams(world, time, settings) orelse return null;
+    params.impact_share = std.math.clamp(finite(world.viewer.flash, 1), 0, 1);
+    return params;
+}
+
+fn postParams(world: *const World, time: f32, settings: rendering_settings.Settings) ?post_pipeline_mod.Params {
     if (activeCameraEntity(world)) |entity| {
         if (world.getComponent(entity, components.PostProcess)) |post| return cameraPostParams(post, time);
     }
@@ -365,3 +379,7 @@ const max_grade_gain: f32 = 1024.0;
 /// by 37 inside a `fract` hash, where a huge value loses all its mantissa and
 /// freezes the grain into a static pattern.
 const max_grain_seed: f32 = 1.0e6;
+
+test {
+    _ = @import("world_camera_tests.zig");
+}

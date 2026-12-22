@@ -29,7 +29,8 @@ pub const Entity = sparse_set.Entity;
 pub const ComponentRegistry = registry_mod.ComponentRegistry;
 pub const Table = strings_mod.Table;
 
-const max_line = components.ui_common.max_text_len;
+/// The most bytes a line has once it is resolved.
+pub const max_line = components.ui_common.max_text_len;
 
 /// **Names a binding may show beside the game's variables**: the level being
 /// played (`{level.name}`, `{level.time}`, docs/UI.md -> "Bindings"), answered
@@ -150,6 +151,8 @@ fn substituteExtra(template: []const u8, extra: Extra, out: []u8) []const u8 {
         };
         var value_buffer: [max_line + 1]u8 = undefined;
         if (extra.lookup(extra.ctx, template[index + 1 .. close], &value_buffer)) |value| {
+            // Whole or not at all: half a character is no text.
+            if (value.len > out.len - writer.buffered().len) break;
             writer.writeAll(value) catch break;
         } else {
             writer.writeAll(template[index .. close + 1]) catch break;

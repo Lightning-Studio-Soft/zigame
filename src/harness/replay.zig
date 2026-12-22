@@ -24,8 +24,11 @@ const HostInput = @import("../runtime/input_map.zig").HostInput;
 
 const Allocator = std.mem.Allocator;
 
-/// Bumped when a field's meaning changes; a reader refuses a newer one.
-pub const version: u32 = 1;
+/// Bumped when a field's meaning changes; a reader refuses a newer one. 2 has
+/// rows of the actions themselves (`Header.actions`).
+pub const version: u32 = 2;
+/// The version of a file with none of them, which every engine reads.
+pub const keys_version: u32 = 1;
 
 /// The longest key/action name a row can carry (the injector's limit).
 pub const max_name_len = input_mod.max_name_len;
@@ -59,6 +62,17 @@ pub const Header = struct {
     /// (docs/PROJECT_FORMAT.md → "Gamepads"); 0 is the project's own number,
     /// and is not written.
     local_players: u8 = 0,
+    /// **The rows say what every action was** (`action_state`, `action_axis`),
+    /// beside the keys behind them: what a person's own recording has. It then
+    /// plays the same whatever the input map, or the player's own, says by
+    /// then. Written only when it is so; an older file's keys go through the
+    /// project's map, as they always did.
+    actions: bool = false,
+    /// **What the players had changed for themselves** as the recording began
+    /// (`runtime/player_settings.zig`), as JSON on one line: a script may have
+    /// read an option, and the settings page shown their keys. Empty, and not
+    /// written, when they had changed nothing.
+    player_settings: []const u8 = "",
 };
 
 /// One row: an injected input, a digest checkpoint, or both.
@@ -83,6 +97,9 @@ pub const Entry = struct {
     /// the file it always was, and a file from before players existed reads
     /// as player 1.
     player: u8 = 1,
+    /// A controller that left was in its player's hands. Written only when it
+    /// was, in a game that waits for it (`input.lost_controller`).
+    in_use: bool = false,
 
     pub fn name(self: *const Entry) []const u8 {
         return self.name_buffer[0..self.name_len];
@@ -99,12 +116,13 @@ pub const Entry = struct {
             .y = self.y,
             .value = self.value,
             .player = self.player,
+            .in_use = self.in_use,
         };
     }
 
     /// A row for one injected input at `frame`.
     pub fn fromRequest(frame: u64, request_value: input_mod.Request) Entry {
-        var entry = Entry{ .frame = frame, .kind = request_value.kind, .phase = request_value.phase, .frames = request_value.frames, .x = request_value.x, .y = request_value.y, .value = request_value.value, .has_input = true, .player = request_value.player };
+        var entry = Entry{ .frame = frame, .kind = request_value.kind, .phase = request_value.phase, .frames = request_value.frames, .x = request_value.x, .y = request_value.y, .value = request_value.value, .has_input = true, .player = request_value.player, .in_use = request_value.in_use };
         const len = @min(request_value.name.len, max_name_len);
         @memcpy(entry.name_buffer[0..len], request_value.name[0..len]);
         entry.name_len = @intCast(len);
@@ -136,6 +154,10 @@ pub const Replay = struct {
     entries: std.ArrayList(Entry) = .empty,
     /// Last recorded resize, cached so an idle frame never scans the recording.
     recorded_viewport: ?[2]u32 = null,
+    /// The actions that are not at rest, as last written (`recordAction`).
+    held: std.ArrayList(Entry) = .empty,
+    /// The session put the players' settings in the header (`player_ops.noteSettings`).
+    settings_noted: bool = false,
 
     /// An empty recording with `header` (its strings are copied).
     pub fn init(allocator: Allocator, header: Header) error{OutOfMemory}!Replay {
@@ -144,6 +166,7 @@ pub const Replay = struct {
         const project = try appendString(allocator, &storage, header.project);
         const scene = try appendString(allocator, &storage, header.scene);
         const engine = try appendString(allocator, &storage, header.engine);
+        const settings = try appendString(allocator, &storage, header.player_settings);
         var screen_spans: [max_initial_screens]Span = undefined;
         for (header.screens, 0..) |name, index| screen_spans[index] = try appendString(allocator, &storage, name);
         const owned = try storage.toOwnedSlice(allocator);
@@ -161,6 +184,8 @@ pub const Replay = struct {
                 .viewport = header.viewport,
                 .screens = screens,
                 .local_players = header.local_players,
+                .actions = header.actions,
+                .player_settings = slice(owned, settings),
             },
             .header_storage = owned,
         };
@@ -168,6 +193,7 @@ pub const Replay = struct {
 
     pub fn deinit(self: *Replay) void {
         self.entries.deinit(self.allocator);
+        self.held.deinit(self.allocator);
         if (self.header_storage.len != 0) self.allocator.free(self.header_storage);
         self.* = undefined;
     }
@@ -210,10 +236,43 @@ pub const Replay = struct {
         previous.* = current.*;
     }
 
+    /// Record what one action of a player reads at `frame`, when it is not what
+    /// it was: a button's change is one row, and so is an axis's.
+    pub fn recordAction(self: *Replay, frame: u64, player: u8, name: []const u8, axis: bool, value: f32) error{OutOfMemory}!void {
+        const found: ?usize = for (self.held.items, 0..) |*row, index| {
+            if (row.player == player and std.ascii.eqlIgnoreCase(row.name(), name)) break index;
+        } else null;
+        const before = if (found) |index| self.held.items[index].value else 0;
+        if (before == value) return;
+        const row = Entry.fromRequest(frame, .{
+            .kind = if (axis) .action_axis else .action_state,
+            .name = name,
+            .phase = if (value == 0) .release else .hold,
+            .value = value,
+            .player = player,
+        });
+        try self.entries.append(self.allocator, row);
+        errdefer self.entries.items.len -= 1;
+        if (found) |index| {
+            if (value == 0) _ = self.held.swapRemove(index) else self.held.items[index].value = value;
+        } else try self.held.append(self.allocator, row);
+    }
+
     /// Capture the host's initial screen stack. Names are copied, just as in init.
     pub fn setInitialScreens(self: *Replay, names: [max_initial_screens][]const u8) error{OutOfMemory}!void {
         var header = self.header;
         header.screens = names;
+        try self.setHeader(header);
+    }
+
+    /// What the players have changed for themselves, as JSON on one line.
+    pub fn setPlayerSettings(self: *Replay, text: []const u8) error{OutOfMemory}!void {
+        var header = self.header;
+        header.player_settings = text;
+        try self.setHeader(header);
+    }
+
+    fn setHeader(self: *Replay, header: Header) error{OutOfMemory}!void {
         var replacement = try Replay.init(self.allocator, header);
         defer replacement.deinit();
         std.mem.swap(Header, &self.header, &replacement.header);
@@ -257,7 +316,7 @@ pub const Replay = struct {
         var out: std.json.Stringify = .{ .writer = writer };
         try out.beginObject();
         try out.objectField("zigame_replay");
-        try out.write(version);
+        try out.write(if (self.header.actions) version else keys_version);
         try out.objectField("project");
         try out.write(self.header.project);
         try out.objectField("project_hash");
@@ -279,6 +338,14 @@ pub const Replay = struct {
         if (self.header.local_players != 0) {
             try out.objectField("local_players");
             try out.write(self.header.local_players);
+        }
+        if (self.header.actions) {
+            try out.objectField("actions");
+            try out.write(true);
+        }
+        if (self.header.player_settings.len != 0) {
+            try out.objectField("player_settings");
+            try out.print("{s}", .{self.header.player_settings});
         }
         try out.endObject();
         try writer.writeByte('\n');
@@ -309,9 +376,13 @@ pub const Replay = struct {
                     try row.objectField("y");
                     try row.write(entry.y);
                 }
-                if (entry.kind == .gamepad_axis or entry.kind == .controller or entry.kind == .join) {
+                if (entry.kind == .gamepad_axis or entry.kind == .action_axis or entry.kind == .controller or entry.kind == .join) {
                     try row.objectField("value");
                     try row.write(entry.value);
+                    if (entry.in_use) {
+                        try row.objectField("in_use");
+                        try row.write(true);
+                    }
                 } else if (entry.phase == .press) {
                     try row.objectField("frames");
                     try row.write(entry.frames);
@@ -378,6 +449,7 @@ pub fn parse(allocator: Allocator, text: []const u8) ParseError!Replay {
                 if (player < lowest or player > input_mod.max_players) return error.Malformed;
                 entry.player = @intCast(player);
             }
+            if (object.get("in_use")) |in_use| entry.in_use = in_use == .bool and in_use.bool;
         }
         if (object.get("digest")) |digest_value| {
             entry.digest = switch (digest_value) {
@@ -447,7 +519,10 @@ fn headerFromLine(allocator: Allocator, header_line: []const u8) ParseError!Repl
             screens[index] = name.string;
         }
     }
+    const settings: []u8 = if (header_object.get("player_settings")) |value| try std.json.Stringify.valueAlloc(allocator, value, .{}) else &.{};
+    defer allocator.free(settings);
     return Replay.init(allocator, .{
+        .player_settings = settings,
         .project = getString(header_object, "project") orelse "",
         .project_hash = getHash(header_object, "project_hash"),
         .scene = getString(header_object, "scene") orelse "",
@@ -457,6 +532,7 @@ fn headerFromLine(allocator: Allocator, header_line: []const u8) ParseError!Repl
         .viewport = if (header_object.get("viewport")) |size| try parseViewport(size) else .{ 1280, 720 },
         .screens = screens,
         .local_players = @intCast(std.math.clamp(getInteger(header_object, "local_players") orelse 0, 0, input_mod.max_players)),
+        .actions = if (header_object.get("actions")) |flag| flag == .bool and flag.bool else false,
     });
 }
 

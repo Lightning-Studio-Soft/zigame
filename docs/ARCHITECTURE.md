@@ -27,7 +27,8 @@ src/
 ├── test_reachability_tests.zig   in `test:all` only: every `*_tests.zig` under src/ must be in the test binary (a file no test root names compiles nothing)
 ├── math/               vec.zig (`math.Vec`, `math.Mat`), transform.zig (`Transform`), euler.zig — zmath underneath
 ├── ecs/                world.zig (`World`), sparse_set.zig, erased_store.zig (`ErasedStore`), component_meta.zig + component_registry.zig (the Component
-│                       Registry), field_access.zig, world_snapshot.zig — "The ECS and the Component Registry" below
+│                       Registry), field_access.zig, world_snapshot.zig, viewer.zig (how the person watching has it: shake, flash,
+│                       text size; never saved or sent) — "The ECS and the Component Registry" below
 ├── components/         one file per built-in component (`fields` + `meta`, registered in `registerBuiltins()`); behaviours.zig, event_bus.zig and
 │                       reactions.zig + reaction_columns.zig are the tick's behaviour phase ("The tick order" below)
 ├── scene/              serialization.zig (scene JSON from the registry), prefab.zig, scene_set.zig, smooth_motion.zig, hierarchy.zig,
@@ -141,10 +142,15 @@ src/
 │                       evenly a window host's frames reach the screen), the machine a bench
 │                       baseline was recorded on (machine.zig; bench.judge decides if it answers here); docs/TESTING.md
 ├── runtime/            action_map.zig (the project's input map: named actions -> keys, mouse, gamepad), input_map.zig (the raw input every host feeds to scripts), sdl_keys.zig (keyboard + the process's controllers), standalone.zig (`zigame run`: the game window), frame_clock.zig (the window hosts' clock: the compositor's jitter filtered — docs/RENDERING.md -> "Smooth motion")
+│                       and the players' side of it (docs/CONTROLS.md): player_settings.zig + player_options.zig (one player's own controls and
+│                       options, a file beside the saves), action_context.zig, action_extras.zig, action_memory.zig and action_shape.zig (contexts,
+│                       holds and combos, curves), one_hand.zig, control_rows.zig + control_listen.zig (what the controls page lists and waits for),
+│                       button_names.zig, rumble_patterns.zig, trigger_feel.zig, pad_light.zig, gyro.zig, color_vision.zig, subtitles.zig, voice.zig
 ├── ui/                 SCREENS and widgets (docs/UI.md): the theme + its three presets, the
 │                       strings table, the bindings, the pure layout pass, the focus walk, the
 │                       stack of shown screens, and those rectangles through the editor's layout
-│                       lint. Core tier and pure — only the PAINTING needs a device
+│                       lint; the player's settings page, the picture for a button in a text, the
+│                       subtitles' box. Core tier and pure — only the PAINTING needs a device
 ├── packages/           shared behaviours (docs/PROJECT_FORMAT.md -> "Packages"): package.json, the content hash, project.json's
 │                       `packages` entries, the git fetch (through util/git_process.zig), laying a package down, verify, the packages this
 │                       engine carries (builtin/: the templates' coins, camera and pickups) and the behaviour list the drawer offers
@@ -163,7 +169,7 @@ src/
 │                       linux), launcher.zig, update.zig, signing.zig, runtimes.zig + runtimes/ (the pin), workflow.zig, the publish_*.zig steps,
 │                       butler_install.zig, authenticode.zig, pe_subsystem.zig, rename_running.zig, web.zig + web_archive.zig (`build --web`),
 │                       notices.zig (THIRD_PARTY_NOTICES.md and zigame-LICENSE.txt beside every package)
-├── platform/           window_sdl3.zig (Win32 / Wayland / X11 wgpu surfaces, and macOS's SDL CAMetalLayer — docs/RENDERING.md -> "The surface, per platform"), gamepad.zig (SDL3 controllers, hot-plugged), corner_radius.zig, wayland_frames.zig (the frame callbacks that keep a window on a hidden workspace from stopping the frame loop)
+├── platform/           window_sdl3.zig (Win32 / Wayland / X11 wgpu surfaces, and macOS's SDL CAMetalLayer — docs/RENDERING.md -> "The surface, per platform"), gamepad.zig (SDL3 controllers, hot-plugged), system_voice.zig (the machine's own voice, for menus read aloud), corner_radius.zig, wayland_frames.zig (the frame callbacks that keep a window on a hidden workspace from stopping the frame loop)
 └── editor/             the shell: chat | preview panes over the Session, theme tokens, settings; gizmo.zig (pure drag/hit maths), shortcuts.zig (the one key table the handler and the F1 sheet share), context.zig (the shared Selection, the direct-edit captions, the play-mode edit log); asset_drop.zig + assets_sheet.zig + import_card.zig + asset_thumbs.zig (the drop target, `/assets` and the sidecar card — docs/ASSETS.md); reactions_editor.zig + input_sheet.zig + settings_sheet.zig (the row editor in the property grid, `/input` and `/settings` —); prefab_card.zig + prefabs_sheet.zig (the prefab card in the drawer and `/prefabs` with its drag-out —); tour.zig + prompt_chips.zig (the first hour: the five-tooltip tour over both panes, remembered as `tour_done` in `editor.json`, `/tour` and the F1 sheet reopen it, `ZIGAME_TOUR=0|1`; the project's `prompts.json` as chips in the empty chat that FILL the composer and never send —); appearance.zig + contrast_audit.zig (the interface size and high-contrast theme, and the audit that measures every text a frame draws —); keyboard_focus.zig (F6 between panels, the keyboard handed back when a panel closes, the focus ring every stop gets)
 game/game.zig           starter game template (override with -Dgame=<path>)
 web/                    the browser build's JS: zigame-webgpu.js (the engine's wgpu* calls over WebGPU) + wgpu-layout.js (generated); src/web/wgpu.zig is the wasm32 `wgpu` module it implements — docs/WEB.md -> "The WebGPU bridge";
@@ -303,11 +309,20 @@ One frame of simulation is `ops.Session.tickSystems`, and the order is a contrac
 
 ```
 injected input   what `inject_input` queued is down for the whole frame
+controls         each player's keys, buttons and sticks go through their own map
+                 and are the game's ACTIONS from here on (in a match the tick's
+                 frames set them, in a replay the recording's action rows, where
+                 it has them); then what each player has in their hands, the next
+                 beat of a rumble, whose controller went, who came and who left
+                 (docs/CONTROLS.md).
+                 Before `ui`, so the screen one of these asks for is up, and has
+                 frozen the world, in the same frame
 ui               the shown SCREENS (docs/UI.md): the pause key, the focus walk, a
                  click, and the reaction rows those raise. FIRST, so a menu shown
                  by the key pressed this frame freezes the world in the same frame
                  and a button pressed this frame is not also a jump; and a screen
-                 that captures input has already muted the game's own actions
+                 that captures input has already muted the game's own actions.
+                 What is up now is then read aloud, to a player who asked for it
 movers           the bus opens; every Mover that MOVES (waypoints, oscillate,
                  rotate) moves — before physics, so the step carries a lift's
                  riders to where the lift is drawn this frame (docs/PHYSICS.md →
@@ -340,7 +355,10 @@ animation        each AnimationStates machine steps and chooses the clips; Anima
 particles        emitters simulate
 Spinner          (superseded by Mover in `rotate` mode; skipped on an entity
                   that has one)
-audio            last: every Transform is final, so a spatial sound is placed right
+subtitles        the words of the sounds that start below go up in the same frame
+audio            last: every Transform is final, so a spatial sound is placed right;
+                 after it the controllers are told what the frame made of their
+                 triggers and lights (a rumble goes out as it is asked for)
 ```
 
 The order **inside** the behaviour phase is a contract too, for three reasons:

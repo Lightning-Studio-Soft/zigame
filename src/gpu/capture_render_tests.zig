@@ -7,6 +7,7 @@ const std = @import("std");
 const headless = @import("headless.zig");
 const api = @import("../ops/api.zig");
 const ops_mod = @import("../ops/ops.zig");
+const player_ops = @import("../ops/player_ops.zig");
 const components = @import("../components/mod.zig");
 const Transform = @import("../math/transform.zig").Transform;
 const math = @import("../math/vec.zig");
@@ -206,4 +207,43 @@ test "a sequence reports the first frame that disagrees with the recording" {
     try std.testing.expectEqual(@as(?u64, 2), result.diverged_frame);
     try std.testing.expectEqual(@as(?u64, 0xdead_beef), result.expected_digest);
     try std.testing.expectEqual(@as(u32, 3), result.frames);
+}
+
+test "a picture that is kept has the game's own colours: what somebody sees by is over their window alone" {
+    const device = try headless.sharedDevice();
+    var fixture = try Fixture.init(device);
+    defer fixture.deinit();
+    fixture.attach();
+    const session = fixture.session;
+    const ops = session.ops();
+    const runs = [_]struct { colors: []const u8, still: []const u8, recording: []const u8, video: []const u8, first: []const u8 }{
+        .{ .colors = "off", .still = "captures/plain.png", .recording = "replays/plain.replay", .video = "captures/plain", .first = "captures/plain/frame_00001.png" },
+        .{ .colors = "deutan", .still = "captures/theirs.png", .recording = "replays/theirs.replay", .video = "captures/theirs", .first = "captures/theirs/frame_00001.png" },
+    };
+    for (runs) |run| {
+        try ops.setPlayState(.playing);
+        const settings = try ops.playerSettings(allocator, .{ .option = "colors", .value = run.colors });
+        settings.deinit();
+        var recording = try harness.Replay.init(allocator, .{ .scene = "scenes/main.json", .step = 1.0 / 60.0 });
+        defer recording.deinit();
+        player_ops.noteSettings(session, &recording);
+        try recording.addDigest(0, session.stateDigest());
+        try ops.screenshot(.{ .path = run.still, .width = 64, .height = 36 });
+        try std.testing.expectEqual(!std.mem.eql(u8, run.colors, "off"), player_ops.colorChange(session) != null);
+        try ops.setPlayState(.stopped);
+        const text = try recording.toOwnedText(allocator);
+        defer allocator.free(text);
+        try session.project.writeFile(run.recording, text);
+        const result = try ops.capture(allocator, .{ .out = run.video, .replay = run.recording, .width = 64, .height = 36, .video = false });
+        defer Session.freeCaptureResult(allocator, result);
+        try std.testing.expectEqual(@as(?u64, null), result.diverged_frame);
+    }
+    for ([_][2][]const u8{ .{ runs[0].still, runs[1].still }, .{ runs[0].first, runs[1].first } }) |pair| {
+        var plain = try fixture.readPng(pair[0]);
+        defer plain.deinit(allocator);
+        var theirs = try fixture.readPng(pair[1]);
+        defer theirs.deinit(allocator);
+        if (!std.mem.eql(u8, plain.rgba, theirs.rgba)) std.debug.print("{s} is not {s}\n", .{ pair[1], pair[0] });
+        try std.testing.expectEqualSlices(u8, plain.rgba, theirs.rgba);
+    }
 }

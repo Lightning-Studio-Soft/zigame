@@ -21,6 +21,7 @@ const world_mod = @import("../ecs/world.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const components = @import("../components/mod.zig");
 const world_matrices = @import("../scene/world_matrices.zig");
+const fight_camera = @import("../fighting/camera.zig");
 
 pub const World = world_mod.World;
 pub const Entity = sparse_set.Entity;
@@ -71,8 +72,15 @@ pub const CameraView = struct {
     }
 };
 
-/// The scene's camera, or null when it has none.
+/// The scene's camera, or null when it has none: the game's own, the same on
+/// every machine, which a script's questions are answered with.
 pub fn activeCamera(world: *const World) ?CameraView {
+    return cameraWith(world, 1);
+}
+
+/// The same with `share` of what shakes it: 1 is the game's, and what whoever
+/// looks has asked for (`World.viewer`) the one the picture is drawn from.
+fn cameraWith(world: *const World, share: f32) ?CameraView {
     var best: ?Entity = null;
     var best_priority: i32 = std.math.minInt(i32);
     for (world.entitiesWith(components.CameraComponent)) |entity| {
@@ -84,8 +92,12 @@ pub fn activeCamera(world: *const World) ?CameraView {
         }
     }
     const entity = best orelse return null;
-    const camera = world.getComponent(entity, components.CameraComponent).?;
-    const transform = world_matrices.transformOf(world, entity);
+    var camera = world.getComponent(entity, components.CameraComponent).?.*;
+    var transform = world_matrices.transformOf(world, entity);
+    if (share != 1) {
+        camera.shake_intensity *= share;
+        if (fight_camera.shownAt(world, entity, share)) |calmer| transform = calmer;
+    }
     const shake = camera.shakeOffset();
     const right = transform.right();
     const up = transform.up();
@@ -161,7 +173,7 @@ pub fn place(world: *const World, entity: Entity, width: u32, height: u32) ?Plac
         transform.position[2] + offset[2],
         1,
     };
-    const camera = activeCamera(world) orelse return null;
+    const camera = cameraWith(world, world.viewer.shake) orelse return null;
     return project(camera, point, width, height);
 }
 

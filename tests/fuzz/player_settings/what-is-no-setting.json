@@ -1,0 +1,8 @@
+{
+  "zigame_player_settings": 7,
+  "players": [
+    null,
+    {"controls": {"jump": {"keyboard": [1, "", "+", "Mouse9", "é", "Ctrl+"], "pad": ["+", "-", "-west", "nothing"], "once": 3}, "": {}}, "options": {"colors": "nothing", "look.mouse": 1e308, "hold.once": 2}},
+    {"controls": [], "options": []}
+  ]
+}

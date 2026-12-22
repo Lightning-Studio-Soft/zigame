@@ -336,7 +336,8 @@ pub const PostUniforms = extern struct {
     /// `.x` halftone grid pitch (pixels of this target), `.y` CRT scanlines,
     /// `.z` CRT curvature, `.w` speed lines.
     stylize1: [4]f32,
-    /// `.x` 1 during an impact frame, `.y` its style (0 invert, 1 posterize,
+    /// `.x` how much of an impact frame this is (0 none, 1 the whole of it),
+    /// `.y` its style (0 invert, 1 posterize,
     /// 2 both), `.z` LUT strength (0 = no LUT bound), `.w` the LUT's size.
     stylize2: [4]f32,
 };

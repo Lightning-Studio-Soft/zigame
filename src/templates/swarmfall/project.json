@@ -6,6 +6,7 @@
     "tick_rate": 30
   },
   "input": {
+    "lost_controller": "pause",
     "move_x": {
       "kind": "axis",
       "keys": [

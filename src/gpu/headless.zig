@@ -599,7 +599,7 @@ fn renderWithScreens(
     // Before the readback, so the PNG carries the HUD.
     if (overlay) |live| {
         if (session) |active| {
-            @import("screen_overlay.zig").draw(active, live, target.view, width, height);
+            @import("screen_overlay.zig").drawKept(active, live, target.view, width, height);
         } else live.drawWorld(world, target.view, width, height);
     }
     return readback(allocator, instance, renderer.device, renderer.queue, &target);

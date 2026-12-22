@@ -246,7 +246,7 @@ the coin sound), a fall into `The Void`, and the `Goal` flag whose `Trigger` row
 | `level_complete` | the time and the best (`{level.time}`, `{level.best_time}`, `{level.best_score}`), Next level (`start_level next`), Retry, Menu |
 | `the_end` | after the last level: Credits, Menu |
 | `levels` | a `LevelSelect` (open, locked, best times) and Back |
-| `options` | four `Setting`s (volume, music, sound effects, full screen), the controls, Back |
+| `options` | four `Setting`s (volume, music, sound effects, full screen), the controls, the engine's own pages Controls and Accessibility (docs/CONTROLS.md), Back |
 | `credits` | a `Credits` from `credits.json`, "Made with zigame", Back |
 
 `ui_back` closes the level select, the options and the credits. The progress (levels won, best
@@ -269,7 +269,7 @@ Every template but `platformer_game` ships the same four screen files (docs/UI.m
 ```
 ui/title.json      a heading and Play / Quit (the two games: Continue and the saves too)
 ui/hud.json        a bar and a line of text (top_down_2d: the bar alone, as its scene's Counter label already counts)
-ui/pause.json      Paused, Resume / Quit, dimming the game behind it (the two games: Save)
+ui/pause.json      Paused, Resume / Controls / Accessibility / Quit, dimming the game behind it (the two games: Save)
 ui/game_over.json  Game Over, Retry / Quit
 ```
 
@@ -278,6 +278,10 @@ carries a Continue (the newest save) and a list of the three newest to load or d
 `SaveSlots` widget each, invisible until the first save exists (docs/UI.md → "Saved games:
 the slot picker"). What a save carries is what is marked `Persist`: the top-down game's
 pickups with the `coins` count, the platformer's player.
+
+**Every template and every example waits for a lost controller**: `"lost_controller": "pause"` in
+its `project.json` puts the engine's own screen up when somebody's controller goes, with no file in
+the project (docs/PROJECT_FORMAT.md → "A controller that is gone").
 
 They are ordinary scene files, so `zigame scene <dir> ...`, the drawer and the agent all
 edit them with nothing new.

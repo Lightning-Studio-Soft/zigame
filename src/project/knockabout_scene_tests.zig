@@ -56,7 +56,7 @@ const draft =
     \\{"id": 26, "name": "Site", "parent": null, "components": {"Variables": {"vars": [{"name": "delivered", "kind": "number", "number": 0, "description": "Cargo on the truck's flatbed"}, {"name": "total", "kind": "number", "number": 7, "description": "Cargo on the site"}, {"name": "message", "kind": "text", "text": "", "description": "The line in the middle when the job is done"}]}, "Script": {"path": "scripts/site.lua"}, "Replicated": {"fields": "Variables", "velocity": false}}},
     \\{"id": 27, "name": "HUD", "parent": null, "components": {"Label": {"text": "Cargo on the truck: {delivered} / {total}", "size": 30, "anchor": "top_left", "offset": [24, 24], "outline": 2}}},
     \\{"id": 28, "name": "Message", "parent": null, "components": {"Label": {"text": "{message}", "size": 38, "anchor": "top", "offset": [0, 80], "outline": 2}}},
-    \\{"id": 29, "name": "Help", "parent": null, "components": {"Label": {"text": "WASD walk, Space grab. Player two: the arrows and Enter.", "size": 20, "anchor": "bottom_left", "offset": [24, -20], "outline": 2}}}
+    \\{"id": 29, "name": "Help", "parent": null, "components": {"Label": {"text": "{action:up}{action:left}{action:down}{action:right} walk, {action:grab} grab. Player two: {action:p2_up}{action:p2_left}{action:p2_down}{action:p2_right} and {action:p2_grab}.", "size": 20, "anchor": "bottom_left", "offset": [24, -20], "outline": 2}}}
     \\]}
 ;
 

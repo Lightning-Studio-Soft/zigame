@@ -14,6 +14,8 @@ const input_map = @import("input_map.zig");
 const gamepad_mod = @import("../platform/gamepad.zig");
 const haptics = @import("haptics.zig");
 const local_players = @import("local_players.zig");
+const pad_light = @import("pad_light.zig");
+const trigger_feel = @import("trigger_feel.zig");
 
 /// **The process's controllers.** One set, opened lazily on the first frame
 /// that asks for input and closed by the OS at exit.
@@ -96,7 +98,23 @@ pub fn hapticsDevice() haptics.Device {
     return .{ .ctx = &pads, .vtable = &lazy_device };
 }
 
-const lazy_device = haptics.Device.VTable{ .count = lazyCount, .name = lazyName, .rumble = lazyRumble, .id = lazyId };
+const lazy_device = haptics.Device.VTable{ .count = lazyCount, .name = lazyName, .rumble = lazyRumble, .id = lazyId, .feel = lazyFeel, .light = lazyLight, .player = lazyPlayer, .motion = lazyMotion };
+
+fn lazyFeel(_: *anyopaque, index: usize, pair: *const trigger_feel.Pair) void {
+    if (pads_started) pads.feel(index, pair);
+}
+
+fn lazyLight(_: *anyopaque, index: usize, color: ?pad_light.Color) void {
+    if (pads_started) pads.light(index, color);
+}
+
+fn lazyPlayer(_: *anyopaque, index: usize, player: u8) void {
+    if (pads_started) pads.setPlayer(index, player);
+}
+
+fn lazyMotion(_: *anyopaque, index: usize, on: bool) void {
+    if (pads_started) pads.setMotion(index, on);
+}
 
 fn lazyId(_: *anyopaque, index: usize) haptics.DeviceId {
     return pads.padId(index);

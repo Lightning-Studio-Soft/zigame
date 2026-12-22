@@ -8,6 +8,7 @@ const ops_mod = @import("ops.zig");
 const components = @import("../components/mod.zig");
 const harness = @import("../harness/harness.zig");
 const join_ops = @import("join_ops.zig");
+const lost_pad_ops = @import("lost_pad_ops.zig");
 const local_players = @import("../runtime/local_players.zig");
 const join = @import("../runtime/join.zig");
 const action_map = @import("../runtime/action_map.zig");
@@ -21,6 +22,10 @@ const Session = ops_mod.Session;
 /// value the controller's number.
 pub const joined_event = "controller_joined";
 pub const left_event = "controller_left";
+/// The two a game hears when a person comes in or goes as it runs
+/// (`input.drop_in`), their value the player's number.
+pub const player_joined_event = "player_joined";
+pub const player_left_event = "player_left";
 
 fn from(ctx: *anyopaque) *Session {
     return @ptrCast(@alignCast(ctx));
@@ -46,11 +51,14 @@ pub fn runEnded(self: *Session) void {
     self.controllers.forgetPretend();
     self.controllers.setPlayers(self.input_map.local_players);
     self.controllers_heard = null;
+    self.players_heard = null;
 }
 
-/// The project's number of players was read again: a new one counts.
+/// The project's number of players was read again, and whether they join as the
+/// game runs: a new one counts.
 pub fn projectPlayers(self: *Session, before: u8) void {
     if (self.input_map.local_players != before) self.controllers.setPlayers(self.input_map.local_players);
+    self.controllers.dealIfChanged();
 }
 
 /// A controller's row out of a replay or a play test (`harness.input.Kind`):
@@ -84,6 +92,7 @@ pub fn submit(self: *Session, request: harness.input.Request) harness.input.Erro
             self.controllers.put(number, request.name, request.player, false),
     };
     if (!done) return error.UnknownInput;
+    if (request.in_use) self.controllers.rows[number - 1].in_use = true;
 }
 
 /// At the start of a step: tell the game of a controller that came or went
@@ -95,11 +104,38 @@ pub fn tick(self: *Session) void {
     self.controllers_heard = now;
     if (matchPlayer(self) != null) return;
     for (heard, now, 1..) |before, after, number| {
+        if (before != after) tell(self, if (after) joined_event else left_event, number);
+    }
+    tellPlayers(self);
+}
+
+fn tell(self: *Session, name: []const u8, number: usize) void {
+    var event = components.event_bus.Event{ .kind = .custom, .number = @floatFromInt(number) };
+    event.setName(name);
+    // The start of a step, so "next" is this one (`Bus.beginFrame`).
+    self.bus.emitNextFrame(event);
+}
+
+/// Who came in and who went since the last step, in a game people join as it
+/// runs. Whoever is in as it begins, or came by the join screen
+/// (`players_joined`), is not news, and nobody has left while the game waits
+/// for their controller (`lost_pad_ops`).
+fn tellPlayers(self: *Session) void {
+    if (!self.controllers.dropsIn() or self.controllers.joining) {
+        self.players_heard = null;
+        return;
+    }
+    var now: [local_players.max_players]bool = @splat(false);
+    for (now[0..@min(self.controllers.players, now.len)], 1..) |*here, player| {
+        here.* = self.controllers.holder(@intCast(player)) != null or lost_pad_ops.isWaitingFor(self, @intCast(player));
+    }
+    const heard = self.players_heard orelse now;
+    self.players_heard = now;
+    for (heard, now, 1..) |before, after, player| {
         if (before == after) continue;
-        var event = components.event_bus.Event{ .kind = .custom, .number = @floatFromInt(number) };
-        event.setName(if (after) joined_event else left_event);
-        // The start of a step, so "next" is this one (`Bus.beginFrame`).
-        self.bus.emitNextFrame(event);
+        const name = if (after) player_joined_event else player_left_event;
+        tell(self, name, player);
+        self.event_log.recordFmt(.script_event, null, "", "{{\"event\":\"{s}\",\"player\":{d}}}", .{ name, player });
     }
 }
 
@@ -137,7 +173,12 @@ pub fn opControllers(ctx: *anyopaque, allocator: Allocator, request: api.Control
     };
     if (request.press) |device| {
         if (!self.controllers.pressJoin(device, request.button)) {
-            log.err("controllers: {s}", .{if (!self.controllers.joining) "no join screen is up (join: open puts one up)" else "no such device: 0 is the keyboard, 1 and up the controllers plugged in"});
+            log.err("controllers: {s}", .{if (self.controllers.joining)
+                "no such device: 0 is the keyboard, 1 and up the controllers plugged in"
+            else if (self.controllers.dropsIn())
+                "nobody joined: that device plays already, there is no such one, every place is taken, or the button joins nobody (join_actions)"
+            else
+                "no join screen is up (join: open puts one up), and nobody joins this game as it runs (drop_in)"});
             return error.NotFound;
         }
     }
@@ -212,6 +253,7 @@ pub fn scriptHook(self: *Session) scripting.ScriptRuntime.ControllersHook {
         .seat = join_ops.scriptSeat,
         .joining = join_ops.scriptJoining,
         .join = join_ops.scriptJoin,
+        .leave = scriptLeave,
     };
 }
 
@@ -237,6 +279,11 @@ fn scriptAt(ctx: *anyopaque, index: usize) ?local_players.Controller {
 fn scriptMove(ctx: *anyopaque, number: usize, player: u8) bool {
     const self = from(ctx);
     return matchPlayer(self) == null and self.controllers.move(number, player);
+}
+
+fn scriptLeave(ctx: *anyopaque, player: u8) bool {
+    const self = from(ctx);
+    return matchPlayer(self) == null and self.controllers.vacate(player);
 }
 
 test {

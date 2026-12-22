@@ -2,7 +2,8 @@
 //! signature, the first line of its doc. A file too long for the line budget
 //! folds what a reader needs least, a step at a time: fields, private
 //! constants, tests, private fns, then what its types hold. A fold still
-//! gives every name with its line, so the list is complete either way.
+//! gives every name with its line, so the list is complete either way. Last
+//! of all the imports become their number, and `imports <file>` lists them.
 //! `show` uses the same lines for a long type.
 const std = @import("std");
 const cli = @import("cli.zig");
@@ -26,6 +27,9 @@ const Level = enum(u8) {
     private_fns,
     nested,
     constants,
+    imports,
+
+    const last: Level = .imports;
 
     fn folds(level: Level, what: Level) bool {
         return @backingInt(level) >= @backingInt(what);
@@ -75,7 +79,7 @@ pub fn members(ctx: cli.Context, file_index: u32, parent: u32, room: usize) !voi
         // The docs go before a list does, when the room is what is short.
         if (docs and rows.items.len <= budget) {
             docs = false;
-        } else if (level != .constants) {
+        } else if (level != Level.last) {
             level = @fromBackingInt(@backingInt(level) + 1);
             docs = true;
         } else break;
@@ -91,7 +95,9 @@ pub fn members(ctx: cli.Context, file_index: u32, parent: u32, room: usize) !voi
     if (shown < rows.items.len) {
         try ctx.out.print("… {d} more lines of this outline (--all)\n", .{rows.items.len - shown});
     } else if (level != .all) {
-        try ctx.out.writeAll("complete: every declaration is above; the lists `name line` are folded (--all opens them)\n");
+        try ctx.out.print("complete: every declaration is above{s}; the lists `name line` are folded (--all opens them)\n", .{
+            if (level.folds(.imports)) ", the imports by their number" else "",
+        });
     }
 }
 
@@ -160,7 +166,9 @@ const Rows = struct {
             try b.row(decl, depth);
             if (decl.has_members) try b.container(at, depth + 1);
         }
-        try b.fold("imports", imports.items, depth, false);
+        if (depth == 0 and b.level.folds(.imports) and imports.items.len > 0) {
+            try b.out.append(arena, try std.fmt.allocPrint(arena, "imports: {d} names (`imports {s} --all` lists them)", .{ imports.items.len, b.file.path }));
+        } else try b.fold("imports", imports.items, depth, false);
         try b.fold("other names", aliases.items, depth, false);
         try b.fold("fields", fields.items, depth, false);
         try b.fold("constants", constants.items, depth, true);

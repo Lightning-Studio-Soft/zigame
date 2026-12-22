@@ -308,6 +308,41 @@ pub fn resolve(world: *const World, template: []const u8, out: []u8) []const u8 
     return writer.buffered();
 }
 
+/// **The host's own names in a line** (`{action:jump}`): `template` with every
+/// `{name}` that `lookup` answers replaced, in `out`. `{{` and every other name
+/// stay as they are, for `resolve`. An answer is whole or not there at all.
+pub fn substitute(
+    template: []const u8,
+    ctx: *anyopaque,
+    lookup: *const fn (ctx: *anyopaque, name: []const u8, buffer: []u8) ?[]const u8,
+    out: []u8,
+) []const u8 {
+    var writer: std.Io.Writer = .fixed(out);
+    var from: usize = 0;
+    var index: usize = 0;
+    while (index < template.len) {
+        if (template[index] != '{') {
+            index += 1;
+            continue;
+        }
+        if (index + 1 < template.len and template[index + 1] == '{') {
+            index += 2;
+            continue;
+        }
+        const close = std.mem.indexOfScalarPos(u8, template, index + 1, '}') orelse break;
+        var buffer: [256]u8 = undefined;
+        if (lookup(ctx, template[index + 1 .. close], &buffer)) |answer| {
+            writer.writeAll(template[from..index]) catch return writer.buffered();
+            if (answer.len > out.len - writer.buffered().len) return writer.buffered();
+            writer.writeAll(answer) catch return writer.buffered();
+            from = close + 1;
+        }
+        index = close + 1;
+    }
+    writer.writeAll(template[from..]) catch {};
+    return writer.buffered();
+}
+
 /// True when the text holds at least one `{name}` binding (`{{` does not count).
 pub fn hasBinding(template: []const u8) bool {
     var index: usize = 0;

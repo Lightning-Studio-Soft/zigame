@@ -30,6 +30,7 @@ const std = @import("std");
 const sdl3 = @import("sdl3");
 const wgpu = @import("wgpu");
 const platform = @import("../platform/window_sdl3.zig");
+const system_voice = @import("../platform/system_voice.zig");
 const device_mod = @import("../gpu/device.zig");
 const world_renderer = @import("../gpu/world_renderer.zig");
 const surface_format = @import("../gpu/surface_format.zig");
@@ -37,6 +38,7 @@ const surface_present = @import("../gpu/surface_present.zig");
 const hud_dvui = @import("../gpu/hud_dvui.zig");
 const ops_mod = @import("../ops/ops.zig");
 const gameflow_ops = @import("../ops/gameflow_ops.zig");
+const player_ops = @import("../ops/player_ops.zig");
 const input_map = @import("input_map.zig");
 const local_players = @import("local_players.zig");
 const harness = @import("../harness/harness.zig");
@@ -378,6 +380,12 @@ fn runWindowed(session: *Session, options: Options, settings: @import("../projec
     // -> "Rumble"); the headless loop has none, so its requests are only rows.
     session.setHaptics(sdl_keys.hapticsDevice());
     defer session.setHaptics(null);
+    // …and the system's voice reads its menus to a player who asks for it
+    // (docs/CONTROLS.md -> "Read aloud"); nothing is started until then.
+    var voice = system_voice.SystemVoice.init(options.allocator, options.io);
+    defer voice.deinit();
+    session.setVoice(voice.voice());
+    defer session.setVoice(null);
     // A person watches this window: every frame is drawn between the last
     // two fixed steps (docs/RENDERING.md -> "Smooth motion").
     session.present_smoothly = true;
@@ -690,9 +698,10 @@ pub fn startWatching(session: *Session, recording: *const harness.Replay) !void 
     } else {
         try session.loadDefaultScene();
     }
+    session.players.watched = true;
     try session.ops().setPlayState(.playing);
     for (recording.header.screens) |name| if (name.len != 0) try session.showScreenNamed(name, false);
-    if (recording.header.local_players != 0) session.controllers.setPlayers(recording.header.local_players);
+    player_ops.playAsRecorded(session, &recording.header);
 }
 
 /// A recording's rows for one frame, as the editor's Watch hands them.
@@ -790,6 +799,7 @@ pub fn drawFrame(session: *Session, graphics: *Graphics, surface: world_renderer
 /// (`Session.presentationAt`, docs/RENDERING.md -> "Smooth motion"); null
 /// draws them exactly as the last step left them.
 pub fn drawFrameAt(session: *Session, graphics: *Graphics, surface: world_renderer.ColorTarget, presentation: ?smooth_motion.Presentation) bool {
+    graphics.presenter.readBack(player_ops.colorChange(session) != null);
     const frame = graphics.presenter.target(surface) catch |err| {
         log.err("frame target not created: {s}", .{@errorName(err)});
         return false;

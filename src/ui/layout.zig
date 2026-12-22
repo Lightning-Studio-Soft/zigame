@@ -40,6 +40,7 @@ const world_mod = @import("../ecs/world.zig");
 const sparse_set = @import("../ecs/sparse_set.zig");
 const components = @import("../components/mod.zig");
 const ui_common = @import("../components/ui_common.zig");
+const button_run = @import("button_run.zig");
 const theme_mod = @import("theme.zig");
 
 pub const World = world_mod.World;
@@ -135,6 +136,8 @@ pub const Kind = enum {
     /// The credits: one line per record of `credits.json`
     /// (`credits_rows.zig`).
     credits,
+    /// The player's own controls and options (`settings_page.zig`).
+    settings_page,
 
     /// The component's name, as the scene file and the lint spell it.
     pub fn componentName(self: Kind) []const u8 {
@@ -149,6 +152,7 @@ pub const Kind = enum {
             .level_select => "LevelSelect",
             .setting => "Setting",
             .credits => "Credits",
+            .settings_page => "SettingsPage",
         };
     }
 };
@@ -232,6 +236,7 @@ pub fn syntheticMeasure() Measure {
 }
 
 fn syntheticCall(_: *anyopaque, text: []const u8, size_px: f32, _: []const u8) f32 {
+    if (button_run.has(text)) return button_run.width(text, synthetic_advance) * size_px;
     return @as(f32, @floatFromInt(text.len)) * size_px * synthetic_advance;
 }
 
@@ -243,6 +248,9 @@ pub const Options = struct {
     /// Which widget has the focus (`sparse_set.null_entity` for none).
     focus: Entity = sparse_set.null_entity,
     measure: ?Measure = null,
+    /// How much larger than its maker drew it, words, pictures and the room
+    /// round them alike (`enlarge.zig`): the window is that much smaller to it.
+    enlarged: f32 = 1,
 };
 
 /// Pixels per authored pixel for a window this tall.
@@ -348,6 +356,7 @@ pub fn kindOf(world: *const World, entity: Entity) ?Kind {
     if (world.getComponent(entity, components.LevelSelect) != null) return .level_select;
     if (world.getComponent(entity, components.Setting) != null) return .setting;
     if (world.getComponent(entity, components.Credits) != null) return .credits;
+    if (world.getComponent(entity, components.SettingsPage) != null) return .settings_page;
     return null;
 }
 
@@ -379,7 +388,7 @@ pub fn layout(
         .w = @floatFromInt(options.width),
         .h = @floatFromInt(options.height),
     };
-    const scale = scaleFor(options.height);
+    const scale = scaleFor(options.height) * options.enlarged;
 
     if (rootOf(world)) |root| {
         const screen = world.getComponent(root, components.Screen).?;
@@ -510,7 +519,7 @@ fn walk(
                 .column => .column,
                 .row => .row,
             },
-            .save_slots, .level_select, .credits => .list,
+            .save_slots, .level_select, .credits, .settings_page => .list,
             else => .absolute,
         };
         try walk(allocator, world, entity, index, out.items[index].content, own_layout, depth + 1, scale, options, out);
@@ -548,7 +557,7 @@ fn rowHeight(slots: *const components.SaveSlots, theme: *const Theme) f32 {
 const ListRows = struct { height: f32, gap: f32, span: usize };
 
 /// The rows of whichever list widget `entity` is (a `SaveSlots`, a
-/// `LevelSelect`, a `Credits`).
+/// `LevelSelect`, a `Credits`, a `SettingsPage`).
 fn listRowsOf(world: *const World, entity: Entity, theme: *const Theme) ListRows {
     if (world.getComponent(entity, components.SaveSlots)) |slots| {
         return .{ .height = rowHeight(slots, theme), .gap = slots.gap, .span = slots.rowSpan() };
@@ -558,6 +567,9 @@ fn listRowsOf(world: *const World, entity: Entity, theme: *const Theme) ListRows
     }
     if (world.getComponent(entity, components.Credits)) |credits| {
         return .{ .height = credits.row_height, .gap = credits.gap, .span = credits.rowSpan() };
+    }
+    if (world.getComponent(entity, components.SettingsPage)) |page| {
+        return .{ .height = if (page.row_height > 0) page.row_height else theme.button_height, .gap = page.gap, .span = page.rowSpan() };
     }
     return .{ .height = theme.button_height, .gap = 0, .span = 1 };
 }
@@ -576,6 +588,7 @@ pub fn boxOf(world: *const World, entity: Entity) ?Box {
     if (world.getComponent(entity, components.LevelSelect)) |select| return ui_common.boxOf(select.*);
     if (world.getComponent(entity, components.Setting)) |setting| return ui_common.boxOf(setting.*);
     if (world.getComponent(entity, components.Credits)) |credits| return ui_common.boxOf(credits.*);
+    if (world.getComponent(entity, components.SettingsPage)) |page| return ui_common.boxOf(page.*);
     return null;
 }
 
@@ -599,7 +612,8 @@ fn sizeOf(world: *const World, entity: Entity, parent: Rect, scale: f32, theme: 
     };
     if (world.getComponent(entity, components.SaveSlots) != null or
         world.getComponent(entity, components.LevelSelect) != null or
-        world.getComponent(entity, components.Credits) != null)
+        world.getComponent(entity, components.Credits) != null or
+        world.getComponent(entity, components.SettingsPage) != null)
     {
         // As tall as what it shows (the most it WILL show, before it is
         // filled in), so a title's column is laid out around the real list.
@@ -744,7 +758,7 @@ fn describe(
         },
         // Its rows are buttons of their own; the widget draws only the
         // editor's placeholder, below.
-        .save_slots, .level_select, .setting, .credits => {},
+        .save_slots, .level_select, .setting, .credits, .settings_page => {},
     }
     if (kind == .save_slots) {
         const slots = world.getComponent(entity, components.SaveSlots).?;
@@ -773,6 +787,7 @@ fn describe(
             break :blk if (setting.expanded) null else setting.getLabel();
         },
         .credits => if (world.getComponent(entity, components.Credits).?.expanded) null else "Credits",
+        .settings_page => if (world.getComponent(entity, components.SettingsPage).?.expanded) null else "Settings",
         else => null,
     };
     if (placeholder) |line| {

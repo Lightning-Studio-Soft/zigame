@@ -144,7 +144,10 @@ test "a watched recording steps the same game the replay op re-runs, to the same
     defer Session.freeReplayResult(allocator, result);
 
     // What the window does with --watch, tick by tick (`runWindowed`): the
-    // recording's scene and screens, then each frame's rows and one step.
+    // recording's scene and screens, then each frame's rows and one step. It
+    // flashes as much as whoever looks at it wants.
+    const theirs = try game.session.ops().playerSettings(allocator, .{ .option = "flash", .value = "0" });
+    theirs.deinit();
     try standalone.startWatching(game.session, &recording);
     const start_x = try game.playerX();
     while (game.session.frame <= recording.lastFrame()) {
@@ -153,6 +156,7 @@ test "a watched recording steps the same game the replay op re-runs, to the same
     }
     try std.testing.expectEqual(result.frames, game.session.frame);
     try std.testing.expectEqual(result.final_digest, game.session.stateDigest());
+    try std.testing.expectEqual(@as(f32, 0), game.session.world.viewer.flash);
     // …and the recording moved the player: two idle worlds would agree too.
     try expect(@abs(try game.playerX() - start_x) > 0.5);
 }

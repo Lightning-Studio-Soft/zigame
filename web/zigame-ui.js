@@ -102,8 +102,138 @@ function strokeBox(context, rect, rgba, thickness, radius) {
   context.stroke();
 }
 
+// ---- Buttons between the letters (docs/CONTROLS.md -> "Button prompts") ----
+// A key or a button in a line is a few characters of Unicode's private range
+// (src/ui/button_run.zig). The frame's `pictures` says what each of them is made
+// of (src/ui/button_picture.zig), in units of the letters' height, so this page
+// draws the shapes the native overlay draws (src/gpu/button_pictures.zig). A line
+// with none is measured and painted as it always was.
+
+const pictureChars = /[\uE0A0-\uE0BE][\uE0C0-\uE0DF]?[^\uE000-\uF8FF]*\uE0BF/gu;
+
+/** A line as its words and pictures in order; null when it has no picture. */
+function piecesOf(line, pictures) {
+  if (!pictures || !line.includes("\uE0BF")) return null;
+  const pieces = [];
+  let from = 0;
+  for (const found of line.matchAll(pictureChars)) {
+    const picture = Object.hasOwn(pictures, found[0]) ? pictures[found[0]] : null;
+    if (!picture) continue;
+    if (found.index > from) pieces.push({ words: line.slice(from, found.index) });
+    pieces.push({ picture });
+    from = found.index + found[0].length;
+  }
+  if (pieces.length === 0) return null;
+  if (from < line.length) pieces.push({ words: line.slice(from) });
+  return pieces;
+}
+
+/** How much the letters on a picture stretch it, in units. */
+function stretchOf(context, picture, size) {
+  if (!picture.legend || !picture.ops.some(([kind]) => kind === "letters")) return 0;
+  return Math.max(0, (context.measureText(picture.legend).width / size) * picture.letters + picture.room - picture.width);
+}
+
+/** The room a picture takes in its line, in pixels. */
+const advanceOf = (context, picture, size) => (picture.width + stretchOf(context, picture, size) + 2 * picture.margin) * size;
+
+/** How wide a line is at the context's font, which is `size` pixels. */
+function measureLine(context, line, size, pictures) {
+  const pieces = piecesOf(line, pictures);
+  if (!pieces) return context.measureText(line).width;
+  return pieces.reduce((sum, piece) => sum + (piece.picture ? advanceOf(context, piece.picture, size) : context.measureText(piece.words).width), 0);
+}
+
+/** The colours of a picture among words of `color`: what stands out on it is near black or near white. */
+function inksOf(color) {
+  const paper = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2] > 0.5 ? 18 / 255 : 246 / 255;
+  return { ink: color, paper: [paper, paper, Math.min(1, paper + 4 / 255), color[3]], faint: [color[0], color[1], color[2], color[3] / 2] };
+}
+
+/**
+ * One picture, its corner at `left`, `top`. With `solid` its outline is filled in
+ * with that colour, `grow` pixels larger, and nothing is on it: a shadow, an
+ * outline and a glow are the button's, not its letters'.
+ */
+function paintPicture(context, picture, left, top, style, { solid = null, grow = 0 } = {}) {
+  const { size } = style;
+  const wider = stretchOf(context, picture, size);
+  const middle = picture.width / 2;
+  const px = (x) => left + (Math.abs(x - middle) < 0.001 ? x + wider / 2 : x > middle ? x + wider : x) * size;
+  const py = (y) => top + y * size;
+  const inks = inksOf(style.color);
+  context.save();
+  context.lineJoin = solid ? "round" : "miter";
+  for (const [kind, tone, ...at] of picture.ops) {
+    if (solid && (tone === "paper" || kind === "letters")) continue;
+    context.fillStyle = css(solid ?? inks[tone]);
+    context.strokeStyle = context.fillStyle;
+    context.lineWidth = 2 * grow;
+    context.beginPath();
+    if (kind === "letters") {
+      context.font = fontFor(style.face, Math.max(6, Math.round(size * picture.letters)), true);
+      const { height, baseline } = metrics(context);
+      const width = context.measureText(picture.legend).width;
+      if (picture.legend) context.fillText(picture.legend, px(at[0]) - width / 2, py(at[1]) - height / 2 + baseline);
+      continue;
+    }
+    if (kind === "box") {
+      const [x0, y0, x1, y1, upper, lower] = at;
+      const w = px(x1) - px(x0);
+      const h = py(y1) - py(y0);
+      const most = Math.min(w, h) / 2;
+      const [up, low] = [Math.min(upper * size, most), Math.min(lower * size, most)];
+      context.roundRect(px(x0), py(y0), w, h, [up, up, low, low]);
+    } else {
+      const [closed, thickness, points] = kind === "line" ? [at[0], at[1], at.slice(2)] : [true, 0, at];
+      for (let index = 0; index + 1 < points.length; index += 2) context[index === 0 ? "moveTo" : "lineTo"](px(points[index]), py(points[index + 1]));
+      if (closed) context.closePath();
+      if (kind === "line") {
+        context.lineWidth = Math.max(1, thickness * size) + 2 * grow;
+        context.stroke();
+        continue;
+      }
+    }
+    context.fill();
+    if (grow > 0) context.stroke();
+  }
+  context.restore();
+}
+
+/** `paintLine` for a line with pictures: all of its shadows, then all of its outlines, then the line. */
+function paintPieces(context, pieces, x, y, style) {
+  const { height, baseline } = metrics(context);
+  const plain = { color: style.color, face: style.face, size: style.size };
+  const passes = [
+    style.shadow > 0 && visible(style.shadowColor) && { dx: style.shadow, words: { ...plain, color: style.shadowColor }, solid: style.shadowColor },
+    style.outline > 0 && visible(style.outlineColor) && { dx: 0, words: { ...plain, outline: style.outline, outlineColor: style.outlineColor }, solid: style.outlineColor, grow: style.outline },
+    { dx: 0, words: plain, solid: style.filled ? style.color : null },
+  ];
+  for (const pass of passes) {
+    if (!pass) continue;
+    let pen = x;
+    for (const { words, picture } of pieces) {
+      if (!picture) {
+        paintLine(context, words, pen + pass.dx, y + pass.dx, pass.words);
+        pen += context.measureText(words).width;
+        continue;
+      }
+      // On whole pixels, as natively, or its straight edges blur.
+      const left = Math.round(pen + picture.margin * style.size);
+      const top = Math.round(y - baseline + (height - picture.height * style.size) / 2);
+      paintPicture(context, picture, left + pass.dx, top + pass.dx, style, pass);
+      pen += advanceOf(context, picture, style.size);
+    }
+  }
+}
+
 /** hud_dvui's `paintLine`: the shadow, the outline stroked with round joins, then the text. */
 function paintLine(context, text, x, y, style) {
+  const pieces = piecesOf(text, style.pictures);
+  if (pieces) {
+    paintPieces(context, pieces, x, y, style);
+    return;
+  }
   if (style.shadow > 0 && visible(style.shadowColor)) {
     context.fillStyle = css(style.shadowColor);
     context.fillText(text, x + style.shadow, y + style.shadow);
@@ -140,8 +270,13 @@ function withGlow(context, widget, paint) {
   context.restore();
 }
 
+/** A paragraph's words and the spaces between them; a picture is never broken, whatever is on it. */
+const wordsOf = (paragraph) => (paragraph.includes("\uE0BF")
+  ? paragraph.match(/(?:[\uE0A0-\uE0BE][^\uE0BF]*\uE0BF|\S)+|\s+/gu) ?? []
+  : paragraph.split(/(\s+)/));
+
 /** Greedy word wrap measured in the face (hud_dvui's `textLines`). */
-function wrapLines(context, text, width) {
+function wrapLines(context, text, width, size, pictures) {
   const out = [];
   for (const paragraph of text.split("\n")) {
     if (!Number.isFinite(width)) {
@@ -149,9 +284,9 @@ function wrapLines(context, text, width) {
       continue;
     }
     let line = "";
-    for (const word of paragraph.split(/(\s+)/)) {
+    for (const word of wordsOf(paragraph)) {
       const candidate = line + word;
-      if (line.trim() !== "" && context.measureText(candidate).width > width) {
+      if (line.trim() !== "" && measureLine(context, candidate, size, pictures) > width) {
         out.push(line.trimEnd());
         line = word.trimStart();
       } else {
@@ -164,23 +299,24 @@ function wrapLines(context, text, width) {
 }
 
 /** A widget's text in its box: wrapped, centred vertically, aligned by `align_x`, clipped. */
-function drawLabel(context, widget, alignX) {
+function drawLabel(context, widget, alignX, pictures) {
   const [x, y, w, h] = widget.rect;
   if (!widget.text || w <= 0 || h <= 0) return;
   context.save();
   context.font = fontFor(widget.font, widget.text_size, widget.bold);
   context.textBaseline = "alphabetic";
-  const lines = wrapLines(context, widget.text, widget.wrap ? w : Infinity);
+  const size = Math.max(1, Math.round(widget.text_size));
+  const lines = wrapLines(context, widget.text, widget.wrap ? w : Infinity, size, pictures);
   const { height, baseline } = metrics(context);
   const top = y + Math.max(0, (h - height * lines.length) / 2);
   const paintLines = (style) => lines.forEach((line, number) => {
-    const measured = context.measureText(line).width;
+    const measured = measureLine(context, line, size, pictures);
     const lineTop = top + number * height;
     if (lineTop >= y + h) return;
-    paintLine(context, line, x + alignX * Math.max(0, w - measured), lineTop + baseline, style);
+    paintLine(context, line, x + alignX * Math.max(0, w - measured), lineTop + baseline, { ...style, pictures, size, face: widget.font });
   });
   // The glow first, outside the box's clip so it can spread past it.
-  withGlow(context, widget, () => paintLines({ color: widget.glow_color, outline: widget.outline, outlineColor: widget.glow_color }));
+  withGlow(context, widget, () => paintLines({ color: widget.glow_color, outline: widget.outline, outlineColor: widget.glow_color, filled: true }));
   context.beginPath();
   context.rect(x, y, w, h);
   context.clip();
@@ -261,12 +397,13 @@ export function paintUi(context, frame, images = new Map(), { labels = true, wid
   context.textBaseline = "alphabetic";
   for (const label of labels ? frame.labels : []) {
     context.font = fontFor(label.font, label.size, label.bold);
-    const width = context.measureText(label.text).width;
+    const width = measureLine(context, label.text, label.size, frame.pictures);
     const { height, baseline } = metrics(context);
     const x = label.x - label.align_x * width;
     const y = label.y - label.align_y * height;
     paintLine(context, label.text, x, y + baseline, {
       color: label.color, outline: label.outline, outlineColor: label.outline_color, shadow: label.shadow, shadowColor: label.shadow_color,
+      pictures: frame.pictures, size: label.size, face: label.font,
     });
   }
   for (const widget of widgets ? frame.widgets : []) {
@@ -292,14 +429,14 @@ export function paintUi(context, frame, images = new Map(), { labels = true, wid
       case "button":
         fillBox(context, widget.rect, widget.color, widget.radius);
         if (widget.focused && widget.border > 0) strokeBox(context, widget.rect, widget.border_color, widget.border, widget.radius);
-        drawLabel(context, widget, 0.5);
+        drawLabel(context, widget, 0.5, frame.pictures);
         break;
       case "text":
-        drawLabel(context, widget, widget.align_x);
+        drawLabel(context, widget, widget.align_x, frame.pictures);
         break;
       case "save_slots":
         if (widget.border > 0) strokeBox(context, widget.rect, widget.border_color, widget.border, widget.radius);
-        drawLabel(context, widget, widget.align_x);
+        drawLabel(context, widget, widget.align_x, frame.pictures);
         break;
       default:
         break;

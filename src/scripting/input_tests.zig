@@ -47,6 +47,49 @@ test "key names are case-insensitive and axes default to zero" {
     try expectApprox(@as(f32, 0.0), snapshot.axis("Horizontal"), 1e-6);
 }
 
+test "actions written in one order are each found at once, and in any order are the same" {
+    const names = [_][]const u8{ "jump", "Fire", "crouch", "map", "dash" };
+    var lent: [4]input_mod.KeyState = @splat(.{});
+    // A table that is nearly full: some of the rows are its own, some lent.
+    var plain: InputSnapshot = .{};
+    var filler: [8]u8 = undefined;
+    for (0..input_mod.inline_actions - 2) |index| try plain.setAction(try std.mem.print(&filler, "a{d}", .{index}), false);
+    var quick = plain;
+    plain.lend(.{ .actions = &lent });
+    var quick_lent: [4]input_mod.KeyState = @splat(.{});
+    quick.lend(.{ .actions = &quick_lent });
+
+    const orders = [_][5]usize{ .{ 0, 1, 2, 3, 4 }, .{ 0, 1, 2, 3, 4 }, .{ 4, 2, 0, 3, 1 }, .{ 0, 1, 2, 3, 4 } };
+    for (orders, 0..) |order, frame| {
+        var place: usize = 0;
+        for (order, 0..) |which, turn| {
+            const down = (which + frame) % 3 == 0;
+            try plain.setAction(names[which], down);
+            try quick.setNextAction(&place, names[which], down);
+            // From the second frame on nothing is searched for: the row is
+            // the one behind the last.
+            if (frame == 1) try expect(turn == 0 or place == input_mod.inline_actions - 2 + turn + 1);
+        }
+        for (names) |name| {
+            try expect(plain.actionDown(name) == quick.actionDown(name));
+            try expect(plain.actionPressed(name) == quick.actionPressed(name));
+            try expect(plain.actionReleased(name) == quick.actionReleased(name));
+        }
+        // What a menu took stays up until it is let go, whoever writes it.
+        plain.latchAction("jump");
+        quick.latchAction("JUMP");
+        try expect(!quick.actionDown("jump"));
+        plain.endFrame();
+        quick.endFrame();
+    }
+    var place: usize = 99;
+    try std.testing.expectError(error.TooManyActions, for (0..8) |index| {
+        quick.setNextAction(&place, try std.mem.print(&filler, "b{d}", .{index}), true) catch |err| break err;
+    } else {});
+    const long_name: [input_mod.max_name_len + 1]u8 = @splat('K');
+    try std.testing.expectError(error.NameTooLong, quick.setNextAction(&place, &long_name, true));
+}
+
 test "a name that is too long or a full table is an error, not a corruption" {
     var snapshot: InputSnapshot = .{};
     var long_name: [input_mod.max_name_len + 1]u8 = @splat('K');

@@ -129,6 +129,7 @@ pub const folders = [_]Folder{
     } },
     .{ .target = "project_json", .seeds = &.{
         seed("project_json", "empty.json"),
+        seed("project_json", "controllers.json"),
         seed("project_json", "every-section.json"),
         seed("project_json", "sandbox3d.json"),
     } },
@@ -148,6 +149,12 @@ pub const folders = [_]Folder{
     .{ .target = "strings", .seeds = &.{
         seed("strings", "empty.json"),
         seed("strings", "table.json"),
+    } },
+    .{ .target = "subtitles", .seeds = &.{
+        seed("subtitles", "empty.json"),
+        seed("subtitles", "two-names.json"),
+        seed("subtitles", "voices.json"),
+        seed("subtitles", "what-is-wrong.json"),
     } },
     .{ .target = "save", .seeds = &.{
         seed("save", "repro-entity-id-16777217.json"),
@@ -222,6 +229,11 @@ pub const folders = [_]Folder{
         seed("progress", "levels-and-settings.json"),
         seed("progress", "refused-future-version.json"),
         seed("progress", "repro-score-1e308.json"),
+    } },
+    .{ .target = "player_settings", .seeds = &.{
+        seed("player_settings", "empty.json"),
+        seed("player_settings", "two-players.json"),
+        seed("player_settings", "what-is-no-setting.json"),
     } },
     .{ .target = "draco", .seeds = &.{
         seed("draco", "breaker-creases-normals.drc"),

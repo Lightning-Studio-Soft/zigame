@@ -103,6 +103,11 @@ pub const InputKind = enum {
     gamepad_axis,
     /// A gamepad button by name, treated like a key.
     gamepad_button,
+    /// A named action itself, whatever its buttons, its trigger and its
+    /// contexts.
+    action_state,
+    /// A named axis action held at `value`, the same way.
+    action_axis,
 };
 
 /// How long an injection lasts.
@@ -130,6 +135,14 @@ pub const RumbleRequest = struct {
     /// Whose controllers, when `pad` does not say; null is player 1 (all of
     /// them in a one-player game).
     player: ?u8 = null,
+    /// The small motors in the triggers, 0 … 1, on a controller that has them.
+    left: f32 = 0,
+    right: f32 = 0,
+    /// A pattern by its name (`runtime/rumble_patterns.zig`, or one of
+    /// `input.rumbles`), in place of the numbers above; empty is none.
+    pattern: []const u8 = "",
+    /// How much of the pattern: 0 … 1.
+    strength: f32 = 1,
 };
 
 /// `controllers`: which controller drives which of the people at this machine
@@ -217,7 +230,8 @@ pub const InjectInputRequest = struct {
     /// Pointer position in preview pixels (`mouse_move`, `mouse_button`).
     x: f32 = 0,
     y: f32 = 0,
-    /// Axis value for `gamepad_axis`, conventionally -1 … 1.
+    /// The value of a `gamepad_axis` or an `action_axis`, conventionally
+    /// -1 … 1.
     value: f32 = 0,
     /// Which player slot takes it, from 1 (docs/NETWORKING.md → "Players");
     /// `InvalidField` past the session's slots.

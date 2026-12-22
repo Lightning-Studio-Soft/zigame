@@ -4,6 +4,8 @@
 //! Part of the ops contract, split out of `api.zig`, which re-exports every public name here:
 //! callers say `api.<Name>`.
 const api = @import("../api.zig");
+const action_extras = @import("../../runtime/action_extras.zig");
+const pad_settings = @import("../../runtime/pad_settings.zig");
 
 const Entity = api.Entity;
 
@@ -37,6 +39,34 @@ pub const InputAction = struct {
     /// What the action reads RIGHT NOW, so an `/input` sheet can show a
     /// binding lighting up while a person holds it.
     value: f32,
+    /// When it counts and how far it goes: its trigger, combo, contexts and
+    /// the shape of its stick; only what is not the default is there.
+    extras: action_extras.Extras = .{},
+};
+
+/// One context of the input map (`input.contexts`, docs/PROJECT_FORMAT.md ->
+/// "Contexts"). Free a list of these with `Session.freeInputContexts`.
+pub const InputContextInfo = struct {
+    name: []const u8,
+    /// The higher one that is on has an input both want.
+    priority: i16,
+    /// It is on when play starts.
+    on: bool,
+    /// While it is on, every one of a lower priority is off.
+    alone: bool,
+    /// It is on while a screen has the input.
+    menus: bool,
+    /// It is on for player 1 right now.
+    now: bool,
+};
+
+/// Declare or change one context; what is null stays as it is.
+pub const InputContextChange = struct {
+    name: []const u8,
+    priority: ?i16 = null,
+    on: ?bool = null,
+    alone: ?bool = null,
+    menus: ?bool = null,
 };
 
 /// Rebind one action in `project.json`. Every list is optional and REPLACES
@@ -78,6 +108,19 @@ pub const SetInputMapRequest = struct {
     /// 8; empty puts the defaults back (`ui_accept`, `ui_join_start`: A,
     /// Start, Enter, Space, a click). A whole request too.
     join_actions: ?[]const []const u8 = null,
+    /// Which actions a player of this game has (`input.controls`): what the
+    /// controls page lists and a touch screen has a button for. Empty: every
+    /// action again. A whole request too.
+    controls: ?[]const []const u8 = null,
+    /// When the action counts and how far it goes: a trigger, a combo, its
+    /// contexts, a curve. What is null stays.
+    extras: action_extras.Extras = .{},
+    /// A context to declare or change, or with `remove` to delete. A whole
+    /// request too.
+    context: ?InputContextChange = null,
+    /// What the project says of its controllers: a rumble pattern, what a lost
+    /// one does, joining during play. A whole request too.
+    pads: pad_settings.Change = .{},
 };
 
 // ─── Screens, the theme and the strings table (docs/UI.md) ─────────────────

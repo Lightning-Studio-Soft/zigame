@@ -85,6 +85,26 @@ test "the camera is the active one with the highest priority, lowest id on a tie
     try expectEqual(@as(f32, 5), view.position[2]);
 }
 
+test "a tag shakes as little as the picture does, and what a script asks for with the game" {
+    var built = try scene();
+    defer built.world.deinit();
+    const world = &built.world;
+    const point = math.Vec{ 0.5, 0.5, 0, 1 };
+    const still = world_label.projectPoint(world, point, 1280, 720).?;
+    const camera = world.entitiesWith(components.CameraComponent)[0];
+    world.getComponentMut(camera, components.CameraComponent).?.triggerShake(0.5, 1);
+    world.getComponentMut(camera, components.CameraComponent).?.tickShake(0.05);
+    const tagged = try world.createEntity();
+    try world.setComponent(tagged, components.Transform, .{ .position = point });
+    const whole = world_label.place(world, tagged, 1280, 720).?;
+    try expect(@abs(whole.x - still.x) > 5);
+    // Whoever looks wants none of it: the tag stands where the picture does.
+    world.viewer.shake = 0;
+    try expectEqual(still.x, world_label.place(world, tagged, 1280, 720).?.x);
+    // A script's answer is the same on every machine.
+    try expectEqual(whole.x, world_label.projectPoint(world, point, 1280, 720).?.x);
+}
+
 test "an orthographic camera places a tag too" {
     var built = try scene();
     defer built.world.deinit();

@@ -63,6 +63,10 @@ pub const Instance = struct {
     captures_input: bool = true,
     /// Nothing has been focused yet, so the first layout picks a widget.
     focus_seeded: bool = false,
+    /// How much larger it is shown than its maker drew it (`enlarge.zig`), and
+    /// for which window and wish that was found.
+    enlarged: f32 = 1,
+    enlarged_for: ?struct { width: u32, height: u32, wanted: f32 } = null,
 
     pub fn name(self: *const Instance) []const u8 {
         return self.name_buffer[0..self.name_len];
@@ -110,6 +114,7 @@ pub const Instance = struct {
 pub const Hooks = struct {
     sound: ?reactions.Sound = null,
     rumble: ?reactions.RumbleHook = null,
+    pad_light: ?reactions.RumbleHook = null,
 };
 
 /// What one screen's frame did, handed back to the host to perform.
@@ -457,6 +462,7 @@ fn drain(
         .game_bus = game_bus,
         .sound = outcome.hooks.sound,
         .rumble = outcome.hooks.rumble,
+        .pad_light = outcome.hooks.pad_light,
     };
     reactions.run(&ctx);
     const picked = save_slots.react(&ctx, instance.bus.queue.items, back);

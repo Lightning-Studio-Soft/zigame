@@ -236,6 +236,8 @@ ranges. Only their described fields reach Lua; the struct's runtime state does n
 | `PlayerController` | `preset` (`"platformer"`/`"top_down"`/`"first_person"`/`"third_person"`), `speed`, `acceleration`, `air_control`, `jump_height`, `coyote_time`, `jump_buffer`, `variable_jump`, `jump_cut`, `rotate_to_move`, `turn_speed`, `look_sensitivity`, `pitch_min`/`pitch_max`, `enabled`, the six `*_action` names, `crouch_speed` + `reactions` — drives a `CharacterBody` from the input map; emits `jumped` and `moved` |
 | `Persist` | `key` (string), `active` (bool) — this entity is part of a saved game (docs/PROJECT_FORMAT.md → "Saves") |
 | `PlayerSlot` | `slot` (int, 1…16) — which player drives this entity: the slot `zigame.input.player(n)` reads and a network peer is given (docs/NETWORKING.md → "Players") |
+| `SettingsPage` | `pages` (string: which, commas between), `player`, `rows` (ints), `row_height`, `gap` (numbers), `back_button` (bool), where it is as any widget + `reactions` — the player's own controls and options as a page; emits `click` and `focus` (docs/CONTROLS.md → "The controls page") |
+| `InputContext` | `on`, `off` (strings), `player` (int) — which contexts of the input map are on for a player, by name with commas between (docs/PROJECT_FORMAT.md → "Contexts") |
 | `SaveTrigger` | `slot` (string), `mode` (`"save"`/`"load"`), `size`/`offset` (vec3), `filter_tag` (string), `cooldown`, `now`, `enabled` (bools) + `reactions` — a save point you walk into; emits `saved` / `loaded` |
 | `Prefab` | `source` (string), `root` (entity), `local` (int) — which prefab instance this entity belongs to (docs/PROJECT_FORMAT.md → "Prefabs"). Read it; do not write it — `make_prefab` and `instantiate` do |
 | `AudioSource` | `clip` (string), `bus` (a **name**: `"sfx"`, `"music"`, `"ui"`, `"voice"` or one the project declares), `load` (`"decode"`/`"stream"`), `volume`, `pitch`, `pan`, `looping`, `play_on_start`, `spatial`, `attenuation`, `min_distance`, `max_distance`, `rolloff`, `doppler_factor` — docs/AUDIO.md |
@@ -724,22 +726,46 @@ script, and a recorded session survives the rebinding.
 | `zigame.input.set_cursor_locked(on)` | capture the mouse for looking around, and let it go; a screen that captures input frees it while it is up. In the editor the lock waits for a click on the playing picture, and `Esc` gives the mouse back without reaching the game (docs/EDITOR.md → "Play and test") |
 | `zigame.input.set_cursor_visible(on)` | show or hide the pointer |
 | `zigame.input.player(n)` | **player slot `n`'s** input (1 … 16): a table with the same `action`, `pressed`, `released`, `axis` and `down`, read from that slot's own state; `player(1)` is what `zigame.input` reads (docs/NETWORKING.md → "Players") |
-| `zigame.input.rumble([low [, high [, seconds [, pad]]]])` | shake player 1's controller: motors 0…1, seconds 0…10; `player(2).rumble(low, high, seconds)` shakes player 2's |
+| `zigame.input.rumble(pattern [, strength [, pad]])` or `zigame.input.rumble([low [, high [, seconds [, pad]]]])` | shake player 1's controller: a pattern by its name (`hit`, `explosion`, one of the project's), or motors 0…1 and seconds 0…10; `player(2).rumble("hit")` shakes player 2's |
+| `zigame.input.feel(action [, kind [, numbers]])` | how the trigger behind an action pushes back from now on: `"resist"`, `"weapon"`, `"buzz"` or `"none"`, with `{ from, to, strength, hertz }`; no kind is as `project.json` says again (docs/PROJECT_FORMAT.md → "Triggers"). `player(2).feel(…)` is player 2's |
+| `zigame.input.light([color [, seconds]])` | the light of player 1's controller, `"#ff3300"`: until another, or for up to 60 seconds; nothing is the player's own again (docs/PROJECT_FORMAT.md → "The light"). `player(2).light(…)` is player 2's |
 | `zigame.input.local_players([n])` | how many people play at this machine; with `n` (1 … 8), that many do from here on, each on their own controller (docs/PROJECT_FORMAT.md → "Gamepads") |
 | `zigame.input.controllers()` | every controller there has been: `{ number, name, player, connected }`, `player` 0 for nobody's. Empty in a network match |
+| `zigame.input.device([player])` | what a player pressed last: `"keyboard"`, `"xbox"`, `"playstation"`, `"nintendo"`, `"deck"` or `"touch"`, which is what `{action:jump}` in a text is drawn for (docs/CONTROLS.md → "Button prompts"). `"keyboard"` in a match whose machines all compute the same |
 | `zigame.input.move_controller(number, player)` | give a controller to another player (0: nobody); false when there is no such controller or player |
 | `zigame.input.seats()` | who holds each player's seat: one row a player from 1, `{ player, device, name }` — `device` 0 for the keyboard (and a phone's touch controls), else the controller's number; an empty seat has only `player` |
+| `zigame.input.enter_context(name)` / `zigame.input.leave_context(name)` | turn a context of the input map on and off for this player: what the buttons do while driving (docs/PROJECT_FORMAT.md → "Contexts"); a name the map has not is a script error with the ones it has |
+| `zigame.input.in_context(name)` / `zigame.input.contexts()` | whether one is on; the names of all that are |
 | `zigame.input.joining()` | the join screen is up: seats are being picked and no player's input reaches the game |
 | `zigame.input.join()` | put the join screen up now, every seat empty (a "pick seats again" button); false with one player or in a network match |
+| `zigame.input.leave(player)` | that player goes: what drove them is nobody's until a join button on it takes a place again (docs/PROJECT_FORMAT.md → "Joining during play"); false when nobody was there, with one player and in a network match |
 
-A title screen that picks "Two players", and a game that pauses when a controller
-is pulled out:
+A title screen that picks "Two players", and a game that notices when a controller is
+pulled out (one that only has to wait for it needs no script: `"lost_controller": "pause"`,
+docs/PROJECT_FORMAT.md → "A controller that is gone"):
 
 ```lua
 zigame.on("two_players", function() zigame.input.local_players(2) end)
 zigame.on("controller_left", function(event)   -- event.value: the controller's number
   zigame.ui.show("pause")
 end)
+```
+
+A game people come to and leave as it runs (`"drop_in": true`, docs/PROJECT_FORMAT.md → "Joining
+during play") makes a hero for each and takes it away again:
+
+```lua
+local heroes = {}
+zigame.on("player_joined", function(event)     -- event.value: the player, from 1
+  local hero = zigame.world.spawn_prefab("prefabs/hero.json", { event.value * 2, 1, 0 })
+  hero:set("PlayerSlot", { slot = event.value })
+  heroes[event.value] = hero
+end)
+zigame.on("player_left", function(event)
+  if heroes[event.value] then heroes[event.value]:destroy_tree() end
+  heroes[event.value] = nil
+end)
+zigame.on("leave_game", function() zigame.input.leave(2) end)   -- a pause menu's "Player 2: leave"
 ```
 
 In a person's window, a game that becomes two players goes to the **join screen**
@@ -768,6 +794,21 @@ function on_update(self, dt)
 end
 ```
 
+**A tap, a hold, a double tap or a combo is an action like any other.** The map says when its
+buttons count (docs/PROJECT_FORMAT.md → "Tap, hold and the others"), so a script reads
+`pressed("throw")` and never counts frames. **What a button does by what the player is doing** is a
+context: the script that knows they got in says so, and every action of that context has its buttons
+from the next step.
+
+```lua
+function on_update(self, dt)
+  local input = zigame.input.player(self:get("PlayerSlot").slot)
+  if input.pressed("use") and near_the_car(self) then input.enter_context("driving") end
+  if input.pressed("get_out") then input.leave_context("driving") end   -- an action of "driving"
+  if input.pressed("fireball") then zigame.emit("fireball") end         -- down, down+right, right, punch
+end
+```
+
 The twelve actions every project gets without configuring anything are in
 docs/PROJECT_FORMAT.md; the ones a script reaches for most are `Horizontal` and
 `Vertical` (−1, 0 or 1 from the keyboard, anything in between from a stick),
@@ -778,8 +819,8 @@ from the same input map: `zigame.input` is slot 1 and `zigame.input.player(n)` t
 others, so a script that drives player 2's entity reads
 `zigame.input.player(2).axis("Horizontal")` — or, generically, the slot its
 `PlayerSlot` component names: `zigame.input.player(self:get("PlayerSlot").slot)`.
-The functions are the same five; `p.pressed("jump")` and `p:pressed("jump")` both
-work. A slot outside 1 … 16 is a script error naming the range. A play test drives a
+The functions are the same five and the four of the contexts; `p.pressed("jump")` and
+`p:pressed("jump")` both work. A slot outside 1 … 16 is a script error naming the range. A play test drives a
 slot with `t.player(2).press("right", 0.5)` and the agent with `inject_input`'s
 `player`; a `.replay` row records which slot a press was for (docs/TESTING.md →
 "Replays", docs/NETWORKING.md → "Players").
@@ -789,17 +830,24 @@ slot with `t.player(2).press("right", 0.5)` and the agent with `inject_input`'s
 ```lua
 zigame.on("hit", function(event)
   if event.source.id == self.id then
-    zigame.input.rumble(0.8, 0.4, 0.3)   -- heavy motor, light motor, seconds
+    zigame.input.rumble("hit")           -- a pattern by its name
   end
 end)
+zigame.input.rumble("explosion", 0.5)    -- half as strong
+zigame.input.rumble(0.8, 0.4, 0.3)       -- heavy motor, light motor, seconds
 zigame.input.rumble(0.6)                 -- both motors at 0.6 for 0.25 s
-zigame.input.rumble()                    -- 0.5 / 0.5 for 0.25 s
+zigame.input.rumble{ pattern = "shot", strength = 0.8, pad = 2 }
+zigame.input.rumble{ right = 1, seconds = 0.1 }   -- the right trigger alone
 ```
 
-One number drives both motors; missing ones default. `pad` (a 4th argument,
+The patterns are the engine's (`tap`, `bump`, `hit`, `hurt`, `shot`, `explosion`,
+`heartbeat`, `rattle`, `quake`, `win`, `lose`) and the project's own (`input.rumbles`,
+docs/PROJECT_FORMAT.md → "Rumble"). One number drives both motors; missing ones
+default. `pad` (the last argument,
 counted from 1) picks one controller; without it the rumble is player 1's, which
-in a one-player game is every connected controller. A value out of range is a script error that
-names the rule (`zigame.input.rumble: low is a strength from 0 to 1`), never a
+in a one-player game is every connected controller. A pattern there is none of and a value out of
+range are script errors that say what there is and name the rule (`zigame.input.rumble: low is a
+strength from 0 to 1`), never a
 silent clamp. **It returns nothing, on purpose**: whether a pad was plugged in is
 the host's business, and a script that could branch on it would make the same
 replay play differently on a desk with a controller. Every call is a `rumble`
@@ -818,6 +866,45 @@ In the editor the input reaches scripts only while the preview owns it (pointer
 over the preview or the preview clicked, and the scene playing); the standalone
 window (`zigame run`) always feeds it. Both feed the keyboard, every connected
 controller and the mouse's movement, and both apply the same map.
+
+## A player's own controls and options
+
+What the player changed for themselves, whoever's page they did it on
+(docs/CONTROLS.md). The engine's own pages need no script; these are for a game
+that draws its own, or shows something only to those who asked for it.
+
+| Function | What it does |
+| --- | --- |
+| `zigame.player.option(name [, value [, player]])` | what a player chose: true or false, a number, or a word (`"deutan"`); with `value`, that from now on. docs/CONTROLS.md lists the names; a wrong one, or a value it cannot be, is a script error |
+| `zigame.player.options([player])` | every option by its name |
+| `zigame.player.controls([wanted])` | the rows of the controls page: `{ name, actions, keyboard, pad, changed, once, clash, one_hand }`, the last one where this player's one hand finds it (docs/CONTROLS.md → "One hand"), the buttons in order. With `wanted`, a table, a control gets another key or button first: `control` (`"Jump"`, or the action `"jump"`) and `input` (`"K"`, `"Mouse2"`, `"west"`; `""` with `device` clears it), `slot` (2 for the second one), `way` when another control has it (`"swap"`, `"take"`, `"both"`), `once`, `reset`, `player`. A refusal leaves everything as it was and answers nil and why |
+| `zigame.player.listen(device [, player])` | "press a key" for a page of your own: ask it every frame while the page waits. nil until something was pressed on the `"keyboard"` (the mouse too) or the `"pad"`, then once its name, which `controls` takes as `input`; false when they gave up (Esc, Start, a tap on the glass, ten seconds). A frame without a call ends the wait, and no menu hears what is pressed in it |
+| `zigame.player.reset([what [, player]])` | back to the game as it is: `"controls"`, `"options"` or, with nothing, both |
+| `zigame.player.read_aloud(text [, { now = true }])` | say this to a player who has the menus read aloud (docs/CONTROLS.md → "Read aloud"): after what is being said, or instead of it. For what only the picture tells. Nothing for anybody else, and it answers nothing |
+| `zigame.subtitles.say(text [, options])` | a subtitle with no sound of its own (docs/AUDIO.md → "Subtitles"): `speaker`, `seconds` (as long as it takes to read when left out), `from`, an entity or a `{x, y, z}` it comes from. In the size and the box the player chose, and not shown to one who has subtitles off |
+| `zigame.subtitles.clear()` | the lines that are up go, and those of a sound that were still to come |
+
+```lua
+-- somebody across the room, for those who do not hear them too
+zigame.subtitles.say("Who is there?", { speaker = "Guard", from = guard })
+
+local rows, why = zigame.player.controls{ control = "Jump", input = "K" }
+if not rows then zigame.ui.set_text("keys", "Notice", why) end   -- K is "Map"'s already: …
+
+-- a row of our own page was clicked: what they press next is its key
+function on_update(self, dt)
+  if not self.asking then return end
+  local heard = zigame.player.listen("keyboard")
+  if heard then zigame.player.controls{ control = self.asking, input = heard, way = "swap" } end
+  if heard ~= nil then self.asking = nil end
+end
+```
+
+A script that asks is told the same in a replay: a recording holds what the
+players had changed when it began. In a lockstep or rollback match every machine
+must compute the same, so every option there answers the game's own value,
+`controls` is empty and `listen` gives up at once; in state sync a script hears
+of this machine's own player.
 
 ## Physics
 

@@ -835,4 +835,5 @@ pub const Live = struct {
 test {
     _ = @import("live_tests.zig");
     _ = @import("ws_live_tests.zig");
+    _ = @import("action_net_tests.zig");
 }

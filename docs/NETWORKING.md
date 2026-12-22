@@ -86,6 +86,15 @@ which is what makes the simulation a function of the frames alone. A networked g
 reads **actions**; a raw key (`zigame.input.down("Space")`, deprecated anyway) and the pointer
 never cross the wire.
 
+**A tap, a hold, a combo and a chord are worked out before the wire**, on the machine whose player
+pressed, from their own keys and in their own time: a frame says that `throw` went down, never that E
+has been held for 0.4 s. So they cost no byte more than the action they are (`zigame net simulate` of a
+game with nine actions, two players, 150 ms and 5 % loss: 2,998 bytes a second for each in lockstep and
+4,618 in state sync, with plain buttons and with taps, holds, double taps, repeats and contexts alike),
+a match that waits does not make a hold longer, and two players may have quite different keys. The
+**contexts** are the world's (`InputContext`, docs/PROJECT_FORMAT.md → "Contexts"): each machine reads
+those of the player it is in the match, the host's say in state sync.
+
 ## The determinism contract, as it applies here
 
 Lockstep and rollback only work if every machine computes the same bits from the same frames.

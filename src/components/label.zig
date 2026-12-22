@@ -235,6 +235,11 @@ pub const meta = component_meta.describe(Label, .{
 /// substituted into `display`, anything else drops its substitution. Cheap by
 /// construction — a label with no brace costs one scan of its bytes.
 pub fn resolveBindings(world: *World, table: ?Strings) void {
+    resolveWith(world, table, null);
+}
+
+/// `resolveBindings` with the buttons `{action:jump}` shows.
+pub fn resolveWith(world: *World, table: ?Strings, prompts: ?Prompts) void {
     for (world.entitiesWith(Label)) |entity| {
         const template = blk: {
             const label = world.getComponent(entity, Label) orelse continue;
@@ -268,7 +273,10 @@ pub fn resolveBindings(world: *World, table: ?Strings) void {
         var copy: [max_text_len + 1]u8 = undefined;
         const length = @min(keyed.len, max_text_len);
         @memcpy(copy[0..length], keyed[0..length]);
-        const shown = variables.resolve(world, copy[0..length], &buffer);
+        // A button's picture first: what is left is the game's variables.
+        var pictured: [max_text_len + 1]u8 = undefined;
+        const line = if (prompts) |hook| variables.substitute(copy[0..length], hook.ctx, hook.call, &pictured) else copy[0..length];
+        const shown = variables.resolve(world, line, &buffer);
         const current = world.getComponent(entity, Label) orelse continue;
         if (current.showsResolved(shown)) continue;
         world.getComponentMut(entity, Label).?.setResolved(shown);
@@ -281,6 +289,14 @@ pub fn resolveBindings(world: *World, table: ?Strings) void {
 pub const Strings = struct {
     ctx: *anyopaque,
     call: *const fn (ctx: *anyopaque, key: []const u8) ?[]const u8,
+};
+
+/// What `{action:jump}` shows: the button a player presses for it
+/// (docs/CONTROLS.md → "Button prompts"), written into `buffer`; null for any
+/// other name. The session fills it in (`reactions.Context.prompts`).
+pub const Prompts = struct {
+    ctx: *anyopaque,
+    call: *const fn (ctx: *anyopaque, name: []const u8, buffer: []u8) ?[]const u8,
 };
 
 /// The key a line names (`@play` -> `play`), or null. Spelled here as well as

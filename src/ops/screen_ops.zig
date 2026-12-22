@@ -15,9 +15,15 @@ const gameflow_ops = @import("gameflow_ops.zig");
 const net_ops = @import("net_ops.zig");
 const audio_ops = @import("audio_ops.zig");
 const input_ops = @import("input_ops.zig");
+const pad_ops = @import("pad_ops.zig");
+const player_ops = @import("player_ops.zig");
 const controller_ops = @import("controller_ops.zig");
 const join_ops = @import("join_ops.zig");
+const lost_pad_ops = @import("lost_pad_ops.zig");
 const save_ops = @import("save_ops.zig");
+const read_aloud_ops = @import("read_aloud_ops.zig");
+const settings_page_ops = @import("settings_page_ops.zig");
+const subtitle_ops = @import("subtitle_ops.zig");
 const tick_ops = @import("tick_ops.zig");
 const script_ops = @import("script_ops.zig");
 const reactions_mod = @import("../components/reactions.zig");
@@ -209,6 +215,12 @@ pub fn showScreenNamed(self: *Session, name: []const u8, toggle: bool) api.Error
         _ = try join_ops.show(self);
         return;
     }
+    // `controls` and `accessibility` the game does not list are the engine's.
+    if (settings_page_ops.isEngineScreen(self, name)) return settings_page_ops.show(self, name);
+    if (lost_pad_ops.isEngineScreen(self, name)) {
+        _ = try lost_pad_ops.showEngine(self);
+        return;
+    }
     const listed = components.screens_mod.find(&self.world) orelse
         return fail("show_screen", "this scene has no Screens component", error.NotFound);
     const row = listed.find(name) orelse
@@ -323,12 +335,18 @@ pub fn scriptUiSetText(ctx: *anyopaque, screen_name: []const u8, widget_name: []
 pub fn scriptUiGetText(ctx: *anyopaque, screen_name: []const u8, widget_name: []const u8, buf: []u8) ?[]const u8 {
     const self = from(ctx);
     const hit = findScreenWidget(self, screen_name, widget_name) orelse return null;
-    const text: []const u8 = if (hit.instance.world.getComponent(hit.entity, components.Text)) |widget|
+    var text: []const u8 = if (hit.instance.world.getComponent(hit.entity, components.Text)) |widget|
         widget.getText()
     else if (hit.instance.world.getComponent(hit.entity, components.Button)) |btn|
         btn.getText()
     else
         return null;
+    // Which button is drawn in it is this machine's own, and a script plays on
+    // every machine of a match and in a replay: it reads what was written.
+    if (ui.button_run.has(text)) text = if (hit.instance.world.getComponent(hit.entity, components.Text)) |widget|
+        widget.getTemplate()
+    else
+        hit.instance.world.getComponent(hit.entity, components.Button).?.getLabel();
     const n = @min(text.len, buf.len);
     @memcpy(buf[0..n], text[0..n]);
     return buf[0..n];
@@ -463,7 +481,9 @@ fn refreshSaveSlots(self: *Session, instance: *ui.Instance) void {
 /// Lay one screen out for a window size. The nodes borrow from the
 /// screen's world, so they are valid until it changes.
 pub fn layoutScreen(self: *Session, instance: *ui.Instance, width: u32, height: u32, out: *std.ArrayList(ui.layout.Node)) error{OutOfMemory}!void {
-    try ui.layout.layout(self.allocator, &instance.world, .{
+    if (width == 0 or height == 0) return;
+    var window: Window = .{ .instance = instance, .theme = &self.theme, .wide = @as(f32, @floatFromInt(width)) / ui.layout.scaleFor(height) };
+    var options: ui.layout.Options = .{
         .width = width,
         .height = height,
         .theme = &self.theme,
@@ -472,22 +492,74 @@ pub fn layoutScreen(self: *Session, instance: *ui.Instance, width: u32, height: 
         // deterministic, which is what a test and a lint need; a host that
         // draws with dvui measures with its own (docs/UI.md).
         .measure = ui.layout.syntheticMeasure(),
-    }, out);
+    };
+    options.enlarged = try enlargedFor(self, &window, options);
+    try ui.layout.layout(self.allocator, &instance.world, options, out);
 }
+
+/// **How much larger than its maker drew it a screen is shown**: what the
+/// player asked for, as far as everything on it stays whole (`ui/enlarge.zig`).
+/// Looked for from the top when the window or their wish is another; while the
+/// screen is up it only ever gets smaller, so a word that grows by a letter and
+/// loses it again does not move the page back and forth.
+fn enlargedFor(self: *Session, window: *Window, options: ui.layout.Options) error{OutOfMemory}!f32 {
+    const instance = window.instance;
+    const wanted = player_ops.textSize(self);
+    if (!(wanted > 1)) {
+        instance.enlarged_for = null;
+        instance.enlarged = 1;
+        _ = window.prepare(1);
+        return 1;
+    }
+    const known = if (instance.enlarged_for) |last| last.width == options.width and last.height == options.height and last.wanted == wanted else false;
+    instance.enlarged = try ui.enlarge.fitting(self.allocator, &instance.world, options, if (known) instance.enlarged else wanted, .{ .ctx = window, .call = Window.call });
+    instance.enlarged_for = .{ .width = options.width, .height = options.height, .wanted = wanted };
+    return instance.enlarged;
+}
+
+/// The window a screen is laid out for, in the screen's own pixels: as wide as
+/// it is, and as tall as every window is to a screen.
+const Window = struct {
+    instance: *ui.Instance,
+    theme: *const ui.Theme,
+    wide: f32,
+
+    /// The engine's own screens go by it.
+    fn prepare(self: *Window, larger: f32) bool {
+        lost_pad_ops.fit(self.instance, self.wide / larger);
+        return settings_page_ops.fit(self.instance, self.theme, self.wide / larger, ui.layout.reference_height / larger, larger);
+    }
+
+    fn call(ctx: *anyopaque, larger: f32) bool {
+        const self: *Window = @ptrCast(@alignCast(ctx));
+        return self.prepare(larger);
+    }
+};
 
 /// **Every widget this frame shows, in paint order**, for a `width` x
 /// `height` target: a UI scene's own layout (its bindings resolved) or,
-/// in a game scene, every shown screen bottom to top, then a scene
-/// transition's fade over all of it. The one presentation route: the GPU
-/// overlay (`gpu/screen_overlay.zig`) paints these and the web page paints
-/// the same list (`web/ui_frame.zig`), so no host has its own idea of
-/// where a button is. The nodes borrow from the worlds until they change.
+/// in a game scene, every shown screen bottom to top with the subtitles over
+/// the game's own, then a scene transition's fade over all of it. The one
+/// presentation route: the GPU overlay (`gpu/screen_overlay.zig`) paints these
+/// and the web page paints the same list (`web/ui_frame.zig`), so no host has
+/// its own idea of where a button is. The nodes borrow from the worlds until
+/// they change.
 pub fn presentationNodes(self: *Session, width: u32, height: u32, out: *std.ArrayList(ui.layout.Node)) error{OutOfMemory}!void {
     if (ui.layout.rootOf(&self.world) != null) {
         ui.bindings.resolve(&self.world, .{ .registry = &self.registry, .strings = &self.strings });
         try ui.layout.layout(self.allocator, &self.world, .{ .width = width, .height = height, .theme = &self.theme }, out);
+        try subtitle_ops.appendNodes(self, width, height, out);
     } else {
-        for (self.screens.shown()) |instance| try layoutScreen(self, instance, width, height, out);
+        // Under a screen that stops the game: its words wait there with it.
+        var said = false;
+        for (self.screens.shown()) |instance| {
+            if (instance.pauses_world and !said) {
+                try subtitle_ops.appendNodes(self, width, height, out);
+                said = true;
+            }
+            try layoutScreen(self, instance, width, height, out);
+        }
+        if (!said) try subtitle_ops.appendNodes(self, width, height, out);
     }
     // A scene transition covers everything, screens included: last.
     if (scene_ops.fadeNode(self, width, height)) |fade| try out.append(self.allocator, fade);
@@ -496,18 +568,22 @@ pub fn presentationNodes(self: *Session, width: u32, height: u32, out: *std.Arra
 /// One frame of the UI: the pause key, the focus walk, the clicks, and
 /// whatever the rows that ran asked for.
 pub fn tickScreens(self: *Session) void {
-    const pause_pressed = togglePauseScreen(self);
+    // A settings page that waits for a key gets every key there is: Esc is its
+    // way out, not the pause menu's.
+    const pause_pressed = settings_page_ops.isListening(self) or togglePauseScreen(self);
     // Read once per stepped frame, screen or no screen: the held
     // directions and the pointer's last position have to keep counting
     // while nothing takes input, or the first frame of the next menu would
     // see a stale hold and a pointer that "moved" from where it was an
     // hour ago.
-    const input = screenInput(self);
+    const input = lost_pad_ops.swallow(self, settings_page_ops.swallow(self, screenInput(self)));
+    var back = input.back;
     const front = self.screens.front();
     // A Button's rows get the hooks a game entity's rows get.
     var outcome = ui.stack.Outcome{ .hooks = .{
         .sound = .{ .ctx = self, .call = audio_ops.playReactionSound },
         .rumble = .{ .ctx = self, .call = input_ops.reactionRumble },
+        .pad_light = .{ .ctx = self, .call = pad_ops.reactionLight },
     } };
     for (self.screens.shown()) |instance| {
         // Begin, emit, drain — in that order, always (`ui.stack.beginFrame`
@@ -524,6 +600,8 @@ pub fn tickScreens(self: *Session) void {
             // volume) before the focus walk does (docs/UI.md -> "Options").
             var screen_input = input;
             gameflow_ops.settingInput(self, instance, self.ui_nodes.items, &screen_input);
+            settings_page_ops.takeInput(self, instance, self.ui_nodes.items, &screen_input);
+            back = screen_input.back;
             ui.stack.handleInput(
                 instance,
                 self.ui_nodes.items,
@@ -533,10 +611,12 @@ pub fn tickScreens(self: *Session) void {
                 &self.bus,
                 &outcome,
             );
+            read_aloud_ops.look(self, instance, self.ui_nodes.items);
         } else {
             ui.stack.run(instance, &self.registry, &self.world, &self.bus, &outcome);
         }
     }
+    if (front == null) read_aloud_ops.look(self, null, &.{});
     for (outcome.requestedScreens()) |request| performScreenRequest(self, request);
     if (outcome.quit) self.quit_requested = true;
     for (outcome.requestedScenes()) |*request| tick_ops.queueScene(self, request);
@@ -555,8 +635,8 @@ pub fn tickScreens(self: *Session) void {
     // menu, the level select, the credits) goes back to it — on Esc too,
     // though Esc is also the pause key: a pause press over a menu toggles
     // nothing (docs/UI.md -> "`ui_back` on a menu over a menu").
-    const backed = input.back and gameflow_ops.backOutOfMenu(self);
-    if (input.back and !backed and !pause_pressed) backOutOfPause(self);
+    const backed = settings_page_ops.goBack(self, back) or (back and gameflow_ops.backOutOfMenu(self));
+    if (back and !backed and !pause_pressed) backOutOfPause(self);
 }
 
 /// The scene's pause screen, taken down by `ui_back` when it is the front
@@ -787,6 +867,7 @@ pub fn opScreenLayout(ctx: *anyopaque, allocator: Allocator, request: api.Screen
     };
     errdefer freeScreenLayout(allocator, out);
     for (nodes.items, 0..) |node, index| {
+        var words: [512]u8 = undefined;
         out.widgets[index] = .{
             .entity = node.entity,
             .kind = try allocator.dupe(u8, node.kind.componentName()),
@@ -795,7 +876,7 @@ pub fn opScreenLayout(ctx: *anyopaque, allocator: Allocator, request: api.Screen
             .y = node.rect.y,
             .w = node.rect.w,
             .h = node.rect.h,
-            .text = try allocator.dupe(u8, node.text),
+            .text = try allocator.dupe(u8, ui.button_run.plain(node.text, player_ops.words(self), &words)),
             .fill = node.fill,
             .fill_w = node.fill_rect.w,
             .focused = node.focused,
@@ -818,6 +899,8 @@ pub fn opScreenLayout(ctx: *anyopaque, allocator: Allocator, request: api.Screen
 /// The caller closes it with `closeScratchScreen`.
 fn openScratchScreen(self: *Session, name: []const u8) api.Error!*ui.Instance {
     if (join_ops.isEngineScreen(self, name)) return join_ops.openScratch(self);
+    if (settings_page_ops.isEngineScreen(self, name)) return settings_page_ops.openScratch(self, name);
+    if (lost_pad_ops.isEngineScreen(self, name)) return lost_pad_ops.openScratch(self);
     const listed = components.screens_mod.find(&self.world) orelse
         return fail("screen_layout", "this scene has no Screens component", error.NotFound);
     const row = listed.find(name) orelse

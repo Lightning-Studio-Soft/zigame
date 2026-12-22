@@ -38,8 +38,9 @@ pub const builtin_map = action_map.builtin_map;
 pub const max_name_len: usize = input.max_name_len;
 /// Keys and buttons reported as held in one frame; more at once are dropped.
 pub const max_held: usize = 20;
-/// Raw axes (sticks, triggers, the pointer) reported in one frame.
-pub const max_host_axes: usize = 12;
+/// Raw axes (sticks, triggers, how the controller turns, the pointer)
+/// reported in one frame.
+pub const max_host_axes: usize = 14;
 
 /// One raw axis a host reports this frame.
 pub const HostAxis = struct {
@@ -210,6 +211,13 @@ fn withoutSpaces(buffer: []u8, name: []const u8) ?[]const u8 {
 test {
     _ = @import("input_map_tests.zig");
     _ = @import("action_map.zig");
+    // The player's side of it: nothing in the core tier calls them yet by name.
+    _ = @import("player_options.zig");
+    _ = @import("player_settings.zig");
+    _ = @import("control_rows.zig");
+    _ = @import("control_listen.zig");
+    _ = @import("button_names.zig");
+    _ = @import("last_device.zig");
     _ = @import("haptics.zig");
     _ = @import("local_players.zig");
 }

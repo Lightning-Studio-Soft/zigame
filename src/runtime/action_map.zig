@@ -35,12 +35,23 @@
 //! game's vocabulary.
 const std = @import("std");
 const input = @import("../scripting/input.zig");
+const action_shape = @import("action_shape.zig");
+const action_context = @import("action_context.zig");
+const action_extras = @import("action_extras.zig");
+const gyro = @import("gyro.zig");
+const trigger_feel = @import("trigger_feel.zig");
+const pad_settings = @import("pad_settings.zig");
 
 /// Longest action name (the snapshot's own limit, so an action name is always
 /// reportable as a key).
 pub const max_name_len: usize = input.max_name_len;
-/// Longest binding name (`"Left Shift"`, `"righttrigger"`).
-pub const max_binding_len: usize = 23;
+/// Longest binding name (`"Left Shift"`, `"righttrigger"`, a whole chord:
+/// `"Left Ctrl+Left Shift+Backspace"`).
+pub const max_binding_len: usize = 47;
+/// Longest description.
+pub const max_description_len: usize = 46;
+/// The most inputs one chord holds together.
+pub const max_chord: usize = 3;
 /// Actions a map holds in place. A project declares as many as it likes
 /// (docs/PROJECT_FORMAT.md -> "Input map"):
 /// past these the map moves to the heap.
@@ -75,11 +86,125 @@ pub const Binding = struct {
     sign: i8 = 1,
     name: [max_binding_len + 1]u8 = @splat(0),
     name_len: u8 = 0,
+    /// **A chord** (`Left Ctrl+S`): where each `+` between two inputs is in
+    /// `name`, the first `cut_count` of them.
+    cuts: [max_chord - 1]u8 = @splat(0),
+    cut_count: u8 = 0,
 
+    /// `name` of `source`, a chord cut where its `+` are; null when it is
+    /// empty or too long.
+    pub fn init(source: Source, name: []const u8, sign: i8) ?Binding {
+        if (name.len == 0 or name.len > max_binding_len) return null;
+        var binding: Binding = .{ .source = source, .sign = sign };
+        @memcpy(binding.name[0..name.len], name);
+        binding.name_len = @intCast(name.len);
+        binding.cut();
+        return binding;
+    }
+
+    /// The binding as the file spells it, a chord whole.
     pub fn getName(self: *const Binding) []const u8 {
         return self.name[0..self.name_len];
     }
+
+    /// Whether other inputs must be held for it to count.
+    pub fn isChord(self: *const Binding) bool {
+        return self.cut_count != 0;
+    }
+
+    /// The input that sets it off: a chord's last, else the whole name.
+    pub fn main(self: *const Binding) []const u8 {
+        if (self.cut_count == 0) return self.getName();
+        return std.mem.trim(u8, self.name[self.cuts[self.cut_count - 1] + 1 .. self.name_len], " ");
+    }
+
+    /// A chord's `index`th input to hold (`cut_count` of them).
+    pub fn held(self: *const Binding, index: usize) []const u8 {
+        const from: usize = if (index == 0) 0 else self.cuts[index - 1] + 1;
+        return std.mem.trim(u8, self.name[from..self.cuts[index]], " ");
+    }
+
+    /// Whether every input it needs held is held.
+    pub fn heldDown(self: *const Binding, snapshot: *const input.InputSnapshot) bool {
+        for (0..self.cut_count) |index| {
+            const name = self.held(index);
+            if (snapshot.isDown(name)) continue;
+            // A trigger held is a button held.
+            if (!isKnownAxis(name) or snapshot.axis(name) < chord_axis_down) return false;
+        }
+        return true;
+    }
+
+    /// `heldDown` for a device that only says which inputs are held
+    /// (`HostInput.contains`).
+    pub fn heldOn(self: *const Binding, device: anytype) bool {
+        for (0..self.cut_count) |index| {
+            if (!device.contains(self.held(index))) return false;
+        }
+        return true;
+    }
+
+    /// Where the `+` signs that join two inputs are. The keypad's own plus
+    /// ("Keypad +") is a key, and so is a `+` alone.
+    fn cut(self: *Binding) void {
+        self.cut_count = 0;
+        const name = self.getName();
+        var from: usize = 0;
+        for (name, 0..) |byte, index| {
+            if (byte != '+' or self.cut_count == self.cuts.len) continue;
+            const before = std.mem.trim(u8, name[from..index], " ");
+            const after = std.mem.trim(u8, name[index + 1 ..], " ");
+            if (before.len == 0 or after.len == 0 or std.ascii.eqlIgnoreCase(before, "Keypad")) continue;
+            self.cuts[self.cut_count] = @intCast(index);
+            self.cut_count += 1;
+            from = index + 1;
+        }
+    }
 };
+
+/// How far a trigger is pulled before it counts as held in a chord.
+const chord_axis_down: f32 = 0.5;
+
+/// **When an action's buttons count** (docs/PROJECT_FORMAT.md -> "Tap, hold and
+/// the others"). All but `press` remember what was pressed
+/// (`runtime/action_memory.zig`).
+pub const Trigger = enum(u8) {
+    /// Down while a button is.
+    press = 0,
+    /// One frame, as a button that was down no longer than `seconds` is let go.
+    tap = 1,
+    /// Down once a button has been down longer than `seconds`.
+    hold = 2,
+    /// Down from the second of two presses within `seconds`, while it is held.
+    double_tap = 3,
+    /// One frame at the press, again after `delay`, then every `seconds`.
+    repeat = 4,
+    /// Each press turns it on, or off again.
+    toggle = 5,
+    /// Down once the actions of `combo` were pressed one after another, no
+    /// more than `seconds` between two.
+    combo = 6,
+
+    /// The time a trigger takes when the file gives none.
+    pub fn defaultSeconds(self: Trigger) f32 {
+        return switch (self) {
+            .press, .toggle => 0,
+            .tap => 0.2,
+            .hold => 0.4,
+            .double_tap => 0.3,
+            .repeat => 0.1,
+            .combo => 0.4,
+        };
+    }
+};
+
+/// How long `repeat` waits before its second press when the file does not say.
+pub const default_delay: f32 = 0.4;
+/// The longest a trigger's time may be.
+pub const max_seconds: f32 = 10;
+/// The most actions one combo has, and the longest text of them.
+pub const max_combo: usize = 8;
+pub const max_combo_len: usize = 127;
 
 /// One named action and everything bound to it.
 pub const Action = struct {
@@ -95,10 +220,49 @@ pub const Action = struct {
     /// Multiply the result. 1 is the source as it comes.
     scale: f32 = 1,
     /// What this action is for, in the drawer and `zigame input ls`.
-    description: [max_binding_len * 2 + 1]u8 = @splat(0),
+    description: [max_description_len + 1]u8 = @splat(0),
     description_len: u8 = 0,
     bindings: [max_bindings * 2]Binding = @splat(.{}),
     binding_count: u8 = 0,
+    /// When a button counts, and its time (0: the trigger's own).
+    trigger: Trigger = .press,
+    seconds: f32 = 0,
+    /// `repeat`'s wait before its second press (0: `default_delay`).
+    delay: f32 = 0,
+    /// `combo`'s actions in order, commas between them.
+    combo: Text(max_combo_len) = .{},
+    /// The contexts it belongs to (`ActionMap.contexts`), a bit each; none is
+    /// always on.
+    contexts: action_context.Set = 0,
+    /// How a stick and the mouse count, past the dead zone, `invert` and
+    /// `scale` above.
+    reach: f32 = 1,
+    curve: f32 = 1,
+    round: bool = false,
+    mouse_scale: f32 = 1,
+    mouse_curve: f32 = 1,
+    /// What the player's own controls page calls it: text or an `@key` of
+    /// `strings.json`; empty is its name in words (`runtime/control_rows.zig`).
+    label: Text(max_name_len) = .{},
+    /// Whether a player of this game has it at all: that page, the touch
+    /// screen's buttons and the options leave out the others. `input.controls`
+    /// says it for every action at once.
+    player: bool = true,
+    /// Whether it is kept down while it lasts (sprint, aim), so a player may
+    /// press it once instead; null: its name says (`player_settings.isHeld`).
+    held: ?bool = null,
+    /// How the trigger behind it pushes back, on a controller that can
+    /// (docs/PROJECT_FORMAT.md -> "Triggers").
+    feel: trigger_feel.Feel = .{},
+    /// How fast the stick is, beside the mouse's own, and turning the
+    /// controller: a player's settings, never the project's.
+    stick_scale: f32 = 1,
+    gyro_scale: f32 = 1,
+    /// **Press once instead of holding** (a player's own setting, never the
+    /// project's): each press turns the action on, or off again.
+    toggled: bool = false,
+    /// What the file said about it that cannot be (`zigame check` says each).
+    trouble: action_extras.Trouble = .{},
 
     pub fn getName(self: *const Action) []const u8 {
         return self.name[0..self.name_len];
@@ -116,12 +280,8 @@ pub const Action = struct {
     /// Add one binding. A name that is empty, too long, or one binding past the
     /// limit is dropped (and said so by the caller, which knows the file).
     pub fn bind(self: *Action, source: Source, name: []const u8, sign: i8) bool {
-        if (name.len == 0 or name.len > max_binding_len) return false;
         if (self.binding_count >= self.bindings.len) return false;
-        const slot = &self.bindings[self.binding_count];
-        slot.* = .{ .source = source, .sign = sign };
-        @memcpy(slot.name[0..name.len], name);
-        slot.name_len = @intCast(name.len);
+        self.bindings[self.binding_count] = Binding.init(source, name, sign) orelse return false;
         self.binding_count += 1;
         return true;
     }
@@ -147,7 +307,7 @@ pub const Action = struct {
         self.name_len = @intCast(length);
     }
 
-    fn setDescription(self: *Action, text: []const u8) void {
+    pub fn setDescription(self: *Action, text: []const u8) void {
         const length = @min(text.len, self.description.len - 1);
         @memcpy(self.description[0..length], text[0..length]);
         self.description[length] = 0;
@@ -162,6 +322,21 @@ pub const Action = struct {
     /// snapshot's own previous-frame state answers those — one mechanism for a
     /// key and for an action.
     pub fn value(self: *const Action, snapshot: *const input.InputSnapshot) f32 {
+        return self.valueBut(snapshot, 0);
+    }
+
+    /// What the map wrote into `snapshot` for it this frame, as `value` gives
+    /// it, whether or not a menu took it since.
+    pub fn written(self: *const Action, snapshot: *const input.InputSnapshot) f32 {
+        return switch (self.kind) {
+            .digital => if (snapshot.actionHeld(self.getName())) 1 else 0,
+            .axis => snapshot.axis(self.getName()),
+        };
+    }
+
+    /// `value`, leaving out the bindings `skip` has a bit for (one a context
+    /// above took, or one that must be let go first).
+    pub fn valueBut(self: *const Action, snapshot: *const input.InputSnapshot, skip: u16) f32 {
         // The two ends of a digital axis are counted apart and summed, so
         // holding A and D at once is 0 rather than whichever was declared
         // first — which is what a person expects and what every host did
@@ -169,15 +344,19 @@ pub const Action = struct {
         var positive: f32 = 0;
         var negative: f32 = 0;
         var analogue: f32 = 0;
-        for (self.slice()) |binding| {
+        var turned: f32 = 0;
+        for (self.slice(), 0..) |*binding, index| {
+            if (skip & bindingBit(index) != 0) continue;
+            if (binding.isChord() and !binding.heldDown(snapshot)) continue;
             const sign: f32 = @floatFromInt(binding.sign);
+            const name = binding.main();
             switch (binding.source) {
                 .key, .mouse, .button => {
-                    if (!snapshot.isDown(binding.getName())) continue;
+                    if (!snapshot.isDown(name)) continue;
                     if (sign < 0) negative = -1 else positive = 1;
                 },
                 .axis => {
-                    const raw = snapshot.axis(binding.getName()) * sign;
+                    const raw = snapshot.axis(name) * sign;
                     // ⚠ A DIGITAL action takes an axis in its own direction
                     // only: `-lefty` is the stick pushed up, and the stick
                     // pushed down is not a weaker version of it. Reading the
@@ -186,11 +365,13 @@ pub const Action = struct {
                     // (live drive, 2026-09-24).
                     if (self.kind == .digital and raw < 0) continue;
                     // Mouse deltas (`mousedx`/`mousedy`) are relative pixel motions,
-                    // not drifting analog sticks: skip stick dead_zone so 1px aim works.
-                    const is_mouse = std.ascii.eqlIgnoreCase(binding.getName(), "mousedx") or
-                        std.ascii.eqlIgnoreCase(binding.getName(), "mousedy");
-                    const shaped = if (is_mouse) std.math.clamp(raw, -1, 1) else applyDeadZone(raw, self.dead_zone);
-                    if (@abs(shaped) > @abs(analogue)) analogue = shaped;
+                    // not drifting analog sticks: no dead zone, so 1px aim works.
+                    const form = self.shape();
+                    const shaped = action_shape.shaped(&form, snapshot, name, raw);
+                    // Hands that turn the controller aim on top of the stick.
+                    if (action_shape.isMotion(name)) {
+                        turned += shaped;
+                    } else if (@abs(shaped) > @abs(analogue)) analogue = shaped;
                 },
             }
         }
@@ -198,27 +379,50 @@ pub const Action = struct {
         // key press and a half-over stick must both be able to be the answer.
         const digital = positive + negative;
         var result = if (@abs(digital) >= @abs(analogue)) digital else analogue;
+        if (turned != 0) result += turned;
         result *= self.scale;
         if (self.invert) result = -result;
         if (self.kind == .digital) return if (@abs(result) > @max(self.dead_zone, 1e-4)) 1 else 0;
         return std.math.clamp(result, -1, 1);
     }
+
+    fn shape(self: *const Action) action_shape.Shape {
+        return .{ .dead_zone = self.dead_zone, .reach = self.reach, .curve = self.curve, .round = self.round, .mouse_scale = self.mouse_scale, .mouse_curve = self.mouse_curve, .stick_scale = self.stick_scale, .gyro_scale = self.gyro_scale };
+    }
+
+    /// Its bindings to how the controller turns.
+    fn motionBits(self: *const Action) u16 {
+        var bits: u16 = 0;
+        for (self.slice(), 0..) |*binding, index| {
+            if (binding.source == .axis and action_shape.isMotion(binding.main())) bits |= bindingBit(index);
+        }
+        return bits;
+    }
+
+    /// The trigger's time, its own default when the file gave none.
+    pub fn time(self: *const Action) f32 {
+        return if (self.seconds > 0) self.seconds else self.trigger.defaultSeconds();
+    }
+
+    /// Whether what it is now depends on what was pressed before.
+    pub fn remembers(self: *const Action) bool {
+        if (self.kind == .digital and (self.trigger != .press or self.toggled)) return true;
+        for (self.slice()) |*binding| {
+            if (binding.isChord()) return true;
+        }
+        return false;
+    }
 };
 
-/// Rescale `raw` so the dead zone costs no travel: 0 inside it, and `±1` still
-/// reachable at the ends.
-pub fn applyDeadZone(raw: f32, dead_zone: f32) f32 {
-    // A dead zone of 1 (or more, or NaN) swallows the whole stick. That is a
-    // silly setting and `zigame check` says so, but it must MEAN what it says:
-    // clamping it to 0.99 instead let a full deflection through, which is a
-    // mutation check quietly passing.
-    if (!(dead_zone < 1)) return 0;
-    const zone = @max(dead_zone, 0);
-    const magnitude = @abs(raw);
-    if (magnitude <= zone) return 0;
-    const scaled = @min((magnitude - zone) / (1 - zone), 1);
-    return if (raw < 0) -scaled else scaled;
+/// A binding's place in a set of an action's bindings.
+pub fn bindingBit(index: usize) u16 {
+    return @as(u16, 1) << @intCast(index);
 }
+
+/// See `action_shape.applyDeadZone`.
+pub const applyDeadZone = action_shape.applyDeadZone;
+/// See `action_shape.isMouseMotion`.
+pub const isMouseMotion = action_shape.isMouseMotion;
 
 /// Every action a project understands, as many as it declares. Up to
 /// `inline_actions` it is a plain value (copy it freely); past them every
@@ -273,6 +477,28 @@ pub const ActionMap = struct {
     /// `input.join_actions` was there and was not a list of 1 to
     /// `max_join_actions` names; the defaults stand.
     join_actions_invalid: bool = false,
+    /// **What the player may be doing** (`input.contexts`, docs/PROJECT_FORMAT.md
+    /// -> "Contexts"): the actions of one count only while it is on.
+    contexts: action_context.Contexts = .{},
+    /// **What a player of this game has** (`input.controls`): the list's own
+    /// state, the names being `player` on each action.
+    controls: Controls = .{},
+    /// What the project says of its controllers: rumble patterns, what a lost
+    /// one does, whether one joins during play.
+    pads: pad_settings.PadSettings = .{},
+    /// **Slower timing** (a player's own setting, never the project's): every
+    /// trigger's time, this many times as long.
+    timing: f32 = 1,
+    /// When turning the controller counts (a player's own setting too).
+    turning: Turning = .always,
+
+    pub const Turning = union(enum) {
+        always,
+        /// While the left trigger is held, in a game with no action to aim.
+        left_trigger,
+        /// While the action at this place in the map is down.
+        action: usize,
+    };
 
     /// Free the heap a map of more than `inline_actions` holds. The owner's
     /// call; a copy must not make it.
@@ -281,9 +507,24 @@ pub const ActionMap = struct {
         self.* = undefined;
     }
 
+    /// A map of its own with the same actions; the caller calls `deinit`.
+    pub fn clone(self: *const ActionMap, allocator: std.mem.Allocator) error{OutOfMemory}!ActionMap {
+        var copy = self.*;
+        if (self.heap.len > 0) {
+            copy.heap = try allocator.dupe(Action, self.heap);
+            copy.allocator = allocator;
+        }
+        return copy;
+    }
+
     /// The actions in declaration order.
     pub fn slice(self: *const ActionMap) []const Action {
         return @constCast(self).sliceMut();
+    }
+
+    /// The `index`th action, to change.
+    pub fn at(self: *ActionMap, index: usize) *Action {
+        return &self.sliceMut()[index];
     }
 
     fn sliceMut(self: *ActionMap) []Action {
@@ -351,16 +592,57 @@ pub const ActionMap = struct {
         return false;
     }
 
+    /// Whether an action's value depends on more than what is held right now: a
+    /// tap, a chord, a context. Such a map is applied through a player's
+    /// `action_memory.Memory`; every other one with `apply` alone.
+    pub fn remembers(self: *const ActionMap) bool {
+        if (self.contexts.count != 0) return true;
+        for (self.slice()) |*action| {
+            if (action.remembers()) return true;
+        }
+        return false;
+    }
+
+    /// Whether any action says how its trigger feels.
+    pub fn hasFeels(self: *const ActionMap) bool {
+        for (self.slice()) |*action| if (action.feel.kind != .none) return true;
+        return false;
+    }
+
+    /// Whether any action follows how the controller turns.
+    pub fn hasMotion(self: *const ActionMap) bool {
+        for (self.slice()) |*action| if (action.motionBits() != 0) return true;
+        return false;
+    }
+
+    /// Whether how the controller turns counts for nothing now: its player is
+    /// not aiming.
+    pub fn restsMotion(self: *const ActionMap, snapshot: *const input.InputSnapshot) bool {
+        return switch (self.turning) {
+            .always => false,
+            .left_trigger => snapshot.axis("lefttrigger") < chord_axis_down,
+            .action => |index| index >= self.count or !snapshot.actionDown(self.slice()[index].getName()),
+        };
+    }
+
+    /// The bindings of `action` that `restsMotion` leaves out.
+    pub fn restingBits(self: *const ActionMap, action: *const Action, snapshot: *const input.InputSnapshot) u16 {
+        if (self.turning == .always) return 0;
+        const bits = action.motionBits();
+        return if (bits != 0 and self.restsMotion(snapshot)) bits else 0;
+    }
+
     /// **Write every action's own value into `snapshot`.** The session calls it
     /// once per stepped frame, after the host's raw input and after any
     /// injection, so everything downstream reads actions by name.
     pub fn apply(self: *const ActionMap, snapshot: *input.InputSnapshot) void {
+        var place: usize = 0;
         for (self.slice()) |*action| {
             const name = action.getName();
             if (name.len == 0) continue;
             switch (action.kind) {
-                .digital => snapshot.setAction(name, action.value(snapshot) != 0) catch {},
-                .axis => snapshot.setAxis(name, action.value(snapshot)) catch {},
+                .digital => snapshot.setNextAction(&place, name, action.value(snapshot) != 0) catch {},
+                .axis => snapshot.setAxis(name, action.valueBut(snapshot, self.restingBits(action, snapshot))) catch {},
             }
         }
     }
@@ -418,7 +700,7 @@ pub const ActionMap = struct {
             for (self.slice()) |*action| {
                 if (self.handOf(action.getName()) != hand) continue;
                 for (action.slice()) |*binding| {
-                    if (binding.source == .key and std.ascii.eqlIgnoreCase(binding.getName(), key)) return hand;
+                    if (binding.source == .key and std.ascii.eqlIgnoreCase(binding.main(), key)) return hand;
                 }
             }
         }
@@ -448,7 +730,7 @@ pub const ActionMap = struct {
         for (0..self.joinActionCount()) |index| {
             const action = self.find(self.joinAction(index)) orelse continue;
             for (action.slice()) |*binding| {
-                if (binding.source == .key and binding.sign > 0 and self.keyOwner(binding.getName()) == hand) return binding.getName();
+                if (binding.source == .key and binding.sign > 0 and !binding.isChord() and self.keyOwner(binding.getName()) == hand) return binding.getName();
             }
         }
         return null;
@@ -456,7 +738,7 @@ pub const ActionMap = struct {
 
     fn firstKey(action: *const Action) ?[]const u8 {
         for (action.slice()) |*binding| {
-            if (binding.source == .key and binding.sign > 0) return binding.getName();
+            if (binding.source == .key and binding.sign > 0 and !binding.isChord()) return binding.getName();
         }
         return null;
     }
@@ -481,8 +763,8 @@ pub const ActionMap = struct {
                 const full = std.fmt.bufPrint(&buffer, "{s}{s}", .{ self.handPrefix(holder), plain }) catch break :blk null;
                 break :blk self.find(full);
             } else null;
-            const mine = if (own) |found| found.value(snapshot) else 0;
-            const borrowed = if (lent) |found| found.value(snapshot) else 0;
+            const mine = if (own) |found| found.written(snapshot) else 0;
+            const borrowed = if (lent) |found| found.written(snapshot) else 0;
             switch (if (own) |found| found.kind else action.kind) {
                 .digital => {
                     snapshot.setAction(plain, mine != 0 or borrowed != 0) catch {};
@@ -494,19 +776,28 @@ pub const ActionMap = struct {
     }
 
     /// The raw inputs a digital action is bound to, for the injector: pressing
-    /// an ACTION presses the keys and buttons behind it, which is what makes a
-    /// recorded session survive a rebinding (docs/TESTING.md).
+    /// an ACTION presses the keys and buttons behind it (a chord's every one),
+    /// which is what makes a recorded session survive a rebinding
+    /// (docs/TESTING.md).
     pub fn pressNames(self: *const ActionMap, name: []const u8, out: [][]const u8) []const []const u8 {
         const action = self.find(name) orelse return out[0..0];
         var found: usize = 0;
         for (action.slice()) |*binding| {
             if (binding.source == .axis) continue;
             if (binding.sign < 0) continue;
-            if (found == out.len) break;
-            out[found] = binding.getName();
-            found += 1;
+            if (found + binding.cut_count >= out.len) break;
+            for (0..binding.cut_count) |index| out[found + index] = binding.held(index);
+            out[found + binding.cut_count] = binding.main();
+            found += binding.cut_count + 1;
         }
         return out[0..found];
+    }
+
+    /// Whether pressing what is behind `name` is not yet the action: a hold, a
+    /// double tap, a combo. The injector sets such an action itself.
+    pub fn takesTime(self: *const ActionMap, name: []const u8) bool {
+        const action = self.find(name) orelse return false;
+        return action.kind == .digital and action.trigger != .press;
     }
 
     /// **The rows a player's snapshot borrows for this map** past its own
@@ -525,7 +816,7 @@ pub const ActionMap = struct {
                 .digital => digital += 1,
                 .axis => axes += 1,
             }
-            for (action.slice()) |*binding| named += @intFromBool(binding.source != .axis);
+            for (action.slice()) |*binding| named += rawNames(binding);
         }
         if (digital > input.inline_actions) rows.actions = digital;
         if (axes + host_axes > input.max_axes) rows.axes = axes + host_axes;
@@ -536,12 +827,16 @@ pub const ActionMap = struct {
         // file may bind many thousands.
         const names = try allocator.alloc([]const u8, named);
         defer allocator.free(names);
-        var at: usize = 0;
+        var filled: usize = 0;
         for (self.slice()) |*action| {
             for (action.slice()) |*binding| {
+                for (0..binding.cut_count) |index| {
+                    names[filled] = binding.held(index);
+                    filled += 1;
+                }
                 if (binding.source == .axis) continue;
-                names[at] = binding.getName();
-                at += 1;
+                names[filled] = binding.main();
+                filled += 1;
             }
         }
         std.mem.sort([]const u8, names, {}, struct {
@@ -563,6 +858,12 @@ pub const ActionMap = struct {
     }
 };
 
+/// The keys and buttons one binding names: a chord has several, an axis none
+/// of its own.
+fn rawNames(binding: *const Binding) usize {
+    return binding.cut_count + @as(usize, @intFromBool(binding.source != .axis));
+}
+
 /// What `ActionMap.snapshotRows` asks for, per player.
 pub const SnapshotRows = struct {
     keys: usize = 0,
@@ -577,10 +878,10 @@ pub const SnapshotRows = struct {
     }
 };
 
-/// Axes a host reports on its own (two sticks, two triggers, the mouse's
-/// motion, position and wheel), which share a snapshot's axis table with the
-/// axis actions.
-const host_axes: usize = 12;
+/// Axes a host reports on its own (two sticks, two triggers, how the
+/// controller turns, the mouse's motion, position and wheel), which share a
+/// snapshot's axis table with the axis actions.
+const host_axes: usize = 14;
 /// Distinct bound names past which the map lends key rows, one for each and
 /// one more for each spaceless spelling: a snapshot's own table keeps the
 /// other 16 of its rows, and then all of them, for keys nothing binds.
@@ -648,6 +949,13 @@ pub const defaults = struct {
     /// still gets whichever of them it did not name (`ensureUiActions`).
     pub const ui_prefix = "ui_";
 };
+
+/// **Whether a menu needs this action** to be opened, walked and closed: the
+/// `ui_` ones and `pause`. A screen with the input leaves them alone, no
+/// context takes their buttons, and a player's own controls never change them.
+pub fn isMenuAction(name: []const u8) bool {
+    return std.mem.startsWith(u8, name, defaults.ui_prefix) or std.mem.eql(u8, name, "pause");
+}
 
 /// **Add the `ui_` actions a project's own map does not name.** A file that
 /// declares `input` replaces the defaults (docs/PROJECT_FORMAT.md), and that
@@ -742,6 +1050,16 @@ pub const join_minimum_key = "join_minimum";
 /// The most people one machine may have playing.
 pub const max_local_players: u8 = 8;
 
+/// The contexts (docs/PROJECT_FORMAT.md -> "Contexts"). A LIST: an action is
+/// always an object, so a map that already had an action of this name keeps it.
+pub const contexts_key = "contexts";
+
+/// Which actions a player of this game has (docs/PROJECT_FORMAT.md -> "The
+/// player's controls"). Never an object, for the same reason.
+pub const controls_key = "controls";
+/// The most of them a list names: a file with more is not a game's.
+pub const max_controls: usize = 512;
+
 /// The keyboard's hands and what takes a seat on the join screen; reserved
 /// like `haptics`.
 pub const keyboard_hands_key = "keyboard_hands";
@@ -774,6 +1092,16 @@ pub fn Text(comptime capacity: usize) type {
     };
 }
 
+/// The list `input.controls` beside what it says of each action.
+pub const Controls = struct {
+    /// There is one, so an action it does not name is not the player's.
+    given: bool = false,
+    /// It was there and was no list of names; every action stands as it says.
+    invalid: bool = false,
+    /// The first name in it that no action has (`zigame check` says it).
+    unknown: Text(max_name_len) = .{},
+};
+
 /// One hand of the keyboard (`input.keyboard_hands`): its actions' prefix,
 /// and what the join screen calls it (empty: `ActionMap.handName`'s default).
 pub const Hand = struct {
@@ -793,6 +1121,76 @@ fn isSettingKey(name: []const u8) bool {
     return std.mem.eql(u8, name, haptics_key) or std.mem.eql(u8, name, local_players_key) or
         std.mem.eql(u8, name, join_screen_key) or std.mem.eql(u8, name, join_minimum_key) or
         std.mem.eql(u8, name, keyboard_hands_key) or std.mem.eql(u8, name, join_actions_key);
+}
+
+/// Whether this row of `input` is its list of contexts and not an action.
+fn isContexts(name: []const u8, value: std.json.Value) bool {
+    return value == .array and std.mem.eql(u8, name, contexts_key);
+}
+
+/// Whether this row of `input` is the list of the player's controls.
+fn isControls(name: []const u8, value: std.json.Value) bool {
+    return value != .object and std.mem.eql(u8, name, controls_key);
+}
+
+/// **`input.controls` into `map`**, whose actions are all there: what it does
+/// not name is not the player's. False for what is no list of names, and then
+/// nothing changes.
+fn readControls(map: *ActionMap, value: std.json.Value) bool {
+    if (value != .array or value.array.items.len > max_controls) return false;
+    for (value.array.items) |item| {
+        if (item != .string or item.string.len == 0 or item.string.len > max_name_len) return false;
+    }
+    map.controls = .{ .given = true };
+    for (value.array.items) |item| {
+        if (map.find(item.string) == null and map.controls.unknown.len == 0) map.controls.unknown.set(item.string);
+    }
+    for (map.sliceMut()) |*action| {
+        // The menus' own are never one of them, named or not.
+        if (isMenuAction(action.getName())) continue;
+        const named = for (value.array.items) |item| {
+            if (std.ascii.eqlIgnoreCase(item.string, action.getName())) break true;
+        } else false;
+        action.player = action.player and named;
+    }
+    return true;
+}
+
+/// **The doors' list of the player's controls** (`set_input_map`): none makes
+/// every action one again. The first name no action has, and the map as it
+/// was, or null when all is well.
+pub fn setControls(map: *ActionMap, names: []const []const u8) ?[]const u8 {
+    for (names) |name| if (map.find(name) == null) return name;
+    map.controls = .{ .given = names.len > 0 };
+    for (map.sliceMut()) |*action| {
+        if (isMenuAction(action.getName())) continue;
+        action.player = names.len == 0 or for (names) |name| {
+            if (std.ascii.eqlIgnoreCase(name, action.getName())) break true;
+        } else false;
+    }
+    return null;
+}
+
+/// **A setting the project uses that an action is called like too**, or null:
+/// `input` has room for one of the two, so a door refuses the second. (Alone,
+/// such an action is as good as any: `contexts` was a name before it was a
+/// setting.)
+pub fn sharedName(map: *const ActionMap) ?[]const u8 {
+    const settings = [_]struct { name: []const u8, used: bool }{
+        .{ .name = contexts_key, .used = map.contexts.count > 0 },
+        .{ .name = controls_key, .used = map.controls.given },
+        .{ .name = pad_settings.rumbles_key, .used = map.pads.rumbles.count > 0 },
+        .{ .name = pad_settings.lights_key, .used = map.pads.lights.count > 0 },
+        .{ .name = pad_settings.lost_controller_key, .used = map.pads.lost != .go_on },
+        .{ .name = pad_settings.drop_in_key, .used = map.pads.drop_in },
+    };
+    for (settings) |setting| {
+        if (!setting.used) continue;
+        const action = map.find(setting.name) orelse continue;
+        // `Lights` beside `lights` is another name to a JSON file.
+        if (std.mem.eql(u8, action.getName(), setting.name)) return setting.name;
+    }
+    return null;
 }
 
 /// **`input.keyboard_hands` into `map`**: each a prefix (`"p1_"`) or `{"prefix":
@@ -949,6 +1347,9 @@ pub fn fromManifestJson(allocator: std.mem.Allocator, text: []const u8) ParseErr
     var join_minimum_invalid = false;
     var hands_value: ?std.json.Value = null;
     var join_actions_value: ?std.json.Value = null;
+    var contexts_value: ?std.json.Value = null;
+    var controls_value: ?std.json.Value = null;
+    var pads: pad_settings.PadSettings = .{};
     var actions_declared: usize = 0;
     var scan = declared.iterator();
     while (scan.next()) |entry| {
@@ -984,6 +1385,12 @@ pub fn fromManifestJson(allocator: std.mem.Allocator, text: []const u8) ParseErr
             hands_value = entry.value_ptr.*;
         } else if (std.mem.eql(u8, entry.key_ptr.*, join_actions_key)) {
             join_actions_value = entry.value_ptr.*;
+        } else if (isContexts(entry.key_ptr.*, entry.value_ptr.*)) {
+            contexts_value = entry.value_ptr.*;
+        } else if (isControls(entry.key_ptr.*, entry.value_ptr.*)) {
+            controls_value = entry.value_ptr.*;
+        } else if (pad_settings.PadSettings.has(entry.key_ptr.*, entry.value_ptr.*)) {
+            pads.read(entry.key_ptr.*, entry.value_ptr.*);
         } else {
             actions_declared += 1;
         }
@@ -999,16 +1406,25 @@ pub fn fromManifestJson(allocator: std.mem.Allocator, text: []const u8) ParseErr
     map.join_screen_invalid = join_screen_invalid;
     map.join_minimum = join_minimum;
     map.join_minimum_invalid = join_minimum_invalid;
+    map.pads = pads;
     if (hands_value) |found| map.hands_invalid = !readHands(&map, found);
     if (join_actions_value) |found| map.join_actions_invalid = !readJoinActions(&map, found);
-    if (actions_declared == 0) return map;
+    // Before the actions, which name them.
+    if (contexts_value) |found| {
+        const valid = action_context.read(&map.contexts, found.array.items);
+        map.contexts.invalid = !valid;
+    }
+    if (actions_declared == 0) {
+        if (controls_value) |found| map.controls.invalid = !readControls(&map, found);
+        return map;
+    }
 
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     var iter = declared.iterator();
     while (iter.next()) |entry| {
         const name = entry.key_ptr.*;
-        if (isSettingKey(name)) continue;
+        if (isSettingKey(name) or isContexts(name, entry.value_ptr.*) or isControls(name, entry.value_ptr.*) or pad_settings.PadSettings.has(name, entry.value_ptr.*)) continue;
         const row = std.json.parseFromValueLeaky(ActionJson, arena_state.allocator(), entry.value_ptr.*, .{
             .ignore_unknown_fields = true,
         }) catch |err| switch (err) {
@@ -1017,9 +1433,11 @@ pub fn fromManifestJson(allocator: std.mem.Allocator, text: []const u8) ParseErr
         };
         const action = try map.ensure(allocator, name) orelse continue;
         applyJson(action, row);
+        action_extras.read(&map, action, entry.value_ptr.*);
     }
     // …and the six a menu needs, if the file did not name them.
     try ensureUiActions(&map, allocator);
+    if (controls_value) |found| map.controls.invalid = !readControls(&map, found);
     return map;
 }
 
@@ -1043,7 +1461,10 @@ pub fn applyJson(action: *Action, row: ActionJson) void {
     }
     if (row.mouse) |names| {
         action.clearSource(.mouse, 1);
-        for (names) |name| _ = action.bind(.mouse, mouseName(name), 1);
+        for (names) |name| {
+            var buffer: [max_binding_len]u8 = undefined;
+            _ = action.bind(.mouse, mouseChord(&buffer, name), 1);
+        }
     }
     if (row.buttons) |names| {
         action.clearSource(.button, 1);
@@ -1069,6 +1490,14 @@ pub fn mouseName(text: []const u8) []const u8 {
     return text;
 }
 
+/// `mouseName` of a chord's last input, the ones held as they are written
+/// (`Left Ctrl+left`: the left button with Left Ctrl held).
+pub fn mouseChord(buffer: []u8, text: []const u8) []const u8 {
+    const plus = std.mem.lastIndexOfScalar(u8, text, '+') orelse return mouseName(text);
+    const last = mouseName(std.mem.trim(u8, text[plus + 1 ..], " "));
+    return std.fmt.bufPrint(buffer, "{s}{s}", .{ text[0 .. plus + 1], last }) catch text;
+}
+
 // ─── The raw vocabulary a host reports ─────────────────────────────────────
 
 /// Gamepad axes, as SDL names them and as a binding spells them.
@@ -1078,13 +1507,27 @@ pub const gamepad_axes = [_][]const u8{ "leftx", "lefty", "rightx", "righty", "l
 /// scaled to roughly `-1 … 1`, which is what a first-person `LookX` reads.
 pub const pointer_axes = [_][]const u8{ "mousedx", "mousedy" };
 
+/// How the controller turns, on one that feels it (`runtime/gyro.zig`).
+pub const motion_axes = [_][]const u8{ gyro.x_axis, gyro.y_axis };
+
 /// Gamepad buttons, as SDL names them (`south` is A on Xbox, Cross on
-/// PlayStation — the map speaks position, not vendor).
+/// PlayStation — the map speaks position, not vendor). Every controller has the
+/// first row of them; the last six are the extra ones some have: the small one
+/// that shares, mutes or captures, the paddles under the hands (1 and 3 right,
+/// 2 and 4 left, the upper pair first) and a touchpad that clicks.
 pub const gamepad_buttons = [_][]const u8{
     "south",      "east",         "west",          "north",
     "back",       "guide",        "start",         "leftstick",
     "rightstick", "leftshoulder", "rightshoulder", "dpup",
-    "dpdown",     "dpleft",       "dpright",
+    "dpdown",     "dpleft",       "dpright",       "misc1",
+    "paddle1",    "paddle2",      "paddle3",       "paddle4",
+    "touchpad",
+};
+/// The same in a sentence, for a refusal that lists them.
+pub const gamepad_button_list = names: {
+    var text: []const u8 = "";
+    for (gamepad_buttons, 0..) |name, index| text = text ++ (if (index == 0) "" else ", ") ++ name;
+    break :names text;
 };
 
 /// Whether `name` is an axis this engine reports (a `-` prefix is stripped).
@@ -1093,7 +1536,7 @@ pub fn isKnownAxis(name: []const u8) bool {
     for (gamepad_axes) |known| {
         if (std.ascii.eqlIgnoreCase(known, bare)) return true;
     }
-    for (pointer_axes) |known| {
+    for (pointer_axes ++ motion_axes) |known| {
         if (std.ascii.eqlIgnoreCase(known, bare)) return true;
     }
     return false;

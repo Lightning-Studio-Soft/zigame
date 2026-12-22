@@ -535,3 +535,46 @@ test "in a seat a keyboard hand holds, its prefixed actions are down by their pl
     map.applyHand(&snapshot, 1, true);
     try expect(!snapshot.actionDown("light"));
 }
+
+test "input.controls names what a player has, among the engine's own actions or the game's, and leaves the menus theirs" {
+    var engines = try action_map.fromManifestJson(allocator, "{\"input\": {\"controls\": [\"Horizontal\", \"JUMP\"]}}");
+    defer engines.deinit();
+    // A list alone is no action: the engine's own map is still there, whole.
+    try expectEqual(action_map.builtin_map.count, engines.count);
+    try expect(engines.controls.given and !engines.controls.invalid);
+    for ([_][]const u8{ "Horizontal", "jump", "pause", "ui_accept" }) |name| try expect(engines.find(name).?.player);
+    for ([_][]const u8{ "left", "Vertical", "LookX", "fire", "interact" }) |name| try expect(!engines.find(name).?.player);
+
+    var own = try action_map.fromManifestJson(allocator,
+        \\{"input": {"controls": ["dash", "dahs", "slide"], "dash": {"keys": ["E"]}, "debug": {"keys": ["F9"]}, "slide": {"keys": ["Q"], "player": false}}}
+    );
+    defer own.deinit();
+    try expect(own.find("dash").?.player);
+    try expect(!own.find("debug").?.player);
+    // What an action says of itself stands.
+    try expect(!own.find("slide").?.player);
+    try expectEqualStrings("dahs", own.controls.unknown.slice());
+}
+
+test "input.controls that is no list of names changes nothing, and an action may still be called that" {
+    for ([_][]const u8{
+        "{\"input\": {\"controls\": \"jump\"}}",
+        "{\"input\": {\"controls\": [\"jump\", 7]}}",
+        "{\"input\": {\"controls\": [\"\"]}}",
+        "{\"input\": {\"controls\": true, \"dash\": {\"keys\": [\"E\"]}}}",
+    }) |text| {
+        errdefer std.debug.print("of {s}\n", .{text});
+        var map = try action_map.fromManifestJson(allocator, text);
+        defer map.deinit();
+        try expect(map.controls.invalid and !map.controls.given);
+        try expect(map.find("controls") == null);
+        for (map.slice()) |*action| try expect(action.player);
+    }
+    var map = try action_map.fromManifestJson(allocator, "{\"input\": {\"controls\": {\"keys\": [\"F1\"]}}}");
+    defer map.deinit();
+    try expect(!map.controls.given and !map.controls.invalid);
+    try expect(map.find("controls") != null);
+    try expect(action_map.sharedName(&map) == null);
+    try expect(action_map.setControls(&map, &.{"controls"}) == null);
+    try expectEqualStrings("controls", action_map.sharedName(&map).?);
+}
