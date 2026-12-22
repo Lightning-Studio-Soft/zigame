@@ -61,6 +61,10 @@ pub const Instance = struct {
     order: i32 = 0,
     pauses_world: bool = true,
     captures_input: bool = true,
+    /// **A menu of the person at this machine**: the pause key, a button of a
+    /// screen or a tool put it up, not the game. In a network match it is no
+    /// part of the match (`ops/screen_ops.zig` -> `stopsWorld`).
+    own: bool = false,
     /// Nothing has been focused yet, so the first layout picks a widget.
     focus_seeded: bool = false,
     /// How much larger it is shown than its maker drew it (`enlarge.zig`), and

@@ -189,8 +189,69 @@ pub fn captureInputPages(self: *Session, slot: u8, out: []input_frame_mod.InputF
     // The contexts are the ones of the player this machine is in the match.
     applyMap(self, slot, controller_ops.matchPlayer(self) orelse slot, &scratch);
     if (injector) |found| found.applyActions(&scratch);
+    holdBack(self, &scratch);
     if (self.input_source == .network) noteActions(self, slot, &scratch);
     input_frame_mod.capturePages(&self.input_map, &scratch, out);
+}
+
+/// **What a person presses in a menu of their own is not sent to the match**:
+/// `latchGameActions` for the frame that goes out, where the snapshot is new
+/// every time and who is still held down is kept here. The key that chose
+/// *Resume* is no jump until it is let go.
+fn holdBack(self: *Session, snapshot: *scripting.InputSnapshot) void {
+    const menu = screen_ops.ownMenu(self);
+    if (!menu and std.mem.allEqual(u64, &self.held_back, 0)) return;
+    var place: usize = 0;
+    for (self.input_map.slice()) |*action| {
+        const name = action.getName();
+        if (name.len == 0) continue;
+        const taken = menu and !reachesMenus(self, action);
+        if (action.kind == .axis) {
+            if (taken) snapshot.setAxis(name, 0) catch {};
+            continue;
+        }
+        defer place += 1;
+        if (place / 64 >= self.held_back.len) continue;
+        const held = &self.held_back[place / 64];
+        const bit = @as(u64, 1) << @intCast(place % 64);
+        if (!snapshot.actionDown(name)) held.* &= ~bit else if (taken) held.* |= bit;
+        if (held.* & bit != 0) snapshot.setAction(name, false) catch {};
+    }
+}
+
+/// **What this machine's keys, buttons and sticks say right now**, kept while
+/// a rollback plays old ticks again (`net/driver.zig`): a save has what they
+/// said then, and the tick after it is this moment's. The menus read them, the
+/// match's players their frames.
+pub const Devices = struct {
+    snapshot: scripting.InputSnapshot,
+    more_keys: []snapshot_input.KeyState,
+    more_axes: []snapshot_input.AxisState,
+};
+
+/// Take them down; `putDevicesBack` frees them.
+pub fn keepDevices(self: *Session) ?Devices {
+    const live = playerInput(self, 1) orelse return null;
+    return .{
+        .snapshot = live.*,
+        .more_keys = self.allocator.dupe(snapshot_input.KeyState, live.more.keys[0..live.more_keys]) catch &.{},
+        .more_axes = self.allocator.dupe(snapshot_input.AxisState, live.more.axes[0..live.more_axes]) catch &.{},
+    };
+}
+
+/// The devices as `keepDevices` found them; the actions are left alone.
+pub fn putDevicesBack(self: *Session, kept: *const Devices) void {
+    defer self.allocator.free(kept.more_keys);
+    defer self.allocator.free(kept.more_axes);
+    const live = playerInput(self, 1) orelse return;
+    live.keys = kept.snapshot.keys;
+    live.key_count = kept.snapshot.key_count;
+    live.axes = kept.snapshot.axes;
+    live.axis_count = kept.snapshot.axis_count;
+    live.more_keys = @min(kept.more_keys.len, live.more.keys.len);
+    live.more_axes = @min(kept.more_axes.len, live.more.axes.len);
+    @memcpy(live.more.keys[0..live.more_keys], kept.more_keys[0..live.more_keys]);
+    @memcpy(live.more.axes[0..live.more_axes], kept.more_axes[0..live.more_axes]);
 }
 
 /// **The buttons become the game's actions**: the map over the snapshot of
@@ -214,17 +275,23 @@ pub fn applyMap(self: *Session, slot: u8, player: u8, snapshot: *scripting.Input
 /// The contexts that are on for player `player` right now, a menu's among
 /// them while a screen has the input.
 pub fn contextsOn(self: *const Session, player: u8) action_context.Set {
-    const contexts = &self.input_map.contexts;
-    if (contexts.count == 0) return 0;
-    return contexts.settle(components.input_context_mod.asked(&self.world, contexts, player), self.screens.capturesInput());
+    return contextsBehind(self, player, self.screens.capturesInput());
 }
 
-/// `zigame.input.contexts` and `in_context`: the `index`th context.
+fn contextsBehind(self: *const Session, player: u8, menu: bool) action_context.Set {
+    const contexts = &self.input_map.contexts;
+    if (contexts.count == 0) return 0;
+    return contexts.settle(components.input_context_mod.asked(&self.world, contexts, player), menu);
+}
+
+/// `zigame.input.contexts` and `in_context`: the `index`th context. In a
+/// network match a person's own menu is nothing a script hears of here: it
+/// would do one thing on this machine and another on theirs.
 pub fn scriptContext(ctx: *anyopaque, player: u8, index: usize) ?scripting.ScriptRuntime.ContextState {
     const self = from(ctx);
     const rows = self.input_map.contexts.slice();
     if (index >= rows.len) return null;
-    return .{ .name = rows[index].name.slice(), .on = contextsOn(self, player) & action_context.bit(index) != 0 };
+    return .{ .name = rows[index].name.slice(), .on = contextsBehind(self, player, screen_ops.hasActions(self)) & action_context.bit(index) != 0 };
 }
 
 /// `zigame.input.enter_context` and `leave_context`.
@@ -294,6 +361,7 @@ fn noteAction(self: *Session, recording: *harness.Replay, slot: u8, name: []cons
 /// (Play, Stop, a scene load, another map).
 pub fn forgetActions(self: *Session) void {
     for (&self.action_memory) |*memory| memory.forget();
+    self.held_back = @splat(0);
     player_ops.forgetHands(self);
 }
 
@@ -347,7 +415,7 @@ pub fn applyNetworkInputs(self: *Session) void {
         const snapshot = playerInput(self, slot) orelse continue;
         const room = netPages(self);
         input_frame_mod.applyPages(netStore(self)[(slot - 1) * room ..][0..room], &self.input_map, snapshot);
-        if (self.screens.capturesInput()) latchGameActions(self, snapshot);
+        if (screen_ops.hasActions(self)) latchGameActions(self, snapshot);
     }
 }
 
@@ -386,7 +454,7 @@ pub fn actionIsDownSlot(ctx: *anyopaque, slot: u8, action: []const u8) bool {
     const found = self.input_map.find(action) orelse return false;
     // A menu with the input has it: the same `fire` that shoots does
     // nothing while the pause screen is up (docs/UI.md).
-    if (self.screens.capturesInput() and !reachesMenus(self, found)) return false;
+    if (screen_ops.hasActions(self) and !reachesMenus(self, found)) return false;
     // What the map wrote this frame, never the buttons behind it: a press a
     // menu took stays latched until it is let go, a hold is not down before
     // its time, and a player on another machine has no buttons here at all.
@@ -412,7 +480,7 @@ pub fn actionValueSlot(ctx: *anyopaque, slot: u8, action: []const u8) f32 {
     const self = from(ctx);
     const snapshot = playerInput(self, slot) orelse return 0;
     const found = self.input_map.find(action) orelse return 0;
-    if (self.screens.capturesInput() and !reachesMenus(self, found)) return 0;
+    if (screen_ops.hasActions(self) and !reachesMenus(self, found)) return 0;
     return switch (found.kind) {
         .digital => if (snapshot.actionDown(found.getName())) 1 else 0,
         .axis => snapshot.axis(found.getName()),

@@ -899,6 +899,22 @@ corrections under 1 cm), `src/web/net_tests.zig` (the page's side against a real
   TTL-pruned `LobbyTable` for local server browsers; it lists at most 64 games
   (`max_lobby_entries`: beacons are anyone's UDP, so a flood of made-up hosts stops there).
 
+### A menu in a match
+
+**A menu somebody opens is theirs alone**, in every model: the scene's pause screen, a screen a button
+shows, and the engine's `controls` and `accessibility`. The match goes on behind it, on that machine as
+on the others, whatever its `pauses_world` says. What is pressed in it is not sent, so their player
+stands still, and a key that was down when it closed is no press until it is let go. A rollback that
+plays old ticks again does not press anything in it twice.
+
+A screen **the game** shows (`zigame.ui.show` in a script, a `show_screen` row on a trigger) is part of
+the match: it comes up on every machine in the same tick, and one with `pauses_world` stops them all.
+So open a person's own menu with the pause key or a button's row, not from a script.
+
+`zigame.ui.is_shown` and the `screen_shown` event speak of the machine they run on, and a button's rows
+act on that one alone. In lockstep and rollback nothing in the world may depend on them: a button whose
+row is `load_scene` or `set_field` puts the match out of sync.
+
 ## Procedural worlds over the network
 
 A `Planet`'s world is its seed plus an ordered edit log (docs/PROCGEN.md), so it rides the
@@ -924,8 +940,9 @@ lockstep co-op, and the end-to-end test (`src/crowd/gate25c_tests.zig`) plays it
 at 150 ms / 20 ms jitter / 5 % loss — scripted play from both players and `net_simulate`'s
 random walk — in sync for a simulated minute (ten under `ZIGAME_NET_LONG=1`). Its lockstep runs
 at 30 Hz (`net.tick_rate`, as its crowd steps), and four players average about 3.5 KB/s a peer
-("Bandwidth" above). Nothing on its
-screens pauses or captures input: a menu that froze one machine's world would freeze the match.
+("Bandwidth" above). Its title and
+its HUD neither pause nor capture input: the game shows them, so they would stop everybody. The menu
+on Esc is its player's own ("A menu in a match" above).
 Rollback refuses it (its walls are colliders); a crowd's rows are in no rollback save yet.
 
 ## A dedicated server

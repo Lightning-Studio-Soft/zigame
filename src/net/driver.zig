@@ -376,6 +376,8 @@ pub const Driver = struct {
                 if (plan.rollback_to) |tick| {
                     if (self.saves.get(tick)) |save| {
                         const before = std.Io.Timestamp.now(self.io, .awake).nanoseconds;
+                        const devices = session.keepDevices();
+                        defer if (devices) |*now| session.putDevicesBack(now);
                         save.restore(session) catch {};
                         self.noteRestore(before);
                         roll.beginRollback(tick);

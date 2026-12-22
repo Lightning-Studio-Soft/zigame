@@ -246,6 +246,9 @@ base's ids are the lowest). Only a `replace` takes the screens down, as above. T
 | `captures_input` | the game's own actions read as nothing — a `Shooter`, a `PlayerController`, a `Switch` and `zigame.input` all see them up. The six `ui_` actions and the pause action still get through |
 | `dim` | how much of what is behind is darkened, 0…1 |
 
+**In a network match a menu somebody opens is theirs alone**: the game goes on behind it, and what is
+pressed in it is not sent (docs/NETWORKING.md → "A menu in a match").
+
 The UI phase runs **before** the world in the tick order, so a menu shown by the key
 pressed this frame freezes the world in the same frame — otherwise the pause screen comes
 up and the player takes one more step behind it.

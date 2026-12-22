@@ -16,8 +16,9 @@
 //! (`physicsRefusal`), so a project that cannot roll back learns it on the
 //! first tick, not from a desync.
 //!
-//! Not carried, and said so here: the screens stack (a menu shown or hidden
-//! by the game; both peers do it from the same inputs), the event trace and
+//! Not carried, and said so here: the screens stack (a screen the game shows
+//! or hides, which both peers do from the same inputs, or a menu of this
+//! person's own, which is no part of the match), the event trace and
 //! the perf timings (a rollback's re-simulated frames are in them, which is
 //! the truth), and the audio mixer (output only).
 const std = @import("std");

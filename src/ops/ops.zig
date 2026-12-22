@@ -880,6 +880,10 @@ pub const Session = struct {
     /// The frames for the next tick, one per slot from 1, while `.network`.
     net_frames: [inject_mod.max_players]input_frame_mod.InputFrame = @splat(.{}),
     net_frame_count: u8 = 0,
+    /// The actions that were down while a menu of this person's own was up in
+    /// a network match, and are not let go yet, a bit each in the order their
+    /// frames have (`input_ops.holdBack`).
+    held_back: [input_frame_mod.max_pages]u64 = @splat(0),
     /// A rollback is re-simulating ticks it has already run once: the
     /// injectors do not count their presses down again (they did the first
     /// time), so a `press frames=3` is still three real ticks long.
@@ -1549,6 +1553,8 @@ pub const Session = struct {
     pub const captureInputPages = input_ops.captureInputPages;
     pub const setNetworkInputs = input_ops.setNetworkInputs;
     pub const setNetworkFrames = input_ops.setNetworkFrames;
+    pub const keepDevices = input_ops.keepDevices;
+    pub const putDevicesBack = input_ops.putDevicesBack;
     pub const useLocalInput = input_ops.useLocalInput;
     pub const reloadInputMap = input_ops.reloadInputMap;
     const scriptRumble = input_ops.scriptRumble;

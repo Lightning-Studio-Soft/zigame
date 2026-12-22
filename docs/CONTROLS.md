@@ -114,7 +114,8 @@ controller's buttons, drawn as they are printed: press one, press the new key, a
 another control already has is asked about, *Swap*, *Take it* or *Both*, and until it is settled both
 are in the danger colour. Delete or a controller's left button clears one, *Reset this page* asks
 twice, Back goes to the menu behind. All of it works with the keyboard alone, a controller alone and
-the mouse, in a small window and in an upright one.
+the mouse, in a small window and in an upright one. In a network match the others play on meanwhile
+(docs/NETWORKING.md → "A menu in a match").
 
 `controls` has the pages keyboard, controller, looking and touch; `accessibility` has timing, seeing
 and hearing. What nothing in the game hears of is left out, and a page with nothing on it is not there:

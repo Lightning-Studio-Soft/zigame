@@ -102,6 +102,8 @@ pub fn isEngineScreen(self: *Session, name: []const u8) bool {
 pub fn show(self: *Session, name: []const u8) api.Error!void {
     const which = readyNamed(name) orelse return error.NotFound;
     const instance = try engine_screens.put(self, which.screen);
+    // Whoever showed it: nobody else's settings are on it.
+    instance.own = true;
     dress(self, instance, which);
     refresh(self, instance);
     engine_screens.raise(self, instance);

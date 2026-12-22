@@ -260,6 +260,48 @@ pub fn showScreenNamed(self: *Session, name: []const u8, toggle: bool) api.Error
     if (self.scripts) |scripts| scripts.queueScreenEvent(components.screen_mod.shown_event, name);
 }
 
+/// `showScreenNamed` for the person at this machine: their pause key, a button
+/// they pressed, a tool. In a network match the screen is theirs alone.
+fn showOwn(self: *Session, name: []const u8, toggle: bool) api.Error!void {
+    // One that is up already stays whose it is.
+    const up = self.screens.isShown(name);
+    try showScreenNamed(self, name, toggle);
+    if (up) return;
+    if (self.screens.find(name)) |instance| instance.own = true;
+}
+
+/// **Whether a screen stops the world**: everything but the UI waits. In a
+/// network match a person's own menu does not: the others play on, and a world
+/// that stood still here alone would be out of sync with theirs. A screen the
+/// game shows is up on every machine in the same tick, and stops them all
+/// (docs/NETWORKING.md -> "A menu in a match").
+pub fn stopsWorld(self: *const Session) bool {
+    const match = controller_ops.matchPlayer(self) != null;
+    for (self.screens.shown()) |instance| {
+        if (instance.pauses_world and !(match and instance.own)) return true;
+    }
+    return false;
+}
+
+/// Whether a screen has the game's own actions, every player's. In a match a
+/// person's own menu has theirs alone, before they are sent (`ownMenu`).
+pub fn hasActions(self: *const Session) bool {
+    const match = controller_ops.matchPlayer(self) != null;
+    for (self.screens.shown()) |instance| {
+        if (instance.captures_input and !(match and instance.own)) return true;
+    }
+    return false;
+}
+
+/// Whether a menu of this person's own has the input, in a network match.
+pub fn ownMenu(self: *const Session) bool {
+    if (controller_ops.matchPlayer(self) == null) return false;
+    for (self.screens.shown()) |instance| {
+        if (instance.captures_input and instance.own) return true;
+    }
+    return false;
+}
+
 /// Take a screen down. An empty name takes the front one; false when there
 /// was nothing to take down.
 pub fn hideScreenNamed(self: *Session, name: []const u8) bool {
@@ -417,15 +459,19 @@ pub fn scriptUiFade(ctx: *anyopaque, target_alpha: f32, duration: f32, color: ?[
     self.scene_fade.fadeTo(target_alpha, duration, color);
 }
 
-/// Perform what a reaction row asked for, once the frame is over.
+/// Perform what a reaction row in the world asked for, once the frame is over.
 pub fn performScreenRequest(self: *Session, request: reactions_mod.ScreenRequest) void {
+    perform(self, request, showScreenNamed);
+}
+
+fn perform(self: *Session, request: reactions_mod.ScreenRequest, show: *const fn (*Session, []const u8, bool) api.Error!void) void {
     const name = request.getName();
     switch (request.kind) {
-        .show => showScreenNamed(self, name, false) catch |err| {
+        .show => show(self, name, false) catch |err| {
             log.warn("show_screen \"{s}\": {s}", .{ name, @errorName(err) });
         },
         .hide => _ = hideScreenNamed(self, name),
-        .toggle => showScreenNamed(self, name, true) catch |err| {
+        .toggle => show(self, name, true) catch |err| {
             log.warn("toggle_screen \"{s}\": {s}", .{ name, @errorName(err) });
         },
     }
@@ -568,6 +614,9 @@ pub fn presentationNodes(self: *Session, width: u32, height: u32, out: *std.Arra
 /// One frame of the UI: the pause key, the focus walk, the clicks, and
 /// whatever the rows that ran asked for.
 pub fn tickScreens(self: *Session) void {
+    // A rollback plays old ticks again. No save has the screens in it, so what
+    // was pressed in a menu then is done.
+    if (self.resimulating) return;
     // A settings page that waits for a key gets every key there is: Esc is its
     // way out, not the pause menu's.
     const pause_pressed = settings_page_ops.isListening(self) or togglePauseScreen(self);
@@ -617,7 +666,8 @@ pub fn tickScreens(self: *Session) void {
         }
     }
     if (front == null) read_aloud_ops.look(self, null, &.{});
-    for (outcome.requestedScreens()) |request| performScreenRequest(self, request);
+    // A row on a screen is this person's press.
+    for (outcome.requestedScreens()) |request| perform(self, request, showOwn);
     if (outcome.quit) self.quit_requested = true;
     for (outcome.requestedScenes()) |*request| tick_ops.queueScene(self, request);
     for (outcome.requestedLevels()) |request| gameflow_ops.queue(self, request);
@@ -667,7 +717,7 @@ fn togglePauseScreen(self: *Session) bool {
     if (self.screens.front()) |front| {
         if (!std.mem.eql(u8, front.name(), screen)) return true;
     }
-    showScreenNamed(self, screen, true) catch |err| {
+    showOwn(self, screen, true) catch |err| {
         log.warn("pause screen \"{s}\": {s}", .{ screen, @errorName(err) });
     };
     return true;
@@ -676,7 +726,7 @@ fn togglePauseScreen(self: *Session) bool {
 /// **Whose buttons work the menus and the pause key**: every player at this
 /// machine, so either of two people at two controllers may pause. In a network
 /// match slot 1 is the host's, and a client reads its own slot. (The pointer
-/// stays on slot 1, where the window delivers it.)
+/// and its button stay on slot 1, where the window delivers them.)
 pub const MenuInput = struct {
     session: *Session,
     first: u8,
@@ -737,7 +787,7 @@ fn screenInput(self: *Session) ui.stack.Input {
         .back = menu.pressed("ui_back"),
         .pointer = pointer,
         .pointer_moved = moved,
-        .click = if (self.playerInput(menu.first)) |snapshot| snapshot.pressed("Mouse1") else false,
+        .click = pointer_snap.pressed("Mouse1"),
     };
 }
 
@@ -754,7 +804,7 @@ pub fn isUiAction(action: []const u8) bool {
 /// The `showScreen` op: `Session.ops()` calls it through the vtable.
 pub fn opShowScreen(ctx: *anyopaque, request: api.ShowScreenRequest) api.Error!void {
     const self = from(ctx);
-    return showScreenNamed(self, request.name, request.toggle);
+    return showOwn(self, request.name, request.toggle);
 }
 
 /// The `hideScreen` op: `Session.ops()` calls it through the vtable.

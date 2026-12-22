@@ -240,7 +240,7 @@ pub fn tickSystems(self: *Session, dt: f32) void {
     screen_ops.tickScreens(self);
     lapSystem(self, .ui, &clock);
     // …so whether the world is frozen is decided after it, not before.
-    const world_frozen = self.screens.pausesWorld();
+    const world_frozen = screen_ops.stopsWorld(self);
     // The movers that move things go before physics, so the step carries
     // what stands on a lift to where the lift is drawn this frame
     // (docs/PHYSICS.md -> "Moving platforms"); the rest of the behaviour
