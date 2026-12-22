@@ -82,7 +82,7 @@ got="$(printf 'docs/EDITOR.md\r\n' | bash tools/ci/changes.sh 2>/dev/null | tr '
 if [ "$got" = "full=false core=true src=false docs=true tools=true web=false " ]; then passed=$((passed + 1)); else echo "FAIL a CRLF path is read as its path: $got"; failed=$((failed + 1)); fi
 
 # Every file in the tree is named by a rule, so the fallback is never what decides.
-# The merge queue runs everything unless every path is one no engine test and no other job reads.
+# A change is light only when every path is one no engine test and no other job reads.
 light() { # <name> <true|false> <path>...
     local name="$1" want="$2" got
     shift 2

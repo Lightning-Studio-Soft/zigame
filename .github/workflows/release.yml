@@ -59,11 +59,13 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read
 
 jobs:
   release:
     name: release
     runs-on: ubuntu-latest
+    timeout-minutes: 180
     outputs:
       tag: ${{ steps.tag.outputs.tag }}
       ref: ${{ steps.tag.outputs.ref }}
@@ -88,6 +90,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ steps.tag.outputs.ref }}
+          # The commits before the tag's, which the GPU tier's check may look back over.
+          fetch-depth: 30
 
       - name: The tag names this engine's version
         if: steps.tag.outputs.publish == 'true'
@@ -100,6 +104,14 @@ jobs:
           [ -n "$ENGINE" ] || { echo "::error::no \`pub const engine\` in src/version.zig"; exit 1; }
           [ "$TAG" = "v$ENGINE" ] || { echo "::error::tag $TAG is not v$ENGINE (src/version.zig): cut the release on v$ENGINE, or bump the version first"; exit 1; }
           echo "releasing engine $ENGINE from $TAG"
+
+      # The merge queue runs the GPU tests nearest a change, and main all of them after the merge:
+      # no release is made from a commit before they passed. This waits for a run still going.
+      - name: The whole GPU tier passed on this commit
+        if: steps.tag.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash tools/ci/release_gate.sh HEAD
 
       - name: Make the release for this tag
         if: steps.tag.outputs.publish == 'true'

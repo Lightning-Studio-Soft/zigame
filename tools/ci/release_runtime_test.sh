@@ -124,5 +124,10 @@ unguarded="$(awk '
 ' "$workflow")"
 if [ -z "$unguarded" ]; then pass; else fail "a trial could publish: $unguarded"; fi
 
+# No release is made before the whole GPU tier passed on its commit: the gate is the step before the
+# one that makes the release, and a trial, which publishes nothing, does not wait for it.
+order="$(awk '/release_gate\.sh/ && !/^ *#/ { print "gate" } /gh release create/ && !/^ *#/ { print "create" }' "$workflow" | paste -sd' ')"
+if [ "$order" = "gate create" ]; then pass; else fail "tools/ci/release_gate.sh runs before the release is made (the order is \"$order\")"; fi
+
 echo "tools/ci/release_runtime_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]
