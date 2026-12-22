@@ -111,7 +111,7 @@ pub const Files = struct {
         changed: []const []const u8 = &.{},
         /// A checkpoint made since has them: they stay.
         saved: []const []const u8 = &.{},
-        /// They still are what the upgrade wrote, as they could not be written.
+        /// These could not be read or written yet.
         stuck: []const []const u8 = &.{},
     };
 
@@ -132,6 +132,11 @@ pub const Files = struct {
             }
             if (now == .other) {
                 try changed.append(self.arena, change.path);
+                continue;
+            }
+            // Somebody's own words may be in it.
+            if (now == .unread) {
+                try stuck.append(self.arena, change.path);
                 continue;
             }
             const done = if (change.how == .added) self.delete(change.path) else self.put(kept, change.path);

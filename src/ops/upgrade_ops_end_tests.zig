@@ -66,7 +66,13 @@ fn hook(arena: Allocator, bench: *Bench, name: []const u8, script: []const u8) !
 
 /// Nobody may write into `folder`, or everybody may again.
 fn setWritable(folder: []const u8, writable: bool) void {
-    Dir.cwd().setFilePermissions(io, folder, .fromMode(if (writable) 0o755 else 0o555), .{}) catch {};
+    setMode(folder, if (writable) 0o755 else 0o555);
+}
+
+fn setMode(path: []const u8, mode: u16) void {
+    // Windows has no such modes, and no test that needs them comes this far there.
+    if (!std.Io.File.Permissions.has_executable_bit) return;
+    Dir.cwd().setFilePermissions(io, path, .fromMode(mode), .{}) catch {};
 }
 
 test "upgrade project: an upgrade that is in a checkpoint is never taken back by a later look, whatever was changed since" {
@@ -169,6 +175,53 @@ test "upgrade project: with no history left at all, a take that was cut short is
     const refused = try ask(arena, &bench, .take);
     try expectSays(refused, "\"state\": \"refused\"");
     try expectSays(refused, "run `git init` in its folder");
+}
+
+test "upgrade project: a file that cannot be put back yet is named, and so are those that were" {
+    if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bench: Bench = .{};
+    try tried(arena, &bench);
+    defer bench.deinit();
+    const was = try common.filesOf(arena, &bench);
+    try common.cutShort(arena, &bench, &every);
+    const scripts = try std.fs.path.join(arena, &.{ bench.root, "scripts" });
+    setWritable(scripts, false);
+    defer setWritable(scripts, true);
+    // Nothing is kept from an administrator.
+    if (Dir.cwd().access(io, scripts, .{ .write = true })) |_| return error.SkipZigTest else |_| {}
+    const stuck = try ask(arena, &bench, .report);
+    try expectSays(stuck, "\"state\": \"refused\"");
+    try expectSays(stuck, "scripts/kept.lua could not be put back as it was before the upgrade. As before the upgrade again: fixed.txt, project.json.");
+    try expectEqualStrings("1.0.0", try bench.engineOnDisk(arena));
+    setWritable(scripts, true);
+    const said = try ask(arena, &bench, .report);
+    try expectSays(said, "\"state\": \"reported\"");
+    try expectSays(said, "As before the upgrade again: scripts/kept.lua.");
+    try common.expectAsItWas(arena, &bench, was);
+}
+
+test "upgrade project: a file that nobody can read just now is not written over when a take that was cut short is put back" {
+    if (!std.Io.File.Permissions.has_executable_bit) return error.SkipZigTest;
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    var bench: Bench = .{};
+    try tried(arena, &bench);
+    defer bench.deinit();
+    try common.cutShort(arena, &bench, &every);
+    try write(arena, bench.root, "fixed.txt", "changed since\n");
+    const fixed = try std.fs.path.join(arena, &.{ bench.root, "fixed.txt" });
+    setMode(fixed, 0);
+    defer setMode(fixed, 0o644);
+    // Nothing is kept from an administrator.
+    if (Dir.cwd().access(io, fixed, .{ .read = true })) |_| return error.SkipZigTest else |_| {}
+    try expectSays(try ask(arena, &bench, .report), "fixed.txt could not be put back as it was before the upgrade. As before the upgrade again: project.json, scripts/kept.lua.");
+    setMode(fixed, 0o644);
+    try expectSays(try ask(arena, &bench, .report), "Changed since, so left as you have it: fixed.txt");
+    try expectEqualStrings("changed since\n", try read(arena, bench.root, "fixed.txt"));
 }
 
 test "upgrade project: taken while another program keeps the try's folder, it stays taken, and a later look touches nothing" {

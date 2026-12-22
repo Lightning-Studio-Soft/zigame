@@ -1605,7 +1605,8 @@ files back before it does anything else, and names them. What is left alone then
 - a file that a checkpoint made since has, and one you changed in between. The answer names both.
 
 While another git has the index, nothing is put back yet, so that no commit takes half an upgrade. The
-answer says so, and asks you to look again once that git is done.
+answer says so, and asks you to look again once that git is done. A file that can't be read or written
+yet is named too, and the next look puts it back.
 
 A file keeps its permissions, so a script that could be run still can be. `project.json` keeps its
 lines, spaces and numbers as they are written; only what the upgrade changes in it is new. JSON lets

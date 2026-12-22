@@ -1168,6 +1168,7 @@ fn readRecord(arena: Allocator, io: std.Io, folder: []const u8, name: []const u8
 test {
     _ = @import("upgrade_ops_tests.zig");
     _ = @import("upgrade_ops_take_tests.zig");
+    _ = @import("upgrade_ops_end_tests.zig");
     _ = @import("upgrade_ops_try_tests.zig");
     _ = play;
 }
