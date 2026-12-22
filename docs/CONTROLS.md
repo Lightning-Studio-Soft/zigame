@@ -293,6 +293,8 @@ zigame.player.read_aloud("Two minutes left")                  -- after what is b
 zigame.player.read_aloud("Danger behind you", { now = true }) -- instead of it
 ```
 
+Four lines wait at most, on every system: what is older by then is no news any more, and is not said.
+
 The voice, its language and its speed are the ones this person chose for their system: Windows' speech,
 macOS' `say`, and on Linux `spd-say` (speech-dispatcher) or eSpeak. A game in the browser uses the
 browser's own, and only one that works on this machine (docs/PRIVACY.md). A machine with no voice says so in

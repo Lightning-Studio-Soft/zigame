@@ -782,8 +782,12 @@ await test("read aloud: the page says the game's lines in order, cuts one short 
   const far = { name: "A voice behind a server", lang: "de-DE", localService: false, default: true };
   let voices = [{ name: "Alex", lang: "en-US", localService: true, default: false }, own, far];
   const speech = {
+    speaking: false,
     getVoices: () => voices,
-    speak: (line) => heard.push([line.text, line.voice.name]),
+    speak: (line) => {
+      heard.push([line.text, line.voice.name]);
+      speech.speaking = true;
+    },
     cancel: () => heard.push("quiet"),
   };
   class Utterance { constructor(text) { this.text = text; } }
@@ -795,12 +799,31 @@ await test("read aloud: the page says the game's lines in order, cuts one short 
   // Never the one that sends the words away, though the browser would take it.
   waiting.push("!Pause. Weiter", "+Spieler 2 ist da");
   voice.frame();
-  assert.deepEqual(heard.splice(0), [["Pause. Weiter", "Anna"], ["Spieler 2 ist da", "Anna"]]);
+  voice.frame();
+  assert.deepEqual(heard.splice(0), [["Pause. Weiter", "Anna"]]);
+  // The browser would keep every line it is given: what comes after waits here, and the oldest give way.
+  for (const number of [1, 2, 3, 4, 5, 6]) {
+    waiting.push(`+${number}`);
+    voice.frame();
+  }
+  assert.deepEqual(heard, []);
+  for (let frame = 0; frame < 8; frame += 1) {
+    speech.speaking = false;
+    voice.frame();
+  }
+  assert.deepEqual(heard.splice(0), [["3", "Anna"], ["4", "Anna"], ["5", "Anna"], ["6", "Anna"]]);
+  speech.speaking = true;
+  waiting.push("+später");
+  voice.frame();
+  // What cuts them all short waits for nobody, though a browser may still be ending the last one.
   waiting.push("!Größe");
   voice.frame();
   assert.deepEqual(heard.splice(0), ["quiet", ["Größe", "Anna"]]);
+  waiting.push("+danach");
+  voice.frame();
   waiting.push("!");
   voice.frame();
+  speech.speaking = false;
   voice.frame();
   assert.deepEqual(heard.splice(0), ["quiet"]);
   // The one the person chose, where it is of this machine.
@@ -823,7 +846,10 @@ await test("read aloud: the page says the game's lines in order, cuts one short 
   early.frame();
   assert.deepEqual(heard, [], "only a server's voice is no voice");
   voices = [far, own];
-  early.frame();
+  for (let frame = 0; frame < 5; frame += 1) {
+    speech.speaking = false;
+    early.frame();
+  }
   assert.deepEqual(heard.splice(0), [["a", "Anna"], ["b", "Anna"], ["c", "Anna"], ["d", "Anna"]]);
 
   // A browser without a voice, and a game built before there was one.

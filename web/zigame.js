@@ -982,7 +982,8 @@ export function playRumble(gamepad, [low, high, left, right, seconds]) {
 /**
  * The game's menus in this person's own voice, for a player who turned "read menus aloud" on: what
  * the game wants said is asked for after every frame. `!` cuts the last line short, alone it is
- * only quiet; `+` waits for it. A browser without a voice says nothing.
+ * only quiet; `+` waits for it, here: a browser would say every line it was ever given. The newest
+ * four wait. A browser without a voice says nothing.
  *
  * Only a voice of this machine: some browsers list others that speak through a server, and a game's
  * words stay here (docs/PRIVACY.md).
@@ -993,6 +994,7 @@ export function readAloud({ exports, decoder = new TextDecoder(), speech = globa
   const stop = () => {
     waiting = [];
     if (spoke) speech.cancel();
+    // What is said next waits for nobody, whatever the browser says it is still at.
     spoke = false;
   };
   const ownVoice = () => {
@@ -1011,15 +1013,14 @@ export function readAloud({ exports, decoder = new TextDecoder(), speech = globa
     // No page speaks before the first key or click, and a browser finds its voices only after the
     // page has begun: a title screen's words wait for both.
     if (activation?.hasBeenActive === false) return;
+    if (spoke && (speech.speaking || speech.pending)) return;
     const voice = ownVoice();
     if (!voice) return;
-    for (const words of waiting.splice(0)) {
-      const said = new Utterance(words);
-      said.voice = voice;
-      said.lang = voice.lang;
-      speech.speak(said);
-      spoke = true;
-    }
+    const said = new Utterance(waiting.shift());
+    said.voice = voice;
+    said.lang = voice.lang;
+    speech.speak(said);
+    spoke = true;
   };
   return { frame, stop };
 }

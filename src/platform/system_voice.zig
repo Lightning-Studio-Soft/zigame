@@ -13,6 +13,7 @@
 //! game is ever taken for an option; no shell is involved.
 const std = @import("std");
 const builtin = @import("builtin");
+const letters = @import("../util/letters.zig");
 const log = @import("../util/log.zig").scoped(.voice);
 const program_path = @import("../util/program_path.zig");
 const voice_mod = @import("../runtime/voice.zig");
@@ -82,6 +83,47 @@ pub const SystemVoice = struct {
     }
 };
 
+/// **What waits for its turn**, on every system: the newest few lines, the
+/// oldest first.
+pub const Waiting = struct {
+    lines: [most]Line = undefined,
+    count: usize = 0,
+
+    /// What is said after more than this is no news any more.
+    pub const most = 4;
+
+    pub const Line = struct {
+        words: [voice_mod.max_words]u8 = undefined,
+        len: usize = 0,
+
+        pub fn slice(self: *const Line) []const u8 {
+            return self.words[0..self.len];
+        }
+    };
+
+    /// One more. The oldest gives way when there are enough.
+    fn add(self: *Waiting, words: []const u8) void {
+        if (self.count == most) _ = self.next();
+        const last = &self.lines[self.count];
+        const kept = letters.whole(words, last.words.len);
+        @memcpy(last.words[0..kept.len], kept);
+        last.len = kept.len;
+        self.count += 1;
+    }
+
+    fn next(self: *Waiting) ?Line {
+        if (self.count == 0) return null;
+        const first = self.lines[0];
+        self.count -= 1;
+        std.mem.copyForwards(Line, self.lines[0..self.count], self.lines[1..][0..self.count]);
+        return first;
+    }
+
+    fn clear(self: *Waiting) void {
+        self.count = 0;
+    }
+};
+
 /// **A voice made of programs**: one runs at a time, and what waits is started
 /// when it is done.
 pub const Spoken = struct {
@@ -97,16 +139,7 @@ pub const Spoken = struct {
     path: []u8 = &.{},
     looked: bool = false,
     child: ?std.process.Child = null,
-    waiting: [max_waiting]Waiting = undefined,
-    waiting_count: usize = 0,
-
-    /// What is said after more than this is no news any more.
-    pub const max_waiting = 4;
-
-    const Waiting = struct {
-        words: [voice_mod.max_words]u8 = undefined,
-        len: usize = 0,
-    };
+    waiting: Waiting = .{},
 
     pub fn deinit(self: *Spoken) void {
         self.stop();
@@ -122,14 +155,14 @@ pub const Spoken = struct {
     pub fn say(self: *Spoken, words: []const u8, when: When) void {
         if (words.len == 0 or !self.find()) return;
         if (when == .now) {
-            self.waiting_count = 0;
+            self.waiting.clear();
             self.end();
-        } else if (self.isSpeaking() or self.waiting_count > 0) return self.wait(words);
+        } else if (self.isSpeaking() or self.waiting.count > 0) return self.waiting.add(words);
         self.start(self.program.?.arguments, words);
     }
 
     pub fn stop(self: *Spoken) void {
-        self.waiting_count = 0;
+        self.waiting.clear();
         const was_speaking = self.isSpeaking();
         self.end();
         const program = self.program orelse return;
@@ -137,11 +170,9 @@ pub const Spoken = struct {
     }
 
     pub fn pump(self: *Spoken) void {
-        if (self.isSpeaking() or self.waiting_count == 0) return;
-        const first = self.waiting[0];
-        self.waiting_count -= 1;
-        std.mem.copyForwards(Waiting, self.waiting[0..self.waiting_count], self.waiting[1..][0..self.waiting_count]);
-        self.start(self.program.?.arguments, first.words[0..first.len]);
+        if (self.isSpeaking()) return;
+        const line = self.waiting.next() orelse return;
+        self.start(self.program.?.arguments, line.slice());
     }
 
     /// Whether the last program is still at it. One that is done is let go.
@@ -155,17 +186,6 @@ pub const Spoken = struct {
         // streams were nowhere.
         self.child = null;
         return false;
-    }
-
-    fn wait(self: *Spoken, words: []const u8) void {
-        if (self.waiting_count == max_waiting) {
-            std.mem.copyForwards(Waiting, self.waiting[0 .. max_waiting - 1], self.waiting[1..]);
-            self.waiting_count -= 1;
-        }
-        const last = &self.waiting[self.waiting_count];
-        last.len = @min(words.len, last.words.len);
-        @memcpy(last.words[0..last.len], words[0..last.len]);
-        self.waiting_count += 1;
     }
 
     fn end(self: *Spoken) void {
@@ -185,9 +205,9 @@ pub const Spoken = struct {
         var spaced: [voice_mod.max_words + 1]u8 = undefined;
         if (words.len > 0) {
             spaced[0] = ' ';
-            const kept = @min(words.len, voice_mod.max_words);
-            @memcpy(spaced[1..][0..kept], words[0..kept]);
-            argv[count] = spaced[0 .. kept + 1];
+            const kept = letters.whole(words, voice_mod.max_words);
+            @memcpy(spaced[1..][0..kept.len], kept);
+            argv[count] = spaced[0 .. kept.len + 1];
             count += 1;
         }
         self.child = std.process.spawn(self.io, .{
@@ -222,32 +242,62 @@ pub const Spoken = struct {
     }
 };
 
-/// **Windows' speech** (`ISpVoice`), in this process: it keeps its own turn
-/// and speaks on a thread of its own.
-const Sapi = struct {
+/// **Windows' speech** (`ISpVoice`), in this process: it speaks on a thread of
+/// its own, and is told one line at a time. It would keep every line it is
+/// told, however old.
+pub const Sapi = struct {
     voice: ?*Voice = null,
+    waiting: Waiting = .{},
     looked: bool = false,
     /// The thread's COM is ours to give back.
     began: bool = false,
 
     const windows = std.os.windows;
     const Result = i32;
+    /// How the system calls and is called; a test's stand-in anywhere else.
+    pub const calls: std.lang.CallingConvention = if (is_windows) .winapi else .c;
 
     /// The interface, in the order of the system's header (`sapi.h`).
-    const Voice = extern struct {
+    pub const Voice = extern struct {
         table: *const Table,
 
-        const Table = extern struct {
+        pub const Table = extern struct {
             query_interface: *const anyopaque,
             add_ref: *const anyopaque,
-            release: *const fn (*Voice) callconv(.winapi) u32,
+            release: *const fn (*Voice) callconv(calls) u32,
             /// Seven of its notifications, three of its events, and its own
             /// seven before `Speak`.
             others: [7 + 3 + 7]*const anyopaque,
-            speak: *const fn (*Voice, ?[*:0]const u16, u32, ?*u32) callconv(.winapi) Result,
+            speak: *const fn (*Voice, ?[*:0]const u16, u32, ?*u32) callconv(calls) Result,
+            speak_stream: *const anyopaque,
+            get_status: *const fn (*Voice, *Status, ?*?[*:0]u16) callconv(calls) Result,
         };
         comptime {
             std.debug.assert(@offsetOf(Table, "speak") == 20 * @sizeOf(usize));
+            std.debug.assert(@offsetOf(Table, "get_status") == 22 * @sizeOf(usize));
+        }
+    };
+
+    /// How far it is (`SPVOICESTATUS`).
+    pub const Status = extern struct {
+        stream: u32 = 0,
+        last_stream: u32 = 0,
+        last_result: Result = 0,
+        /// 0 before it begins, `speaking`, or `done`.
+        state: u32 = 0,
+        word: [2]u32 = @splat(0),
+        sentence: [2]u32 = @splat(0),
+        bookmark: i32 = 0,
+        phoneme: u16 = 0,
+        mouth: u32 = 0,
+        reserved: [2]u32 = @splat(0),
+
+        /// SPRS_DONE, SPRS_IS_SPEAKING.
+        pub const done: u32 = 1;
+        pub const speaking: u32 = 2;
+
+        comptime {
+            std.debug.assert(@sizeOf(Status) == 13 * 4);
         }
     };
 
@@ -266,36 +316,54 @@ const Sapi = struct {
     extern "ole32" fn CoUninitialize() callconv(.winapi) void;
     extern "ole32" fn CoCreateInstance(class: *const windows.GUID, outer: ?*anyopaque, context: u32, interface: *const windows.GUID, out: *?*Voice) callconv(.winapi) Result;
 
-    fn deinit(self: *Sapi) void {
+    pub fn deinit(self: *Sapi) void {
         if (self.voice) |voice| {
             self.stop();
             _ = voice.table.release(voice);
         }
-        if (self.began) CoUninitialize();
+        if (comptime is_windows) if (self.began) CoUninitialize();
         self.* = .{};
     }
 
-    fn say(self: *Sapi, words: []const u8, when: When) void {
+    pub fn say(self: *Sapi, words: []const u8, when: When) void {
         const voice = self.find() orelse return;
+        if (when == .now) self.waiting.clear() else if (self.waiting.count > 0 or isSpeaking(voice)) return self.waiting.add(words);
+        tell(voice, words, when);
+    }
+
+    pub fn stop(self: *Sapi) void {
+        self.waiting.clear();
+        const voice = self.voice orelse return;
+        _ = voice.table.speak(voice, null, and_go_on | cut_short, null);
+    }
+
+    pub fn pump(self: *Sapi) void {
+        const voice = self.voice orelse return;
+        if (self.waiting.count == 0 or isSpeaking(voice)) return;
+        const line = self.waiting.next() orelse return;
+        tell(voice, line.slice(), .after);
+    }
+
+    fn tell(voice: *Voice, words: []const u8, when: When) void {
         var wide: [voice_mod.max_words:0]u16 = undefined;
-        const kept = words[0..@min(words.len, voice_mod.max_words)];
-        const length = std.unicode.utf8ToUtf16Le(&wide, kept) catch return;
+        const length = std.unicode.utf8ToUtf16Le(&wide, letters.whole(words, voice_mod.max_words)) catch return;
         wide[length] = 0;
         const flags = and_go_on | plain_words | if (when == .now) cut_short else 0;
         const result = voice.table.speak(voice, wide[0..length :0].ptr, flags, null);
         if (result < 0) log.debug("a line was not said (0x{x})", .{@as(u32, @bitCast(result))});
     }
 
-    fn stop(self: *Sapi) void {
-        const voice = self.voice orelse return;
-        _ = voice.table.speak(voice, null, and_go_on | cut_short, null);
+    /// Whether it is at what it was told, or about to begin. One that gives no
+    /// answer is not waited for.
+    fn isSpeaking(voice: *Voice) bool {
+        var status: Status = .{};
+        return voice.table.get_status(voice, &status, null) >= 0 and status.state & Status.done == 0;
     }
-
-    fn pump(_: *Sapi) void {}
 
     fn find(self: *Sapi) ?*Voice {
         if (self.looked) return self.voice;
         self.looked = true;
+        if (comptime !is_windows) return null;
         self.began = CoInitializeEx(null, apartment) >= 0;
         const class = comptime windows.GUID.parse(class_id);
         const interface = comptime windows.GUID.parse(interface_id);

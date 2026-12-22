@@ -10,7 +10,9 @@ const system_voice = @import("system_voice.zig");
 const voice_mod = @import("../runtime/voice.zig");
 
 const Program = system_voice.Program;
+const Sapi = system_voice.Sapi;
 const Spoken = system_voice.Spoken;
+const Waiting = system_voice.Waiting;
 const allocator = std.testing.allocator;
 const io = std.testing.io;
 const expect = std.testing.expect;
@@ -96,14 +98,14 @@ test "system voice: what comes after waits for its turn, what comes now does not
     rig.spoken.say("a long one", .now);
     try expect(rig.spoken.isSpeaking());
     var line: [16]u8 = undefined;
-    for (0..Spoken.max_waiting + 3) |number| rig.spoken.say(try std.fmt.bufPrint(&line, "late {d}", .{number}), .after);
-    try expectEqual(@as(usize, Spoken.max_waiting), rig.spoken.waiting_count);
-    try expectEqualStrings("late 3", rig.spoken.waiting[0].words[0..rig.spoken.waiting[0].len]);
+    for (0..Waiting.most + 3) |number| rig.spoken.say(try std.fmt.bufPrint(&line, "late {d}", .{number}), .after);
+    try expectEqual(@as(usize, Waiting.most), rig.spoken.waiting.count);
+    try expectEqualStrings("late 3", rig.spoken.waiting.lines[0].slice());
     rig.spoken.pump();
-    try expectEqual(@as(usize, Spoken.max_waiting), rig.spoken.waiting_count);
+    try expectEqual(@as(usize, Waiting.most), rig.spoken.waiting.count);
     // The focus moved on: neither the rest of it nor what waited is said.
     rig.spoken.say("four", .now);
-    try expectEqual(@as(usize, 0), rig.spoken.waiting_count);
+    try expectEqual(@as(usize, 0), rig.spoken.waiting.count);
     try rig.untilDone();
 }
 
@@ -121,6 +123,88 @@ test "system voice: being quiet ends the program, and tells the service behind i
     try rig.untilDone();
     rig.spoken.pump();
     try expect(!rig.spoken.isSpeaking());
+}
+
+/// What Windows gives for a voice, with nothing behind it: it writes down what
+/// it is told, and is at it until the test says that it is done.
+const Stand = struct {
+    voice: Sapi.Voice = .{ .table = &table },
+    told: std.Io.Writer.Allocating = .init(allocator),
+    /// Told, and not said yet.
+    lines: usize = 0,
+
+    const nothing: u8 = 0;
+    const table: Sapi.Voice.Table = .{
+        .query_interface = &nothing,
+        .add_ref = &nothing,
+        .release = release,
+        .others = @splat(&nothing),
+        .speak = speak,
+        .speak_stream = &nothing,
+        .get_status = getStatus,
+    };
+
+    fn from(voice: *Sapi.Voice) *Stand {
+        return @alignCast(@fieldParentPtr("voice", voice));
+    }
+
+    fn release(_: *Sapi.Voice) callconv(Sapi.calls) u32 {
+        return 0;
+    }
+
+    fn speak(voice: *Sapi.Voice, words: ?[*:0]const u16, flags: u32, _: ?*u32) callconv(Sapi.calls) i32 {
+        const self = from(voice);
+        // SPF_PURGEBEFORESPEAK: what it was told before is not said.
+        if (flags & 2 != 0) self.lines = 0;
+        self.told.writer.writeAll(if (flags & 2 != 0) "!" else "+") catch return -1;
+        if (words) |some| {
+            self.lines += 1;
+            self.told.writer.print("{f}", .{std.unicode.fmtUtf16Le(std.mem.span(some))}) catch return -1;
+        }
+        self.told.writer.writeByte('\n') catch return -1;
+        return 0;
+    }
+
+    fn getStatus(voice: *Sapi.Voice, status: *Sapi.Status, _: ?*?[*:0]u16) callconv(Sapi.calls) i32 {
+        status.* = .{ .state = if (from(voice).lines > 0) Sapi.Status.speaking else Sapi.Status.done };
+        return 0;
+    }
+
+    fn expectTold(self: *Stand, lines: []const u8) !void {
+        try expectEqualStrings(lines, self.told.written());
+        self.told.clearRetainingCapacity();
+    }
+};
+
+test "system voice: Windows is told a line when it is done with the one before, and the oldest give way" {
+    var stand: Stand = .{};
+    defer stand.told.deinit();
+    var voice: Sapi = .{ .voice = &stand.voice, .looked = true };
+    defer voice.deinit();
+    voice.say("a long one", .now);
+    var line: [16]u8 = undefined;
+    for (0..Waiting.most + 3) |number| voice.say(try std.fmt.bufPrint(&line, "late {d}", .{number}), .after);
+    voice.pump();
+    try stand.expectTold("!a long one\n");
+    for (0..Waiting.most + 3) |_| {
+        stand.lines = 0;
+        voice.pump();
+    }
+    try stand.expectTold("+late 3\n+late 4\n+late 5\n+late 6\n");
+
+    // The focus moved on: neither the rest of it nor what waited is said.
+    voice.say("one", .after);
+    voice.say("two", .after);
+    voice.say("three", .now);
+    stand.lines = 0;
+    voice.pump();
+    try stand.expectTold("+one\n!three\n");
+    // Nor when it is to be quiet.
+    voice.say("four", .now);
+    voice.say("five", .after);
+    voice.stop();
+    voice.pump();
+    try stand.expectTold("!four\n!\n");
 }
 
 test "system voice: a page of a running game is heard, and closing the game is quiet" {
