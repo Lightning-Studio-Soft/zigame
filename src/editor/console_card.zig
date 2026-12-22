@@ -49,8 +49,10 @@ const is_windows = builtin.os.tag == .windows;
 /// (`npm` on Windows is `npm.cmd` → `cmd.exe` → `node.exe`) and the card did
 /// not end it (`StartOptions.whole_tree`). On Windows closing the read end
 /// then unblocks the reader; elsewhere nothing does, and the readers are left
-/// to end alone (`ConsoleProcess.leaveReaders`).
-pub const reader_exit_budget_ms: i64 = 2_000;
+/// to end alone (`ConsoleProcess.leaveReaders`), with memory that is never
+/// freed. A test's memory is taken back when it ends, so there a stop also
+/// waits for a reader the machine only runs late.
+pub const reader_exit_budget_ms: i64 = if (builtin.is_test) 60_000 else 2_000;
 
 /// Longest link a console card keeps (the first `https://…` its output
 /// printed): an OAuth link with a PKCE challenge and a state is ~400
@@ -74,6 +76,8 @@ pub const StartOptions = struct {
     /// children). Off for a sign-in, which may have started the person's
     /// browser.
     whole_tree: bool = false,
+    /// The longest `stop` waits for its readers.
+    reader_exit_ms: i64 = reader_exit_budget_ms,
 };
 
 /// Where a console process is in its life.
@@ -133,6 +137,8 @@ pub const ConsoleProcess = struct {
     /// Its readers never saw the end of the pipes: they still use this
     /// struct, so it is never freed (`leaveReaders`).
     left_alone: bool = false,
+    /// `StartOptions.reader_exit_ms`.
+    reader_exit_ms: i64 = reader_exit_budget_ms,
     /// The pipe read ends, moved out of `child` by `terminate` so that
     /// `Child.kill`'s cleanup cannot close them while a reader thread is
     /// blocked inside one; `closePipes` releases them after the join.
@@ -179,6 +185,7 @@ pub const ConsoleProcess = struct {
             .threaded = .init_single_threaded,
             .io = undefined,
             .command = try allocator.dupe(u8, display),
+            .reader_exit_ms = options.reader_exit_ms,
         };
         self.threaded.allocator = allocator;
         blocking_io.inheritProcessEnviron(&self.threaded);
@@ -334,18 +341,18 @@ pub const ConsoleProcess = struct {
         self.pipes = .{};
     }
 
-    /// Wait (bounded by `reader_exit_budget_ms`) for both readers to report
-    /// EOF, so `joinReaders` cannot block behind a read that will never end;
-    /// false when they did not.
+    /// Wait (bounded by `reader_exit_ms`) for both readers to report EOF, so
+    /// `joinReaders` cannot block behind a read that will never end; false
+    /// when they did not.
     fn awaitReaderEof(self: *ConsoleProcess) bool {
-        const deadline = nowMs(self.io) + reader_exit_budget_ms;
+        const deadline = nowMs(self.io) + self.reader_exit_ms;
         while (true) {
             self.mutex.lockUncancelable(self.io);
             const done = self.stdout_eof and self.stderr_eof;
             self.mutex.unlock(self.io);
             if (done) return true;
             if (nowMs(self.io) >= deadline) {
-                log.warn("a console reader did not end within {d} ms of the kill: something the command started holds its pipe", .{reader_exit_budget_ms});
+                log.warn("a console reader did not end within {d} ms of the kill: something the command started holds its pipe", .{self.reader_exit_ms});
                 return false;
             }
             std.Io.sleep(self.io, .fromMilliseconds(2), .awake) catch return false;

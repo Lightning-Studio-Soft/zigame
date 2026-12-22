@@ -113,7 +113,7 @@ test "stopping a sign-in never waits for what it opened, and leaves it running" 
     const cwd = cwd_buffer[0..try tmp.dir.realPath(testing.io, &cwd_buffer)];
     // Its readers outlive it, and what they use is never freed: not the
     // allocator that counts.
-    const process = try ConsoleProcess.start(std.heap.page_allocator, &.{ "sh", "-c", holds_output }, cwd, "sign in");
+    const process = try ConsoleProcess.startWith(std.heap.page_allocator, &.{ "sh", "-c", holds_output }, cwd, "sign in", .{ .reader_exit_ms = 100 });
     waitForFirstLine(process);
     // The browser holds the pipes until `go`: a stop that joined the readers
     // would never return.
@@ -125,6 +125,19 @@ test "stopping a sign-in never waits for what it opened, and leaves it running" 
         _ = patience.due();
         try std.Io.sleep(testing.io, .fromMilliseconds(5), .awake);
     }
+}
+
+test "a stop waits for a reader that a busy machine runs late, which still uses what the test frees" {
+    // Closing the pipe ends the read on Windows.
+    if (is_windows) return error.SkipZigTest;
+    // The pipes stay open for longer than the editor would wait, as they seem
+    // to when the machine runs the reader late.
+    const late = "(echo ready; sleep 2.2) & wait";
+    const process = try ConsoleProcess.start(testing.allocator, &.{ "sh", "-c", late }, ".", "late");
+    waitForFirstLine(process);
+    // A reader left behind is a leak here, and writes into memory the next
+    // test was given.
+    process.destroy();
 }
 
 test "a command that cannot even start reports failed_to_start with one explanatory line" {
