@@ -56,8 +56,8 @@
 //!    comparison for a NaN transform: identical bits read as unchanged, where
 //!    `std.meta.eql` would report "changed" every frame forever.
 //!
-//! Measured at 5,000 entities (500 parents of 9), Debug, on the owner's
-//! machine: an unwritten frame cost 1.5 ms (the snapshot + `memcmp` step 1
+//! Measured at 5,000 entities (500 parents of 9), Debug, on a desktop:
+//! an unwritten frame cost 1.5 ms (the snapshot + `memcmp` step 1
 //! now skips) and costs one compare; a written-but-unmoved frame still costs
 //! the snapshot; a moved one the snapshot plus the recompute (2.8 ms). The
 //! arrays are sized by `World.idLimit()`, O(1), not a scan of the liveness

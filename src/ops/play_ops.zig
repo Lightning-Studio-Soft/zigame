@@ -124,6 +124,9 @@ fn beginRun(self: *Session) void {
     self.log_mark_cause = .play;
     self.agent_run = self.mailbox.running() != null;
     self.net_ask = null;
+    // What was said before the run, such as a variable set while the game
+    // was stopped, is where it starts and not something that happens in it.
+    self.bus.clear();
     // Whose own controls and options count.
     player_ops.beginPlay(self);
     // A local match's seats: picked on the join screen, or dealt.

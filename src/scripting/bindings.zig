@@ -5043,8 +5043,9 @@ fn luaVarsAdd(lua: *Lua) i32 {
 }
 
 /// Raise when the write found nothing, and otherwise put the change on the
-/// engine bus so a `variable` reaction row and the event trace see a script's
-/// write exactly as they see a reaction's.
+/// engine bus, so a `variable` reaction row, `zigame.on("variable")` and the event
+/// trace see a script's write as they see a reaction's (one frame later: the
+/// scripts run after the reactions). A write of the value it held is no change.
 fn noteVariableChange(self: *ScriptRuntime, lua: *Lua, name: []const u8, change: ?variables_mod.Change) void {
     const applied = change orelse {
         if (variables_mod.tableConst(self.world) == null) {
@@ -5052,7 +5053,8 @@ fn noteVariableChange(self: *ScriptRuntime, lua: *Lua, name: []const u8, change:
         }
         raise(lua, "no game variable called \"{s}\"", .{name});
     };
-    if (self.bus) |bus| bus.emitNamed(.variable, name, applied.entity, applied.number);
+    if (!applied.different) return;
+    if (self.bus) |bus| bus.noteWritten(name, applied.entity, applied.number);
 }
 
 /// The Lua payload of an engine event: both parties as entity handles, the

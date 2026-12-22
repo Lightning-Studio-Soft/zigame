@@ -458,12 +458,20 @@ contact normal for a collision, the script and line for an error, the clip and b
 the clip is not in the project), and a `Music` track as it starts — the first, and each one a
 crossfade brings in — with `"music": true`.
 
+A variable that a script writes over and over (a clock, a speed) would push everything else out of
+the ring. Its first eight changes have a row each; then its newest row grows instead, and says how
+many `changes` it stands for and the last frame it changed on, `until`:
+`{"name":"clock","value":12.5,"changes":293,"until":300}`. `--since` finds it by that frame. A rest of
+a second and a half starts again. The file holds such a row twice, as it starts and as it ends, and
+`zigame events` shows the second.
+
 ```bash
 zigame events <dir> [--since N] [--kind K] [--entity N] [--max N] [--json]
 ```
 
 Every run writes its trace to `.zigame/events.jsonl` (or `--trace <path>`), which is what
-makes `zigame events` useful **after** the run rather than only live. In the editor and over
+makes `zigame events` useful **after** the run rather than only live. It is written as each frame
+ends, so a run that was stopped with Ctrl+C or that crashed left its trace too. In the editor and over
 MCP the same ring is read live, through the `events` tool or the `zigame://events` resource.
 
 ```

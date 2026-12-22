@@ -146,6 +146,34 @@ test "engine_handover: a version that is not here, or is damaged, is said and no
     try expectEqual(0, bench.fixture.net.asked.items.len);
 }
 
+test "engine_handover: where another version runs the project's own, the words say which and why, and its own still starts where it can" {
+    var bench: Bench = undefined;
+    try bench.init();
+    defer bench.deinit();
+    const arena = bench.fixture.arena.allocator();
+    const program = try testing.programOf("1.0.1", testing.own_target);
+    defer allocator.free(program);
+    bench.store.stand_ins = comptime testing.standInOn(testing.own_target);
+    bench.store.pins = &.{ bench.pins[0], try testing.pinFor(arena, "1.0.1", testing.own_target, program) };
+    try expectEqual(1, try bench.run(&.{ "check", bench.root }));
+    try bench.expectSaid("runs on zigame 1.0.1, which is not on this computer");
+    try bench.expectSaid("This project names zigame 1.0.0");
+    try bench.expectSaid("zigame engine fetch 1.0.1");
+
+    const entry = (try bench.store.release(arena, "1.0.0")).?.entry.?;
+    try testing.writeProgram(try engine_store.programPath(arena, bench.fixture.dir, "1.0.1", entry, testing.own_target), "something else");
+    try expectEqual(1, try bench.run(&.{ "check", bench.root }));
+    try bench.expectSaid("runs on zigame 1.0.1, and the copy on this computer is not the one that was released");
+    try bench.expectSaid("This project names zigame 1.0.0");
+    try bench.expectSaid("zigame engine fetch 1.0.1");
+    try expectEqual(0, bench.started);
+
+    bench.store.cpu = testing.new_cpu;
+    try expectEqual(7, try bench.run(&.{ "check", bench.root }));
+    try expectEqual(1, bench.started);
+    try expectEqual(0, bench.fixture.net.asked.items.len);
+}
+
 test "engine_handover: the commands about zigame itself are never handed over" {
     const dir_of = struct {
         fn of(words: []const []const u8) !?[]const u8 {

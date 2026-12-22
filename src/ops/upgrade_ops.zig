@@ -30,6 +30,7 @@ const migrate = @import("../project/upgrade_migrate.zig");
 const files_mod = @import("../project/upgrade_files.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const engine_store = @import("../package/engine_store.zig");
+const engine_start = @import("../package/engine_store_start.zig");
 const runtimes = @import("../package/runtimes.zig");
 const engine_versions_ops = @import("engine_versions_ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
@@ -743,13 +744,21 @@ pub const Job = struct {
         const version = self.options.from;
         return switch (try store.locate(arena, self.options.project, version)) {
             .ready => |engine| .{ .ready = engine.path },
-            .missing => |release| .{ .missing = try std.fmt.allocPrint(arena, "zigame {s} is not on this computer: `zigame engine fetch {s}` gets it ({d} MB), then play the try again", .{
-                version, version, engine_versions_ops.megabytes(if (release.entry) |entry| entry.size else 0),
+            .missing => |release| .{ .missing = try std.fmt.allocPrint(arena, "zigame {s} is not on this computer: `zigame engine fetch {s}` gets it ({d} MB), then play the try again{s}", .{
+                release.version, release.version, engine_versions_ops.megabytes(if (release.entry) |entry| entry.size else 0), try whyThat(arena, version, release.version),
             }) },
-            .damaged => .{ .missing = try std.fmt.allocPrint(arena, "the zigame {s} on this computer is not the one released: `zigame engine fetch {s}` replaces it, then play the try again", .{ version, version }) },
+            .damaged => |found| .{ .missing = try std.fmt.allocPrint(arena, "the zigame {s} on this computer is not the one released: `zigame engine fetch {s}` replaces it, then play the try again{s}", .{
+                found.release.version, found.release.version, try whyThat(arena, version, found.release.version),
+            }) },
             .no_build => .{ .missing = try std.fmt.allocPrint(arena, "zigame {s} has no program for this computer", .{version}) },
             .unknown => .{ .missing = try std.fmt.allocPrint(arena, "no zigame {s} was released, as far as this zigame knows", .{version}) },
         };
+    }
+
+    /// Why `runs_on` plays a project that names `named`; "" when it is that one.
+    fn whyThat(arena: Allocator, named: []const u8, runs_on: []const u8) Allocator.Error![]const u8 {
+        const text = try engine_start.standInNote(arena, named, runs_on) orelse return "";
+        return std.fmt.allocPrint(arena, ". {s}", .{text[0 .. text.len - 1]});
     }
 
     fn tryIt(self: *Job, arena: Allocator, io: std.Io) anyerror!void {

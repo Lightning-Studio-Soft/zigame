@@ -338,8 +338,8 @@ pub fn opSetVariable(ctx: *anyopaque, request: api.SetVariableRequest) api.Error
     const applied = change orelse return fail("set_variable: no such variable", request.name, error.NotFound);
     // The same event a reaction's write emits, so a `variable` row and
     // `zigame.on("variable", …)` see an edit from the drawer or the agent
-    // exactly as they see one from the game.
-    self.bus.emitNamed(.variable, request.name, applied.entity, applied.number);
+    // as they see one from the game.
+    if (applied.different) self.bus.noteWritten(request.name, applied.entity, applied.number);
     var ctx_value = script_ops.behaviourContext(self);
     components.behaviours.resolveLabels(&ctx_value);
     log.info("set_variable {s}", .{request.name});

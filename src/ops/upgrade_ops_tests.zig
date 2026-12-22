@@ -237,6 +237,18 @@ test "upgrade project: with the project's engine not on this computer nothing is
     try expectEqual(1, bench.fake.calls.items.len);
 }
 
+test "upgrade project: where another version runs the project's own, the report names that one as missing, and says why" {
+    var bench: Bench = .{};
+    try bench.init(.{ .old_engine_here = false });
+    defer bench.deinit();
+    try bench.fixture.standIn();
+    bench.session.engine_versions_host.store = bench.fixture.store();
+    const answer = try bench.tryAndWait(.{});
+    defer allocator.free(answer);
+    try expectSays(answer, "zigame 1.0.1 is not on this computer: `zigame engine fetch 1.0.1` gets it");
+    try expectSays(answer, "This project names zigame 1.0.0");
+}
+
 test "upgrade project: a fix made in the copy is played again without starting over, and the old side is not played twice" {
     var bench: Bench = .{};
     try bench.init(.{});

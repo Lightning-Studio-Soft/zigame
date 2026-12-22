@@ -5,8 +5,8 @@
 #   tools/zig --where           # print the resolved zig executable
 #
 # Search order: $ZIG_PINNED (explicit path), then $ZIG_INSTALL_ROOT/zig-<ver>/*/zig,
-# then D:/Tools/zig-<ver>/*/zig and D:/Tools/zig-master/*<ver>*/zig (the owner's
-# Windows layout), then ~/.zig/<ver>/zig. Fails loudly if the pinned build is
+# then D:/Tools/zig-<ver>/*/zig and D:/Tools/zig-master/*<ver>*/zig (a tools
+# folder on Windows), then ~/.zig/<ver>/zig. Fails loudly if the pinned build is
 # missing; `tools/zig_bump.sh <ver>` installs it.
 set -euo pipefail
 

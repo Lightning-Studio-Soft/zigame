@@ -576,7 +576,7 @@ the data-only behaviours say without any of them knowing it exists:
 | `death` | `Health` at zero, `Lifetime` running out | what killed it |
 | `collect` | `Collectible` | who took it |
 | `timer` | `Timer` | — |
-| `variable` | any write to a game variable | — |
+| `variable` | a game variable changed, whoever wrote it | — |
 | `arrived` / `loop` | `Mover` | — |
 | `spawned` | `Spawner` | the new entity (a burst: its first copy, and `value` is how many it made) |
 | `fire` | `Shooter` | the projectile |
@@ -610,7 +610,7 @@ other door onto the same event (docs/PROJECT_FORMAT.md → "Reactions"):
 | `timer` | a `Timer` | `source`, `value` (how many times it has fired) |
 | `death` | a `Lifetime` running out | `source` |
 | `collect` | a `Collectible` | `source` (the pickup), `other` (the collector), `value` (its amount) |
-| `variable` | any write to a game variable | `source` (the entity holding the table), `event` (the variable's name), `value` |
+| `variable` | a game variable changed, whoever wrote it ("The game's variables") | `source` (the entity holding the table), `event` (the variable's name), `value` |
 | anything else | `zigame.emit`, or an `emit_event` reaction | whatever the emitter said |
 
 ```lua
@@ -656,6 +656,19 @@ end
 
 A `Label` whose text holds `{coins}` follows the variable on its own — see
 docs/HUD.md and docs/PROJECT_FORMAT.md → "Variables".
+
+**A change is heard**, whoever made it: a script, a pickup, a reaction row, the drawer.
+`{ on = variable, event = "coins" }` on the entity that holds the table answers it with no Lua, and
+so does a script:
+
+```lua
+zigame.on("variable", function(change)
+  if change.event == "coins" and change.value >= 10 then open_the_gate() end
+end)
+```
+
+A script runs after the frame's reactions, so its write is heard on the next frame, once however
+often the frame wrote it. Writing the value a variable already holds is no change.
 
 ## Script fields
 

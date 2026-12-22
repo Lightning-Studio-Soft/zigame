@@ -357,6 +357,8 @@ message's window": stuck at tick 140 with 260 waits; now 378 ticks, 22 waits).
   timeline), the alive table, every name, parent, child list and the root order; restored
   through `World.clear`, one revision bump;
 - the frame counter, the simulated clock and the scene fade;
+- the events waiting for the next frame's reaction rows (a script's `zigame.emit` and the
+  variables it wrote): the frame a rollback goes back to hears what the one before it said;
 - **every slot's input snapshot** (the previous-frame state `pressed` and `released` edge on);
 - **the scripts** (`scripting/snapshot.zig`): each instance's `self` (with `self.state`),
   its chunk's environment (the globals it set), the upvalues of its functions (a chunk-level

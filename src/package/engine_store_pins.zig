@@ -10,6 +10,7 @@
 /// The versions, oldest first; each is a file in `runtimes/`.
 pub const versions = [_][]const u8{
     "1.0.0",
+    "1.0.1",
     "1.1.0-rc.1",
     "1.1.0-rc.2",
     "1.1.0-rc.3",
@@ -21,4 +22,27 @@ pub const all = blk: {
     for (versions, &contents) |version, *content| content.* = @embedFile("runtimes/" ++ version ++ ".json");
     const list = contents;
     break :blk list;
+};
+
+/// A release whose program for one platform does not start on every PC, and
+/// the fix release its projects run on there instead: the same version, built
+/// again. Nothing else ever takes a fix by itself.
+pub const StandIn = struct {
+    version: []const u8,
+    target: @import("runtimes.zig").Target,
+    by: []const u8,
+    /// What `version`'s program needs of the CPU, as Linux names it in
+    /// /proc/cpuinfo. A PC with all of it still opens a project in a copy of
+    /// `version` until `by` is on it.
+    needs: []const []const u8,
+};
+
+pub const stand_ins = [_]StandIn{
+    // 1.0.0's Linux program was built for the CPU of the machine that built
+    // it: it stops at once on one without AVX-512, and holds instructions of
+    // each of these.
+    .{ .version = "1.0.0", .target = .linux_x86_64, .by = "1.0.1", .needs = &.{
+        "avx512f",      "avx512bw",    "avx512dq",         "avx512vl", "avx512ifma", "avx512vbmi",
+        "avx512_vbmi2", "avx512_vnni", "avx512_vpopcntdq", "gfni",
+    } },
 };

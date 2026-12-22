@@ -93,6 +93,9 @@ pub const Event = struct {
     /// True when a script emitted it (`zigame.emit`), so the forwarder does not
     /// hand it back to Lua a second time.
     from_script: bool = false,
+    /// True of a `variable` event whose write came from outside the behaviours (a
+    /// script's `zigame.vars`, the `set_variable` op): see `noteWritten`.
+    written: bool = false,
 
     /// The custom event or variable name ("" when the kind carries none).
     pub fn name(self: *const Event) []const u8 {
@@ -160,12 +163,40 @@ pub const Bus = struct {
         };
     }
 
+    /// **A script or an op wrote the variable `name`.** Both run outside the behaviour
+    /// phase, when this frame's queue was drained already, so what `emit` puts there is
+    /// thrown away by the next `beginFrame`: the change waits for the next frame's drain
+    /// instead. However often a frame writes it, it is one event with the last value, so
+    /// a loop of writes leaves room for what else happened.
+    pub fn noteWritten(self: *Bus, name: []const u8, source: Entity, number: f64) void {
+        var event = Event{ .kind = .variable, .source = source, .number = number, .written = true };
+        event.setName(name);
+        for (self.next.items) |*queued| {
+            if (!queued.written or !std.mem.eql(u8, queued.name(), event.name())) continue;
+            queued.* = event;
+            return;
+        }
+        self.emitNextFrame(event);
+    }
+
     /// Move what was emitted during the last drain into this frame's queue.
     /// Called once at the start of the behaviour phase.
     pub fn beginFrame(self: *Bus) void {
         self.queue.clearRetainingCapacity();
         std.mem.swap(std.ArrayList(Event), &self.queue, &self.next);
         self.next.clearRetainingCapacity();
+    }
+
+    /// What waits for the next frame's drain: a rollback's capture keeps a copy, since a
+    /// frame it goes back to must hear what the frame before it said.
+    pub fn waiting(self: *const Bus) []const Event {
+        return self.next.items;
+    }
+
+    /// Drop everything, then let `events` wait for the next frame's drain.
+    pub fn restoreWaiting(self: *Bus, saved: []const Event) error{OutOfMemory}!void {
+        self.clear();
+        try self.next.appendSlice(self.allocator, saved);
     }
 
     /// Everything queued for this frame.

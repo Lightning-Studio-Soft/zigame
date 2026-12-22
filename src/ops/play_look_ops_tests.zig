@@ -211,7 +211,7 @@ test "play_look ends a moment on the frame its until happens, and says when it n
     try expectEqual(@as(usize, 3), result.rows.len);
 }
 
-test "play_look sees the variables a script writes, which leave no row in the trace" {
+test "play_look sees a variable a script writes on the frame it is written, and once" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
     const ops = fixture.session.ops();
