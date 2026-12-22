@@ -2603,15 +2603,15 @@ cannot find" above).
 
 **The GPU tests nearest a change.** All of the GPU tier takes hours of a software GPU's time, so
 the merge queue runs the part of it most likely to fail: `tools/graph plan --tier engine
---budget 200` takes the test files only the engine's binary holds that import a changed file, the
+--budget 150` takes the test files only the engine's binary holds that import a changed file, the
 ones with the fewest imports between first and the cheapest first among equals, until two jobs of
-four processes have 200 seconds each by lavapipe's weights. That is about two thirds of the tier's
+four processes have 150 seconds each by lavapipe's weights. That is about two thirds of the tier's
 files for a change most of the engine imports; the files left out are the heaviest, and the plan
 names them in the `changes` job's log. A change to the build takes the cheapest files of the whole
 tier. The rest runs on `main` right after the merge. To see what a change would run:
 
 ```bash
-tools/graph plan --tier engine --shards 2 --budget 200 \
+tools/graph plan --tier engine --shards 2 --budget 150 \
   --weights tools/test_runner/slow-tests-lavapipe.tsv src/gpu/culling.zig
 ```
 

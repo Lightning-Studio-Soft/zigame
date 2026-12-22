@@ -284,7 +284,7 @@ test "graph real tree: a filter finds every test file only the engine's binary h
     // plan --tier engine`): one a filter cannot find would be left out without a word.
     var repo = try Repo.open();
     defer repo.close();
-    const answer = try repo.ask(&.{ "plan", "--tier", "engine", "--shards", "2", "--budget", "200", "--weights", "tools/test_runner/slow-tests-lavapipe.tsv" });
+    const answer = try repo.ask(&.{ "plan", "--tier", "engine", "--shards", "2", "--budget", "150", "--weights", "tools/test_runner/slow-tests-lavapipe.tsv" });
     defer gpa.free(answer);
     try expectHas(answer, "plan: everything (no changed file was given)");
     try expectHas(answer, "shard 2: ");

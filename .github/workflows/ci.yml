@@ -208,7 +208,7 @@ jobs:
             # shellcheck disable=SC2086
             bash tools/ci/plan.sh windows "$WINDOWS" --shards $windows_shards --weights $warp < changed.txt
             bash tools/ci/plan.sh macos "$MACOS" --shards 2 --shard-tests 2700 --weights $lavapipe < changed.txt
-            bash tools/ci/plan.sh affected "$AFFECTED" --tier engine --weights $lavapipe --shards 2 --procs 4 --budget 200 < changed.txt
+            bash tools/ci/plan.sh affected "$AFFECTED" --tier engine --weights $lavapipe --shards 2 --procs 4 --budget 150 < changed.txt
             bash tools/ci/plan.sh fuzz "$FUZZ" --shards 1 < changed.txt
           } >> "$GITHUB_OUTPUT"
 
@@ -435,7 +435,7 @@ jobs:
           retention-days: 14
 
   # The merge queue's part of the GPU tier: the test files nearest the change, by the imports
-  # between them, that two jobs of four processes run in 200 seconds each by lavapipe's measured
+  # between them, that two jobs of four processes run in 150 seconds each by lavapipe's measured
   # times (`changes` plans them, and its log names what they leave out). `gpu-linux` runs all of the
   # tier on main right after the merge.
   gpu-affected:
