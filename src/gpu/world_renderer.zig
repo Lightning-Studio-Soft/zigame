@@ -1173,6 +1173,7 @@ pub const WorldRenderer = struct {
         // The draws kept from the last frame, brought up to this one
         // (docs/RENDERING.md → "Kept draws").
         self.syncKept(arena, world, camera.position());
+        world_visibility.reachForCustom(self, world);
         // Room for every style this frame could make BEFORE any group 0 is
         // handed out (docs/RENDERING.md → "Toon shading"): a grown buffer
         // rebuilds the scene bind group, which every probe group and every

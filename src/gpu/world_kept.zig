@@ -56,6 +56,7 @@ const world_detail = @import("world_detail.zig");
 const world_instances = @import("world_instances.zig");
 const world_materials = @import("world_materials.zig");
 const world_renderer = @import("world_renderer.zig");
+const world_visibility = @import("world_visibility.zig");
 const log = @import("../util/log.zig").scoped(.render);
 
 const Allocator = std.mem.Allocator;
@@ -348,6 +349,7 @@ fn makeRows(self: *WorldRenderer, recorder: *Recorder, world: *const World, stor
     const table = &self.kept.table;
     self.kept.made +%= 1;
     table.setStyles(entity, stylesOf(world, stores, entity));
+    table.setCustom(entity, world_visibility.wearsCustom(self, world, entity));
     const state = &table.states.items[entity];
     state.animated = isAnimated(world, stores, entity);
     state.flashing = isFlashing(stores, entity);

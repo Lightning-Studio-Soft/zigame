@@ -768,10 +768,10 @@ of its box (`culling.ShadowReach`, one entry a light): a map of that light has i
 sun, a spot's map, the sphere of a point light that owns a cube map — and what it throws can land
 in the picture. That is the view drawn out towards the light (`culling.castersInto`), wider by what
 a lookup reads around its point: 6 texels of the map, 68 where the shadow is soft. A project's own
-shader may ask for a shadow anywhere, so once one is built every caster in a map is kept. In 36
-random scenes 695 of the 4,416 casters out of view are drawn into a map. A wall behind the camera is
-1 shadow-only instance, and the ground in front of the camera reads 20+ luma darker than with the
-wall not casting — and pixel-equal to the unculled frame.
+shader may ask for a shadow anywhere, so every caster in a map is kept while something visible wears
+one, from its first frame on. In 36 random scenes 695 of the 4,416 casters out of view are drawn into
+a map. A wall behind the camera is 1 shadow-only instance, and the ground in front of the camera
+reads 20+ luma darker than with the wall not casting — and pixel-equal to the unculled frame.
 
 **Never culled:** a posed or morphed mesh with no sure box ("Unseen characters"), a mesh with no
 vertices, and anything whose box is NaN (a broken transform draws as it always did). A mesh with an

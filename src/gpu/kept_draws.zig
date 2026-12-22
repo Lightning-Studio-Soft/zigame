@@ -238,6 +238,8 @@ pub const State = struct {
     animated: bool = false,
     /// Styles it could need this frame (`style_room`).
     styles: u8 = 0,
+    /// It may draw a shader of a person's own.
+    custom: bool = false,
     /// Waiting in `touched`: what to do with it.
     touched: Touch = .no,
 
@@ -421,6 +423,8 @@ pub const Kept = struct {
     /// Styles every entity together could need, those the frame collects anew
     /// included: what the style buffer must have room for.
     style_room: u32 = 0,
+    /// How many may draw a shader of a person's own, kept or not.
+    custom: u32 = 0,
     /// Rows whose instance the GPU has not been given (`Flags.stale`).
     stale: std.ArrayList(u32) = .empty,
     /// Rows moved since the last frame with motion vectors (`Flags.moved`).
@@ -469,6 +473,7 @@ pub const Kept = struct {
         inline for (.{ &self.free, &self.batches, &self.free_batches, &self.watches, &self.levelled, &self.touched, &self.stale, &self.moved }) |list| list.clearRetainingCapacity();
         self.out_of_range = 0;
         self.style_room = 0;
+        self.custom = 0;
         self.casters.lose();
         self.beginFrame(false);
         self.batch_shown.clearRetainingCapacity();
@@ -502,6 +507,12 @@ pub const Kept = struct {
         const state = &self.states.items[entity];
         self.style_room = self.style_room - state.styles + count;
         state.styles = count;
+    }
+
+    pub fn setCustom(self: *Kept, entity: Entity, custom: bool) void {
+        const state = &self.states.items[entity];
+        self.custom = self.custom - @intFromBool(state.custom) + @intFromBool(custom);
+        state.custom = custom;
     }
 
     /// The styles a frame could make, the plain surface's and those the rows

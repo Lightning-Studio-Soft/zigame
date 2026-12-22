@@ -286,18 +286,21 @@ test "where shadows are soft, a caster further out of view still darkens the pic
     }
 }
 
+/// Shows, wherever it is worn, the sun's shadow nine metres to the right.
+const far_shader =
+    \\fn surface(in: Surface) -> vec4<f32> {
+    \\    let lit = sample_sun_shadow(vec3<f32>(9.0, 0.0, 2.0), vec3<f32>(0.0, 1.0, 0.0), 1.0);
+    \\    return vec4<f32>(vec3<f32>(lit), 1.0);
+    \\}
+    \\
+;
+
 test "a shader of a person's own may show the shadow of a place out of view" {
     const device = try headless.sharedDevice();
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     try tmp.dir.createDirPath(std.testing.io, "assets/shaders");
-    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/shaders/far.wgsl", .data =
-        \\fn surface(in: Surface) -> vec4<f32> {
-        \\    let lit = sample_sun_shadow(vec3<f32>(9.0, 0.0, 2.0), vec3<f32>(0.0, 1.0, 0.0), 1.0);
-        \\    return vec4<f32>(vec3<f32>(lit), 1.0);
-        \\}
-        \\
-    });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/shaders/far.wgsl", .data = far_shader });
     const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
     defer allocator.free(root);
     var world = World.init(allocator);
@@ -316,11 +319,13 @@ test "a shader of a person's own may show the shadow of a place out of view" {
     defer renderer.deinit();
     renderer.setAssetRoot(root);
     renderer.setInstance(device.instance);
-    // The first frame builds the shader; the ones after know of it.
-    allocator.free(try render(&renderer, &world));
+    // The first frame, which builds the shader: a screenshot has no other.
     const culled = try render(&renderer, &world);
     defer allocator.free(culled);
     try std.testing.expectEqual(@as(u32, 1), renderer.frameStats().culled.shadow_only);
+    const second = try render(&renderer, &world);
+    defer allocator.free(second);
+    try reference_picture.expectSame(culled, second);
     renderer.culling_enabled = false;
     const whole = try render(&renderer, &world);
     defer allocator.free(whole);
@@ -330,6 +335,69 @@ test "a shader of a person's own may show the shadow of a place out of view" {
     defer allocator.free(lit);
     try std.testing.expect(meanLuma(culled, 0, width, height - 8, height) + 60 < meanLuma(lit, 0, width, height - 8, height));
     try std.testing.expectEqual(@as(u32, 0), renderer.custom_failures);
+}
+
+test "and it does in the first frame that shows the shader, however that comes about" {
+    const device = try headless.sharedDevice();
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    for ([_][]const u8{ "assets/shaders", "assets/materials" }) |path| try tmp.dir.createDirPath(std.testing.io, path);
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/shaders/far.wgsl", .data = far_shader });
+    try tmp.dir.writeFile(std.testing.io, .{ .sub_path = "assets/materials/far.json", .data = "{\"shader\": \"assets/shaders/far.wgsl\"}" });
+    const root = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+    defer allocator.free(root);
+    const Change = enum { put_on, put_on_an_outlined_one, by_a_material_file, its_file_edited, turned_to, come_near };
+    for (std.enums.values(Change)) |change| {
+        var world = World.init(allocator);
+        defer world.deinit();
+        const sun = try world.createEntity();
+        try world.setComponent(sun, Transform, aimed(math.vec3(0, -1, 0)));
+        try world.setComponent(sun, components.LightComponent, .{ .kind = .directional, .intensity = 2, .shadow_distance = 30 });
+        _ = try addMesh(&world, "cube", "white", math.vec3(9, 4, 2), true);
+        const plate = try addMesh(&world, "cube", "white", math.vec3(0, 0, 0), false);
+        world.getComponentMut(plate, Transform).?.scale = math.vec3(4, 0.2, 4);
+        var worn = components.MaterialComponent{};
+        worn.setShader("assets/shaders/far.wgsl");
+        switch (change) {
+            .put_on, .by_a_material_file => {},
+            .put_on_an_outlined_one => try world.setComponent(plate, components.Outline, .{}),
+            .its_file_edited, .turned_to => try world.setComponent(plate, components.MaterialComponent, worn),
+            .come_near => {
+                try world.setComponent(plate, components.MaterialComponent, worn);
+                try world.setComponent(plate, components.Lod, .{ .cull_distance = 20 });
+            },
+        }
+        // What an outline is on is drawn, and its shader built, only in view.
+        if (change == .turned_to) try world.setComponent(plate, components.Outline, .{});
+        var renderers: [2]world_renderer.WorldRenderer = undefined;
+        for (&renderers, 0..) |*renderer, index| {
+            renderer.* = .init(allocator, device.device, device.queue);
+            renderer.setAssetRoot(root);
+            renderer.setInstance(device.instance);
+            renderer.culling_enabled = index == 0;
+        }
+        defer for (&renderers) |*renderer| renderer.deinit();
+        for (0..6) |step| {
+            var view = camera;
+            if (step < 2 and change == .turned_to) view.forward = .{ 0, 0, 1, 0 };
+            if (step < 2 and change == .come_near) view.pos[2] = 46;
+            if (step == 2) switch (change) {
+                .put_on, .put_on_an_outlined_one => try world.setComponent(plate, components.MaterialComponent, worn),
+                .by_a_material_file => world.getComponentMut(plate, components.MeshRenderer).?.setMaterial("assets/materials/far.json"),
+                .its_file_edited => for (&renderers) |*renderer| renderer.invalidateAsset("assets/shaders/far.wgsl"),
+                .turned_to, .come_near => {},
+            };
+            // Once nothing shows it, the shadow is of no more use than any out of view.
+            if (step == 4) world.getComponentMut(plate, components.MeshRenderer).?.visible = false;
+            if (step == 5) world.getComponentMut(plate, components.MeshRenderer).?.visible = true;
+            var pictures: [2][]u8 = undefined;
+            for (&pictures, &renderers) |*picture, *renderer| picture.* = try headless.renderToPixels(allocator, renderer, device.instance, &world, view.camera(), width, height, 0, null);
+            defer for (pictures) |picture| allocator.free(picture);
+            errdefer std.debug.print("\n[far shadow] {s}: frame {d} is not the one with nothing left out\n", .{ @tagName(change), step });
+            try reference_picture.expectSame(pictures[1], pictures[0]);
+            if (step > 2) try std.testing.expectEqual(@intFromBool(step != 4), renderers[0].frameStats().culled.shadow_only);
+        }
+    }
 }
 
 test "what is just out of the picture is out of the one TAA takes from beside it" {

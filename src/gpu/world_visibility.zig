@@ -85,6 +85,30 @@ const hard_texels = 6;
 /// The same where shadows are soft: they search 64.
 const soft_texels = 68;
 
+/// A shader of a person's own may look up the shadow of any place, in view or
+/// not (docs/RENDERING.md → "Custom materials"): in a frame that may draw one,
+/// every caster a light's maps hold is drawn into them. After `syncKept`, before
+/// anything is collected.
+pub fn reachForCustom(self: *WorldRenderer, world: *const World) void {
+    if (!mayDrawCustom(self, world)) return;
+    for (self.cull_lights[0..self.cull_reach.lights.len]) |*light| light.seen = .{};
+}
+
+fn mayDrawCustom(self: *WorldRenderer, world: *const World) bool {
+    // Counted as each was made.
+    if (self.kept.ready) return self.kept.table.custom > 0;
+    for (world.entitiesWith(components.MeshRenderer)) |entity| if (wearsCustom(self, world, entity)) return true;
+    return false;
+}
+
+/// Whether `entity` draws a shader of a person's own where it is in view.
+pub fn wearsCustom(self: *WorldRenderer, world: *const World, entity: Entity) bool {
+    const renderer = world.getComponent(entity, components.MeshRenderer) orelse return false;
+    if (!renderer.visible) return false;
+    const worn = world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(renderer.getMaterial()) orelse return false;
+    return worn.getShader().len > 0;
+}
+
 /// Set this frame's culling volumes (docs/RENDERING.md → "Culling"): the
 /// camera's frustum, and every light with a shadow map, with whose shadow under
 /// it can be seen. `view_proj` is without TAA's shift: that is less than half a
@@ -140,12 +164,6 @@ pub fn prepareCulling(self: *WorldRenderer, view_proj: Mat, frame: *const shadow
         };
         count += 1;
     }
-    // A shader of a person's own may look up the shadow of any place, in view or
-    // not (docs/RENDERING.md → "Custom materials"): from the frame after it is
-    // built, every caster its light's maps hold is drawn into them.
-    if (self.custom_pipelines.count() > 0) for (self.cull_lights[0..count]) |*light| {
-        light.seen = .{};
-    };
     self.cull_reach = .{ .lights = self.cull_lights[0..count] };
 }
 
