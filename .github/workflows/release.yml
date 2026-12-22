@@ -171,11 +171,15 @@ jobs:
             # An AppImage and a tarball bundle no libc, so the runtime inherits
             # the glibc of the machine that built it: the oldest hosted runner.
             os: ubuntu-22.04
-            flags: ""
+            # For every x86-64 PC. With neither -Dtarget nor -Dcpu a build is for the CPU it is built
+            # on, and a runner can have AVX-512, which most PCs lack: zigame stopped there at once.
+            flags: -Dcpu=baseline
             binary: zigame
             asset: zigame-linux-x86_64
           - target: macos-aarch64
             os: macos-latest
+            # SDL's build takes any CPU named here for a cross build and wants the SDK's paths, so
+            # this one is for the runner's own. -Drelease=true refuses one newer than an M1.
             flags: ""
             binary: zigame
             asset: zigame-macos-aarch64
@@ -278,6 +282,21 @@ jobs:
             grep -q "engine archive: .*(downloaded, sha256 verified)" "$RUNNER_TEMP/native-web.log"
             grep -q "src/root.zig linked" "$RUNNER_TEMP/native-web.log"
           fi
+
+      # This runner's CPU runs what most PCs cannot, so nothing above shows a build made for it.
+      # QEMU's qemu64 is an x86-64 CPU with SSE3 and nothing newer.
+      - name: Run it on an older CPU
+        if: matrix.target == 'linux-x86_64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq qemu-user
+          OLD=(qemu-x86_64 -cpu qemu64 "$PWD/zig-out/bin/${{ matrix.binary }}")
+          PROJECT="$RUNNER_TEMP/old-cpu"
+          rm -rf "$PROJECT"
+          "${OLD[@]}" --version
+          "${OLD[@]}" new "$PROJECT" --template platformer --name OldCpu
+          "${OLD[@]}" run "$PROJECT" --headless --seconds 1
 
       # What a person downloads: this zigame wrapped by its own
       # `runtimes bundle` (src/package/editor_downloads.zig), each with LICENSE and the

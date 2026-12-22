@@ -99,6 +99,21 @@ else
     fail "the runtime is built with -Dgame naming a game that imports nothing (it got \"$game\")"
 fi
 
+# A release is for every PC of its kind. A build with no -Dtarget and no -Dcpu is for the CPU it is
+# built on: a Linux runner can have AVX-512, and what it made stopped with an illegal instruction on
+# a PC without it. The smoke test runs on that same runner, so only an older CPU shows it.
+flags="$(awk '/^          - target: / { target = $3 } /^            flags: / && target { sub(/^            flags: /, ""); print target, $0; target = "" }' "$workflow")"
+for target in windows-x86_64 linux-x86_64; do
+    case "$(grep "^$target " <<< "$flags")" in
+    *-Dcpu=baseline* | *-Dtarget=*) pass ;;
+    *) fail "the $target runtime is built for the CPU of the runner that made it (its flags: $(grep "^$target " <<< "$flags"))" ;;
+    esac
+done
+# A Mac names none (SDL's build would take it for a cross build), and build.zig refuses a release for a
+# CPU newer than its platform's baseline, the M1 there.
+if grep -q "released and !std.Target.Cpu.baseline(" build.zig; then pass; else fail "build.zig refuses -Drelease=true for one CPU"; fi
+if [ -n "$(step "Run it on an older CPU")" ]; then pass; else fail "release.yml has a step \"Run it on an older CPU\""; fi
+
 # A trial (the nightly run, a pull request that changes the workflow) publishes nothing. Its tag is
 # `trial`, which names no release, and every step that writes to one asks `publish` first, in its
 # own `if:`, its job's, or its script.

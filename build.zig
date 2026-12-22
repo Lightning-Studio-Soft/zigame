@@ -49,6 +49,10 @@ pub fn build(b: *std.Build) void {
     // What the release workflow builds (docs/PACKAGING.md -> "Engines kept side by side"):
     // a release starts the version a project names, a development build opens everything itself.
     const released = b.option(bool, "release", "This is a released zigame: it starts the version a project names (release.yml passes it; a build without it opens every project itself)") orelse false;
+    // A release is for every PC of its kind, and a build with neither -Dtarget nor -Dcpu is for the
+    // CPU it is built on: one made where there is AVX-512 stops at once where there is none.
+    if (released and !std.Target.Cpu.baseline(target.result.cpu.arch, target.result.os).features.isSuperSetOf(target.result.cpu.features))
+        std.process.fatal("-Drelease=true is for every PC, and this build is for {s} only: pass -Dcpu=baseline (on a Mac, build on an M1)", .{target.result.cpu.model.name});
     const tracy_src = b.option([]const u8, "tracy-src", "A checkout of wolfpld/tracy (v0.11.1) whose public/TracyClient.cpp -Dtracy=true compiles");
     // Builds a step's tests and programs without running them, into the same cache entries a
     // run uses: CI's push of a commit the merge queue already tested (docs/TESTING.md -> "CI").
