@@ -53,7 +53,11 @@ pub fn runPlay(init: std.process.Init, invocation: Invocation, out: *Writer) !u8
         try out.print("note: no event trace ({s}); {s} was not written\n", .{ @errorName(err), trace_path });
         break :blk null;
     };
-    defer if (trace) |live| live.close(init.gpa);
+    defer if (trace) |live| {
+        session.event_log.finishRuns();
+        session.event_log.sink = null;
+        live.close(init.gpa);
+    };
     if (trace) |live| session.event_log.sink = live.sink();
 
     // `--watch`: the recording plays in THIS session's window, in real time,

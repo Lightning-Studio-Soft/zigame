@@ -335,7 +335,8 @@ asked about first, on a card, before anything of the project is opened:
 - **Back**, or Esc, goes to the first screen.
 
 A copy that isn't the one its release published is never started: the card says so and offers it
-again. A newer fix for the project's version is named on the card and never taken by itself. A
+again. A newer fix for the project's version is named on the card and never taken by itself, but for
+one: on Linux the card offers 1.0.1 for a 1.0.0 project, and says why. A
 version nobody released, and any older project in a development build, opens in the zigame you
 started, with a line over the preview saying so. How versions are kept and checked: docs/PACKAGING.md
 → "Engines kept side by side".

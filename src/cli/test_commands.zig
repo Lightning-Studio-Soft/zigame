@@ -26,6 +26,7 @@ const describeOpsError = command_session.describeOpsError;
 const printDiagnostic = command_session.printDiagnostic;
 const outputPath = command_session.outputPath;
 const default_trace_path = play_commands.default_trace_path;
+const output_file = harness.output_file;
 
 /// `zigame snapshot <dir> ls` — what is in `snapshots/`, from the headers.
 fn runSnapshotList(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
@@ -196,7 +197,7 @@ fn printTailEvents(out: *Writer, arena: std.mem.Allocator, events_json: []const 
     for (items) |item| {
         if (item != .object) continue;
         const object = item.object;
-        const frame = jsonFrame(object);
+        const frame = output_file.jsonFrame(object);
         const kind = if (object.get("kind")) |value| (if (value == .string) value.string else "?") else "?";
         const name = if (object.get("name")) |value| (if (value == .string) value.string else "") else "";
         try out.print("      {d:>6}  {s}  {s}\n", .{ frame, kind, name });
@@ -321,32 +322,10 @@ pub fn runEvents(init: std.process.Init, invocation: Invocation, out: *Writer) !
 
     var shown: usize = 0;
     const wanted = invocation.max orelse 100;
-    var kept: std.ArrayList([]const u8) = .empty;
-    var lines = std.mem.tokenizeScalar(u8, text, '\n');
-    while (lines.next()) |line| {
-        const trimmed = std.mem.trim(u8, line, " \t\r");
-        if (trimmed.len == 0) continue;
-        var parsed = std.json.parseFromSlice(std.json.Value, arena, trimmed, .{}) catch continue;
-        defer parsed.deinit();
-        if (parsed.value != .object) continue;
-        const object = parsed.value.object;
-        if (invocation.since) |since| {
-            const frame = jsonFrame(object);
-            if (frame < since) continue;
-        }
-        if (invocation.kind) |kind| {
-            const found = if (object.get("kind")) |value| (if (value == .string) value.string else "") else "";
-            if (!std.mem.eql(u8, found, kind)) continue;
-        }
-        if (invocation.entity) |entity| {
-            const found = object.get("entity") orelse continue;
-            if (found != .integer or found.integer != entity) continue;
-        }
-        try kept.append(arena, trimmed);
-    }
+    const kept = try output_file.traceRows(arena, text, .{ .since = invocation.since, .kind = invocation.kind, .entity = invocation.entity });
     // Newest wins when there are more matches than asked for.
-    const start = if (kept.items.len > wanted) kept.items.len - wanted else 0;
-    for (kept.items[start..]) |line| {
+    const start = if (kept.len > wanted) kept.len - wanted else 0;
+    for (kept[start..]) |line| {
         if (invocation.json) {
             try out.print("{s}\n", .{line});
         } else {
@@ -354,17 +333,8 @@ pub fn runEvents(init: std.process.Init, invocation: Invocation, out: *Writer) !
         }
         shown += 1;
     }
-    if (!invocation.json) try out.print("{d} of {d} events ({s})\n", .{ shown, kept.items.len, path });
+    if (!invocation.json) try out.print("{d} of {d} events ({s})\n", .{ shown, kept.len, path });
     return exit_ok;
-}
-
-/// A trace row's frame number as an unsigned value. `std.json` gives back an
-/// `i64`, and on this Zig master `{d}` prints an explicit `+` in front of a
-/// non-negative SIGNED integer — so "frame 30" would read "+30".
-fn jsonFrame(object: std.json.ObjectMap) u64 {
-    const value = object.get("frame") orelse return 0;
-    if (value != .integer or value.integer < 0) return 0;
-    return @intCast(value.integer);
 }
 
 fn printEventLine(out: *Writer, arena: std.mem.Allocator, line: []const u8) !void {
@@ -372,7 +342,7 @@ fn printEventLine(out: *Writer, arena: std.mem.Allocator, line: []const u8) !voi
     defer parsed.deinit();
     if (parsed.value != .object) return;
     const object = parsed.value.object;
-    const frame = jsonFrame(object);
+    const frame = output_file.jsonFrame(object);
     const kind = if (object.get("kind")) |value| (if (value == .string) value.string else "?") else "?";
     const name = if (object.get("name")) |value| (if (value == .string) value.string else "") else "";
     const entity = if (object.get("entity")) |value| (if (value == .integer) value.integer else -1) else -1;

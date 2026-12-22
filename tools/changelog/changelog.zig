@@ -887,7 +887,8 @@ pub const Report = struct {
 
 /// Check the file is Keep a Changelog in the shape this repository keeps it:
 /// the title; one `## [Unreleased]`, first; every other `##` a release with a
-/// semantic version and an ISO date, newest first; `###` only the six kinds,
+/// semantic version and an ISO date, newest first (a fix of an older line may
+/// carry a later date than the newer line above it); `###` only the six kinds,
 /// each once per section; `####` only under a kind; entries only under a
 /// kind; a link definition for every section heading.
 pub fn validate(arena: Allocator, text: []const u8) !Report {
@@ -905,6 +906,7 @@ pub fn validate(arena: Allocator, text: []const u8) !Report {
     var current_kind: ?Kind = null;
     var last_version: ?std.SemanticVersion = null;
     var last_date: []const u8 = "";
+    var earliest_date: []const u8 = "";
     var in_fence = false;
 
     var lines = std.mem.splitScalar(u8, text, '\n');
@@ -955,8 +957,18 @@ pub fn validate(arena: Allocator, text: []const u8) !Report {
             if (!isIsoDate(heading.date)) try problems.append(arena, .{ .line = line_number, .message = "a release's date is not YYYY-MM-DD" });
             if (last_version) |newer| {
                 if (std.SemanticVersion.order(version, newer) != .lt) try problems.append(arena, .{ .line = line_number, .message = "releases must be listed newest first" });
-                if (std.mem.order(u8, heading.date, last_date) == .gt) try problems.append(arena, .{ .line = line_number, .message = "a release is dated after the one above it" });
+                const same_line = version.major == newer.major and version.minor == newer.minor;
+                const latest_allowed: ?[]const u8 = if (version.patch == 0)
+                    earliest_date // a line begins before every fix of it and before the next line
+                else if (same_line)
+                    last_date
+                else
+                    null; // 1.0.1 may come out while 1.1.0 has candidates already
+                if (latest_allowed) |limit| if (std.mem.order(u8, heading.date, limit) == .gt) {
+                    try problems.append(arena, .{ .line = line_number, .message = "a release is dated after the one above it" });
+                };
             }
+            if (last_version == null or std.mem.order(u8, heading.date, earliest_date) == .lt) earliest_date = heading.date;
             last_version = version;
             last_date = heading.date;
             continue;

@@ -103,6 +103,13 @@ running on zigame 1.0.0 until you upgrade it.
 - A save made after a load reads back the same: a load matches a saved entity only by its own key. <!-- 8b7aa56 -->
 - An entity at a far id costs memory for its own page, not for every id below it. <!-- 7689e6a -->
 
+## [1.0.1] - 2026-12-22
+
+### Fixed
+
+- **zigame and the games it packages start on any 64-bit Linux PC:** the 1.0.0 Linux downloads were built for a CPU with AVX-512 and stopped at once with "illegal instruction" on the many PCs without it. A Linux game packaged with 1.0.0 has the same fault: build it again with 1.0.1. Windows, macOS and browser builds never had it.
+- **zigame no longer closes on a Windows PC whose graphics driver has no Vulkan:** there it draws with Direct3D 12, whose compiler refused a shader, and the first 3D scene ended the program. Nothing looks different.
+
 ## [1.0.0] - 2026-12-15
 
 zigame is a game engine and editor written in Zig, made for building games with an AI coding
@@ -286,4 +293,5 @@ by area.
 [1.1.0-rc.3]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.2...v1.1.0-rc.3
 [1.1.0-rc.2]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.1...v1.1.0-rc.2
 [1.1.0-rc.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.1.0-rc.1
+[1.0.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.0.0
