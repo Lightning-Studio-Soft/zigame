@@ -238,6 +238,8 @@ pub const State = struct {
     animated: bool = false,
     /// Styles it could need this frame (`style_room`).
     styles: u8 = 0,
+    /// The camera's fade was on it: the frame drew it itself.
+    faded: bool = false,
     /// It may draw a shader of a person's own.
     custom: bool = false,
     /// Waiting in `touched`: what to do with it.
@@ -701,6 +703,17 @@ pub const Kept = struct {
         if (self.shadowOf(row)) |shadow| self.casters.note(allocator, shadow.box);
     }
 
+    /// `entity` goes from the kept draws to what the frame draws itself, or comes
+    /// back: its shadow does too.
+    pub fn noteFade(self: *Kept, allocator: Allocator, entity: Entity, faded: bool) void {
+        if (entity >= self.states.items.len) return;
+        const state = &self.states.items[entity];
+        if (state.faded == faded) return;
+        state.faded = faded;
+        var row = state.first;
+        while (row != none) : (row = self.rows.items(.next)[row]) self.noteCaster(allocator, row);
+    }
+
     /// Let go of what a row holds; the row itself may be written again.
     fn empty(self: *Kept, allocator: Allocator, choices: *detail_choice.Choices, row: u32) void {
         const rows = self.rows.slice();
@@ -924,7 +937,11 @@ pub const Kept = struct {
                 rows.items(.triangles)[entry.row] = entry.triangles[shown.level];
                 self.noteCaster(allocator, entry.row);
             }
-            if (fading != (entry.shown.leaving != null)) rows.items(.flags)[entry.row].fading = fading;
+            if (fading != (entry.shown.leaving != null)) {
+                rows.items(.flags)[entry.row].fading = fading;
+                // As in `noteFade`.
+                self.noteCaster(allocator, entry.row);
+            }
             entry.shown = shown;
         }
     }

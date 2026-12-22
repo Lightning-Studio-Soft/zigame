@@ -117,12 +117,15 @@ pub const Keeping = struct {
     /// The triangles of the kept draws in this frame's picture.
     in_picture: u64 = 0,
     warned: bool = false,
+    /// What the camera's fade was on in the last frame.
+    faded: std.ArrayList(Entity) = .empty,
     /// A test's: the last frame's `keptMovers`.
     told: ?*std.ArrayList(Mover) = null,
 
     pub fn deinit(self: *Keeping, allocator: Allocator) void {
         self.table.deinit(allocator);
         if (self.gather) |*gather| gather.deinit(allocator);
+        self.faded.deinit(allocator);
         self.* = undefined;
     }
 };
@@ -416,6 +419,20 @@ fn placeInProbes(self: *WorldRenderer, world: *const World) Allocator.Error!void
 
 // ─── Drawing ────────────────────────────────────────────────────────────────
 
+/// Write down for whom the camera's fade began or ended: the frame draws such a
+/// mesh and its shadow itself meanwhile.
+fn noteFades(self: *WorldRenderer) Allocator.Error!void {
+    const faded = &self.kept.faded;
+    if (faded.items.len == 0 and self.faded_count == 0) return;
+    for (faded.items) |entity| if (self.fadeShareOf(entity) == 0) self.kept.table.noteFade(self.allocator, entity, false);
+    faded.clearRetainingCapacity();
+    for (self.fade_shares.items, 0..) |share, entity| {
+        if (share == 0) continue;
+        try faded.append(self.allocator, @intCast(entity));
+        self.kept.table.noteFade(self.allocator, @intCast(entity), true);
+    }
+}
+
 /// `collectInstances`'s walk over every `MeshRenderer`, from the table: the
 /// same draws in the same order.
 pub fn collectKept(self: *WorldRenderer, arena: Allocator, world: *const World, stores: *const Stores, camera_pos: Vec) !void {
@@ -429,6 +446,7 @@ pub fn collectKept(self: *WorldRenderer, arena: Allocator, world: *const World, 
     });
     table.chooseLevels(self.allocator, self.detail.view, self.detail.choices.frame, world_detail.pixels);
     table.beginFrame(self.capturing);
+    try noteFades(self);
     self.kept.picked = 0;
     self.cull_stats.distance +|= table.out_of_range;
     // What the rows name by number, before the frame's own.
@@ -633,12 +651,14 @@ pub fn casterMark(self: *const WorldRenderer) u64 {
 }
 
 /// **Which shadow casters changed since `mark`, and where**: the world boxes in
-/// which a kept draw that throws a shadow was or is since it came, went, moved
-/// or changed its mesh. Asked once a frame's draws are collected.
+/// which a kept draw that throws a shadow was or is since it came, went, moved,
+/// changed its mesh, or began or ended to fade. Asked once a frame's draws are
+/// collected.
 ///
 /// Of the kept draws alone. What the frame collects anew (a skinned or morphed
-/// body, cloth, terrain, a crowd, a mesh the camera's fade is on) changes every
-/// frame as far as anyone knows: it is in `opaque_pending` and among `draws`.
+/// body, cloth, terrain, a crowd) changes every frame as far as anyone knows: it
+/// is in `opaque_pending` and among `draws`. So is a mesh while it fades, for the
+/// camera or from one detail level to the next, and its shadow with it.
 pub fn castersChangedSince(self: *const WorldRenderer, mark: u64) caster_changes.Changes {
     if (!self.kept.ready) return .{ .all = true };
     return self.kept.table.casters.since(mark);

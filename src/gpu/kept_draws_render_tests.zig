@@ -1177,6 +1177,51 @@ fn expectBoxes(renderer: *const WorldRenderer, mark: u64, middles: []const [3]f3
     };
 }
 
+test "kept draws: a caster that fades is heard of when it begins and when it ends" {
+    const pair = try Pair.create(.here);
+    defer pair.destroy();
+    try writeFiles(pair);
+    const renderer = pair.kept();
+    // The camera goes by a box that stands between it and what it follows.
+    const hero = try pair.mesh("cube", "blue", Transform.ident.translate(.{ 0, 1, 0, 0 }));
+    _ = try pair.mesh("cube", "red", Transform.ident.translate(.{ 0, 1, 4, 0 }));
+    const eye = try pair.world.createNamedEntity("Camera");
+    try pair.world.setComponent(eye, Transform, Transform.ident);
+    try pair.world.setComponent(eye, components.CameraComponent, .{ .fov = 55 });
+    try pair.world.setComponent(eye, components.FollowCamera, .{ .target = hero });
+    var heard: usize = 0;
+    var faded = false;
+    for (0..60) |step| {
+        pair.at(eye).position = .{ @as(f32, @floatFromInt(step)) * 0.2 - 6, 1, 9, 0 };
+        pair.view = world_renderer.gameCamera(&pair.world);
+        pair.time += 1.0 / 30.0;
+        const mark = renderer.casterMark();
+        _ = try pair.frame("the camera on its way");
+        const fades = renderer.frameStats().faded > 0;
+        if (step > 0) try expectBoxes(renderer, mark, if (fades != faded) &.{.{ 0, 1, 4 }} else &.{});
+        heard += @intFromBool(fades != faded);
+        faded = fades;
+    }
+    try expectEqual(2, heard);
+
+    // One detail level gives way to the next as the camera backs off.
+    pair.world.clear();
+    _ = try pair.mesh("assets/statue.glb", "", Transform.ident);
+    var fading = false;
+    heard = 0;
+    for (0..90) |step| {
+        const away = 4 + @as(f32, @floatFromInt(step)) * 0.25;
+        pair.view = .lookingAt(.{ 0, 1, away, 1 }, .{ 0, 1, 0, 1 });
+        const mark = renderer.casterMark();
+        _ = try pair.frame("the camera backs off");
+        const fades = renderer.draws.items.len > 1;
+        if (step > 0) try expectEqual(fades != fading, !renderer.castersChangedSince(mark).none());
+        heard += @intFromBool(fades != fading);
+        fading = fades;
+    }
+    try expect(heard >= 2);
+}
+
 test "kept draws: a file that lands leaves a detail level on its way to the next alone" {
     const pair = try Pair.create(.here);
     defer pair.destroy();

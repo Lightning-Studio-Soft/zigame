@@ -706,10 +706,11 @@ MB for the whole program), and it doesn't grow while the scene stays the same.
 | a model, picture or material file that loaded or was edited, another project | the asset cache's `generation`; every row is made again |
 
 **What is collected for every frame, as ever:** a mesh that changes by itself (posed or morphed,
-flashing, one with an active `FaceShading` or an `Outline` that has a width, a model still loading),
-and what the renderer builds itself: terrain, water, cloth, streamed chunks, mesh particles and
-crowds. They are sorted in among the kept ones, so a crate that flashes stays in its batch. What
-grows on the ground is kept in a table of its own ("What grows on the ground").
+flashing, fading for the camera or from one detail level to the next, one with an active `FaceShading`
+or an `Outline` that has a width, a model still loading), and what the renderer builds itself:
+terrain, water, cloth, streamed chunks, mesh particles and crowds. They are sorted in among the kept
+ones, so a crate that flashes stays in its batch. What grows on the ground is kept in a table of its
+own ("What grows on the ground").
 
 **The frame.** The boxes are looked at eight at a time, on the job pool from 16,384 on: in view, wanted
 for a shadow alone, or neither, and how far away. What is picked is put in the order `flushOpaque`
@@ -726,6 +727,7 @@ a level still loading are drawn as ever (`Keeping.patient`).
 **What it can tell.** `WorldRenderer.keptMovers` lists the kept draws that moved in this frame, with
 the model each has now and had in the last one. `casterMark` names a moment, and
 `castersChangedSince` says which kept casters changed since, and where: none, these boxes, or all.
+One that fades is among them when it begins and when it ends, for the frame draws it meanwhile.
 
 **Measured** (the scenes of docs/TESTING.md → "Targets"; best frames): drawing 10,500 objects of which
 500 move takes the processor 0.7 ms, and 5.0 when everything is collected anew; a street of 100,000
