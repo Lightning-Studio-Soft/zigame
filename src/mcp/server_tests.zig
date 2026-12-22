@@ -221,6 +221,14 @@ test "project rendering settings cross MCP with validation reset and play suppor
     _ = try harness.callTool("set_rendering_settings", "{\"settings\":{\"post_process\":null}}");
     const reset = try harness.resultTextJson(try harness.callTool("get_rendering_settings", "{}"));
     try std.testing.expect(reset.object.get("post_process").? == .null);
+    // How much the textures may take: said before anybody set it, and set alone.
+    try std.testing.expectEqual(@as(i64, 2048), reset.object.get("textures").?.object.get("budget_mb").?.integer);
+    _ = try harness.callTool("set_rendering_settings", "{\"settings\":{\"textures\":{\"budget_mb\":1536}}}");
+    const smaller = try harness.resultTextJson(try harness.callTool("get_rendering_settings", "{}"));
+    try std.testing.expectEqual(@as(i64, 1536), smaller.object.get("textures").?.object.get("budget_mb").?.integer);
+    try std.testing.expect(smaller.object.get("textures").?.object.get("streaming").?.bool);
+    const none = try harness.callTool("set_rendering_settings", "{\"settings\":{\"textures\":{\"budget_mb\":0}}}");
+    try std.testing.expect((try none.field(&.{ "result", "isError" })).bool);
 }
 
 test "project audio settings cross MCP and refuse malformed gains and active play" {

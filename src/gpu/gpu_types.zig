@@ -60,6 +60,9 @@ pub const InstanceData = extern struct {
         /// byte for byte. Below 0 it is the other pixels of the screen door
         /// that go: a detail level coming in (docs/ASSETS.md → "Detail levels").
         fade: f32 = 0,
+        /// Whose it is, for a decal that lies on some meshes only, in the
+        /// lane's top bits (`gpu/world_decals.zig`).
+        receiver: u10 = 0,
     };
 
     /// PBR material parameters. `components/material.zig` is the authored form;
@@ -136,7 +139,7 @@ pub const InstanceData = extern struct {
             .normal_c2 = .{ norm[2][0], norm[2][1], norm[2][2], mat_params.occlusion },
             .material = .{ mat_params.albedo[0], mat_params.albedo[1], mat_params.albedo[2], mat_params.alpha },
             .flags = .{
-                occluder_fade.packFlag(flags.receive_shadows, flags.fade) + 512 * @as(f32, @floatFromInt(mat_params.second_uv)),
+                occluder_fade.packFlag(flags.receive_shadows, flags.fade) + 512 * @as(f32, @floatFromInt(mat_params.second_uv)) + 16384 * @as(f32, @floatFromInt(flags.receiver)),
                 if (mat_params.unlit) 1.0 else 0.0,
                 mat_params.alpha_cutoff,
                 @floatFromInt(mat_params.style),

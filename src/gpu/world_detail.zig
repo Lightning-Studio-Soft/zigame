@@ -71,7 +71,7 @@ pub fn setAssetUse(self: *WorldRenderer, use: Use) void {
     if (self.assets.loads > 0) self.assets.clear();
     self.detail.on = levels;
     self.assets.prepare.levels = levels;
-    self.assets.prepare.textures = textures;
+    self.assets.setTextures(textures);
 }
 
 pub fn beginDetail(self: *WorldRenderer, view_proj: math.Mat, eye: math.Vec, height: u32) void {

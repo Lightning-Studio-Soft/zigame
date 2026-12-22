@@ -1,4 +1,5 @@
-// Decals (docs/RENDERING.md → "Decals").
+// Decals drawn as they are: no light falls on them (docs/RENDERING.md →
+// "Decals"). `decals_lit.wgsl` has those that are lit.
 //
 // One instance per `Decal`: its box — a unit cube through the entity's model
 // matrix times `Decal.size` — is drawn with its BACK faces only (front faces
@@ -11,8 +12,7 @@
 // Group 0 is the forward pipeline's scene group (the camera for the vertex
 // stage, the Environment for fog); group 1 the material layout every mesh,
 // sprite and particle uses (only the base-colour texture and its sampler are
-// read); group 2 the decal pass's own: the scene depth and the inverse
-// view-projection.
+// read); group 2 the decal pass's own (`decal_box.wgsl`).
 
 struct DecalIn {
     @builtin(vertex_index) vertex_index: u32,
@@ -25,7 +25,7 @@ struct DecalIn {
     @location(6) inverse_c2: vec4<f32>,
     @location(7) inverse_c3: vec4<f32>,
     @location(8) color: vec4<f32>,
-    // .x normal fade (0..1); .yzw unused.
+    // .x normal fade (0..1); .y and .z whose surfaces it lies on (`lies_on`).
     @location(9) params: vec4<f32>,
 };
 
@@ -41,49 +41,14 @@ struct DecalOut {
     @location(6) @interpolate(flat) axis: vec3<f32>,
 };
 
-struct DecalFrame {
-    inv_view_proj: mat4x4<f32>,
-    // .xy the target's size in pixels.
-    screen: vec4<f32>,
-};
-
 @group(1) @binding(0) var decal_texture: texture_2d<f32>;
 @group(1) @binding(1) var decal_sampler: sampler;
-@group(2) @binding(0) var scene_depth: texture_depth_2d;
-@group(2) @binding(1) var<uniform> decal_frame: DecalFrame;
-
-// A face's normal and the two axes across it (u x v = normal), so each
-// triangle below is wound counter-clockwise seen from outside — the winding
-// contract every mesh keeps (docs/RENDERING.md).
-const FACE_U = array<vec3<f32>, 6>(
-    vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, 0.0, 1.0),
-    vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(1.0, 0.0, 0.0),
-    vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0),
-);
-const FACE_V = array<vec3<f32>, 6>(
-    vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 1.0, 0.0),
-    vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 0.0, 1.0),
-    vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(1.0, 0.0, 0.0),
-);
-const FACE_N = array<vec3<f32>, 6>(
-    vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(-1.0, 0.0, 0.0),
-    vec3<f32>(0.0, 1.0, 0.0), vec3<f32>(0.0, -1.0, 0.0),
-    vec3<f32>(0.0, 0.0, 1.0), vec3<f32>(0.0, 0.0, -1.0),
-);
-// Two triangles per face: (-,-) (+,-) (+,+) and (-,-) (+,+) (-,+).
-const CORNER = array<vec2<f32>, 6>(
-    vec2<f32>(-0.5, -0.5), vec2<f32>(0.5, -0.5), vec2<f32>(0.5, 0.5),
-    vec2<f32>(-0.5, -0.5), vec2<f32>(0.5, 0.5), vec2<f32>(-0.5, 0.5),
-);
 
 @vertex
 fn vs_main(in: DecalIn) -> DecalOut {
-    let face = in.vertex_index / 6u;
-    let corner = CORNER[in.vertex_index % 6u];
-    let local = FACE_N[face] * 0.5 + FACE_U[face] * corner.x + FACE_V[face] * corner.y;
     let model = mat4x4<f32>(in.model_c0, in.model_c1, in.model_c2, in.model_c3);
     var out: DecalOut;
-    out.clip_position = scene.view_proj * (model * vec4<f32>(local, 1.0));
+    out.clip_position = scene.view_proj * (model * vec4<f32>(box_corner(in.vertex_index), 1.0));
     out.inverse_c0 = in.inverse_c0;
     out.inverse_c1 = in.inverse_c1;
     out.inverse_c2 = in.inverse_c2;
@@ -106,12 +71,14 @@ struct Projected {
 fn project(in: DecalOut) -> Projected {
     let pixel = vec2<i32>(in.clip_position.xy);
     let depth = textureLoad(scene_depth, pixel, 0);
-    let ndc = vec2<f32>(
-        in.clip_position.x / decal_frame.screen.x * 2.0 - 1.0,
-        1.0 - in.clip_position.y / decal_frame.screen.y * 2.0,
-    );
-    let world_h = decal_frame.inv_view_proj * vec4<f32>(ndc, depth, 1.0);
-    let world = world_h.xyz / world_h.w;
+    let mesh_at = world_at(in.clip_position.xy, depth);
+    var world = mesh_at;
+    var taken = in.params.y < 0.5;
+    if (DECAL_SURFACES) {
+        let under = under_at(pixel);
+        taken = lies_on(under, in.params.yz);
+        world = sunk(mesh_at, in.clip_position.xy, under);
+    }
     let inverse = mat4x4<f32>(in.inverse_c0, in.inverse_c1, in.inverse_c2, in.inverse_c3);
     let local = (inverse * vec4<f32>(world, 1.0)).xyz;
     // The picture spans local X (width) and Z (height; its top row at -Z).
@@ -124,10 +91,11 @@ fn project(in: DecalOut) -> Projected {
     // changes across the pixel quad: y runs down the screen, so dy x dx
     // points back at the camera.
     let texel = textureSample(decal_texture, decal_sampler, uv);
-    let normal = normalize(cross(dpdy(world), dpdx(world)));
+    let normal = normalize(cross(dpdy(mesh_at), dpdx(mesh_at)));
 
-    // Nothing drew here (the clear), or the surface is outside the box.
-    let inside = depth < 1.0 && all(abs(local) <= vec3<f32>(0.5));
+    // Nothing drew here (the clear), the surface is outside the box, or it is
+    // not one of those the decal is for.
+    let inside = depth < 1.0 && taken && all(abs(local) <= vec3<f32>(0.5));
     // A floor decal fades off the sides of what it lands on: 1 facing the
     // projection axis, 0 turned 90 degrees or more away from it.
     let facing = saturate(dot(normal, in.axis) * 2.0);

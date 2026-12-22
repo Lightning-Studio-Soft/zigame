@@ -327,6 +327,9 @@ pub const Primitive = struct {
     /// The same mesh with fewer triangles, finest first. The parser makes none:
     /// `mesh_levels.attach` does, for a renderer (docs/ASSETS.md → "Detail levels").
     levels: []const mesh_simplify.Level = &.{},
+    /// How closely each of its UV layouts packs a picture (`uv_density.zig`),
+    /// for a renderer that streams them; 0 is not known.
+    uv_density: [2]f32 = .{ 0, 0 },
 
     /// What it wears in `variant` (an index into `Model.variants`), or as the
     /// file leaves it.

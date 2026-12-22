@@ -10,8 +10,9 @@
 //! The parts, by file: `world_camera.zig` (the game camera and its post-process
 //! parameters), `world_materials.zig` (a mesh's material and the per-draw
 //! styles), `world_visibility.zig` (culling, occlusion and the follow camera's
-//! fades), `world_lighting.zig` (decals, reflection probes, 2D lights and the
-//! lights), `world_terrain.zig` (`Terrain`, a planet's chunks and `Water`),
+//! fades), `world_decals.zig` (decals and whose surfaces they lie on),
+//! `world_lighting.zig` (reflection probes, 2D lights and the lights),
+//! `world_terrain.zig` (`Terrain`, a planet's chunks and `Water`),
 //! `world_instances.zig` (the mesh draws, batching, translucency and the
 //! crowds), `world_particles.zig` (particles and ribbons), `world_sprites.zig`
 //! (sprites and tile maps) and `world_skinning.zig` (skinned and morphed
@@ -60,6 +61,7 @@ const World = @import("../ecs/world.zig").World;
 const Entity = @import("../ecs/sparse_set.zig").Entity;
 const components = @import("../components/mod.zig");
 const rendering_settings = @import("../project/rendering_settings.zig");
+const perf = @import("../harness/perf.zig");
 const gpu_types = @import("gpu_types.zig");
 const constants = @import("constants.zig");
 const forward = @import("forward_pipeline.zig");
@@ -105,6 +107,8 @@ const velocity_pass_mod = @import("velocity_pass.zig");
 const taa_jitter = @import("taa_jitter.zig");
 const overlay_pipeline_mod = @import("overlay_pipeline.zig");
 const decal_pipeline_mod = @import("decal_pipeline.zig");
+const decal_surface_mod = @import("decal_surface.zig");
+const world_decals = @import("world_decals.zig");
 const reflection_probes = @import("reflection_probes.zig");
 const environment_maps_mod = @import("environment_maps.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
@@ -113,6 +117,10 @@ const culling = @import("culling.zig");
 const occlusion_mod = @import("occlusion.zig");
 const occluder_fade = @import("occluder_fade.zig");
 const world_detail = @import("world_detail.zig");
+const world_surface = @import("world_surface.zig");
+const world_textures = @import("world_textures.zig");
+const texture_need = @import("../assets/texture_need.zig");
+const uv_density = @import("../assets/uv_density.zig");
 const transparency = @import("transparency.zig");
 const cube_lut = @import("../assets/cube_lut.zig");
 const shader_check = @import("../project/shader_check.zig");
@@ -320,6 +328,8 @@ pub const FrameStats = struct {
     /// the perf overlay's `GPU textures` and `meshes` memory categories.
     texture_bytes: u64 = 0,
     mesh_bytes: u64 = 0,
+    /// How far the textures' levels are from what the picture asks for.
+    textures: perf.TextureUse = .{},
     /// Mesh instances the main pass drew (every instance of every counted draw).
     instances: u64 = 0,
     /// What frustum culling skipped (docs/RENDERING.md → "Culling").
@@ -347,7 +357,7 @@ const GpuMemory = struct {
     meshes: u64 = 0,
     /// `AssetCache.loads`, `.generation` and the primitives built, when this
     /// was summed: a new load, an invalidation or a new primitive re-sums it.
-    key: [3]u64 = .{ std.math.maxInt(u64), 0, 0 },
+    key: [4]u64 = .{ std.math.maxInt(u64), 0, 0, 0 },
 };
 
 // In `world_terrain.zig`; re-declared here.
@@ -497,9 +507,15 @@ pub const WorldRenderer = struct {
     /// pass and before any translucent draw, projecting onto its depth.
     decal_pipeline: decal_pipeline_mod.DecalPipeline,
     /// Per-frame scratch: every visible `Decal`'s instance, in landing order,
-    /// grouped into runs by `decal_draws` (`collectDecals`).
+    /// grouped into runs by `decal_draws` (`planDecals`).
     decal_instances: std.ArrayList(decal_pipeline_mod.DecalInstance) = .empty,
     decal_draws: std.ArrayList(decal_pipeline_mod.DrawCommand) = .empty,
+    /// What the frame's meshes ask about its decals (`gpu/world_decals.zig`).
+    decal_plan: world_decals.Plan = .{},
+    /// What the decals have to know of the surfaces under them: made by the
+    /// first frame that needs it, and this frame's, if it did.
+    decal_surface: ?decal_surface_mod.DecalSurface = null,
+    decal_surfaces: ?decal_pipeline_mod.Picture = null,
     /// Post-processing (docs/RENDERING.md → "Post-processing"): the HDR
     /// intermediate, the bloom chain and the composite pass. Built
     /// unconditionally (cheap: pipeline objects only) but its resizable
@@ -579,6 +595,11 @@ pub const WorldRenderer = struct {
     /// The group 0 the draws being collected bind: the probe their entity
     /// stands in, or null for the scene's.
     draw_scene_group: ?wgpu.WGPUBindGroup = null,
+    /// Where the entity stands whose draws are being collected, all of a
+    /// model's parts alike; null: each draw by itself.
+    surface_frame: ?Mat = null,
+    /// What lies on it (docs/RENDERING.md → "Wear"), or null.
+    surface_wear: ?*const components.SurfaceWear = null,
     /// Probe captures taken, ever (each is six renders + the prefilter).
     probe_captures_total: u32 = 0,
     /// Every `Terrain`'s mesh and every `Water`'s grid, by entity; pruned
@@ -671,6 +692,8 @@ pub const WorldRenderer = struct {
     /// numbers once. Empty until a surface wears one.
     layer_params: std.ArrayList(layered_pipeline.LayerParams) = .empty,
     layer_lookup: std.AutoHashMapUnmanaged(u64, u32) = .empty,
+    /// This frame's surfaces with depth, kept the same way.
+    surfaces: world_surface.FrameSurfaces = .{},
     /// Whether this frame draws glass.
     sees_through: bool = false,
     /// One warning when a frame styles more surfaces than the buffer was
@@ -729,6 +752,8 @@ pub const WorldRenderer = struct {
     /// Detail levels (docs/ASSETS.md → "Detail levels"): which one each mesh
     /// shows. Off until a host that draws live asks (`setAssetUse`).
     detail: world_detail.Detail = .{},
+    /// This frame's camera, for what each draw needs of its textures.
+    texture_view: texture_need.View = .{},
 
     /// Create the pipeline (depth-sized to a placeholder; `render` resizes it).
     /// Call `setAssetRoot` before rendering scenes that reference `assets/`.
@@ -846,6 +871,8 @@ pub const WorldRenderer = struct {
         self.sprite_pipeline.deinit();
         self.decal_instances.deinit(self.allocator);
         self.decal_draws.deinit(self.allocator);
+        self.decal_plan.deinit(self.allocator);
+        if (self.decal_surface) |*surface| surface.deinit();
         self.decal_pipeline.deinit();
         self.post.deinit();
         if (self.effects) |*effects| effects.deinit();
@@ -862,6 +889,7 @@ pub const WorldRenderer = struct {
         self.style_lookup.deinit(self.allocator);
         self.layer_params.deinit(self.allocator);
         self.layer_lookup.deinit(self.allocator);
+        self.surfaces.deinit(self.allocator);
         self.outline_draws.deinit(self.allocator);
         self.dropCustomPipelines();
         self.custom_pipelines.deinit(self.allocator);
@@ -946,7 +974,7 @@ pub const WorldRenderer = struct {
         for (self.meshes) |slot| {
             if (slot != null) built += 1;
         }
-        const key = [3]u64{ self.assets.loads, self.assets.generation, built };
+        const key = [4]u64{ self.assets.loads, self.assets.generation, built, self.assets.views_changed };
         if (!std.mem.eql(u64, &key, &self.gpu_memory.key)) {
             var sum: GpuMemory = .{ .key = key };
             for (self.assets.textureMaps()) |map| {
@@ -1000,6 +1028,7 @@ pub const WorldRenderer = struct {
             // The sum as of the last render (`render` refreshes it).
             .texture_bytes = self.gpu_memory.textures,
             .mesh_bytes = self.gpu_memory.meshes,
+            .textures = self.assets.textureUse(self.gpu_memory.textures),
             .crowd = self.crowd_draw.totals(),
             .faded = self.faded_count,
         };
@@ -1043,6 +1072,7 @@ pub const WorldRenderer = struct {
         // among them (they also move `frame_index`).
         if (!self.capturing) self.view_frame +%= 1;
         self.frame_time = time;
+        self.assets.setTextureRules(.of(settings.textures));
         // Whatever the background loader finished since the last frame is
         // uploaded now, on this thread, before anything is looked up. The
         // sky's maps (their build has a worker of its own) are only taken
@@ -1188,7 +1218,18 @@ pub const WorldRenderer = struct {
 
         // Instances.
         self.beginDetail(view_proj, camera.position(), target.height);
+        self.beginTextures(view_proj, camera.position(), target);
+        self.decal_plan.view_proj = view_proj;
+        const culled = self.cull_stats;
         try self.collectInstances(arena, world, camera.position());
+        // Again when it waited for its textures (docs/ASSETS.md → "Streamed
+        // textures"): once to ask every draw, once to bind what came.
+        for (0..5) |_| {
+            if (!self.texturesChanged()) break;
+            self.cull_stats = culled;
+            self.crowd_draw.beginFrame();
+            try self.collectInstances(arena, world, camera.position());
+        }
         // Glass shows a copy of the picture behind it (docs/RENDERING.md →
         // "Surface layers"), which a window's own target cannot give: a frame
         // with glass and no intermediate is drawn on one, then shown.
@@ -1226,6 +1267,7 @@ pub const WorldRenderer = struct {
         // This frame's styles, entry 0 (PBR) included.
         self.pipeline.uploadStyles(self.styles.items);
         self.pipeline.layered.upload(self.device, self.queue, self.layer_params.items);
+        self.pipeline.surfaced.upload(self.allocator, self.device, self.queue, self.surfaces.params.items, self.surfaces.wears.items, self.assets.views_changed);
         if (self.velocity_frame) try self.uploadPrevious();
         // The shared joint buffer, sized ONCE now that the frame's skinned
         // draw count is final. Growing it inside the collect loop released
@@ -1263,7 +1305,6 @@ pub const WorldRenderer = struct {
         // behind a pane goes between two translucent runs; with neither, the
         // translucent draws ride the main pass as they always did — one
         // pass, one submit (docs/RENDERING.md → "Transparency").
-        try self.collectDecals(arena, world);
         const steps = translucent_plan.before_sprites;
         // Reflections stand between the two as well: they are worked out on
         // the opaque picture and lie under the glass.
@@ -1289,6 +1330,8 @@ pub const WorldRenderer = struct {
         // inverted hull over the opaque picture, before the decals. No
         // outline, no pass.
         self.pipeline.renderOutlines(color_view, self.outline_draws.items, hdr);
+
+        self.drawDecalSurfaces(target.width, target.height, hdr);
 
         // Where the picture is from here on: a frame with reflections moves it
         // to the reflections' own surface and back (docs/RENDERING.md →
@@ -1482,10 +1525,15 @@ pub const WorldRenderer = struct {
     pub const planReflections = world_reflections.planReflections;
     pub const reflectSolid = world_reflections.reflectSolid;
     pub const reflectTranslucent = world_reflections.reflectTranslucent;
-    pub const drawDecals = world_reflections.drawDecals;
+
+    // In `world_decals.zig`; re-declared as methods.
+    pub const planDecals = world_decals.planDecals;
+    pub const receiverOf = world_decals.receiverOf;
+    pub const askedByDecals = world_decals.askedByDecals;
+    pub const drawDecalSurfaces = world_decals.drawDecalSurfaces;
+    pub const drawDecals = world_decals.drawDecals;
 
     // In `world_lighting.zig`; re-declared as methods.
-    pub const collectDecals = world_lighting.collectDecals;
     pub const captureProbes = world_lighting.captureProbes;
     pub const prepareProbeGroups = world_lighting.prepareProbeGroups;
     pub const probeGroupFor = world_lighting.probeGroupFor;
@@ -1560,6 +1608,10 @@ pub const WorldRenderer = struct {
 
     // In `world_detail.zig`; re-declared as methods.
     pub const setAssetUse = world_detail.setAssetUse;
+    // In `world_textures.zig`; re-declared as methods.
+    pub const beginTextures = world_textures.beginTextures;
+    pub const texturesChanged = world_textures.texturesChanged;
+    pub const askTextures = world_textures.askTextures;
     pub const beginDetail = world_detail.beginDetail;
     pub const partsOf = world_detail.partsOf;
 
@@ -1588,6 +1640,7 @@ pub const WorldRenderer = struct {
             // The hull normals an `Outline` pushes along (docs/RENDERING.md →
             // "Outlines"): smoothed, so a cube's line is continuous.
             slot.*.?.outline_normal_buffer = forward.uploadOutlineNormalsTo(self.device, self.allocator, cpu.vertices);
+            slot.*.?.uv_density[0] = uv_density.of(cpu.vertices, cpu.indices);
             // Its box, for culling (docs/RENDERING.md → "Culling").
             self.mesh_bounds[@backingInt(primitive)] = culling.boxOfVertices(cpu.vertices);
         }
@@ -1608,6 +1661,10 @@ test {
     _ = @import("material_render_tests.zig");
     _ = @import("gltf_material_render_tests.zig");
     _ = @import("surface_layers_render_tests.zig");
+    _ = @import("surface_render_tests.zig");
+    _ = @import("surface_layout_render_tests.zig");
+    _ = @import("surface_wear_render_tests.zig");
+    _ = @import("world_decals.zig");
     _ = @import("animation_render_tests.zig");
     // A skin pose evaluated once per frame per state (docs/RENDERING.md →
     // "Animation" → "The pose cache").
@@ -1648,6 +1705,10 @@ test {
     _ = @import("occluder_fade_render_tests.zig");
     _ = @import("detail_render_tests.zig");
     _ = @import("block_texture_tests.zig");
+    // The textures whose large levels come and go within a budget, and what
+    // each draw asks of them (docs/ASSETS.md → "Streamed textures").
+    _ = @import("texture_stream.zig");
+    _ = @import("world_textures.zig");
     // Translucent meshes: their own pass, merged runs, sorted across queues.
     _ = @import("transparency_render_tests.zig");
     // Level of detail: the mesh by distance, hidden past the cull distance.

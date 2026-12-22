@@ -19,6 +19,7 @@ const std = @import("std");
 const wgpu = @import("wgpu");
 const mip_chain = @import("mip_chain.zig");
 const gltf_material = @import("gltf_material.zig");
+const texture_stream = @import("../gpu/texture_stream.zig");
 
 /// How the hardware reads a texture's bytes.
 pub const ColorSpace = enum {
@@ -73,14 +74,19 @@ pub const downsample = mip_chain.downsample;
 pub const Texture = struct {
     texture: wgpu.WGPUTexture,
     view: wgpu.WGPUTextureView,
+    /// The picture's size, whichever of its levels are here.
     width: u32,
     height: u32,
     space: ColorSpace,
-    /// Levels actually uploaded (1 when no chain was built).
+    /// The picture's levels (1 when no chain was built).
     mip_levels: u32 = 1,
     coding: mip_chain.Coding = .rgba8,
     /// Pictures in it (`fromChains`).
     layers: u32 = 1,
+    /// The first level that is here: the larger ones are left out.
+    top: u8 = 0,
+    /// Where it gets those from, when it can.
+    stream: ?*texture_stream.Streamed = null,
 
     /// Upload tightly packed RGBA8 pixels (rows top to bottom, `width * height * 4`
     /// bytes) in `space`, level 0 only.
@@ -101,7 +107,13 @@ pub const Texture = struct {
         const texture = createTexture(device, chain.width(), chain.height(), chain.wanted, space, chain.coding);
         for (chain.levels(), 0..) |level, index| writeLevel(queue, texture, @intCast(index), level.width, level.height, level.rgba, chain.coding);
         const view = wgpu.wgpuTextureCreateView(texture, null);
-        return .{ .texture = texture, .view = view, .width = chain.width(), .height = chain.height(), .space = space, .mip_levels = chain.built, .coding = chain.coding };
+        const whole = chain.whole();
+        return .{ .texture = texture, .view = view, .width = whole.width, .height = whole.height, .space = space, .mip_levels = chain.built + chain.skipped, .coding = chain.coding, .top = chain.skipped };
+    }
+
+    /// The larger side of the first level that is here.
+    pub fn side(self: *const Texture) u32 {
+        return @max(self.width, self.height) >> @intCast(self.top);
     }
 
     /// What it holds on the GPU, every level.
@@ -109,8 +121,8 @@ pub const Texture = struct {
         var total: u64 = 0;
         var width = self.width;
         var height = self.height;
-        for (0..self.mip_levels) |_| {
-            total += self.coding.bytesFor(width, height);
+        for (0..self.mip_levels) |level| {
+            if (level >= self.top) total += self.coding.bytesFor(width, height);
             width = mip_chain.halved(width);
             height = mip_chain.halved(height);
         }
@@ -141,13 +153,15 @@ pub const Texture = struct {
     }
 
     pub fn deinit(self: *Texture) void {
+        if (self.stream) |streamed| streamed.forget();
         wgpu.wgpuTextureViewRelease(self.view);
         wgpu.wgpuTextureRelease(self.texture);
         self.* = undefined;
     }
 };
 
-fn createTexture(device: wgpu.WGPUDevice, width: u32, height: u32, levels: u32, space: ColorSpace, coding: mip_chain.Coding) wgpu.WGPUTexture {
+/// An empty texture of one layer; `fromChain` and the stream fill it.
+pub fn createTexture(device: wgpu.WGPUDevice, width: u32, height: u32, levels: u32, space: ColorSpace, coding: mip_chain.Coding) wgpu.WGPUTexture {
     return createArray(device, width, height, 1, levels, space, coding);
 }
 
@@ -156,6 +170,7 @@ fn formatOf(space: ColorSpace, coding: mip_chain.Coding) wgpu.WGPUTextureFormat 
         .rgba8 => space.format(),
         .bc7 => if (space == .srgb) wgpu.WGPUTextureFormat_BC7RGBAUnormSrgb else wgpu.WGPUTextureFormat_BC7RGBAUnorm,
         .bc5 => wgpu.WGPUTextureFormat_BC5RGUnorm,
+        .bc4 => wgpu.WGPUTextureFormat_BC4RUnorm,
     };
 }
 
@@ -179,7 +194,8 @@ fn createArray(device: wgpu.WGPUDevice, width: u32, height: u32, layers: u32, le
     const desc = wgpu.WGPUTextureDescriptor{
         .nextInChain = null,
         .label = wgpu.WGPUStringView{ .data = "material_map", .length = 12 },
-        .usage = wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_CopyDst,
+        // A streamed one's levels are copied to the texture that follows it.
+        .usage = wgpu.WGPUTextureUsage_TextureBinding | wgpu.WGPUTextureUsage_CopyDst | wgpu.WGPUTextureUsage_CopySrc,
         .dimension = wgpu.WGPUTextureDimension_2D,
         .size = .{ .width = width, .height = height, .depthOrArrayLayers = layers },
         .format = formatOf(space, coding),
@@ -196,21 +212,35 @@ fn writeLevel(queue: wgpu.WGPUQueue, texture: wgpu.WGPUTexture, level: u32, widt
 }
 
 fn writeLayer(queue: wgpu.WGPUQueue, texture: wgpu.WGPUTexture, layer: u32, level: u32, width: u32, height: u32, bytes: []const u8, coding: mip_chain.Coding) void {
+    writeRows(queue, texture, layer, level, width, 0, coding.rows(height), bytes, coding);
+}
+
+/// Rows `first` up to `end` (of pixels, or of blocks) of one level, whose
+/// `bytes` are all of it.
+pub fn writeRows(queue: wgpu.WGPUQueue, texture: wgpu.WGPUTexture, layer: u32, level: u32, width: u32, first: usize, end: usize, bytes: []const u8, coding: mip_chain.Coding) void {
+    // Blocks are written whole, past the edge of a small level.
+    const block: u32 = if (coding.isBlocks()) 4 else 1;
+    const row_bytes = coding.rowBytes(width);
     const destination = wgpu.WGPUTexelCopyTextureInfo{
         .texture = texture,
         .mipLevel = level,
-        .origin = .{ .x = 0, .y = 0, .z = layer },
+        .origin = .{ .x = 0, .y = @intCast(first * block), .z = layer },
         .aspect = wgpu.WGPUTextureAspect_All,
     };
-    const layout_info = wgpu.WGPUTexelCopyBufferLayout{
-        .offset = 0,
-        .bytesPerRow = @intCast(coding.rowBytes(width)),
-        .rowsPerImage = @intCast(coding.rows(height)),
-    };
-    // Blocks are written whole, past the edge of a small level.
-    const side: u32 = if (coding == .rgba8) 1 else 4;
-    const extent = wgpu.WGPUExtent3D{ .width = std.mem.alignForward(u32, width, side), .height = std.mem.alignForward(u32, height, side), .depthOrArrayLayers = 1 };
-    wgpu.wgpuQueueWriteTexture(queue, &destination, bytes.ptr, bytes.len, &layout_info, &extent);
+    const layout_info = wgpu.WGPUTexelCopyBufferLayout{ .offset = 0, .bytesPerRow = @intCast(row_bytes), .rowsPerImage = @intCast(end - first) };
+    const extent = wgpu.WGPUExtent3D{ .width = std.mem.alignForward(u32, width, block), .height = @intCast((end - first) * block), .depthOrArrayLayers = 1 };
+    const part = bytes[first * row_bytes .. end * row_bytes];
+    wgpu.wgpuQueueWriteTexture(queue, &destination, part.ptr, part.len, &layout_info, &extent);
+}
+
+/// Copy a whole level from one texture to another of the same format.
+pub fn copyLevel(encoder: wgpu.WGPUCommandEncoder, from: wgpu.WGPUTexture, from_level: u32, to: wgpu.WGPUTexture, to_level: u32, width: u32, height: u32, coding: mip_chain.Coding) void {
+    const block: u32 = if (coding.isBlocks()) 4 else 1;
+    const origin = wgpu.WGPUOrigin3D{ .x = 0, .y = 0, .z = 0 };
+    const source = wgpu.WGPUTexelCopyTextureInfo{ .texture = from, .mipLevel = from_level, .origin = origin, .aspect = wgpu.WGPUTextureAspect_All };
+    const destination = wgpu.WGPUTexelCopyTextureInfo{ .texture = to, .mipLevel = to_level, .origin = origin, .aspect = wgpu.WGPUTextureAspect_All };
+    const extent = wgpu.WGPUExtent3D{ .width = std.mem.alignForward(u32, width, block), .height = std.mem.alignForward(u32, height, block), .depthOrArrayLayers = 1 };
+    wgpu.wgpuCommandEncoderCopyTextureToTexture(encoder, &source, &destination, &extent);
 }
 
 /// The four maps of one material; a null slot binds the matching fallback.
@@ -239,6 +269,11 @@ pub const MaterialMaps = struct {
 
     /// How many texture slots the material group has.
     pub const slot_count = 7;
+
+    /// Every map, set or not.
+    pub fn slots(self: *const MaterialMaps) [slot_count]?*const Texture {
+        return .{ self.base_color, self.metallic_roughness, self.normal, self.emissive, self.ramp, self.face_shadow, self.occlusion };
+    }
 
     /// Whether the occlusion needs its own read. When it is the picture the
     /// metal and roughness are in, read at the same place, it does not, and

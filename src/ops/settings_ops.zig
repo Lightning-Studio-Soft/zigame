@@ -74,7 +74,7 @@ pub fn opGetRenderingSettings(ctx: *anyopaque, allocator: Allocator) api.Error![
     };
     defer parsed.deinit();
     const value: @import("../project/rendering_settings.zig").Settings = parsed.value.rendering orelse .{};
-    return value.json(allocator);
+    return value.resolved().json(allocator);
 }
 
 /// The `getMetadataSettings` op: `Session.ops()` calls it through the vtable.
@@ -142,7 +142,7 @@ pub fn opSetRenderingSettings(ctx: *anyopaque, json: []const u8) api.Error!void 
     defer self.allocator.free(candidate);
     const parsed = @import("../project/manifest.zig").parse(self.allocator, candidate) catch |err| return switch (err) {
         error.OutOfMemory => error.OutOfMemory,
-        else => fail("set_rendering_settings", "invalid post-processing values", error.InvalidField),
+        else => fail("set_rendering_settings", "a value is out of range or not of its type", error.InvalidField),
     };
     defer parsed.deinit();
     self.project.replaceManifest(candidate) catch |err| return switch (err) {

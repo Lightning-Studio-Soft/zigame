@@ -22,6 +22,7 @@ const post_pipeline_mod = @import("post_pipeline.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const gltf_material = @import("../assets/gltf_material.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const world_surface = @import("world_surface.zig");
 const height_ground = @import("height_ground.zig");
 const LayerTextures = layered_pipeline.LayerTextures;
 const LayerParams = layered_pipeline.LayerParams;
@@ -195,6 +196,9 @@ pub const ResolvedMaterial = struct {
     /// layers"). Nothing for a toon, unlit or custom material, whose shading
     /// is not metal and roughness.
     layers: SurfaceLayers = .{},
+    /// What it is beyond its maps (docs/RENDERING.md → "Depth in a surface"):
+    /// nothing for a surface that is drawn by another shader.
+    surface: world_surface.Look = .{},
     /// A height-mapped terrain's materials (`gpu/height_ground.zig`), set by
     /// the terrain's own collector alone.
     ground: ?*const height_ground.Ground = null,
@@ -222,9 +226,18 @@ pub const ResolvedMaterial = struct {
     /// reads every map by the first UV layout, and an occlusion only from the
     /// red of the metallic-roughness map.
     fn settleCustom(self: *ResolvedMaterial) void {
+        self.flatten();
         if (self.occlusion_map) self.params.occlusion = 0;
         self.occlusion_map = false;
         self.params.second_uv = 0;
+    }
+
+    /// Without its depth, for a shader that has none.
+    fn flatten(self: *ResolvedMaterial) void {
+        if (self.surface.parts().eql(.empty)) return;
+        self.surface = .{};
+        self.maps.ramp = null;
+        self.maps.face_shadow = null;
     }
 };
 
@@ -371,7 +384,9 @@ pub fn resolveMaterialMaps(
         file_normal_scale = 1;
     }
     if (material.getOcclusionTexture().len > 0) {
-        maps.occlusion = self.assets.materialTexture(material.getOcclusionTexture(), .numbers);
+        // The red of the roughness's own picture, or a picture of one number.
+        const packed_in = std.mem.eql(u8, material.getOcclusionTexture(), material.getMetallicRoughnessTexture());
+        maps.occlusion = self.assets.materialTexture(material.getOcclusionTexture(), if (packed_in) .numbers else .single);
         maps.second_uv.remove(.occlusion);
         file_occlusion = 1;
     }
@@ -381,6 +396,7 @@ pub fn resolveMaterialMaps(
     var resolved = ResolvedMaterial{ .params = params, .maps = maps, .double_sided = material.double_sided, .filter = filter };
     if (!params.unlit) resolved.layers = base_layers.under(material);
     resolved.settleMaps();
+    world_surface.resolve(self, material, &resolved);
     return resolved;
 }
 
@@ -421,8 +437,9 @@ pub fn stylizeMaterial(
     }
     const toon = if (overrides) |authored| authored.isToon() else false;
     const face_active = if (face) |shading| shading.active() else false;
-    if (!toon and !face_active) return;
+    if (!toon and !face_active) return world_surface.putWear(self, overrides, material);
     material.layers = .{};
+    material.flatten();
     var style = gpu_types.StyleParams.none;
     const defaults = components.MaterialComponent{};
     const source: *const components.MaterialComponent = overrides orelse &defaults;

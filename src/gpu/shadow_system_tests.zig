@@ -490,6 +490,14 @@ test "what a lit pixel costs: one copy of the sun's filter, and no loop a driver
         var line: [96]u8 = undefined;
         try std.testing.expectEqual(@as(usize, 1), count(u8, layers, try std.fmt.bufPrint(&line, "override LAYER_{s}: bool = false;", .{name})));
     }
+    // Nor is what is more than the maps: depth, wear and the like.
+    const surface_pipeline = @import("surface_pipeline.zig");
+    const surface = surface_pipeline.surface_src;
+    for (std.enums.values(surface_pipeline.Part)) |part| {
+        try std.testing.expectEqual(@as(usize, 0), count(u8, pbr, part.constant()));
+        var line: [96]u8 = undefined;
+        try std.testing.expectEqual(@as(usize, 1), count(u8, surface, try std.fmt.bufPrint(&line, "override {s}: bool = false;", .{part.constant()})));
+    }
     try std.testing.expectEqual(@as(usize, 1), count(u8, pbr, "override LIT_UV1: bool = false;"));
     try std.testing.expectEqual(@as(usize, 1), count(u8, pbr, "override LIT_OCCLUSION_MAP: bool = false;"));
     const camera = testCamera(math.vec3(0, 5, 10), math.vec3(0, 0, 0));

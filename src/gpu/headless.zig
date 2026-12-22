@@ -757,6 +757,7 @@ pub const SessionRenderer = struct {
             .heaviest_triangles = stats.heaviest_triangles,
             .texture_bytes = stats.texture_bytes,
             .mesh_bytes = stats.mesh_bytes,
+            .textures = stats.textures,
             .crowd_meshes = stats.crowd.mesh,
             .crowd_lod_meshes = stats.crowd.lod,
             .crowd_cards = stats.crowd.impostor,

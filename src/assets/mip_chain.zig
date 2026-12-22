@@ -15,6 +15,7 @@
 //! texture it always made (the untouched levels stay zero, as before).
 const std = @import("std");
 const builtin = @import("builtin");
+const level_file = @import("level_file.zig");
 
 /// How a level's bytes are averaged: colour is decoded to linear light first,
 /// numbers are averaged exactly as stored. `assets/texture.zig`'s `ColorSpace`
@@ -40,13 +41,29 @@ pub fn halved(value: u32) u32 {
     return @max(value >> 1, 1);
 }
 
-/// What a chain's bytes are: four a pixel, or blocks of 4x4 pixels in 16
-/// (`assets/texture_cook.zig`).
-pub const Coding = enum {
-    rgba8,
-    bc7,
+/// What a chain's bytes are: four a pixel, or blocks of 4x4 pixels in 16 or 8
+/// (`assets/texture_cook.zig`). A kept file names it by its number
+/// (`assets/level_file.zig`): a new one goes at the end.
+pub const Coding = enum(u8) {
+    rgba8 = 0,
+    bc7 = 1,
     /// Two channels: a normal's x and y.
-    bc5,
+    bc5 = 2,
+    /// One channel, red.
+    bc4 = 3,
+
+    pub fn isBlocks(self: Coding) bool {
+        return self != .rgba8;
+    }
+
+    /// What one block takes.
+    pub fn blockBytes(self: Coding) usize {
+        return switch (self) {
+            .rgba8 => unreachable,
+            .bc7, .bc5 => 16,
+            .bc4 => 8,
+        };
+    }
 
     pub fn bytesFor(self: Coding, width: u32, height: u32) usize {
         return self.rowBytes(width) * self.rows(height);
@@ -54,11 +71,11 @@ pub const Coding = enum {
 
     /// One row of pixels, or of blocks.
     pub fn rowBytes(self: Coding, width: u32) usize {
-        return if (self == .rgba8) @as(usize, width) * 4 else (@as(usize, width) + 3) / 4 * 16;
+        return if (self.isBlocks()) (@as(usize, width) + 3) / 4 * self.blockBytes() else @as(usize, width) * 4;
     }
 
     pub fn rows(self: Coding, height: u32) usize {
-        return if (self == .rgba8) height else (@as(usize, height) + 3) / 4;
+        return if (self.isBlocks()) (@as(usize, height) + 3) / 4 else height;
     }
 };
 
@@ -71,7 +88,8 @@ pub const Level = struct {
 };
 
 /// A texture's pixels, ready to upload: level 0 and every level built below
-/// it. Owns every level's bytes, level 0 included.
+/// it, or, with some `skipped`, only the smaller ones. Owns every level's
+/// bytes, level 0 included.
 pub const Chain = struct {
     /// The levels the texture is created with — the full chain when mips were
     /// asked for (and the image is bigger than 1x1), else 1.
@@ -82,6 +100,12 @@ pub const Chain = struct {
     /// only when memory ran out part-way.
     built: u32,
     coding: Coding = .rgba8,
+    /// How many of the picture's largest levels are not here: the first slot
+    /// is this level of it. `picture` is then the size of its largest.
+    skipped: u8 = 0,
+    picture: level_file.Table.Size = .{ .width = 0, .height = 0 },
+    /// The file those can be fetched from, when they are in one.
+    rest: ?level_file.Rest = null,
 
     /// The levels that exist, level 0 first.
     pub fn levels(self: *const Chain) []const Level {
@@ -94,6 +118,24 @@ pub const Chain = struct {
 
     pub fn height(self: *const Chain) u32 {
         return self.slots[0].height;
+    }
+
+    /// The size of the picture's largest level, whether it is here or not.
+    pub fn whole(self: *const Chain) level_file.Table.Size {
+        return if (self.skipped > 0) self.picture else .{ .width = self.width(), .height = self.height() };
+    }
+
+    /// Let go of the `count` largest levels.
+    pub fn drop(self: *Chain, allocator: std.mem.Allocator, count: u8) void {
+        std.debug.assert(self.built == self.wanted and count < self.built);
+        if (count == 0) return;
+        self.picture = self.whole();
+        self.skipped += count;
+        for (self.slots[0..count]) |level| allocator.free(level.rgba);
+        // The slots are freed as they were made, all of them.
+        self.built -= count;
+        self.wanted -= count;
+        std.mem.copyForwards(Level, self.slots[0..self.built], self.slots[count..][0..self.built]);
     }
 
     /// Bytes held across every level.

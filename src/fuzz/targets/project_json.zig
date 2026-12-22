@@ -20,7 +20,7 @@ pub const target = Target{
     .name = "project_json",
     .format = .json,
     .run = runProjectJson,
-    .dictionary = &.{ "name", "version", "author", "icon", "start_scene", "physics", "gravity", "collision", "window", "audio", "rendering", "perf", "publish", "input", "theme", "editor", "seed", "fonts", "agent", "width", "height", "fullscreen", "vsync", "budget_ms", "post_process", "buses", "actions", "keys", "targets", "tag_colors", "snap", "cameras", "web", "touch", "stick", "buttons", "top", "label", "action" },
+    .dictionary = &.{ "name", "version", "author", "icon", "start_scene", "physics", "gravity", "collision", "window", "audio", "rendering", "perf", "publish", "input", "theme", "editor", "seed", "fonts", "agent", "width", "height", "fullscreen", "vsync", "budget_ms", "post_process", "textures", "budget_mb", "streaming", "buses", "actions", "keys", "targets", "tag_colors", "snap", "cameras", "web", "touch", "stick", "buttons", "top", "label", "action" },
 };
 
 fn runProjectJson(allocator: Allocator, input: []const u8) anyerror!void {

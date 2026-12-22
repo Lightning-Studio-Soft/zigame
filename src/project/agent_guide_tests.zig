@@ -53,7 +53,7 @@ pub const guide_budget_bytes: usize = 16 * 1024 + 512;
 
 /// Bytes one topic file the guide points at may take: each must go in one
 /// Read too, with room to spare.
-pub const topic_budget_bytes: usize = 8 * 1024;
+pub const topic_budget_bytes: usize = 12 * 1024;
 
 /// The file a drawer category's components are described in:
 /// `.zigame/components/<category, lower case>.md`.

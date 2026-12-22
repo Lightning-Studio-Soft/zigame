@@ -93,7 +93,7 @@ pub fn collectCloths(self: *WorldRenderer, world: *const World, camera_pos: Vec)
         var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
         if (cloth_comp.double_sided) material.double_sided = true;
 
-        const flags = InstanceData.Flags{ .receive_shadows = cloth_comp.receive_shadows };
+        const flags = InstanceData.Flags{ .receive_shadows = cloth_comp.receive_shadows, .receiver = self.receiverOf(entity, true) };
         const identity = math.identity();
         const bounds = culling.Box{ .min = sim.bounds.min, .max = sim.bounds.max };
         self.draw_scene_group = self.probeGroupFor(self.world_matrices.worldOf(entity));

@@ -288,6 +288,8 @@ pub const assets = struct {
     pub const mesh_levels = @import("assets/mesh_levels.zig");
     /// What was made of the project's files, kept between runs.
     pub const cooked = @import("assets/cooked.zig");
+    /// A picture's mip levels in one file, each readable alone.
+    pub const level_file = @import("assets/level_file.zig");
     /// A material's pictures as blocks the GPU samples directly.
     pub const texture_cook = @import("assets/texture_cook.zig");
     pub const block_encode = @import("image/block_encode.zig");
@@ -388,6 +390,16 @@ test {
     // Which detail level each mesh shows: pure, and only the world renderer
     // calls it — docs/ASSETS.md -> "Detail levels".
     _ = @import("gpu/detail_choice.zig");
+    // A kept texture, level by level: pure, and only the texture cook reads it.
+    _ = @import("assets/level_file.zig");
+    // Which levels of which textures are held: pure, for the texture stream.
+    // The heights a normal map adds up to, and what the levels of one for close
+    // up leave out: pure, and only a load asks for them.
+    _ = @import("image/relief.zig");
+    _ = @import("assets/detail_map.zig");
+    _ = @import("assets/uv_density.zig");
+    _ = @import("assets/texture_plan.zig");
+    _ = @import("assets/texture_need.zig");
     // The MCP stub implements the SAME `api.Ops.VTable` as the Session, and it
     // is otherwise only compiled by `test:all` — so a new op used to land here
     // green and break the slow target hours later (2026-09-05, `spawn_now`).
@@ -484,6 +496,8 @@ test {
     _ = @import("assets/fbx_textures.zig");
     _ = @import("assets/model_convert.zig");
     _ = @import("project/packed_check.zig");
+    _ = @import("project/texture_check.zig");
+    _ = @import("image/picture_head.zig");
     _ = @import("assets/gltf_lights.zig");
     _ = @import("assets/converted_import.zig");
     _ = @import("project/shader_check.zig");

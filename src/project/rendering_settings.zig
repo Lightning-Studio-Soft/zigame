@@ -1,5 +1,6 @@
-//! Saved rendering defaults; camera PostProcess components take precedence.
-//! Pure data and validation, independent of the renderer and GPU backend.
+//! Saved rendering defaults: post-processing, where a camera's PostProcess
+//! component takes precedence, and how much memory textures may take. Pure data
+//! and validation, independent of the renderer and GPU backend.
 const std = @import("std");
 
 pub const Error = error{InvalidRenderingSettings};
@@ -87,22 +88,69 @@ pub const PostProcess = struct {
     }
 };
 
+/// How the project's textures are held (docs/ASSETS.md → "Streamed textures").
+/// Presentation only: nothing a tick reads depends on it.
+pub const Textures = struct {
+    /// Megabytes of graphics memory they may take. While all of them fit, each
+    /// is whole; over it, each has the levels the screen shows.
+    budget_mb: u32 = 2048,
+    /// Off, every texture is whole, whatever that takes.
+    streaming: bool = true,
+
+    pub const most_mb = 1024 * 1024;
+
+    pub fn validate(self: Textures) Error!void {
+        if (self.budget_mb == 0 or self.budget_mb > most_mb) return error.InvalidRenderingSettings;
+    }
+};
+
 pub const Settings = struct {
     /// Null keeps the renderer's existing path when the camera has no override.
     post_process: ?PostProcess = null,
+    /// Null is `Textures` as it starts.
+    textures: ?Textures = null,
 
     pub fn validate(self: Settings) Error!void {
         if (self.post_process) |post| try post.validate();
+        if (self.textures) |textures| try textures.validate();
     }
 
-    /// Normalized saved defaults, including an explicit null when unset.
+    /// What holds, saved or not: the answer to a person or an agent who asks.
+    pub fn resolved(self: Settings) Settings {
+        return .{ .post_process = self.post_process, .textures = self.textures orelse .{} };
+    }
+
+    /// Normalized saved defaults: an explicit null for post-processing that is
+    /// unset, any other part only when it is set. The editor's page writes its
+    /// draft back with this, as a patch: a part it has no rows for must not be
+    /// in it, neither with values nor as a null, which would remove it.
     pub fn json(self: Settings, allocator: std.mem.Allocator) error{OutOfMemory}![]u8 {
         var writer: std.Io.Writer.Allocating = .init(allocator);
         defer writer.deinit();
-        std.json.Stringify.value(self, .{ .whitespace = .indent_2 }, &writer.writer) catch return error.OutOfMemory;
+        var stream: std.json.Stringify = .{ .writer = &writer.writer, .options = .{ .whitespace = .indent_2 } };
+        self.writeParts(&stream) catch return error.OutOfMemory;
         return writer.toOwnedSlice();
     }
+
+    fn writeParts(self: Settings, stream: *std.json.Stringify) std.json.Stringify.Error!void {
+        try stream.beginObject();
+        inline for (@typeInfo(Settings).@"struct".field_names) |name| {
+            const always = comptime std.mem.eql(u8, name, "post_process");
+            if (always or @field(self, name) != null) {
+                try stream.objectField(name);
+                try stream.write(@field(self, name));
+            }
+        }
+        try stream.endObject();
+    }
 };
+
+/// The fields of one part of the settings, or null: there is no such part.
+fn fieldsOf(part: []const u8) ?[]const [:0]const u8 {
+    if (std.mem.eql(u8, part, "post_process")) return @typeInfo(PostProcess).@"struct".field_names;
+    if (std.mem.eql(u8, part, "textures")) return @typeInfo(Textures).@"struct".field_names;
+    return null;
+}
 
 fn range(value: f32, minimum: f32, maximum: f32) Error!void {
     if (!std.math.isFinite(value) or value < minimum or value > maximum) return error.InvalidRenderingSettings;
@@ -120,17 +168,15 @@ pub fn manifestPatch(allocator: std.mem.Allocator, json: []const u8) (Error || e
     if (value != .object) return error.InvalidRenderingSettings;
     var entries = value.object.iterator();
     while (entries.next()) |entry| {
-        if (!std.mem.eql(u8, entry.key_ptr.*, "post_process")) return error.InvalidRenderingSettings;
-        const post = entry.value_ptr.*;
-        if (post == .null) continue;
-        if (post != .object) return error.InvalidRenderingSettings;
-        var fields = post.object.iterator();
+        const names = fieldsOf(entry.key_ptr.*) orelse return error.InvalidRenderingSettings;
+        const part = entry.value_ptr.*;
+        if (part == .null) continue;
+        if (part != .object) return error.InvalidRenderingSettings;
+        var fields = part.object.iterator();
         while (fields.next()) |field| {
-            var known = false;
-            inline for (@typeInfo(PostProcess).@"struct".field_names) |name| {
-                if (std.mem.eql(u8, field.key_ptr.*, name)) known = true;
-            }
-            if (!known) return error.InvalidRenderingSettings;
+            for (names) |name| {
+                if (std.mem.eql(u8, field.key_ptr.*, name)) break;
+            } else return error.InvalidRenderingSettings;
         }
     }
     var object: std.json.ObjectMap = .empty;

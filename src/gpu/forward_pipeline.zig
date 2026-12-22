@@ -58,11 +58,13 @@ const constants = @import("constants.zig");
 const shadow_system = @import("shadow_system.zig");
 const gltf = @import("../assets/gltf.zig");
 const outline_normals = @import("outline_normals.zig");
+const culling = @import("culling.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
 const environment_maps = @import("environment_maps.zig");
 const submit = @import("submit.zig");
 const jobs = @import("../util/jobs.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
 const height_ground = @import("height_ground.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 
@@ -112,10 +114,20 @@ pub const DrawCommand = struct {
     layers: surface_layers.LayerSet = .empty,
     /// The maps of those layers, if they have any.
     layer_textures: ?*layered_pipeline.LayerTextures = null,
+    /// What its surfaces are beyond their maps: depth from a height map
+    /// (docs/RENDERING.md → "Depth in a surface"). Their numbers are each
+    /// instance's entry of `SurfacePipelines.upload`, named by `flags.w`.
+    surface: surface_pipeline.PartSet = .empty,
+    /// The mask and the vertex colours of what lies on it (docs/RENDERING.md →
+    /// "Wear").
+    wear: surface_pipeline.WearMaps = .{},
     /// A height-mapped terrain's materials (docs/RENDERING.md → "Ground
     /// materials"): drawn through `GroundPipelines` with this group 3, or
     /// null for every other surface.
     ground: ?*const height_ground.Ground = null,
+    /// A decal of the frame may lie on it and has to know more of it than its
+    /// depth (`gpu/decal_surface.zig`).
+    decals: bool = false,
     /// Whether the shadow passes draw this command (`MeshRenderer.cast_shadows`).
     cast_shadows: bool = true,
     /// Alpha-blended: drawn with the depth write off, after every opaque draw.
@@ -262,6 +274,17 @@ pub const MeshBuffer = struct {
     /// Its detail levels, finest first: `levels[0..level_count]`.
     levels: [most_levels]MeshLevel = undefined,
     level_count: u8 = 0,
+    /// Pictures a unit of each UV layout (`assets/uv_density.zig`): what says
+    /// which levels of its textures it needs. 0: all of them.
+    uv_density: [2]f32 = .{ 0, 0 },
+    /// The least u and v of its first UV layout, then the most: where a surface
+    /// with depth ends (`Material.depth_cut`).
+    uv_bounds: [4]f32 = .{ 0, 0, 1, 1 },
+    /// Its box at rest, for a skinned mesh: that one is drawn without bounds.
+    rest_box: ?culling.Box = null,
+    /// A morphed copy has no `color_buffer`: the colours a mask is read from
+    /// all the same (`SurfaceWear.vertex_mask`), its mesh's own.
+    mask_colors: wgpu.WGPUBuffer = null,
 
     pub fn deinit(self: *MeshBuffer) void {
         for (self.levels[0..self.level_count]) |level| wgpu.wgpuBufferRelease(level.index_buffer);
@@ -390,6 +413,8 @@ pub const ForwardPipeline = struct {
     lit: LitPipelines = .{},
     /// The pipelines of surfaces with layers; empty until one is drawn.
     layered: layered_pipeline.LayeredPipelines = .{},
+    /// The pipelines of surfaces with depth; empty until one is drawn.
+    surfaced: surface_pipeline.SurfacePipelines = .{},
     /// The pipelines of terrains with ground materials; empty until one is drawn.
     ground: height_ground.GroundPipelines = .{},
     shadow_pipeline: wgpu.WGPURenderPipeline,
@@ -1012,11 +1037,12 @@ pub const ForwardPipeline = struct {
             self.ensureLit(variant);
         }
         layered_pipeline.LayeredPipelines.prepare(self, draws, hdr);
+        surface_pipeline.SurfacePipelines.prepare(self, draws, hdr);
         height_ground.GroundPipelines.prepare(self, draws, hdr);
     }
 
-    /// A pipeline whose `module` holds the layers after `pbr.wgsl`
-    /// (`gpu/layered_pipeline.zig`).
+    /// A pipeline whose `module` holds more after `pbr.wgsl`: the layers
+    /// (`gpu/layered_pipeline.zig`), depth (`gpu/surface_pipeline.zig`).
     pub fn createLayeredPipeline(self: *const ForwardPipeline, module: wgpu.WGPUShaderModule, v: LitVariant, stage: LayeredStage) wgpu.WGPURenderPipeline {
         const format = if (v.hdr) self.hdr_format else self.surface_format;
         const create = if (v.skinned) &createSkinMainPipeline else &createMainPipeline;
@@ -1473,12 +1499,15 @@ pub const ForwardPipeline = struct {
         // materials (docs/RENDERING.md → "Ground materials").
         const grounded = if (draw.custom == null) self.ground.pipelineFor(self, draw, hdr) else null;
         const layered = if (draw.custom == null and grounded == null) self.layered.pipelineFor(self, draw, hdr) else null;
+        const surfaced = if (draw.custom == null and grounded == null and layered == null) self.surfaced.pipelineFor(self, draw, hdr) else null;
         const pipeline = if (draw.custom) |custom|
             (if (hdr) custom.hdr else custom.ldr)
         else if (grounded) |with_ground|
             with_ground
         else if (layered) |with_layers|
             with_layers
+        else if (surfaced) |with_depth|
+            with_depth
         else
             self.lit.get(self.litVariant(draw, hdr)).?;
         if (current.* != pipeline) {
@@ -1499,12 +1528,12 @@ pub const ForwardPipeline = struct {
             var dynamic_offset: u32 = draw.joint_offset;
             wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, self.joint_bind_group, 1, &dynamic_offset);
         }
-        if (layered != null) {
+        if (layered != null or surfaced != null) {
             // Its layout counts four groups, so an unskinned one binds the
             // joints too and never reads them.
             const unused: u32 = 0;
             if (!skinned) wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, self.joint_bind_group, 1, &unused);
-            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 3, self.layered.groupFor(draw), 0, null);
+            wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 3, if (surfaced != null) self.surfaced.groupFor(draw) else self.layered.groupFor(draw), 0, null);
         }
         if (grounded != null) {
             const unused: u32 = 0;
@@ -1845,6 +1874,7 @@ pub const ForwardPipeline = struct {
     pub fn deinit(self: *ForwardPipeline) void {
         self.lit.deinit();
         self.layered.deinit();
+        self.surfaced.deinit();
         self.ground.deinit();
         pipeline_share.releaseRenderPipeline(self.shadow_pipeline);
         pipeline_share.releaseRenderPipeline(self.cutout_shadow_pipeline);
@@ -1999,10 +2029,11 @@ const ShaderScope = struct {
 
 /// Upload a primitive's `COLOR_0` (docs/RENDERING.md → "Outlines") as the
 /// outline and custom pipelines' colour slot: unorm8x4, one per vertex, same
-/// order as `uploadMeshTo`'s. Caller owns the returned buffer.
+/// order as `uploadMeshTo`'s. A worn surface reads it as a list instead: its
+/// pipeline has no slot left. Caller owns the returned buffer.
 pub fn uploadVertexColorsTo(device: wgpu.WGPUDevice, colors: []const [4]u8) wgpu.WGPUBuffer {
     const bytes: []const u8 = @as([*]const u8, @ptrCast(colors.ptr))[0 .. colors.len * 4];
-    return createBufferWithData(device, "vertex_colors", wgpu.WGPUBufferUsage_Vertex, bytes);
+    return createBufferWithData(device, "vertex_colors", wgpu.WGPUBufferUsage_Vertex | wgpu.WGPUBufferUsage_Storage, bytes);
 }
 
 /// Bytes of one vertex's two UV layouts.
@@ -2397,7 +2428,20 @@ pub fn uploadMeshTo(device: wgpu.WGPUDevice, mesh: anytype) MeshBuffer {
         .vertex_count = @intCast(mesh.vertices.len),
         .index_buffer = ib,
         .index_count = idx_count,
+        .uv_bounds = uvBounds(mesh.vertices),
     };
+}
+
+/// The least u and v of `vertices`, then the most.
+fn uvBounds(vertices: anytype) [4]f32 {
+    var least: @Vector(2, f32) = @splat(std.math.inf(f32));
+    var most = -least;
+    for (vertices) |*vertex| {
+        const uv = @Vector(2, f32){ vertex.u, vertex.v };
+        least = @min(least, uv);
+        most = @max(most, uv);
+    }
+    return if (@reduce(.And, least <= most)) .{ least[0], least[1], most[0], most[1] } else .{ 0, 0, 1, 1 };
 }
 
 /// A list of triangles as an index buffer. Caller releases it.
@@ -2555,9 +2599,17 @@ fn createLitPipeline(self: *const ForwardPipeline, module: wgpu.WGPUShaderModule
 /// layers: their bind group (3), entry point and switches.
 pub const LayeredStage = struct {
     layout: wgpu.WGPUBindGroupLayout,
+    vertex_entry: []const u8 = plain_vertex_entry,
     fragment_entry: []const u8,
     constants: []const wgpu.WGPUConstantEntry,
 };
+
+const plain_vertex_entry = "vs_main";
+
+fn vertexEntry(layered: ?LayeredStage) wgpu.WGPUStringView {
+    const name = if (layered) |stage| stage.vertex_entry else plain_vertex_entry;
+    return .{ .data = name.ptr, .length = name.len };
+}
 
 /// The entry point and the switches of `v`'s fragment stage, with `layered`'s.
 const LitFragment = struct {
@@ -2695,7 +2747,7 @@ fn createMainPipeline(
         .vertex = .{
             .nextInChain = null,
             .module = shader,
-            .entryPoint = wgpu.WGPUStringView{ .data = "vs_main", .length = 7 },
+            .entryPoint = vertexEntry(layered),
             .constantCount = 0,
             .constants = null,
             .bufferCount = vertex_buffer_count,
@@ -2822,7 +2874,7 @@ fn createSkinMainPipeline(
         .vertex = .{
             .nextInChain = null,
             .module = shader,
-            .entryPoint = wgpu.WGPUStringView{ .data = "vs_main", .length = 7 },
+            .entryPoint = vertexEntry(layered),
             .constantCount = 0,
             .constants = null,
             .bufferCount = vertex_buffer_count,

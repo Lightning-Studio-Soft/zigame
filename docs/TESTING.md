@@ -1299,6 +1299,22 @@ against `perf_ops.memoryUsage`, five categories that do include what the heap ca
 | Lua heap | the one Lua state every script shares | the sandbox limiter's `used` |
 | audio | decoded clips, each ONCE however many sources play it; a stream counts nothing | `AudioEngine.memoryBytes` |
 
+**How the textures stand** is `textures` in `get_perf` and in `bench`'s JSON, as of the last render
+(null in a host that draws nothing; docs/ASSETS.md → "Streamed textures"):
+
+| Field | What |
+| --- | --- |
+| `blocks` | `bc`: a material's pictures are compressed; `none` in a browser and on a card without them |
+| `streaming` | whether levels come and go; false holds every texture whole |
+| `budget_bytes`, `held_bytes` | what textures may take, and what they do |
+| `streamed`, `wanted_bytes` | the textures whose levels come and go, and what those levels take that the draws ask for, behind the camera too |
+| `blurred`, `short_bytes` | textures on the screen with fewer levels than it asks for right now, and what of those levels there is no room for |
+| `loading`, `loading_bytes` | larger levels on their way |
+| `raised`, `lowered` | how often a texture got larger levels and gave some back, since the start |
+
+`blurred` that stays over 0 with `short_bytes` at 0 is a slow disk; with `short_bytes` over 0 the
+budget is too small for what is on the screen.
+
 Every stepped frame's sample carries the split; the monitor applies the frame budget's rule
 to it with a latch of its own — 45 of the last 60 frames over the memory budget is ONE
 warning naming the category holding the most, `get_perf` answers `memory`,

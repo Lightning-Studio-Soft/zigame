@@ -505,7 +505,7 @@ test "project rendering settings editor keeps the saved effects it has no row fo
     harness.fixed_clock = true;
     var fixture = try Fixture.init(&harness);
     defer fixture.deinit();
-    try fixture.session.ops().setRenderingSettings("{\"post_process\":{\"exposure\":1.5,\"ssao\":0.6,\"ssao_radius\":1.2}}");
+    try fixture.session.ops().setRenderingSettings("{\"post_process\":{\"exposure\":1.5,\"ssao\":0.6,\"ssao_radius\":1.2},\"textures\":{\"budget_mb\":1536}}");
     try fixture.settle(6);
     fixture.preview.openSettings();
     try fixture.settle(6);
@@ -516,6 +516,7 @@ test "project rendering settings editor keeps the saved effects it has no row fo
     try expectEqual(@as(f32, 2), saved.exposure);
     try expectEqual(@as(f32, 0.6), saved.ssao);
     try expectEqual(@as(f32, 1.2), saved.ssao_radius);
+    try expectEqual(@as(u32, 1536), fixture.session.project.manifest().rendering.?.textures.?.budget_mb);
 }
 
 test "project audio settings can be authored without changing runtime volumes until Apply" {

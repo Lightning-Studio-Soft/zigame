@@ -29,6 +29,7 @@ const InstanceData = gpu_types.InstanceData;
 const log = @import("../util/log.zig").scoped(.render);
 
 const world_renderer = @import("world_renderer.zig");
+const world_surface = @import("world_surface.zig");
 const world_materials = @import("world_materials.zig");
 const world_spawner_ghosts = @import("world_spawner_ghosts.zig");
 const Primitive = world_renderer.Primitive;
@@ -70,6 +71,8 @@ pub const PendingDraw = struct {
             left.occlusion_map == right.occlusion_map and
             left.layers.eql(right.layers) and
             left.layer_textures == right.layer_textures and
+            left.surface.eql(right.surface) and
+            left.wear.eql(right.wear) and
             left.ground == right.ground and
             left.scene_bind_group == right.scene_bind_group and
             left.custom == right.custom;
@@ -125,6 +128,8 @@ pub const PendingOpaque = struct {
             left.occlusion_map == right.occlusion_map and
             left.layers.eql(right.layers) and
             left.layer_textures == right.layer_textures and
+            left.surface.eql(right.surface) and
+            left.wear.eql(right.wear) and
             left.ground == right.ground and
             left.scene_bind_group == right.scene_bind_group and
             left.custom == right.custom and
@@ -157,7 +162,7 @@ pub const PendingOpaque = struct {
             draw.vertex_count,
             draw.index_count,
             @as(usize, @as(u32, @bitCast(draw.alpha_cutoff))),
-            (@as(usize, draw.layers.bits.mask) << 5) | (@as(usize, @intFromBool(draw.occlusion_map)) << 4) | (@as(usize, @intFromBool(draw.uv_pair_buffer != null)) << 3) |
+            (@as(usize, draw.surface.bits.mask) << 16) | (@as(usize, draw.layers.bits.mask) << 5) | (@as(usize, @intFromBool(draw.occlusion_map)) << 4) | (@as(usize, @intFromBool(draw.uv_pair_buffer != null)) << 3) |
                 (@as(usize, @intFromBool(draw.shadow_only)) << 2) | (@as(usize, @intFromBool(draw.cast_shadows)) << 1) | @intFromBool(draw.double_sided),
             if (draw.custom) |custom| @intFromPtr(custom) else 0,
             if (draw.layer_textures) |textures| @intFromPtr(textures) else 0,
@@ -199,7 +204,9 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     self.style_lookup.clearRetainingCapacity();
     self.layer_params.clearRetainingCapacity();
     self.layer_lookup.clearRetainingCapacity();
+    self.surfaces.begin();
     self.sees_through = false;
+    try self.planDecals(arena, world, camera_pos);
     self.outline_draws.clearRetainingCapacity();
     // Looked up once, not once per entity: a scene without a `Lod` pays
     // nothing for it in this loop (10,500 hash lookups were 0.3 ms).
@@ -209,6 +216,8 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
     const outline_store = world.getStore(components.typeId(components.Outline));
     const face_store = world.getStore(components.typeId(components.FaceShading));
     const flash_store = world.getStore(components.typeId(components.HitFlash));
+    // And for `SurfaceWear`, whoever wears it.
+    const wears = world.entitiesWith(components.SurfaceWear).len > 0;
     // And for `AnimationLayers`: only an entity that has them asks for a plan.
     const layers_store = animation.layers.storeOf(world);
     // And for limb IK: only a world where a tick bent a limb looks one up.
@@ -221,6 +230,8 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
         // a frame that draws none).
         const previous_model = self.previousWorld(entity, model);
         self.draw_scene_group = self.probeGroupFor(model);
+        self.surface_frame = model;
+        self.surface_wear = if (wears) world_surface.wearOf(self, world, entity) else null;
         const choice = self.materialChoice(renderer.getMaterial());
         // An inline `Material` component is the more specific authoring and
         // wins; without one, a `MeshRenderer.material` naming a material
@@ -267,7 +278,8 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
         // way"): 0 for everything not between the game camera and its
         // target, which leaves the flags exactly what they were.
         const fade = self.fadeShareOf(entity);
-        const flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = fade };
+        const receiver = self.receiverOf(entity, renderer.receive_decals);
+        const flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = fade, .receiver = receiver };
         // This entity's triangles, all its primitives together.
         var entity_triangles: u64 = 0;
         defer self.noteHeaviest(entity, entity_triangles);
@@ -372,7 +384,7 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
                 const detailed = lod_bytes == null and renderer.detail_levels and !material.isTranslucent();
                 const parts = try self.partsOf(entity, primitive_index, buffer, if (detailed) box else null, placed, fade);
                 for (parts.meshes[0..parts.len], parts.fades[0..parts.len], 0..) |*part, part_fade, part_index| {
-                    const part_flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = part_fade };
+                    const part_flags = gpu_types.InstanceData.Flags{ .receive_shadows = renderer.receive_shadows, .fade = part_fade, .receiver = receiver };
                     const visibility = try self.pushDraw(part, placed, placed_previous, material, part_flags, renderer.cast_shadows and parts.casts(part_index), camera_pos, skin_vertex_buffer, skinned_offset orelse 0, bounds);
                     if (visibility == .drawn) {
                         entity_triangles += meshTriangles(part.*);
@@ -389,6 +401,8 @@ pub fn collectInstances(self: *WorldRenderer, arena: std.mem.Allocator, world: *
             self.warned_unknown_mesh = true;
         }
     }
+    self.surface_frame = null;
+    self.surface_wear = null;
     // A morphed copy nobody drew this frame is released.
     self.pruneMorphBuffers();
     // Ground from noise and moving water (docs/RENDERING.md → "Terrain
@@ -580,6 +594,7 @@ pub fn flushOpaque(self: *WorldRenderer, arena: std.mem.Allocator) !void {
                 // and one that fades gives it holes.
                 draw.toon = draw.toon or item.draw.toon;
                 draw.holes = draw.holes or item.draw.holes;
+                draw.decals = draw.decals or item.draw.decals;
                 continue;
             }
         }
@@ -816,6 +831,7 @@ pub fn pushDraw(
     // The same rule `.cast_shadows` below is built from.
     const casts = cast_shadows and !translucent and !material.params.unlit;
     const visibility = self.visibilityOf(local_bounds, model, casts);
+    self.askTextures(mesh, &material, model, local_bounds, visibility == .drawn);
     switch (visibility) {
         .drawn => self.noteReceiver(local_bounds, model),
         .shadow_only => {
@@ -832,6 +848,9 @@ pub fn pushDraw(
     const layered = !layers.eql(.empty);
     if (layers.contains(.transmission) and visibility == .drawn) self.sees_through = true;
     if (layered) params.style = self.internLayers(.of(&material.layers.numbers, material.layers.textures, material.layers.renamed, material.maps.second_uv, meanScale(model)));
+    const surface = material.surface.parts();
+    const surfaced = !surface.eql(.empty);
+    if (surfaced) params.style = self.surfaces.add(self.allocator, &material.surface, mesh.uv_bounds, &params, &(self.surface_frame orelse model));
     const second_uv = params.second_uv != 0 or (layered and material.layers.readsSecondUv(layers, material.maps.second_uv));
     const instance = InstanceData.fromMatrixWithFlags(model, params, flags);
     // Opaque and unskinned: batched with its equals once every entity is
@@ -853,13 +872,19 @@ pub fn pushDraw(
         .instance_buffer = self.instance_buffer,
         .instance_offset = index,
         .instance_count = 1,
-        .material_bind_group = self.assets.materialGroup(material.maps, material.filter),
+        .material_bind_group = self.assets.nearGroup(material.maps, material.filter),
         .roughness_map = material.maps.metallic_roughness != null,
         .occlusion_map = material.occlusion_map,
         .uv_pair_buffer = if (second_uv) mesh.uv_pair_buffer else null,
         .layers = layers,
         .layer_textures = if (layered) material.layers.textures else null,
+        .surface = surface,
+        .wear = material.surface.wearMaps(mesh),
         .ground = material.ground,
+        // Glass is drawn after the decals, and nobody knows what a shader of
+        // the game's own makes of its surface.
+        .decals = visibility == .drawn and !translucent and material.custom == null and !layers.contains(.transmission) and
+            self.askedByDecals(flags.receiver, surface.contains(.depth), local_bounds, model),
         .color_buffer = mesh.color_buffer,
         .custom = material.custom,
         // A blended surface has no single depth to write into the shadow map,
@@ -870,7 +895,7 @@ pub fn pushDraw(
         .alpha_cutoff = material.params.alpha_cutoff,
         .translucent = translucent,
         .double_sided = material.double_sided,
-        .toon = material.params.style > 0 and !layered,
+        .toon = material.params.style > 0 and !layered and !surfaced,
         .holes = material.params.alpha_cutoff > 0 or flags.fade != 0,
         .skin_vertex_buffer = skin_vertex_buffer,
         .joint_offset = joint_offset,

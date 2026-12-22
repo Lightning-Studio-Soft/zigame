@@ -267,6 +267,10 @@ pub fn morphedBuffer(
         .levels = shared.levels,
         .level_count = shared.level_count,
         .uv_pair_buffer = shared.uv_pair_buffer,
+        .uv_density = shared.uv_density,
+        .uv_bounds = shared.uv_bounds,
+        .rest_box = shared.rest_box,
+        .mask_colors = shared.color_buffer orelse null,
     };
     return &slot.value_ptr.view;
 }

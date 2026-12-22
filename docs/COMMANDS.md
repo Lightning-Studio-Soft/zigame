@@ -134,7 +134,9 @@ zig-out/bin/zigame drive <file> status | transcript [--since N] [--detail] | sen
                                                # clicks (Enter, the question card, Allow once/Deny, Stop, a window picture), run on the
                                                # frame thread. A thin MCP client like `ui dump`, NOT an ops function: it drives the
                                                # editor's window, not the project. Exit 0, 1 refused/no editor, 2 usage
-zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors
+zig-out/bin/zigame check <dir>                 # path:line: severity: message; exit 1 on errors. Warns of a texture too large for where it
+                                               # is used, worn without its smaller sizes or in the wrong color space, too (docs/ASSETS.md ->
+                                               # "Pictures that cost more than they show")
 zig-out/bin/zigame native <dir> [--force] [--json]   # build the project's native code (src/root.zig, Zig) with the pinned compiler and load it:
                                                # its components, systems and any src/root.zig:<line> error (the build_native op,
                                                # docs/PROJECT_FORMAT.md -> "Native code"). Opening any session builds a changed src/ too
@@ -418,7 +420,9 @@ zig-out/bin/zigame theme <dir> fonts [--json] | fonts add <name>...   # every fa
 zig-out/bin/zigame window <dir> ls|set <json-object>        # next-run title/size/fullscreen/vsync; partial patches, null resets a field
 zig-out/bin/zigame physics <dir> ls|set <json-object>       # mode/gravity/collision matrix; partial patches, apply only while stopped
 zig-out/bin/zigame audio <dir> ls|set <json-object>         # saved bus names/starting gains; null resets/removes a bus; stopped Apply
-zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback; camera overrides keep priority
+zig-out/bin/zigame rendering <dir> ls|set <json-object>     # saved post-processing fallback; camera overrides keep priority; and
+                                               # textures: how much graphics memory textures may take, e.g.
+                                               # '{"textures": {"budget_mb": 4096}}' (docs/ASSETS.md -> "Streamed textures")
 zig-out/bin/zigame perf <dir> ls|set <json-object>          # the frame budget (perf.budget_ms, 16.6 by default) the editor's perf
                                                # overlay (tool bar chip, F3) and its chat warning hold the game to; the live
                                                # numbers and warnings are the overlay and the get_perf tool (no CLI: a CLI

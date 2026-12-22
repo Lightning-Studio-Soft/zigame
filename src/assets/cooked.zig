@@ -9,6 +9,8 @@
 //!   and, by whoever reads it, every number inside are checked. A file that
 //!   does not fit is made again.
 //! - Nothing here fails a load: a folder that cannot be written keeps nothing.
+//! - A file somebody uses is kept, however many there are (`Rules`): each is
+//!   marked with the day it was last read.
 //!
 //! Core tier: no GPU.
 const std = @import("std");
@@ -24,14 +26,37 @@ pub const folder = ".zigame/cooked";
 
 /// The most a cooked file may hold.
 const max_bytes = 512 * 1024 * 1024;
-/// Once the folder holds more than this its oldest files go.
-const folder_limit: u64 = 2 * 1024 * 1024 * 1024;
+
+const day = 24 * std.time.ns_per_hour;
+
+/// What the folder may hold.
+pub const Rules = struct {
+    /// Under this nothing goes.
+    room: u64 = 2 << 30,
+    /// Over it, what was not read for this long goes, oldest first. Counted
+    /// back from the last day before today the project was used, so one opened
+    /// after half a year still finds everything.
+    unused: i96 = 30 * day,
+    /// Over this even what was read goes, oldest first.
+    most: u64 = 32 << 30,
+};
 
 const magic = "zgck";
 const header_size = 16;
 
 /// The name of one made thing.
 pub const Key = [32]u8;
+
+/// The key in `name`, which was read from a file, or null when it is none: a
+/// file may come from a stranger, and a name with a path in it would lead out
+/// of the folder.
+pub fn keyOf(name: [32]u8) ?Key {
+    for (name) |digit| switch (digit) {
+        '0'...'9', 'a'...'f' => {},
+        else => return null,
+    };
+    return name;
+}
 
 /// A key from everything the thing is made of. `kind` says what and which
 /// version of its maker ("levels 1").
@@ -95,42 +120,96 @@ pub const Store = struct {
         const bytes = self.source.reader.read(self.source.io, allocator, path, max_bytes) catch return null;
         defer allocator.free(bytes);
         const body = unwrap(bytes) orelse return null;
-        self.carry(allocator, key, body);
+        self.used(path);
+        self.carry(allocator, key, &.{bytes});
         return allocator.dupe(u8, body) catch null;
     }
 
     /// Keep `body` under `key`.
     pub fn keep(self: Store, allocator: Allocator, key: Key, body: []const u8) void {
-        if (body.len > max_bytes - header_size or self.source.prepare.read_only) return;
-        write(self.source.io, self.root, allocator, key, body) catch {};
-        self.carry(allocator, key, body);
+        var header: [header_size]u8 = @splat(0);
+        header[0..4].* = magic.*;
+        std.mem.writeInt(u64, header[8..16], std.hash.Wyhash.hash(0, body), .little);
+        _ = self.keepParts(allocator, key, &.{ &header, body });
+    }
+
+    /// Keep a file of `parts`, one after the other, as they are: its reader
+    /// asks for a part of it at a time (`readAt`) and checks each itself.
+    /// False when it could not be written.
+    pub fn keepParts(self: Store, allocator: Allocator, key: Key, parts: []const []const u8) bool {
+        var total: usize = 0;
+        for (parts) |part| total += part.len;
+        if (total > max_bytes or self.source.prepare.read_only) return false;
+        write(self.source.io, self.root, allocator, key, parts) catch return false;
+        self.carry(allocator, key, parts);
+        return true;
+    }
+
+    /// Part of what `keepParts` kept under `key`: `buffer` from `offset` on.
+    /// Says how much of it there was; null without such a file.
+    pub fn readAt(self: Store, allocator: Allocator, key: Key, buffer: []u8, offset: u64) ?usize {
+        const path = pathOf(self.root, allocator, key) catch return null;
+        defer allocator.free(path);
+        const length = self.source.reader.range(self.source.io, allocator, path, buffer, offset, max_bytes) catch return null;
+        if (offset == 0) self.used(path);
+        return length;
+    }
+
+    /// Where the file under `key` is. Caller frees with `allocator`.
+    pub fn pathFor(self: Store, allocator: Allocator, key: Key) ?[]u8 {
+        return pathOf(self.root, allocator, key) catch null;
+    }
+
+    /// Put what is kept under `key` into the game `Source.carry` packages too.
+    pub fn carryWhole(self: Store, allocator: Allocator, key: Key) void {
+        if (self.source.carry == null) return;
+        const path = pathOf(self.root, allocator, key) catch return;
+        defer allocator.free(path);
+        const bytes = self.source.reader.read(self.source.io, allocator, path, max_bytes) catch return;
+        defer allocator.free(bytes);
+        self.carry(allocator, key, &.{bytes});
     }
 
     /// For the game `Source.carry` packages too.
-    fn carry(self: Store, allocator: Allocator, key: Key, body: []const u8) void {
+    fn carry(self: Store, allocator: Allocator, key: Key, parts: []const []const u8) void {
         const game = self.source.carry orelse return;
-        write(self.source.io, game, allocator, key, body) catch |err| log.warn("{s}: not packaged ({t})", .{ &key, err });
+        write(self.source.io, game, allocator, key, parts) catch |err| log.warn("{s}: not packaged ({t})", .{ &key, err });
     }
 
-    fn write(io: std.Io, root: []const u8, allocator: Allocator, key: Key, body: []const u8) !void {
+    /// Mark a file as read today, once a day.
+    fn used(self: Store, path: []const u8) void {
+        if (self.source.prepare.read_only) return;
+        const io = self.source.io;
+        const cwd = std.Io.Dir.cwd();
+        const now = std.Io.Timestamp.now(io, .real);
+        const stat = cwd.statFile(io, path, .{}) catch return;
+        if (now.nanoseconds - stat.mtime.nanoseconds < day) return;
+        const file = cwd.openFile(io, path, .{ .mode = .read_write }) catch return;
+        defer file.close(io);
+        file.setTimestamps(io, .{ .modify_timestamp = .{ .new = now } }) catch {};
+    }
+
+    fn write(io: std.Io, root: []const u8, allocator: Allocator, key: Key, parts: []const []const u8) !void {
         const path = try pathOf(root, allocator, key);
         defer allocator.free(path);
-        const bytes = try allocator.alloc(u8, header_size + body.len);
-        defer allocator.free(bytes);
-        @memcpy(bytes[0..4], magic);
-        @memset(bytes[4..8], 0);
-        std.mem.writeInt(u64, bytes[8..16], std.hash.Wyhash.hash(0, body), .little);
-        @memcpy(bytes[header_size..], body);
         const cwd = std.Io.Dir.cwd();
         try cwd.createDirPath(io, std.fs.path.dirname(path).?);
         // Two threads can make the same thing: each writes its own file, and
         // whichever is renamed last is as good as the other.
-        const temp = try std.fmt.allocPrint(allocator, "{s}.{x}.tmp", .{ path, @intFromPtr(bytes.ptr) });
+        const temp = try std.fmt.allocPrint(allocator, "{s}.{x}.tmp", .{ path, @intFromPtr(path.ptr) });
         defer allocator.free(temp);
         errdefer cwd.deleteFile(io, temp) catch {};
-        try cwd.writeFile(io, .{ .sub_path = temp, .data = bytes });
+        {
+            const file = try cwd.createFile(io, temp, .{});
+            defer file.close(io);
+            var at: u64 = 0;
+            for (parts) |part| {
+                try file.writePositionalAll(io, part, at);
+                at += part.len;
+            }
+        }
         try cwd.rename(temp, cwd, path, io);
-        if (writes.fetchAdd(1, .monotonic) % 32 == 0) trim(allocator, io, std.fs.path.dirname(path).?, folder_limit);
+        if (writes.fetchAdd(1, .monotonic) % 32 == 0) trim(allocator, io, std.fs.path.dirname(path).?, .{});
     }
 };
 
@@ -143,9 +222,18 @@ fn unwrap(bytes: []const u8) ?[]const u8 {
     return body;
 }
 
-/// Delete the oldest files of `path` until three quarters of `limit` are left,
-/// when it holds more than `limit`.
-pub fn trim(allocator: Allocator, io: std.Io, path: []const u8, limit: u64) void {
+/// Throw away what is kept under `key` in the project at `root` (no separator
+/// at its end). False when it is still there.
+pub fn remove(allocator: Allocator, io: std.Io, root: []const u8, key: Key) bool {
+    const path = std.mem.concat(allocator, u8, &.{ root, "/", folder, "/", &key }) catch return false;
+    defer allocator.free(path);
+    std.Io.Dir.cwd().deleteFile(io, path) catch |err| return err == error.FileNotFound;
+    return true;
+}
+
+/// Hold the folder at `path` to `rules`, down to three quarters of what they
+/// allow so the next file does not ask again.
+pub fn trim(allocator: Allocator, io: std.Io, path: []const u8, rules: Rules) void {
     const File = struct { name: []const u8, size: u64, written: i96 };
     var arena = std.heap.ArenaAllocator.init(allocator);
     defer arena.deinit();
@@ -164,14 +252,23 @@ pub fn trim(allocator: Allocator, io: std.Io, path: []const u8, limit: u64) void
             .written = stat.mtime.nanoseconds,
         }) catch return;
     }
-    if (total <= limit) return;
+    if (total <= rules.room) return;
     std.mem.sort(File, files.items, {}, struct {
         fn older(_: void, left: File, right: File) bool {
             return left.written < right.written;
         }
     }.older);
+    // The last day before today anything was used.
+    const today = std.Io.Timestamp.now(io, .real).nanoseconds - day;
+    var last: i96 = today;
+    for (files.items) |file| if (file.written < today) {
+        last = file.written;
+    };
+    const over = total > rules.most;
     for (files.items) |file| {
-        if (total <= limit / 4 * 3) return;
+        const old = file.written < last - rules.unused;
+        const allowed = if (old) rules.room else if (over) rules.most else return;
+        if (total <= allowed / 4 * 3) return;
         dir.deleteFile(io, file.name) catch continue;
         total -= file.size;
     }

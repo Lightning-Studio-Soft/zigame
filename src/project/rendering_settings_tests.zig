@@ -42,6 +42,67 @@ test "project rendering settings reject malformed and out of range shader inputs
     }
 }
 
+test "project rendering settings say how much memory textures may take, and write nothing nobody set" {
+    const settings_mod = @import("rendering_settings.zig");
+    const parsed = try manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"textures\":{\"budget_mb\":1536}}}");
+    defer parsed.deinit();
+    const textures = parsed.value.rendering.?.textures.?;
+    try std.testing.expectEqual(@as(u32, 1536), textures.budget_mb);
+    try std.testing.expect(textures.streaming);
+    // What holds is shown, saved or not; the file has what was saved.
+    const shown = try (settings_mod.Settings{}).resolved().json(allocator);
+    defer allocator.free(shown);
+    const reread = try std.json.parseFromSlice(settings_mod.Settings, allocator, shown, .{});
+    defer reread.deinit();
+    try std.testing.expectEqual(settings_mod.Textures{}, reread.value.textures.?);
+    const plain = try manifest.parse(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"post_process\":{\"bloom\":0.5}}}");
+    defer plain.deinit();
+    const encoded = try manifest.encode(allocator, plain.value);
+    defer allocator.free(encoded);
+    try std.testing.expect(std.mem.indexOf(u8, encoded, "textures") == null);
+
+    for ([_][]const u8{ "{\"budget_mb\":0}", "{\"budget_mb\":1048577}", "{\"budget_mb\":-5}", "{\"budget_mb\":\"much\"}", "{\"streaming\":1}" }) |bad| {
+        const json = try std.fmt.allocPrint(allocator, "{{\"name\":\"Rendering\",\"rendering\":{{\"textures\":{s}}}}}", .{bad});
+        defer allocator.free(json);
+        if (manifest.parse(allocator, json)) |unexpected| {
+            unexpected.deinit();
+            std.debug.print("accepted invalid texture settings: {s}\n", .{bad});
+            return error.InvalidSettingsAccepted;
+        } else |_| {}
+    }
+    const patch = try settings_mod.manifestPatch(allocator, "{\"textures\":{\"budget_mb\":null,\"streaming\":false}}");
+    defer allocator.free(patch);
+    try std.testing.expectEqualStrings("{\"rendering\":{\"textures\":{\"budget_mb\":null,\"streaming\":false}}}", patch);
+    try std.testing.expectError(error.InvalidRenderingSettings, settings_mod.manifestPatch(allocator, "{\"textures\":{\"budget\":5}}"));
+    try std.testing.expectError(error.InvalidRenderingSettings, settings_mod.manifestPatch(allocator, "{\"texture\":{}}"));
+}
+
+test "a page with no rows for textures writes its draft back and leaves what is saved of them" {
+    const settings_mod = @import("rendering_settings.zig");
+    const json_patch = @import("json_patch.zig");
+    const nothing = try (settings_mod.Settings{}).json(allocator);
+    defer allocator.free(nothing);
+    try std.testing.expectEqualStrings("{\n  \"post_process\": null\n}", nothing);
+    // The editor's Rendering page on Apply: its draft, merged into the file.
+    for ([_]settings_mod.Settings{ .{ .post_process = .{ .exposure = 2 } }, .{} }) |draft| {
+        const json = try draft.json(allocator);
+        defer allocator.free(json);
+        const patch = try settings_mod.manifestPatch(allocator, json);
+        defer allocator.free(patch);
+        const merged = try json_patch.mergeBytes(allocator, "{\"name\":\"Rendering\",\"rendering\":{\"textures\":{\"budget_mb\":1536,\"streaming\":false}}}", patch);
+        defer allocator.free(merged);
+        const saved = try manifest.parse(allocator, merged);
+        defer saved.deinit();
+        const rendering = saved.value.rendering.?;
+        try std.testing.expectEqualDeep(draft.post_process, rendering.post_process);
+        try std.testing.expectEqual(settings_mod.Textures{ .budget_mb = 1536, .streaming = false }, rendering.textures.?);
+        // A project that never spoke of textures still does not.
+        const silent = try json_patch.mergeBytes(allocator, "{\"name\":\"Rendering\"}", patch);
+        defer allocator.free(silent);
+        try std.testing.expect(std.mem.indexOf(u8, silent, "textures") == null);
+    }
+}
+
 test "the project fallback carries the stylized stages an art style writes" {
     // docs/RENDERING.md -> "Art styles": a level whose camera has no
     // PostProcess draws the project's style from the fallback, so the

@@ -119,6 +119,7 @@ pub const animation_states_mod = @import("animation_states.zig");
 pub const terrain_materials_mod = @import("terrain_materials.zig");
 pub const terrain_scatter_mod = @import("terrain_scatter.zig");
 pub const limb_ik_mod = @import("limb_ik.zig");
+pub const surface_wear_mod = @import("surface_wear.zig");
 
 /// Not components themselves: the event bus behaviours emit into, the reaction
 /// rows they carry, the box every volume behaviour notices things with, the
@@ -262,6 +263,7 @@ pub const Outline = outline_mod.Outline;
 pub const FaceShading = face_shading_mod.FaceShading;
 pub const HitFlash = hit_flash_mod.HitFlash;
 pub const MaterialModel = material_mod.Model;
+pub const MaterialMapping = material_mod.Mapping;
 pub const ImpactStyle = post_process_mod.ImpactStyle;
 pub const PlayerSlot = player_slot_mod.PlayerSlot;
 pub const Fighter = fighter_mod.Fighter;
@@ -318,6 +320,7 @@ pub const ScatterRule = terrain_scatter_mod.ScatterRule;
 pub const LimbIk = limb_ik_mod.LimbIk;
 pub const LimbIkLimb = limb_ik_mod.Limb;
 pub const LimbIkMode = limb_ik_mod.LimbMode;
+pub const SurfaceWear = surface_wear_mod.SurfaceWear;
 pub const SizeMode = ui_common.SizeMode;
 pub const UiLayout = ui_common.Layout;
 pub const BarDirection = ui_common.Direction;
@@ -434,6 +437,7 @@ pub const animation_states_meta = animation_states_mod.meta;
 pub const terrain_materials_meta = terrain_materials_mod.meta;
 pub const terrain_scatter_meta = terrain_scatter_mod.meta;
 pub const limb_ik_meta = limb_ik_mod.meta;
+pub const surface_wear_meta = surface_wear_mod.meta;
 
 /// Every built-in meta, in registration (and scene file) order.
 pub const builtin_metas = [_]ComponentMeta{
@@ -536,6 +540,7 @@ pub const builtin_metas = [_]ComponentMeta{
     terrain_materials_meta,
     terrain_scatter_meta,
     limb_ik_meta,
+    surface_wear_meta,
 };
 
 // ─── Registry initialization ────────────────────────────────────────────────
@@ -636,4 +641,5 @@ test {
     _ = @import("animation_layers.zig");
     _ = @import("animation_states.zig");
     _ = @import("limb_ik.zig");
+    _ = @import("surface_wear.zig");
 }

@@ -135,6 +135,30 @@ test "cancel takes back a job that has not started, and only such a job" {
     try std.testing.expectEqual(@as(usize, 0), loader.outstanding());
 }
 
+test "a job hurried runs before every other that waits, and one that runs or is done stays where it is" {
+    if (!loader_mod.available) return error.SkipZigTest;
+    var gate = std.atomic.Value(bool).init(false);
+    const loader = try Loader.create(allocator);
+    defer loader.destroy();
+    defer gate.store(true, .release);
+    var probes: [4]Probe = undefined;
+    for (&probes) |*probe| probe.* = .{ .gate = &gate };
+    for (&probes) |*probe| loader.submit(&probe.job);
+    waitFor(&probes[0], hasStarted, "the first job to start");
+    loader.hurry(&probes[3].job);
+    loader.hurry(&probes[0].job);
+    gate.store(true, .release);
+    for ([_]usize{ 0, 3, 1, 2 }) |expected| {
+        var patience: Patience = .start(std.testing.io, "the next job back");
+        const job = while (true) {
+            if (loader.takeDone()) |found| break found;
+            _ = patience.due();
+            std.Thread.yield() catch {};
+        };
+        try std.testing.expectEqual(&probes[expected].job, job);
+    }
+}
+
 test "stop leaves queued jobs untouched for their owner to take back" {
     if (!loader_mod.available) return error.SkipZigTest;
     var held = std.atomic.Value(bool).init(false);

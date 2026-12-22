@@ -1,9 +1,11 @@
-//! What the screen-space reflections need to know about the glossy surfaces
+//! Some of the meshes drawn a second time against the depth the main pass left,
+//! for a pass that has to know more of a surface than its color (`Spec`), and
+//! what the screen-space reflections need to know of the glossy ones
 //! (docs/RENDERING.md → "Screen-space reflections"): every mesh smooth enough
-//! to mirror the screen, drawn a second time against the depth the main pass
-//! left, into three targets — its shading normal, roughness and depth, the
-//! reflection the sky or a probe gave it, and what a reflected radiance is
-//! multiplied by on its way into the picture (`shaders/reflection_surface.wgsl`).
+//! to mirror the screen, into three targets — its shading normal, roughness and
+//! depth, the reflection the sky or a probe gave it, and what a reflected
+//! radiance is multiplied by on its way into the picture
+//! (`shaders/reflection_surface.wgsl`).
 //!
 //! The main pass and its shaders know nothing of it, so a frame without
 //! reflections is the frame it always was. A draw left out is always safe: it
@@ -16,12 +18,17 @@ const wgpu = @import("wgpu");
 const pipeline_share = @import("pipeline_share.zig");
 const gpu_types = @import("gpu_types.zig");
 const forward = @import("forward_pipeline.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
 const passes = @import("passes.zig");
 const gltf = @import("../assets/gltf.zig");
 const Vertex = @import("../scene/mesh/mesh.zig").Vertex;
 
 const InstanceData = gpu_types.InstanceData;
 const DrawCommand = forward.DrawCommand;
+const PartSet = surface_pipeline.PartSet;
+
+/// Pipelines kept for surfaces with depth; one past them is taken as its mesh is.
+const max_deep = 32;
 
 /// The three targets' formats: 20 bytes a pixel, 24 against WebGPU's limit of
 /// 32 for what one pass writes.
@@ -31,9 +38,43 @@ pub const formats = [_]wgpu.WGPUTextureFormat{
     wgpu.WGPUTextureFormat_RGB10A2Unorm,
 };
 
-const fragment_source = @embedFile("../shaders/tonemap.wgsl") ++ @embedFile("../shaders/pbr.wgsl") ++ @embedFile("../shaders/reflection_surface.wgsl");
-const shader_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io.wgsl") ++ @embedFile("../shaders/standard_vs.wgsl") ++ fragment_source;
-const skin_shader_source = @embedFile("../shaders/scene_uniforms.wgsl") ++ @embedFile("../shaders/environment.wgsl") ++ @embedFile("../shaders/vertex_io_skin.wgsl") ++ @embedFile("../shaders/standard_skin_vs.wgsl") ++ fragment_source;
+/// What such a drawing is of, and what it writes.
+pub const Spec = struct {
+    label: []const u8,
+    /// Its module, unskinned and skinned (`sources`), and the one for surfaces
+    /// with depth.
+    plain: [2][]const u8,
+    deep: [2][]const u8,
+    /// As many as `formats` at most.
+    targets: []const wgpu.WGPUTextureFormat,
+    /// Whether it draws `draw`; `limit` is what `record` was given.
+    takes: *const fn (draw: DrawCommand, instances: []const InstanceData, limit: f32) bool,
+    /// The vertex stage of a surface with these parts.
+    vertex: *const fn (parts: PartSet) []const u8,
+    /// `[deep][translucent]`.
+    fragment: [2][2][]const u8,
+};
+
+/// `after` behind the main pass's own shader, unskinned and skinned.
+pub fn sources(comptime after: []const u8) [2][]const u8 {
+    return .{ forward.main_shader_src ++ after, forward.skin_main_shader_src ++ after };
+}
+
+const reflection_source = @embedFile("../shaders/reflection_surface.wgsl");
+
+/// The glossy surfaces, for the reflections.
+pub const glossy = Spec{
+    .label = "reflection_surface",
+    .plain = sources(reflection_source),
+    .deep = sources(surface_pipeline.surface_src ++ reflection_source ++ @embedFile("../shaders/reflection_deep.wgsl")),
+    .targets = &formats,
+    .takes = isGlossy,
+    .vertex = surface_pipeline.vertexEntry,
+    .fragment = .{
+        .{ "fs_reflection_surface", "fs_reflection_surface_translucent" },
+        .{ "fs_reflection_deep", "fs_reflection_deep_translucent" },
+    },
+};
 
 /// Which pipeline a draw takes: the main pass's own choices.
 const Variant = packed struct(u5) {
@@ -60,42 +101,61 @@ pub fn isGlossy(draw: DrawCommand, instances: []const InstanceData, max_roughnes
     for (instances[first..end]) |instance| {
         const unlit = instance.flags[1] > 0.5;
         const roughness = instance.normal_c1[3];
-        // A roughness map only ever makes a surface smoother than its number.
-        if (!unlit and (roughness < max_roughness or draw.roughness_map)) return true;
+        // A roughness map only ever makes a surface smoother than its number,
+        // and so does water.
+        if (!unlit and (roughness < max_roughness or draw.roughness_map or draw.wear.wet)) return true;
     }
     return false;
 }
 
 pub const SurfacePass = struct {
     device: wgpu.WGPUDevice,
+    spec: *const Spec,
     /// Built as a draw first needs each.
     pipelines: [1 << @bitSizeOf(Variant)]?wgpu.WGPURenderPipeline = @splat(null),
+    /// The same for surfaces with depth (docs/RENDERING.md → "Depth in a
+    /// surface"), which are where the eye's ray lands.
+    deep: [max_deep]Deep = undefined,
+    deep_count: u32 = 0,
 
-    pub fn init(device: wgpu.WGPUDevice) SurfacePass {
-        return .{ .device = device };
+    const Deep = struct {
+        variant: Variant,
+        parts: PartSet,
+        pipeline: wgpu.WGPURenderPipeline,
+    };
+
+    pub fn init(device: wgpu.WGPUDevice, spec: *const Spec) SurfacePass {
+        return .{ .device = device, .spec = spec };
     }
 
     pub fn deinit(self: *SurfacePass) void {
         for (self.pipelines) |pipeline| if (pipeline) |built| pipeline_share.releaseRenderPipeline(built);
+        for (self.deep[0..self.deep_count]) |deep| pipeline_share.releaseRenderPipeline(deep.pipeline);
         self.* = undefined;
     }
 
-    /// Record the glossy ones of `draws` into `targets`, cleared first to
-    /// "nothing here mirrors".
+    /// Make the pipelines the ones of `draws` it takes go through.
+    pub fn prepare(self: *SurfacePass, pipeline: *const forward.ForwardPipeline, draws: []const DrawCommand, instances: []const InstanceData, limit: f32, hdr: bool) void {
+        for (draws) |draw| {
+            if (self.spec.takes(draw, instances, limit)) _ = self.pipelineFor(pipeline, draw, hdr);
+        }
+    }
+
+    /// Record the ones of `draws` it takes into `targets`, cleared first to
+    /// zero: nothing is here. `hdr` is what the main pass drew into.
     pub fn record(
         self: *SurfacePass,
         encoder: wgpu.WGPUCommandEncoder,
         pipeline: *const forward.ForwardPipeline,
         draws: []const DrawCommand,
         instances: []const InstanceData,
-        max_roughness: f32,
-        targets: [formats.len]wgpu.WGPUTextureView,
+        limit: f32,
+        hdr: bool,
+        targets: []const wgpu.WGPUTextureView,
     ) void {
-        for (draws) |draw| {
-            if (isGlossy(draw, instances, max_roughness)) _ = self.pipelineFor(pipeline, .of(draw));
-        }
+        self.prepare(pipeline, draws, instances, limit, hdr);
         var attachments: [formats.len]wgpu.WGPURenderPassColorAttachment = undefined;
-        for (&attachments, targets) |*attachment, view| attachment.* = .{
+        for (attachments[0..targets.len], targets) |*attachment, view| attachment.* = .{
             .view = view,
             .depthSlice = wgpu.WGPU_DEPTH_SLICE_UNDEFINED,
             .resolveTarget = null,
@@ -118,8 +178,8 @@ pub const SurfacePass = struct {
         };
         const pass = passes.beginRender(encoder, &.{
             .nextInChain = null,
-            .label = label("reflection_surface"),
-            .colorAttachmentCount = attachments.len,
+            .label = label(self.spec.label),
+            .colorAttachmentCount = targets.len,
             .colorAttachments = &attachments,
             .depthStencilAttachment = &depth,
             .occlusionQuerySet = null,
@@ -128,11 +188,18 @@ pub const SurfacePass = struct {
         var bound_pipeline: ?wgpu.WGPURenderPipeline = null;
         var bound_scene: wgpu.WGPUBindGroup = null;
         for (draws) |draw| {
-            if (!isGlossy(draw, instances, max_roughness)) continue;
-            const wanted = self.pipelineFor(pipeline, .of(draw));
+            if (!self.spec.takes(draw, instances, limit)) continue;
+            const wanted = self.pipelineFor(pipeline, draw, hdr);
             if (bound_pipeline != wanted) {
                 wgpu.wgpuRenderPassEncoderSetPipeline(pass, wanted);
                 bound_pipeline = wanted;
+            }
+            if (isDeep(pipeline, draw, hdr)) {
+                // Four groups: an unskinned one binds the joints too and never
+                // reads them.
+                const unused: u32 = 0;
+                if (draw.skin_vertex_buffer == null) wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 2, pipeline.joint_bind_group, 1, &unused);
+                wgpu.wgpuRenderPassEncoderSetBindGroup(pass, 3, pipeline.surfaced.groupFor(draw), 0, null);
             }
             // A draw inside a reflection probe was lit through its own group.
             const scene_group = draw.scene_bind_group orelse pipeline.scene_bind_group;
@@ -159,21 +226,38 @@ pub const SurfacePass = struct {
         passes.endRender(pass);
     }
 
-    fn pipelineFor(self: *SurfacePass, pipeline: *const forward.ForwardPipeline, variant: Variant) wgpu.WGPURenderPipeline {
+    fn pipelineFor(self: *SurfacePass, pipeline: *const forward.ForwardPipeline, draw: DrawCommand, hdr: bool) wgpu.WGPURenderPipeline {
+        const variant = Variant.of(draw);
+        if (isDeep(pipeline, draw, hdr)) {
+            for (self.deep[0..self.deep_count]) |deep| if (deep.variant == variant and deep.parts.eql(draw.surface)) return deep.pipeline;
+            if (self.deep_count < max_deep) {
+                const made = createPipeline(self.device, self.spec, pipeline, variant, draw.surface);
+                self.deep[self.deep_count] = .{ .variant = variant, .parts = draw.surface, .pipeline = made };
+                self.deep_count += 1;
+                return made;
+            }
+        }
         const slot = &self.pipelines[@as(u5, @bitCast(variant))];
-        if (slot.* == null) slot.* = createPipeline(self.device, pipeline, variant);
+        if (slot.* == null) slot.* = createPipeline(self.device, self.spec, pipeline, variant, .empty);
         return slot.*.?;
+    }
+
+    /// Whether the main pass gave `draw` depth.
+    fn isDeep(pipeline: *const forward.ForwardPipeline, draw: DrawCommand, hdr: bool) bool {
+        return draw.ground == null and pipeline.surfaced.pipelineFor(pipeline, draw, hdr) != null;
     }
 };
 
-fn createPipeline(device: wgpu.WGPUDevice, pipeline: *const forward.ForwardPipeline, variant: Variant) wgpu.WGPURenderPipeline {
-    const shader = createShaderModule(device, "reflection_surface", if (variant.skinned) skin_shader_source else shader_source);
+fn createPipeline(device: wgpu.WGPUDevice, spec: *const Spec, pipeline: *const forward.ForwardPipeline, variant: Variant, parts: PartSet) wgpu.WGPURenderPipeline {
+    const deep = !parts.eql(.empty);
+    const modules = if (deep) &spec.deep else &spec.plain;
+    const shader = createShaderModule(device, spec.label, modules[@intFromBool(variant.skinned)]);
     defer pipeline_share.releaseShaderModule(shader);
-    const group_layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.scene_bind_group_layout, pipeline.material_bind_group_layout, pipeline.joint_bind_group_layout };
+    const group_layouts = [_]wgpu.WGPUBindGroupLayout{ pipeline.scene_bind_group_layout, pipeline.material_bind_group_layout, pipeline.joint_bind_group_layout, if (deep) pipeline.surfaced.groupLayout() else null };
     const layout = pipeline_share.pipelineLayout(device, &.{
         .nextInChain = null,
-        .label = label("reflection_surface_pl"),
-        .bindGroupLayoutCount = if (variant.skinned) 3 else 2,
+        .label = label(spec.label),
+        .bindGroupLayoutCount = if (deep) 4 else if (variant.skinned) 3 else 2,
         .bindGroupLayouts = &group_layouts,
     });
     defer pipeline_share.releasePipelineLayout(layout);
@@ -202,10 +286,10 @@ fn createPipeline(device: wgpu.WGPUDevice, pipeline: *const forward.ForwardPipel
         undefined,
     };
     const buffer_count = forward.placeUvPairs(&buffers, variant.skinned, variant.uv1);
-    const constants = forward.mapConstants(variant.uv1, variant.occlusion_map);
+    const constants = forward.mapConstants(variant.uv1, variant.occlusion_map) ++ surface_pipeline.partConstants(parts);
 
     var targets: [formats.len]wgpu.WGPUColorTargetState = undefined;
-    for (&targets, formats) |*target, format| target.* = .{ .nextInChain = null, .format = format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
+    for (targets[0..spec.targets.len], spec.targets) |*target, format| target.* = .{ .nextInChain = null, .format = format, .blend = null, .writeMask = wgpu.WGPUColorWriteMask_All };
     const keep = wgpu.WGPUStencilFaceState{ .compare = wgpu.WGPUCompareFunction_Always, .failOp = wgpu.WGPUStencilOperation_Keep, .depthFailOp = wgpu.WGPUStencilOperation_Keep, .passOp = wgpu.WGPUStencilOperation_Keep };
     const depth = wgpu.WGPUDepthStencilState{
         .nextInChain = null,
@@ -225,12 +309,12 @@ fn createPipeline(device: wgpu.WGPUDevice, pipeline: *const forward.ForwardPipel
     };
     return pipeline_share.renderPipeline(device, &.{
         .nextInChain = null,
-        .label = label("reflection_surface"),
+        .label = label(spec.label),
         .layout = layout,
         .vertex = .{
             .nextInChain = null,
             .module = shader,
-            .entryPoint = label("vs_main"),
+            .entryPoint = label(spec.vertex(parts)),
             .constantCount = 0,
             .constants = null,
             .bufferCount = buffer_count,
@@ -249,10 +333,11 @@ fn createPipeline(device: wgpu.WGPUDevice, pipeline: *const forward.ForwardPipel
         .fragment = &.{
             .nextInChain = null,
             .module = shader,
-            .entryPoint = label(if (variant.translucent) "fs_reflection_surface_translucent" else "fs_reflection_surface"),
-            .constantCount = constants.len,
+            .entryPoint = label(spec.fragment[@intFromBool(deep)][@intFromBool(variant.translucent)]),
+            // The parts' switches are the last ones.
+            .constantCount = if (deep) constants.len else constants.len - surface_pipeline.part_count,
             .constants = &constants,
-            .targetCount = targets.len,
+            .targetCount = spec.targets.len,
             .targets = &targets,
         },
     });

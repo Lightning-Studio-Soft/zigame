@@ -172,6 +172,28 @@ test "project rendering settings persist partial patches and preserve the file a
     try expect(fixture.session.project.manifest().rendering.?.post_process == null);
 }
 
+test "project rendering settings answer how much memory textures may take, and a page without rows for it leaves it as saved" {
+    const allocator = std.testing.allocator;
+    const Settings = @import("../project/rendering_settings.zig").Settings;
+    var fixture = try Fixture.init(.{ .template = "empty" });
+    defer fixture.deinit();
+    for ([_]?u32{ null, 1536 }) |saved_mb| {
+        if (saved_mb != null) try fixture.ops().setRenderingSettings("{\"textures\":{\"budget_mb\":1536}}");
+        const read = try fixture.ops().getRenderingSettings(allocator);
+        defer allocator.free(read);
+        const shown = try std.json.parseFromSlice(Settings, allocator, read, .{});
+        defer shown.deinit();
+        try expectEqual(saved_mb orelse 2048, shown.value.textures.?.budget_mb);
+        // The editor's page: what it read, less what it has no rows for.
+        const draft = try (Settings{ .post_process = .{ .exposure = 2 } }).json(allocator);
+        defer allocator.free(draft);
+        try fixture.ops().setRenderingSettings(draft);
+        const saved = fixture.session.project.manifest().rendering.?;
+        try expectEqual(@as(f32, 2), saved.post_process.?.exposure);
+        try expectEqual(saved_mb, if (saved.textures) |textures| textures.budget_mb else null);
+    }
+}
+
 test "project audio settings persist bus edits and change measured mixer output" {
     const allocator = std.testing.allocator;
     var fixture = try Fixture.init(.{ .template = "empty" });

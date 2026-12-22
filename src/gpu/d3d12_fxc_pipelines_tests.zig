@@ -21,6 +21,9 @@ const passes = @import("passes.zig");
 const world_renderer = @import("world_renderer.zig");
 const forward = @import("forward_pipeline.zig");
 const layered_pipeline = @import("layered_pipeline.zig");
+const surface_pipeline = @import("surface_pipeline.zig");
+const decal_surface = @import("decal_surface.zig");
+const gpu_types = @import("gpu_types.zig");
 const surface_layers = @import("../assets/surface_layers.zig");
 const post_effects = @import("post_effects.zig");
 const post_reflections = @import("post_reflections.zig");
@@ -272,6 +275,20 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
         }
     }
 
+    // Depth, detail and the rest a surface can have beyond its maps, each part
+    // and all of them, the same way.
+    var part_sets: [surface_pipeline.part_count + 1]surface_pipeline.PartSet = @splat(.full);
+    for (std.enums.values(surface_pipeline.Part), part_sets[1..]) |part, *set| set.* = .initOne(part);
+    for (part_sets) |parts| {
+        for ([_]bool{ false, true }) |hdr| {
+            var draw = layeredDraw(.empty);
+            draw.surface = parts;
+            checker.open();
+            surface_pipeline.SurfacePipelines.prepare(&renderer.pipeline, &.{draw}, hdr);
+            checker.close("surface pipeline {any}, hdr {}", .{ parts.bits.mask, hdr });
+        }
+    }
+
     // A custom material, plain and skinned.
     for ([_]bool{ false, true }) |skinned| {
         var message: [512]u8 = undefined;
@@ -309,6 +326,25 @@ test "on Direct3D 12 through FXC every pipeline the renderer builds compiles" {
     renderer.particle_pipeline.ensureStrips();
     _ = renderer.particle_pipeline.ensureGpu();
     checker.close("the passes a frame builds on first use", .{});
+
+    // What the reflections and the decals ask of the surfaces under them: of a
+    // plain one, of each part alone and of all of them.
+    var under = decal_surface.DecalSurface.init(gpu.device, gpu.queue);
+    defer under.deinit();
+    const smooth = [_]gpu_types.InstanceData{std.mem.zeroes(gpu_types.InstanceData)};
+    for (0..part_sets.len + 1) |index| {
+        var draw = layeredDraw(.empty);
+        draw.surface = if (index == 0) .empty else part_sets[index - 1];
+        draw.instance_count = 1;
+        draw.decals = true;
+        checker.open();
+        reflections.surfaces.prepare(&renderer.pipeline, &.{draw}, &smooth, 1, true);
+        under.pass.prepare(&renderer.pipeline, &.{draw}, &smooth, 0, true);
+        checker.close("what the surface with parts {any} is", .{draw.surface.bits.mask});
+    }
+    checker.open();
+    renderer.decal_pipeline.makeAll();
+    checker.close("decals, lit and unlit", .{});
 
     // The procedural-terrain compute pipelines.
     checker.open();

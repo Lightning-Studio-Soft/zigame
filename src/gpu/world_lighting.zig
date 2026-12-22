@@ -1,6 +1,6 @@
-//! What lights and marks the surfaces: decals projected onto the opaque depth,
-//! reflection probes captured and bound, 2D lights and `SpriteLighting`, and the
-//! scene's lights (docs/RENDERING.md -> "Decals", "Reflection probes"). Methods of `WorldRenderer`, re-declared there.
+//! What lights the surfaces: reflection probes captured and bound, 2D lights and
+//! `SpriteLighting`, and the scene's lights (docs/RENDERING.md -> "Reflection
+//! probes"). Methods of `WorldRenderer`, re-declared there.
 
 const std = @import("std");
 const wgpu = @import("wgpu");
@@ -14,13 +14,10 @@ const DirectionalLight = @import("../scene/light/directional.zig").DirectionalLi
 const PointLight = @import("../scene/light/point.zig").PointLight;
 const SpotLight = @import("../scene/light/spot.zig").SpotLight;
 const asset_cache = @import("../assets/cache.zig");
-const texture_mod = @import("../assets/texture.zig");
 const sprite_pipeline_mod = @import("sprite_pipeline.zig");
-const decal_pipeline_mod = @import("decal_pipeline.zig");
 const reflection_probes = @import("reflection_probes.zig");
 const environment_maps_mod = @import("environment_maps.zig");
 const env_uniforms = @import("../environment/uniforms.zig");
-const culling = @import("culling.zig");
 const Vec = math.Vec;
 const Mat = math.Mat;
 const Texture = asset_cache.Texture;
@@ -32,68 +29,6 @@ const ColorTarget = world_renderer.ColorTarget;
 const WorldRenderer = world_renderer.WorldRenderer;
 const EntityCamera = world_camera.EntityCamera;
 const finite = world_camera.finite;
-
-/// One entry of the frame's decal list, before it is sorted into runs.
-const DecalEntry = struct {
-    instance: decal_pipeline_mod.DecalInstance,
-    order: i32,
-    bind_group: wgpu.WGPUBindGroup,
-    blend: decal_pipeline_mod.Blend,
-
-    fn lessThan(_: void, left: DecalEntry, right: DecalEntry) bool {
-        return left.order < right.order;
-    }
-};
-
-/// Every `Decal` the camera can see becomes one instance — its box is the
-/// entity's world matrix times `Decal.size` — sorted by `order` (stable,
-/// so equals keep the world's order) and grouped into runs that share a
-/// picture and a blend mode (docs/RENDERING.md → "Decals").
-pub fn collectDecals(self: *WorldRenderer, arena: std.mem.Allocator, world: *const World) !void {
-    self.decal_instances.clearRetainingCapacity();
-    self.decal_draws.clearRetainingCapacity();
-    const unit = culling.Box{ .min = .{ -0.5, -0.5, -0.5 }, .max = .{ 0.5, 0.5, 0.5 } };
-    var entries: std.ArrayList(DecalEntry) = .empty;
-    for (world.entitiesWith(components.Decal)) |entity| {
-        const decal = world.getComponent(entity, components.Decal) orelse continue;
-        const box = math.mul(math.scaling(decal.size[0], decal.size[1], decal.size[2]), self.world_matrices.worldOf(entity));
-        if (self.cull_view) |view| {
-            const reach = culling.transformBox(unit, box);
-            if (!view.intersects(reach) or self.occludedBox(reach)) {
-                self.cull_stats.decals +|= 1;
-                continue;
-            }
-        }
-        const path = decal.getTexture();
-        const texture = if (path.len > 0) self.assets.texture(path) else null;
-        const filter: texture_mod.Filter = if (texture != null) self.assets.filterFor(path) else .linear;
-        try entries.append(arena, .{
-            .instance = decal_pipeline_mod.DecalInstance.init(box, zm.inverse(box), decal.color, std.math.clamp(decal.normal_fade, 0.0, 1.0)),
-            .order = decal.order,
-            .bind_group = self.assets.materialGroup(.{ .base_color = texture }, filter),
-            .blend = switch (decal.blend) {
-                .alpha => .alpha,
-                .multiply => .multiply,
-            },
-        });
-    }
-    std.mem.sort(DecalEntry, entries.items, {}, DecalEntry.lessThan);
-    try self.decal_instances.ensureTotalCapacity(self.allocator, entries.items.len);
-    for (entries.items) |entry| {
-        const last = if (self.decal_draws.items.len > 0) &self.decal_draws.items[self.decal_draws.items.len - 1] else null;
-        if (last != null and last.?.material_bind_group == entry.bind_group and last.?.blend == entry.blend) {
-            last.?.instance_count += 1;
-        } else {
-            try self.decal_draws.append(self.allocator, .{
-                .instance_offset = @intCast(self.decal_instances.items.len),
-                .instance_count = 1,
-                .material_bind_group = entry.bind_group,
-                .blend = entry.blend,
-            });
-        }
-        self.decal_instances.appendAssumeCapacity(entry.instance);
-    }
-}
 
 /// Take every probe capture this frame needs (docs/RENDERING.md →
 /// "Reflection probes"): a probe seen for the first time, one that moved,

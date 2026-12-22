@@ -15,6 +15,8 @@ const forward = @import("forward_pipeline.zig");
 const mesh_mod = @import("../scene/mesh/mesh.zig");
 const procgen_terrain = @import("../procgen/terrain.zig");
 const culling = @import("culling.zig");
+const texture_mod = @import("../assets/texture.zig");
+const uv_density = @import("../assets/uv_density.zig");
 const height_terrain = @import("height_terrain.zig");
 const height_map = @import("../terrain/height_map.zig");
 const height_ground = @import("height_ground.zig");
@@ -29,6 +31,7 @@ const log = @import("../util/log.zig").scoped(.render);
 const world_renderer = @import("world_renderer.zig");
 const world_camera = @import("world_camera.zig");
 const world_instances = @import("world_instances.zig");
+const world_surface = @import("world_surface.zig");
 const Primitive = world_renderer.Primitive;
 const placedMatrix = world_renderer.placedMatrix;
 const WorldRenderer = world_renderer.WorldRenderer;
@@ -132,13 +135,15 @@ pub fn collectTerrains(self: *WorldRenderer, world: *const World, camera_pos: Ve
             };
             defer cpu.deinit();
             slot.value_ptr.* = .{ .key = key, .buffer = self.pipeline.uploadMesh(&cpu), .bounds = culling.boxOfVertices(cpu.vertices), .seen = self.frame_index };
+            slot.value_ptr.buffer.uv_density[0] = uv_density.of(cpu.vertices, cpu.indices);
             self.terrain_builds_total +|= 1;
         }
         slot.value_ptr.seen = self.frame_index;
         const choice = self.materialChoice(terrain.getMaterial());
         const overrides = world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(terrain.getMaterial());
-        const material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
-        const flags = InstanceData.Flags{ .receive_shadows = terrain.receive_shadows };
+        var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+        world_surface.putWearOf(self, world, entity, overrides, &material);
+        const flags = InstanceData.Flags{ .receive_shadows = terrain.receive_shadows, .receiver = self.receiverOf(entity, true) };
         const model = self.world_matrices.worldOf(entity);
         self.draw_scene_group = self.probeGroupFor(model);
         if (try self.pushDraw(&slot.value_ptr.buffer, model, self.previousWorld(entity, model), material, flags, terrain.cast_shadows, camera_pos, null, 0, slot.value_ptr.bounds) == .drawn) {
@@ -176,6 +181,7 @@ fn collectHeightTerrain(self: *WorldRenderer, world: *const World, entity: Entit
     const choice = self.materialChoice(terrain.getMaterial());
     const overrides = world.getComponent(entity, components.MaterialComponent) orelse self.materialFileFor(terrain.getMaterial());
     var material = self.resolveMaterial(choice.material, choice.texture, overrides, choice.filter);
+    world_surface.putWearOf(self, world, entity, overrides, &material);
     if (world.getComponent(entity, components.TerrainMaterials)) |set| if (set.material_count > 0) {
         // Its own material and every row read in the ground's metres, the
         // map's UVs as they are.
@@ -183,7 +189,7 @@ fn collectHeightTerrain(self: *WorldRenderer, world: *const World, entity: Entit
         material.params.uv_scale = .{ 1, 1 };
         material.params.uv_offset = .{ 0, 0 };
     };
-    const flags = InstanceData.Flags{ .receive_shadows = terrain.receive_shadows };
+    const flags = InstanceData.Flags{ .receive_shadows = terrain.receive_shadows, .receiver = self.receiverOf(entity, true) };
     const previous = self.previousWorld(entity, model);
     self.draw_scene_group = self.probeGroupFor(model);
     var triangles: u64 = 0;
@@ -226,7 +232,16 @@ fn groundOf(self: *WorldRenderer, world: *const World, entity: Entity, terrain: 
     // What the arrays are made of, and the numbers alone.
     var hasher = std.hash.Wyhash.init(0x6A0D);
     hasher.update(std.mem.asBytes(&self.assets.generation));
-    for (pictures) |slot| hasher.update(std.mem.asBytes(&[2]usize{ if (slot.color) |texture| @intFromPtr(texture) else 0, if (slot.normal) |texture| @intFromPtr(texture) else 0 }));
+    for (pictures) |slot| for ([_]?*const texture_mod.Texture{ slot.color, slot.normal }) |picture| {
+        const texture = picture orelse {
+            hasher.update("-");
+            continue;
+        };
+        // Copied at this size once: again when that much of it is there.
+        const side = @min(texture.side(), height_ground.most_picture_side);
+        if (texture.stream) |streamed| streamed.ask(@floatFromInt(streamed.rest.table.firstWithin(height_ground.most_picture_side)), ground_cover);
+        hasher.update(std.mem.asBytes(&[2]usize{ @intFromPtr(texture), side }));
+    };
     for (sources) |source| switch (source) {
         .none => hasher.update("n"),
         .missing => hasher.update("m"),
@@ -256,6 +271,9 @@ fn groundOf(self: *WorldRenderer, world: *const World, entity: Entity, terrain: 
     ground.seen = self.frame_index;
     return ground;
 }
+
+/// How much of the screen the ground is taken to fill, for its pictures' levels.
+const ground_cover = 0.3;
 
 /// One slot of the ground's numbers, and the pictures it reads, from a
 /// resolved material.
@@ -309,7 +327,7 @@ pub fn collectChunks(self: *WorldRenderer, world: *const World, camera_pos: Vec)
             };
             instance.world.flush() catch |err| log.warn("entity {d}: chunk build failed ({s})", .{ entity, @errorName(err) });
         }
-        const flags = InstanceData.Flags{ .receive_shadows = instance.receive_shadows };
+        const flags = InstanceData.Flags{ .receive_shadows = instance.receive_shadows, .receiver = self.receiverOf(entity, true) };
         const previous = self.previousWorld(entity, model);
         self.draw_scene_group = self.probeGroupFor(model);
         for (instance.world.visibleChunks()) |key| {
@@ -331,6 +349,7 @@ pub fn collectChunks(self: *WorldRenderer, world: *const World, camera_pos: Vec)
                         .bounds = culling.boxOfVertices(view.vertices),
                         .seen = self.frame_index,
                     };
+                    slot.value_ptr.buffer.uv_density[0] = uv_density.of(view.vertices, view.indices);
                     self.chunk_uploads_total +|= 1;
                 }
                 slot.value_ptr.seen = self.frame_index;

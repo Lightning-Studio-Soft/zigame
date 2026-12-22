@@ -186,7 +186,7 @@ pub const Reflections = struct {
         return .{
             .device = device,
             .queue = queue,
-            .surfaces = .init(device),
+            .surfaces = .init(device, &surface_pass.glossy),
             .layout = layout,
             .sampler = createSampler(device),
             .uniform_buffer = wgpu.wgpuDeviceCreateBuffer(device, &.{
@@ -279,7 +279,8 @@ pub const Reflections = struct {
         const sized = &self.sized.?;
         self.runs += 1;
         var recording = Recording.begin(self, pipeline.depth_view);
-        self.surfaces.record(recording.encoder, pipeline, draws, instances, max_roughness, .{
+        // Into the HDR picture, as every frame with reflections is.
+        self.surfaces.record(recording.encoder, pipeline, draws, instances, max_roughness, true, &.{
             sized.surface[0].whole, sized.surface[1].whole, sized.surface[2].whole,
         });
 
