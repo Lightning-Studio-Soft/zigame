@@ -16,6 +16,7 @@ const project_runtime = @import("project_runtime.zig");
 const workers_mod = @import("../lanes/workers.zig");
 const test_project = @import("../project/test_project.zig");
 const picture_files = @import("../history/picture_files.zig");
+const child_run = @import("../util/child_run.zig");
 const git_process = @import("../util/git_process.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
@@ -136,6 +137,8 @@ const Editor = struct {
 
     /// The runtime is closed by the test.
     fn deinit(self: *Editor) void {
+        // Closing lets the editor start no more programs. The next test may.
+        child_run.reset();
         self.harness.deinit();
         allocator.free(self.root);
         allocator.free(self.base);
