@@ -105,7 +105,8 @@ pub const ProcessMaker = struct {
         var fps_buffer: [8]u8 = undefined;
         var argv_buffer: [max_arguments][]const u8 = undefined;
         const argv = arguments(self.exe_path, request, &size_buffer, &fps_buffer, &argv_buffer) catch return false;
-        self.process = console_card.ConsoleProcess.start(self.allocator, argv, request.root, "zigame capture") catch return false;
+        // Stopped, it takes the ffmpeg it may have started with it.
+        self.process = console_card.ConsoleProcess.startWith(self.allocator, argv, request.root, "zigame capture", .{ .whole_tree = true }) catch return false;
         return true;
     }
 
