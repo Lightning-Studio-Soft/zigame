@@ -308,12 +308,18 @@ pub fn applyLocalInput(self: *Session, slot: u8) void {
     const snapshot = playerInput(self, slot) orelse return;
     const injector = playerInjector(self, slot) orelse return;
     injector.apply(snapshot);
+    const captures = self.screens.capturesInput();
     // A recording of a person's play has the actions themselves: what is
-    // bound to what today has no say in it.
-    if (self.replayed_actions) return injector.applyRecorded(snapshot);
+    // bound to what today has no say in it. What lay over an axis then lies
+    // over it now.
+    if (self.replayed_actions) {
+        injector.applyRecorded(snapshot);
+        self.input_map.applyHandAxes(snapshot, self.controllers.handAt(slot), captures);
+        if (captures) coverGameAxes(self, snapshot);
+        return;
+    }
     applyMap(self, slot, slot, snapshot);
     injector.applyActions(snapshot);
-    const captures = self.screens.capturesInput();
     // A hand of a split keyboard in this seat lends its actions their
     // plain names (`p2_light` is `light` too; runtime/join.zig).
     self.input_map.applyHand(snapshot, self.controllers.handAt(slot), captures);
@@ -349,7 +355,7 @@ fn noteAction(self: *Session, recording: *harness.Replay, slot: u8, name: []cons
     if (name.len == 0) return;
     const value: f32 = switch (kind) {
         .digital => if (snapshot.actionDown(name)) 1 else 0,
-        .axis => snapshot.axis(name),
+        .axis => snapshot.ownAxis(name),
     };
     recording.recordAction(self.frame, slot, name, kind == .axis, value) catch {
         log.warn("the recording ran out of memory; it is incomplete from frame {d}", .{self.frame});
@@ -431,11 +437,18 @@ fn reachesMenus(self: *const Session, action: *const action_map_mod.Action) bool
 pub fn latchGameActions(self: *Session, snapshot: *scripting.InputSnapshot) void {
     for (self.input_map.slice()) |*action| {
         const name = action.getName();
-        if (name.len == 0 or reachesMenus(self, action)) continue;
-        switch (action.kind) {
-            .digital => snapshot.latchAction(name),
-            .axis => snapshot.setAxis(name, 0) catch {},
-        }
+        if (action.kind != .digital or name.len == 0 or reachesMenus(self, action)) continue;
+        snapshot.latchAction(name);
+    }
+    coverGameAxes(self, snapshot);
+}
+
+/// The axes of `latchGameActions`: a script reads 0, and what a component asks
+/// for once the menu is gone is still there (`actionValueSlot`).
+fn coverGameAxes(self: *Session, snapshot: *scripting.InputSnapshot) void {
+    for (self.input_map.slice()) |*action| {
+        if (action.kind != .axis or reachesMenus(self, action)) continue;
+        snapshot.coverAxis(action.getName(), 0);
     }
 }
 
@@ -460,7 +473,7 @@ pub fn actionIsDownSlot(ctx: *anyopaque, slot: u8, action: []const u8) bool {
     // its time, and a player on another machine has no buttons here at all.
     return switch (found.kind) {
         .digital => snapshot.actionDown(found.getName()),
-        .axis => snapshot.axis(found.getName()) != 0,
+        .axis => snapshot.ownAxis(found.getName()) != 0,
     };
 }
 
@@ -475,7 +488,10 @@ pub fn actionValue(ctx: *anyopaque, action: []const u8) f32 {
     return actionValueSlot(ctx, 1, action);
 }
 
-/// How far `action` is pushed for player slot `slot` (1-based).
+/// How far `action` is pushed for player slot `slot` (1-based). **An axis is
+/// its own buttons'**, as 1.0.0 read it and old recordings have it: in the tick
+/// a menu goes, a direction still held already moves the player (a script
+/// reads 0 once more), and what a keyboard's hand lends is the scripts'.
 pub fn actionValueSlot(ctx: *anyopaque, slot: u8, action: []const u8) f32 {
     const self = from(ctx);
     const snapshot = playerInput(self, slot) orelse return 0;
@@ -483,7 +499,7 @@ pub fn actionValueSlot(ctx: *anyopaque, slot: u8, action: []const u8) f32 {
     if (screen_ops.hasActions(self) and !reachesMenus(self, found)) return 0;
     return switch (found.kind) {
         .digital => if (snapshot.actionDown(found.getName())) 1 else 0,
-        .axis => snapshot.axis(found.getName()),
+        .axis => snapshot.ownAxis(found.getName()),
     };
 }
 

@@ -361,6 +361,34 @@ test "a person's recording plays the same after every button of the map was chan
     }.drive, 90);
 }
 
+test "what a hand of a split keyboard lends an axis, its recording lends too, whatever the hand's keys are by then" {
+    const Hand = struct {
+        /// The ticks the first player's own axis was pushed in as it was recorded.
+        var pushed: u32 = 0;
+
+        fn drive(keys: *HostKeys, frame: u32) void {
+            const session = keys.session;
+            if (frame == 0) {
+                pushed = 0;
+                std.debug.assert(session.controllers.putHand("p2_", 1));
+                session.recorder.?.addInput(session.frame, .{ .kind = .controller, .name = "p2_", .phase = .hold }) catch unreachable;
+            }
+            if (session.scriptInput().?.axis("Horizontal") == 1) pushed += 1;
+            keys.held.clear();
+            if (frame >= 10 and frame < 20) keys.held.add("Right");
+            if (frame >= 15 and frame < 25) keys.held.add("L");
+        }
+    };
+    try expectSameAfter(
+        \\{ "keyboard_hands": ["p1_", "p2_"], "jump": { "buttons": ["south"] }, "p2_jump": { "keys": ["K"] },
+        \\  "Horizontal": { "kind": "axis", "axes": ["leftx"] }, "p2_Horizontal": { "kind": "axis", "keys": ["J"] } }
+    ,
+        \\{ "keyboard_hands": ["p1_", "p2_"], "jump": { "buttons": ["south"] }, "p2_jump": { "keys": ["L"] },
+        \\  "Horizontal": { "kind": "axis", "axes": ["leftx"] }, "p2_Horizontal": { "kind": "axis", "keys": ["Right"] } }
+    , Hand.drive, 40);
+    try expectEqual(@as(u32, 10), Hand.pushed);
+}
+
 test "a recording made in the car plays the same after the contexts are gone from the map" {
     try expectSameAfter(
         \\{ "contexts": [{ "name": "driving" }], "jump": { "keys": ["Space"] }, "horn": { "keys": ["H"] }, "use": { "keys": ["U"] }, "out": { "keys": ["O"] } }

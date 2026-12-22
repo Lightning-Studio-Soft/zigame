@@ -2347,6 +2347,10 @@ release is a game that stops matching. A test opens it and names each component 
 and each field held only at its default (rows of a row table count), so a release whose
 surface is kept without such a game, or a game that lost a field, fails.
 
+**One plays the menus:** `1.0.0/top_down_2d_paused/` opens and closes the pause menu while a
+direction is held, by the keyboard and by a controller. The tick a menu closes in is where the
+player's input is read in more than one place.
+
 **A game that stops matching is a break, not a digest to re-pin.** Keep the old behaviour for
 what an old project can contain. A field added to an existing component is the usual cause:
 mark it `.since` ("The state digest").

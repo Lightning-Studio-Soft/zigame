@@ -467,6 +467,26 @@ const hands_json =
     \\}}
 ;
 
+test "an axis a hand lends to is what a script reads, and its own buttons' to whoever asks for those" {
+    var map = try action_map.fromManifestJson(allocator,
+        \\{"name":"X","input":{"keyboard_hands":["p1_","p2_"],
+        \\ "move":{"kind":"axis","axes":["leftx"]},
+        \\ "p2_move":{"kind":"axis","keys":["Right"],"negative_keys":["Left"]}}}
+    );
+    defer map.deinit();
+    var snapshot: InputSnapshot = .{};
+    try snapshot.setKey("Right", true);
+    map.apply(&snapshot);
+    map.applyHand(&snapshot, 1, false);
+    try expectEqual(@as(f32, 1), snapshot.axis("move"));
+    try expectEqual(@as(f32, 0), snapshot.ownAxis("move"));
+    try snapshot.setAxis("leftx", -1);
+    map.apply(&snapshot);
+    map.applyHand(&snapshot, 1, false);
+    try expectEqual(@as(f32, -1), snapshot.axis("move"));
+    try expectEqual(@as(f32, -1), snapshot.ownAxis("move"));
+}
+
 test "input.keyboard_hands splits one keyboard into hands by their actions' prefixes, and input.join_actions names what takes a seat" {
     var map = try action_map.fromManifestJson(allocator, hands_json);
     defer map.deinit();

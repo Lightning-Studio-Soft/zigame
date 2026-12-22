@@ -330,7 +330,7 @@ pub const Action = struct {
     pub fn written(self: *const Action, snapshot: *const input.InputSnapshot) f32 {
         return switch (self.kind) {
             .digital => if (snapshot.actionHeld(self.getName())) 1 else 0,
-            .axis => snapshot.axis(self.getName()),
+            .axis => snapshot.ownAxis(self.getName()),
         };
     }
 
@@ -751,6 +751,16 @@ pub const ActionMap = struct {
     /// `capturing` (a menu has the input) takes the lent names as
     /// `latchGameActions` takes the game's own.
     pub fn applyHand(self: *const ActionMap, snapshot: *input.InputSnapshot, hand: ?usize, capturing: bool) void {
+        self.lend(snapshot, hand, capturing, false);
+    }
+
+    /// `applyHand` for a recording that has the actions themselves: a digital
+    /// one is in it as it came out, an axis as its own buttons gave it.
+    pub fn applyHandAxes(self: *const ActionMap, snapshot: *input.InputSnapshot, hand: ?usize, capturing: bool) void {
+        self.lend(snapshot, hand, capturing, true);
+    }
+
+    fn lend(self: *const ActionMap, snapshot: *input.InputSnapshot, hand: ?usize, capturing: bool, axes_alone: bool) void {
         if (self.hand_count == 0) return;
         var buffer: [max_name_len * 2]u8 = undefined;
         for (self.slice()) |*action| {
@@ -766,11 +776,14 @@ pub const ActionMap = struct {
             const mine = if (own) |found| found.written(snapshot) else 0;
             const borrowed = if (lent) |found| found.written(snapshot) else 0;
             switch (if (own) |found| found.kind else action.kind) {
-                .digital => {
+                .digital => if (!axes_alone) {
                     snapshot.setAction(plain, mine != 0 or borrowed != 0) catch {};
                     if (capturing and own == null) snapshot.latchAction(plain);
                 },
-                .axis => snapshot.setAxis(plain, if (capturing and own == null) 0 else if (mine != 0) mine else borrowed) catch {},
+                .axis => if (own == null)
+                    snapshot.setAxis(plain, if (capturing) 0 else borrowed) catch {}
+                else
+                    snapshot.coverAxis(plain, if (mine != 0) mine else borrowed),
             }
         }
     }

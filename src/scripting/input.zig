@@ -47,6 +47,9 @@ pub const AxisState = struct {
     name: [max_name_len + 1]u8 = @splat(0),
     len: u8 = 0,
     value: f32 = 0,
+    /// What was set, also while `value` is something laid over it
+    /// (`InputSnapshot.coverAxis`).
+    own: f32 = 0,
 
     pub fn slice(self: *const AxisState) []const u8 {
         return self.name[0..self.len];
@@ -189,6 +192,7 @@ pub const InputSnapshot = struct {
         if (name.len > max_name_len) return error.NameTooLong;
         if (self.findAxis(name)) |entry| {
             entry.value = value;
+            entry.own = value;
             return;
         }
         const entry = if (self.axis_count < max_axes) taken: {
@@ -202,6 +206,20 @@ pub const InputSnapshot = struct {
         entry.name[name.len] = 0;
         entry.len = @intCast(name.len);
         entry.value = value;
+        entry.own = value;
+    }
+
+    /// **Lay `value` over an axis action for this frame**: `axis` reads it, and
+    /// `ownAxis` still what the action's own buttons and sticks give. A menu
+    /// lays a 0, a hand of a split keyboard what it lends.
+    pub fn coverAxis(self: *InputSnapshot, name: []const u8, value: f32) void {
+        if (self.findAxis(name)) |entry| entry.value = value;
+    }
+
+    /// What an axis was set to, whatever lies over it.
+    pub fn ownAxis(self: *const InputSnapshot, name: []const u8) f32 {
+        const entry = @constCast(self).findAxis(name) orelse return 0;
+        return entry.own;
     }
 
     fn findAxis(self: *InputSnapshot, name: []const u8) ?*AxisState {
