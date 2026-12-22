@@ -1438,7 +1438,13 @@ pub const PreviewPane = struct {
         // under a dim, fading with the sheet — and the dim alone under
         // reduced transparency, whose scene has no capture. Every frame, so
         // it fades out after the sheet has gone; it never takes the pointer.
-        self.sheet_frost = ds.scrim(@src()).rect(area).scene(scene).open(self.sheetOpen()).tag(preview_sheets.scrim_tag).draw();
+        // It has the picture's corners, square where the drawer cuts it off.
+        var corners = sheets.corners();
+        if (viewport) |picture| if (area.x + area.w < picture.x + picture.w - 0.5) {
+            corners.tr = .square;
+            corners.br = .square;
+        };
+        self.sheet_frost = ds.scrim(@src()).rect(area).corners(corners).scene(scene).open(self.sheetOpen()).tag(preview_sheets.scrim_tag).draw();
         if (motion.present("shortcuts", self.show_shortcuts, .sheet)) |p| {
             const fade = ds.appear(p);
             defer fade.end();
@@ -1675,7 +1681,8 @@ pub const PreviewPane = struct {
         if (views.takeMergeAsk()) |name| self.openMergeSheet(name);
         merge_sheet_mod.MergeSheet.releasePointer(&held);
         // On a scrim like every sheet, over the whole grid.
-        self.merge_frost = ds.scrim(@src()).rect(whole).scene(grid_scene).open(self.merge_sheet.isOpen()).tag(merge_scrim_tag).draw();
+        const corners = dvui.CornerRect.round(ds.tokens.current.preview_radius);
+        self.merge_frost = ds.scrim(@src()).rect(whole).corners(corners).scene(grid_scene).open(self.merge_sheet.isOpen()).tag(merge_scrim_tag).draw();
         // It fades and rises in like every sheet; it keeps its own open state
         // and draws nothing once closed, so its way out is not animated.
         const merge_phase = if (motion.present("merge", self.merge_sheet.isOpen(), .sheet)) |p| p.phase else 1;

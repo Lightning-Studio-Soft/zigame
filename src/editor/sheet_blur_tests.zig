@@ -268,6 +268,46 @@ test "sheet_blur: one sheet at a time: the shortcuts give way to any other, and 
     try std.testing.expectEqual(@as(usize, 0), stacked);
 }
 
+/// The colour at each corner of the picture, a pixel in from its rect: outside
+/// the arc, so the frame's own.
+fn cornerColors(editor: *Editor) ![4][3]u8 {
+    const picture = editor.scene.preview.content_rect orelse return error.NoPicture;
+    const harness = &editor.harness;
+    const image = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    defer allocator.free(image);
+    const left: usize = @intFromFloat(@round(picture.x) + 1);
+    const top: usize = @intFromFloat(@round(picture.y) + 1);
+    const right: usize = @intFromFloat(@round(picture.x + picture.w) - 2);
+    const bottom: usize = @intFromFloat(@round(picture.y + picture.h) - 2);
+    var colors: [4][3]u8 = undefined;
+    for ([_][2]usize{ .{ left, top }, .{ right, top }, .{ left, bottom }, .{ right, bottom } }, &colors) |at, *color| {
+        const offset = (at[1] * harness.width + at[0]) * 4;
+        color.* = image[offset..][0..3].*;
+    }
+    return colors;
+}
+
+test "sheet_blur: the picture keeps its rounded corners under a sheet" {
+    theme_dvui.setBackdropCapture(true);
+    defer theme_dvui.setBackdropCapture(null);
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        const editor = try Editor.create("platformer_game", 1280, 720, scale);
+        defer editor.destroy();
+        try editor.frames(settled);
+        const bare = try cornerColors(editor);
+        editor.scene.preview.openSettings();
+        try editor.frames(settled);
+        const covered = try cornerColors(editor);
+        for (bare, covered, 0..) |one, other, corner| {
+            for (one, other) |before, after| {
+                if (@abs(@as(i32, before) - @as(i32, after)) <= 6) continue;
+                std.debug.print("at {d}, corner {d} of the picture is {any} and {any} under a sheet\n", .{ scale, corner, one, other });
+                return error.SquareCorner;
+            }
+        }
+    }
+}
+
 /// Frames a sheet needs to fade all the way in.
 const settled = 20;
 
