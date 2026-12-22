@@ -129,5 +129,10 @@ if [ -z "$unguarded" ]; then pass; else fail "a trial could publish: $unguarded"
 order="$(awk '/release_gate\.sh/ && !/^ *#/ { print "gate" } /gh release create/ && !/^ *#/ { print "create" }' "$workflow" | paste -sd' ')"
 if [ "$order" = "gate create" ]; then pass; else fail "tools/ci/release_gate.sh runs before the release is made (the order is \"$order\")"; fi
 
+# appimagetool stops without desktop-file-validate, and a runner image can come without it: the step
+# that makes the AppImage installs it first when it is not there.
+order="$(awk '/install .*desktop-file-utils/ { print "validate" } /appimagetool" "\$DL/ { print "appimage" }' "$workflow" | paste -sd" ")"
+if [ "$order" = "validate appimage" ]; then pass; else fail "desktop-file-validate is there before the AppImage is made (the order is \"$order\")"; fi
+
 echo "tools/ci/release_runtime_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

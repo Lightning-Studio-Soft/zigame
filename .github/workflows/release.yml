@@ -111,7 +111,9 @@ jobs:
         if: steps.tag.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash tools/ci/release_gate.sh HEAD
+        run: |
+          # The script is the tag's own, and a tag older than it was made after a merge queue that ran the tier.
+          if [ -f tools/ci/release_gate.sh ]; then bash tools/ci/release_gate.sh HEAD; else echo "this tag is from before the check"; fi
 
       - name: Make the release for this tag
         if: steps.tag.outputs.publish == 'true'
@@ -314,6 +316,11 @@ jobs:
               URL="$(sed -n 's/^pub const appimagetool_url = "\(.*\)";$/\1/p' src/package/linux.zig)"
               SHA="$(sed -n 's/^pub const appimagetool_sha256 = "\(.*\)";$/\1/p' src/package/linux.zig)"
               test -n "$URL" && test -n "$SHA"
+              # appimagetool stops without it, and not every runner image has it.
+              command -v desktop-file-validate >/dev/null || {
+                sudo apt-get -o Acquire::Retries=3 update -qq
+                sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends desktop-file-utils
+              }
               curl -fsSL --retry 3 -o "$RUNNER_TEMP/appimagetool" "$URL"
               echo "$SHA  $RUNNER_TEMP/appimagetool" | sha256sum -c -
               chmod +x "$RUNNER_TEMP/appimagetool"
