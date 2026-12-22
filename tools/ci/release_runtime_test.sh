@@ -99,5 +99,40 @@ else
     fail "the runtime is built with -Dgame naming a game that imports nothing (it got \"$game\")"
 fi
 
+# A trial (the nightly run, a pull request that changes the workflow) publishes nothing. Its tag is
+# `trial`, which names no release, and every step that writes to one asks `publish` first, in its
+# own `if:`, its job's, or its script.
+tag_step="$(awk '/- id: tag/ { found = 1 } found && /run: \|/ { body = 1; next } body && !/^          / { exit } body { print substr($0, 11) }' "$workflow")"
+says() { # <event> <output lines, space-separated>
+    local got
+    got="$(EVENT="$1" TAG=v1.2.3 SHA=abc123 GITHUB_OUTPUT="$work/output" bash -c "$tag_step" 2>&1 | tr '\n' ' ')"
+    if [ "$got" = "$2 " ]; then pass; else fail "a $1 gives \"$2\" (it gave \"$got\")"; fi
+}
+says push "tag=v1.2.3 ref=v1.2.3 publish=true"
+says workflow_dispatch "tag=v1.2.3 ref=v1.2.3 publish=true"
+says schedule "tag=trial ref=abc123 publish=false"
+says pull_request "tag=trial ref=abc123 publish=false"
+unguarded="$(awk '
+    function done_step() { if (writes && !(guarded || job_guarded)) print name }
+    /^  [a-z_-]+:$/ { done_step(); writes = guarded = job_guarded = 0; name = $1; injob = 1 }
+    /^    if: .*publish == .true./ { job_guarded = 1 }
+    /^      - / { done_step(); writes = guarded = 0; name = $0 }
+    /^        if: .*publish == .true./ { guarded = 1 }
+    /^          \[ "\$PUBLISH" = true \] \|\| exit 0$/ { guarded = 1 }
+    /gh release (upload|create|edit|delete)/ && !/^ *#/ { writes = 1; steps++ }
+    END { done_step(); if (steps < 6) print "only " steps " steps that write to a release were found" }
+' "$workflow")"
+if [ -z "$unguarded" ]; then pass; else fail "a trial could publish: $unguarded"; fi
+
+# No release is made before the whole GPU tier passed on its commit: the gate is the step before the
+# one that makes the release, and a trial, which publishes nothing, does not wait for it.
+order="$(awk '/release_gate\.sh/ && !/^ *#/ { print "gate" } /gh release create/ && !/^ *#/ { print "create" }' "$workflow" | paste -sd' ')"
+if [ "$order" = "gate create" ]; then pass; else fail "tools/ci/release_gate.sh runs before the release is made (the order is \"$order\")"; fi
+
+# appimagetool stops without desktop-file-validate, and a runner image can come without it: the step
+# that makes the AppImage installs it first when it is not there.
+order="$(awk '/install .*desktop-file-utils/ { print "validate" } /appimagetool" "\$DL/ { print "appimage" }' "$workflow" | paste -sd" ")"
+if [ "$order" = "validate appimage" ]; then pass; else fail "desktop-file-validate is there before the AppImage is made (the order is \"$order\")"; fi
+
 echo "tools/ci/release_runtime_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

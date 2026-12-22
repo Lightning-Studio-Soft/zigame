@@ -2455,7 +2455,8 @@ follows. The rules, each covered by a test in `watcher_tests.zig` / `ops_tests.z
   same in two consecutive scans, so a save in progress is not loaded half-written. The
   scan that sees a change brings the next one forward to `settle_ms` (20 ms) instead of
   a whole interval, so the file has to hold still that long — the debounce window — and
-  the reload follows at most `interval + settle` after the save; a deletion is confirmed on the second scan that misses the file,
+  the reload follows at most `interval + settle` after the save. Written again before the
+  session looked, it is still one change, and reloads once; a deletion is confirmed on the second scan that misses the file,
   and a file that vanishes and comes back within an interval (rename-over saves) is one
   `modified`.
 - **The open scene file** (`Session.scene_path`) modified or re-created on disk → reloaded

@@ -278,3 +278,19 @@ test "graph real tree: CI's shards find every test file of the core tier" {
         return error.TestExpectedEqual;
     }
 }
+
+test "graph real tree: a filter finds every test file only the engine's binary holds" {
+    // Before a merge CI runs the ones nearest the change by their filter words (`tools/graph
+    // plan --tier engine`): one a filter cannot find would be left out without a word.
+    var repo = try Repo.open();
+    defer repo.close();
+    const answer = try repo.ask(&.{ "plan", "--tier", "engine", "--shards", "2", "--budget", "150", "--weights", "tools/test_runner/slow-tests-lavapipe.tsv" });
+    defer gpa.free(answer);
+    try expectHas(answer, "plan: everything (no changed file was given)");
+    try expectHas(answer, "shard 2: ");
+    try expectHas(answer, "left out: ");
+    if (std.mem.indexOf(u8, answer, "a filtered build cannot find") != null) {
+        std.debug.print("\n{s}\n", .{answer});
+        return error.TestExpectedEqual;
+    }
+}

@@ -94,6 +94,15 @@ answer 0 "{\"everything\":false,\"shards\":[],\"fuzz_targets\":[\"$scratch/png_t
 run $'src/util/span.zig\n' linux changed
 check "a change every target imports fuzzes them all" "$(line linux_fuzz=all; echo $?)"
 
+# Before a merge the GPU tier gives the test files nearest the change that fit.
+answer 0 '{"everything":false,"shards":[{"tests":3,"files":2,"seconds":190,"filters":["culling_tests","gpu.wire_tests.test"]},{"tests":1,"files":1,"seconds":80,"filters":["climb_tests"]}],"left_out":["src/editor/gate16_tests.zig"],"fuzz_targets":[],"fuzz_total":0,"unfindable":[]}'
+run $'src/gpu/culling.zig\ndocs/RENDERING.md\n' affected changed --shards 2 --tier engine --weights w.tsv --procs 4 --budget 200
+check "the GPU tier's plan is asked for with its weights and its budget" "$(grep -qxF -- "plan --json --shards 2 --shard-tests 1 --tier engine --weights w.tsv --procs 4 --budget 200 src/gpu/culling.zig" "$scratch/args"; echo $?)"
+check "its entries are of the kind gpu, with no rest and no fuzz target" "$(line affected=true && line 'affected_matrix={"include":[{"name":"1/2","kind":"gpu","tests":3,"filters":"-Dtest-filter=culling_tests -Dtest-filter=gpu.wire_tests.test"},{"name":"2/2","kind":"gpu","tests":1,"filters":"-Dtest-filter=climb_tests"}]}' && line affected_fuzz=; echo $?)"
+answer 0 '{"everything":false,"shards":[],"left_out":[],"fuzz_targets":[],"fuzz_total":0,"unfindable":[]}'
+run $'src/net/wire.zig\n' affected changed --tier engine --budget 200
+check "a change no GPU test imports has no GPU job" "$(line affected=false && line 'affected_matrix={"include":[]}' && [ "$code" = 0 ]; echo $?)"
+
 answer 1 '{}'
 run $'src/lazy_host.zig\n' linux changed
 check "a plan the graph refuses fails, with its words and an error line" "$(! [ "$code" = 0 ] && grep -qF "plan: the fake graph's words" "$scratch/stderr" && grep -qF "::error::tools/graph plan could not split the core tier" "$scratch/stderr" && [ -z "$out" ]; echo $?)"

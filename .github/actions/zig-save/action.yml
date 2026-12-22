@@ -1,6 +1,6 @@
 name: Save the Zig caches
 description: >-
-  Saves what .github/actions/zig-setup restored, for ci.yml's runs on a branch: also after a failed
+  Saves what .github/actions/zig-setup restored, for ci.yml's runs on main: also after a failed
   step, since a compiled object or a fetched package is as good after a red test as after a
   green one. The packages only when their fetch finished, and when their key changed.
 inputs:

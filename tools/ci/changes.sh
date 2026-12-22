@@ -3,15 +3,13 @@
 #
 #   git diff --no-renames --name-only <base> <head> | tools/ci/changes.sh
 #   tools/ci/changes.sh --unlisted < paths   # print the paths no rule names (tools/ci/changes_test.sh)
-#   tools/ci/changes.sh --light < paths      # `true` when no path needs the merge queue's whole run
+#   tools/ci/changes.sh --light < paths      # `true` when no test of the engine reads any path
 #
-# Prints one `<check>=true|false` line per check, for $GITHUB_OUTPUT:
-#   full   all a pull request can run: the whole core tier on all three runners (Linux, Windows,
-#          a Mac); on Linux the binary, the play tests, the determinism check and every fuzz
-#          target. The merge queue, main and the nightly run add the macOS compile, the long fuzz,
-#          the benches, Windows' binary and the Mac's.
-#   src    the core tier's test files that import a changed file (tools/ci/plan.sh), on all three
-#          runners; the binary, the play tests and the fuzz targets that import one, on Linux
+# Prints one `<check>=true|false` line per check, for $GITHUB_OUTPUT. What a run does with them is
+# tools/ci/modes.sh's: a pull request runs the quick ones, the merge queue the tests.
+#   full   everything: the change can reach any test
+#   src    the core tier's and the GPU tier's test files that import a changed file
+#          (tools/ci/plan.sh); the binary, its play tests and the fuzz targets that import one
 #   core   the whole core tier on the Linux runner
 #   docs   the changelog's check and the docs site, on the Linux runner
 #   tools  `zig build test:tools` on the Linux runner
@@ -50,9 +48,9 @@ rules='
 ^Taskfile\.yml$                                       -
 '
 
-# What a merge-queue run may treat as a pull request does, when it is all a change holds: files no
-# test of the engine reads and no job but the release's runs. Anything else in the queue runs
-# everything.
+# What the merge queue and main may treat as a pull request does, when it is all a change holds:
+# files no test of the engine reads and no job but the release's runs. Anything else in the queue
+# runs the tests, and the whole GPU tier on main after it.
 light='^(\.github/workflows/release\.yml|tools/ci/(release_[a-z_]+|channel_pre_test)\.sh|tools/release/.+|(README|AGENTS|CHANGELOG|CONTRIBUTING|CLAUDE)\.md|\.github/[^/]+\.md|\.claude/.+)$'
 
 checks="full core src docs tools web"
@@ -63,7 +61,7 @@ if [ "${1:-}" = --light ]; then
         path="${path%$'\r'}"
         [ -n "$path" ] || continue
         paths=$((paths + 1))
-        [[ "$path" =~ $light ]] || { echo "$path: the merge queue runs everything" >&2; echo false; exit 0; }
+        [[ "$path" =~ $light ]] || { echo "$path: a test of the engine may read it" >&2; echo false; exit 0; }
     done
     if [ "$paths" -gt 0 ]; then echo true; else echo false; fi
     exit 0

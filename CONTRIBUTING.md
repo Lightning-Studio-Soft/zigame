@@ -87,14 +87,15 @@ with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
   already here: `fix(physics): …`, `feat(editor): …`, `docs: …`.
 - Fill in the template briefly: the problem, the fix, how you tested it and how to try it. It becomes
   the merged commit's message, so keep it to about 100 words for a small change and 250 at most, and
-  leave out how you found the problem and what the diff already shows. CI on a pull request runs
-  the core tests and the templates' play tests; the merge queue adds `test:all` on a software GPU
-  (on Windows its Windows-specific tests, all of it nightly), so running it yourself is optional but
-  finds a failure sooner. A pull request runs only what your
-  change can affect: a docs change runs the docs checks, a code change the tests that import what it
-  changed ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)).
-- An approved pull request goes into the merge queue, which runs everything on what the main branch
-  will be. It lands when that passes; when it fails, it leaves the queue and the run says why.
+  leave out how you found the problem and what the diff already shows.
+- CI answers in minutes with what your change can affect: from a fork, the core tests that import what
+  it changed, on Linux, Windows and a Mac, and the templates' play tests; for a docs change, the docs
+  checks ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)). Running `test:all` yourself is optional and
+  finds a failure sooner.
+- An approved pull request goes into the merge queue, which runs the core tests and the GPU tests
+  nearest the change on what the main branch will be. It lands when they pass; when one fails, it leaves
+  the queue and the run says why. The whole GPU tier runs right after the merge, on a software GPU: a
+  change that fails there is fixed or taken back first thing.
 - **A change to what a person sees shows it**: screenshots, before and after, taken from a scratch
   home with the example projects (`zigame screenshot`, or the pictures the UI tests write). Look at
   each one and blur or crop anything personal: a name, email, account, home folder, machine name, a
