@@ -2368,6 +2368,8 @@ test {
     _ = @import("start_screen_scripts_tests.zig");
     // …and a script with `runs_while_paused` keeps running behind it.
     _ = @import("live_pause_tests.zig");
+    // A variable a script or an op writes is heard like one a reaction writes.
+    _ = @import("variable_events_tests.zig");
     // `check` judges the screens with no scene open, as the CLI runs it.
     _ = @import("check_screens_tests.zig");
     // A reaction row on a SCREEN reaches the same hooks and the same game

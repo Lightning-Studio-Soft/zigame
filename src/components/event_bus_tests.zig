@@ -65,3 +65,33 @@ test "every kind spells its own name, and parses back" {
     }
     try expect(event_bus.Kind.parse("not_an_event") == null);
 }
+
+test "a variable written after the drain waits for the next frame, once however often it was written, and a copy of what waits can be put back" {
+    var bus = Bus.init(std.testing.allocator);
+    defer bus.deinit();
+    bus.beginFrame();
+    // `emit` after the drain is thrown away; this is not.
+    for (0..event_bus.max_events_per_frame * 2) |index| bus.noteWritten("score", 4, @floatFromInt(index));
+    bus.noteWritten("lives", 4, 3);
+    // A reaction row's own change of the same variable is an event of its own.
+    var row = Event{ .kind = .variable, .source = 4, .number = 7 };
+    row.setName("score");
+    bus.emitNextFrame(row);
+    try expectEqual(@as(usize, 0), bus.events().len);
+    try expectEqual(@as(usize, 3), bus.waiting().len);
+    try expectEqual(@as(u32, 0), bus.dropped);
+
+    const saved = try std.testing.allocator.dupe(Event, bus.waiting());
+    defer std.testing.allocator.free(saved);
+    for (0..2) |_| {
+        bus.beginFrame();
+        try expectEqual(@as(usize, 3), bus.events().len);
+        try expectEqualStrings("score", bus.events()[0].name());
+        try expectEqual(@as(f64, event_bus.max_events_per_frame * 2 - 1), bus.events()[0].number);
+        try expect(bus.events()[0].written);
+        try expectEqualStrings("lives", bus.events()[1].name());
+        bus.emitNextFrame(.{ .kind = .timer });
+        try bus.restoreWaiting(saved);
+        try expectEqual(@as(usize, 0), bus.events().len);
+    }
+}

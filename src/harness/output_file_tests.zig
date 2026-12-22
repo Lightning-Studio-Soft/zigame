@@ -100,3 +100,33 @@ test "the output path rule is the screenshot's: absolute as given, relative unde
     try std.testing.expectError(error.PathEscapesProject, output_file.resolvePath(allocator, place.project, "../outside.jsonl"));
     try std.testing.expectError(error.PathEscapesProject, output_file.resolvePath(allocator, place.project, "logs/../../outside.jsonl"));
 }
+
+/// A run with a clock: its row as it started and, after two other rows, as it ended.
+const clock_trace =
+    \\{"frame":3,"seq":4,"kind":"script_event","entity":7,"name":"Boss","detail":{"event":"roar"}}
+    \\{"frame":8,"seq":5,"kind":"variable_changed","entity":3,"name":"Game","detail":{"name":"clock","value":8}}
+    \\{"frame":9,"seq":6,"kind":"variable_changed","entity":3,"name":"Game","detail":{"name":"score","value":10}}
+    \\not a row
+    \\{"frame":40,"seq":7,"kind":"spawn","entity":9,"name":"Bat","detail":{}}
+    \\{"frame":8,"seq":5,"kind":"variable_changed","entity":3,"name":"Game","detail":{"name":"clock","value":300,"changes":293,"until":300}}
+    \\
+;
+
+test "a variable that went on changing is read back as one row, as it ended, in its own place" {
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+
+    const all = try output_file.traceRows(arena, clock_trace, .{});
+    try std.testing.expectEqual(@as(usize, 4), all.len);
+    try std.testing.expect(std.mem.indexOf(u8, all[1], "\"changes\":293") != null);
+    try std.testing.expect(std.mem.indexOf(u8, all[2], "\"score\"") != null);
+
+    // It was still changing on frame 300, long after its row began.
+    const late = try output_file.traceRows(arena, clock_trace, .{ .since = 100 });
+    try std.testing.expectEqual(@as(usize, 1), late.len);
+    try std.testing.expect(std.mem.indexOf(u8, late[0], "\"until\":300") != null);
+
+    try std.testing.expectEqual(@as(usize, 2), (try output_file.traceRows(arena, clock_trace, .{ .kind = "variable_changed" })).len);
+    try std.testing.expectEqual(@as(usize, 1), (try output_file.traceRows(arena, clock_trace, .{ .entity = 9 })).len);
+}

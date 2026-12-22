@@ -446,6 +446,13 @@ contact normal for a collision, the script and line for an error, the clip and b
 the clip is not in the project), and a `Music` track as it starts — the first, and each one a
 crossfade brings in — with `"music": true`.
 
+A variable that a script writes over and over (a clock, a speed) would push everything else out of
+the ring. Its first eight changes have a row each; then its newest row grows instead, and says how
+many `changes` it stands for and the last frame it changed on, `until`:
+`{"name":"clock","value":12.5,"changes":293,"until":300}`. `--since` finds it by that frame. A rest of
+a second and a half starts again. The file holds such a row twice, as it starts and as it ends, and
+`zigame events` shows the second.
+
 ```bash
 zigame events <dir> [--since N] [--kind K] [--entity N] [--max N] [--json]
 ```

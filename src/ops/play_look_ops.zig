@@ -328,14 +328,14 @@ const Happened = struct {
         // What the record is about, apart from its kind.
         const subject = switch (record.kind) {
             .script_event => textOf(detail, "event"),
-            .variable_changed => textOf(detail, "name"),
             // A hit, a block, a throw, a ko: what a fight's rows are told apart by.
             .fight => textOf(detail, "kind"),
             else => "",
         };
+        // `noteVariables` says what became of the variables: the trace hears of a script's write
+        // a frame after it, which may be the next moment's.
+        if (record.kind == .variable_changed) return false;
         const met = until.len > 0 and (std.mem.eql(u8, until, record.kind.name()) or std.mem.eql(u8, until, subject));
-        // `noteVariables` says what became of the variables, a script's writes included.
-        if (record.kind == .variable_changed) return met;
 
         var buffer: [256]u8 = undefined;
         // `key` tells two events apart; `what` is what the row says of the newest.
@@ -359,8 +359,8 @@ const Happened = struct {
     }
 
     /// Fold in every variable a frame left different, with its newest value; whether one is what
-    /// `until` waits for. The table itself is compared and not the trace's rows, because a
-    /// variable a script writes leaves none.
+    /// `until` waits for. The table itself is compared and not the trace's rows: those come a frame
+    /// late for a variable a script writes, and one that goes on changing keeps a single row.
     fn noteVariables(self: *Happened, before: ?*const Variables, now: ?*const Variables, frame: u64, until: []const u8) error{OutOfMemory}!bool {
         const old = before orelse return false;
         const table = now orelse return false;
@@ -373,7 +373,7 @@ const Happened = struct {
             var is_buffer: [64]u8 = undefined;
             const value = valueText(variable, &is_buffer);
             if (std.mem.eql(u8, value, valueText(was, &was_buffer))) continue;
-            met = met or (until.len > 0 and std.mem.eql(u8, until, name));
+            met = met or (until.len > 0 and (std.mem.eql(u8, until, name) or std.mem.eql(u8, until, events_mod.Kind.variable_changed.name())));
             const index = try self.slot(name, true, frame) orelse continue;
             self.events[index].what = try std.fmt.allocPrint(self.arena, "{s} = {s}", .{ name, value });
             self.events[index].count += 1;
