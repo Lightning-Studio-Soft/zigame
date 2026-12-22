@@ -308,7 +308,8 @@ Nothing there is broken, so they are `info` lines, and the command answers 0 as 
 
 - no way to the pages `controls` and `accessibility`, once the game has a screen
 - a controller that runs out of power, and nothing that waits for it (`"lost_controller": "pause"`)
-- a line that names a key a player may have changed ("Press Space"), with the `{action:…}` to write for it
+- a line that names keys a player may have changed ("Press Space", "WASD to move", "Press Q or E"), with
+  the `{action:…}` to write for all of them
 - a control that has no key, or no button on a controller
 - a page with controls that nothing in the game listens to, with the list to write (`"controls"`), and
   a control that a scene listens to and the list leaves out

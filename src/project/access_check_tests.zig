@@ -4,6 +4,8 @@
 const std = @import("std");
 const access_check = @import("access_check.zig");
 const project_mod = @import("project.zig");
+const action_map = @import("../runtime/action_map.zig");
+const button_prompt = @import("../ui/button_prompt.zig");
 const strings_mod = @import("../ui/strings.zig");
 const templates = @import("templates.zig");
 const validate = @import("validate.zig");
@@ -118,6 +120,47 @@ test "access_check: words that name a key say which action's picture to show, an
             "scenes/hall.json: \"WASD to move\" names WASD, and a player may have given Horizontal another button: write {action:Horizontal} for it\n" ++
             "strings.json: \"[SHIFT] faster\" names SHIFT, and a player may have given run another button: write {action:run} for it\n",
     );
+}
+
+test "access_check: a line that names more than one key says all of what to write, and it is no line to complain about after" {
+    const Case = struct { input: []const u8, line: []const u8, said: []const u8 };
+    const axes = "\"Horizontal\":{\"kind\":\"axis\",\"keys\":[\"D\"],\"negative_keys\":[\"A\"],\"axes\":[\"leftx\"]},\"Vertical\":{\"kind\":\"axis\",\"keys\":[\"W\"],\"negative_keys\":[\"S\"],\"axes\":[\"lefty\"]}";
+    const ways = "\"forward\":{\"keys\":[\"W\"],\"buttons\":[\"dpad_up\"]},\"back\":{\"keys\":[\"S\"],\"buttons\":[\"dpad_down\"]},\"left\":{\"keys\":[\"A\"],\"buttons\":[\"dpad_left\"]},\"right\":{\"keys\":[\"D\"],\"buttons\":[\"dpad_right\"]}";
+    const lean = "\"lean left\":{\"keys\":[\"Q\"],\"buttons\":[\"left_shoulder\"]},\"lean right\":{\"keys\":[\"E\"],\"buttons\":[\"right_shoulder\"]},\"run\":{\"keys\":[\"Left Shift\"],\"buttons\":[\"west\"]}";
+    const platformer = "\"Horizontal\":{\"kind\":\"axis\",\"keys\":[\"D\"],\"negative_keys\":[\"A\"],\"axes\":[\"leftx\"]},\"jump\":{\"keys\":[\"W\",\"Space\"],\"buttons\":[\"south\"]}";
+    for ([_]Case{
+        .{ .input = axes, .line = "WASD to move", .said = "names WASD, and a player may have given Horizontal and Vertical other buttons: write {action:Horizontal,Vertical} for it" },
+        .{ .input = ways, .line = "[WASD] move", .said = "names WASD, and a player may have given forward, left, back and right other buttons: write {action:forward}{action:left}{action:back}{action:right} for it" },
+        .{ .input = platformer, .line = "WASD to move", .said = "names WASD, and a player may have given jump and Horizontal other buttons: write {action:jump}{action:Horizontal} for it" },
+        .{ .input = lean, .line = "Press Q or E to lean", .said = "names Q and E, and a player may have given lean left and lean right other buttons: write {action:lean left} and {action:lean right} for them" },
+        .{ .input = lean, .line = "Hold Shift + E.", .said = "names Shift and E, and a player may have given run and lean right other buttons: write {action:run} and {action:lean right} for them" },
+        .{ .input = lean, .line = "[Q] [E] lean", .said = "names Q and E, and a player may have given lean left and lean right other buttons: write {action:lean left} and {action:lean right} for them" },
+        .{ .input = lean, .line = "WASD to walk, press Q, E or Shift", .said = "names Q, E and Shift, and a player may have given lean left, lean right and run other buttons: write {action:lean left}, {action:lean right} and {action:run} for them" },
+        .{ .input = axes ++ "," ++ lean, .line = "WASD to walk and [SHIFT] to run", .said = "names WASD and SHIFT, and a player may have given Horizontal, Vertical and run other buttons: write {action:Horizontal,Vertical} and {action:run} for them" },
+        .{ .input = "\"lean\":{\"kind\":\"axis\",\"keys\":[\"E\"],\"negative_keys\":[\"Q\"],\"axes\":[\"rightx\"]},\"follow\":{\"keys\":[\"I\"],\"buttons\":[\"west\"]}", .line = "Press Q or E and I will follow", .said = "names Q and E, and a player may have given lean another button: write {action:lean} for them" },
+        .{ .input = lean, .line = "Press Q/E", .said = "names Q and E, and a player may have given lean left and lean right other buttons: write {action:lean left} and {action:lean right} for them" },
+        // The other of two, when the first was seen to.
+        .{ .input = lean, .line = "Press {action:lean left} or E", .said = "names E, and a player may have given lean right another button: write {action:lean right} for it" },
+    }) |case| {
+        errdefer std.debug.print("{s}\n", .{case.line});
+        var fixture = try Fixture.init("empty");
+        defer fixture.deinit();
+        var buffer: [1024]u8 = undefined;
+        try fixture.project.setManifestKey(allocator, "input", try std.fmt.bufPrint(&buffer, "{{\"lost_controller\":\"pause\",{s}}}", .{case.input}));
+        const scene = "{{\"zigame_scene\":1,\"entities\":[{{\"id\":0,\"name\":\"Sign\",\"components\":{{\"Label\":{{\"text\":\"{s}\"}}}}}}]}}";
+        try fixture.project.writeFile("scenes/hall.json", try std.fmt.bufPrint(&buffer, scene, .{case.line}));
+        const wanted = try std.fmt.allocPrint(allocator, "scenes/hall.json: \"{s}\" {s}\n", .{ case.line, case.said });
+        defer allocator.free(wanted);
+        try fixture.expectSaid(wanted);
+
+        // What it says to write is a prompt this game answers.
+        const advice = case.said[std.mem.indexOf(u8, case.said, "write ").? + "write ".len .. std.mem.lastIndexOf(u8, case.said, " for ").?];
+        try fixture.project.writeFile("scenes/hall.json", try std.fmt.bufPrint(&buffer, scene, .{advice}));
+        try fixture.expectSaid("");
+        var map = try action_map.fromManifestJson(allocator, try std.fmt.bufPrint(&buffer, "{{\"input\":{{{s}}}}}", .{case.input}));
+        defer map.deinit();
+        try expect(button_prompt.unanswered(&map, advice) == null);
+    }
 }
 
 test "access_check: a voice without words, a controller nobody waits for, a control only one device has, colours nobody can read" {

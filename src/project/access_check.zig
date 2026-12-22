@@ -88,8 +88,8 @@ const Found = struct {
     }
 };
 
-/// A key an action has, written out where its picture could be.
-const Spelled = struct { path: []const u8, line: []const u8, key: []const u8, action: []const u8 };
+/// Keys that actions have, written out where their pictures could be.
+const Spelled = struct { path: []const u8, line: []const u8, named: Named };
 
 /// An action something in the game listens to: a component of a scene, which
 /// is a control of the player's for sure, or a name in a script.
@@ -226,9 +226,10 @@ const Reader = struct {
     }
 
     fn line(self: *Reader, path: []const u8, words: []const u8) error{OutOfMemory}!void {
-        const named = spelledKey(self.map, words) orelse return;
+        const named = try spelledKeys(self.arena, self.map, words);
+        if (named.keys.len == 0) return;
         for (self.spelled.items) |known| if (std.mem.eql(u8, known.line, words)) return;
-        try self.spelled.append(self.arena, .{ .path = path, .line = words, .key = named.key, .action = named.action });
+        try self.spelled.append(self.arena, .{ .path = path, .line = words, .named = named });
     }
 
     fn tell(self: *Reader, found: *Found) error{OutOfMemory}!void {
@@ -249,7 +250,15 @@ const Reader = struct {
                 try found.add(null, "{d} more lines name a key or a button", .{self.spelled.items.len - index});
                 break;
             }
-            try found.add(item.path, "\"{s}\" names {s}, and a player may have given {s} another button: write {{action:{s}}} for it", .{ letters.whole(item.line, 120), item.key, item.action, item.action });
+            const named = &item.named;
+            try found.add(item.path, "\"{s}\" names {s}, and a player may have given {s} {s}: write {s} for {s}", .{
+                letters.whole(item.line, 120),
+                try together(self.arena, named.keys),
+                try together(self.arena, named.actions),
+                if (named.actions.len == 1) "another button" else "other buttons",
+                try together(self.arena, named.prompts),
+                if (named.keys.len == 1) "it" else "them",
+            });
         }
         try self.silent(found);
     }
@@ -391,30 +400,109 @@ fn controllers(found: *Found, arena: Allocator, map: *const ActionMap) error{Out
 
 // ─── Words that name a key ─────────────────────────────────────────────────
 
-const Named = struct { key: []const u8, action: []const u8 };
+/// The keys a line has by their names, whose they are, and what to write for
+/// each of them.
+const Named = struct {
+    keys: []const []const u8 = &.{},
+    actions: []const []const u8 = &.{},
+    prompts: []const []const u8 = &.{},
+};
 
-/// The first input `line` tells the player to press by its name, when it is
-/// one of an action's: `Press E to open`, `[Space] jump`, `WASD to move`.
-fn spelledKey(map: *const ActionMap, line: []const u8) ?Named {
+/// **The inputs `line` tells the player to press by their names**, those that
+/// are an action's: `Press E to open`, `[Space] jump`, `WASD to move`, `Press
+/// Q or E`. Every one of them, or somebody who writes what is said loses the
+/// others.
+fn spelledKeys(arena: Allocator, map: *const ActionMap, line: []const u8) error{OutOfMemory}!Named {
+    var keys: std.ArrayList([]const u8) = .empty;
+    var actions: std.ArrayList([]const u8) = .empty;
+    var prompts: std.ArrayList([]const u8) = .empty;
     var words = std.mem.tokenizeAny(u8, line, " \t\r\n");
     var pressing = false;
+    var in_prompt = false;
+    var before: []const u8 = "";
     while (words.next()) |raw| {
         const word = std.mem.trim(u8, raw, ".,:;!?()\"'");
         const bare = std.mem.trim(u8, word, "[]");
+        defer before = bare;
+        // A picture that is there already: `Press {action:lean left} or E`.
+        if (word.len > 0 and word[0] == '{') in_prompt = true;
+        if (in_prompt) {
+            in_prompt = std.mem.indexOfScalar(u8, word, '}') == null;
+            continue;
+        }
         if (std.ascii.eqlIgnoreCase(bare, "WASD")) {
-            if (ownerOf(map, "D")) |action| return .{ .key = bare, .action = action };
+            const prompt = try fourKeys(arena, map, &actions) orelse continue;
+            try keys.append(arena, bare);
+            try prompts.append(arena, prompt);
+            continue;
         }
         const bracketed = word.len > 2 and word[0] == '[' and word[word.len - 1] == ']';
+        var any = false;
         if (pressing or bracketed) {
-            if (ownerOf(map, bare)) |action| return .{ .key = bare, .action = action };
+            // `Q/E` and `Shift+E` are two.
+            var parts = std.mem.tokenizeAny(u8, bare, "/+");
+            while (parts.next()) |part| {
+                // `Press E and I will follow you.`
+                if (std.mem.eql(u8, part, "I") and std.ascii.eqlIgnoreCase(before, "and")) continue;
+                const action = ownerOf(map, part) orelse continue;
+                any = true;
+                try keys.append(arena, part);
+                if (try addNew(arena, &actions, action)) try prompts.append(arena, try std.fmt.allocPrint(arena, "{{action:{s}}}", .{action}));
+            }
         }
-        // `Hold the Shift key`: the word after may be the one.
-        if (pressing and std.ascii.eqlIgnoreCase(bare, "the")) continue;
-        pressing = for ([_][]const u8{ "press", "hold", "tap", "hit", "push" }) |verb| {
-            if (std.ascii.eqlIgnoreCase(bare, verb)) break true;
-        } else false;
+        // The word after may be one: `Hold the Shift key`, `Press Q or E`.
+        if (pressing and (any or oneOf(bare, &.{ "", "the", "or", "and", "then", "/", "+", "&" }))) continue;
+        pressing = oneOf(bare, &.{ "press", "hold", "tap", "hit", "push" });
     }
-    return null;
+    return .{ .keys = keys.items, .actions = actions.items, .prompts = prompts.items };
+}
+
+/// What to write for `WASD`, whose actions go into `actions`: two axes as one,
+/// or each action on its own. Null when none of the four is an action's.
+fn fourKeys(arena: Allocator, map: *const ActionMap, actions: *std.ArrayList([]const u8)) error{OutOfMemory}!?[]const u8 {
+    var owners: std.ArrayList([]const u8) = .empty;
+    for ([_][]const u8{ "W", "A", "S", "D" }) |key| {
+        if (ownerOf(map, key)) |action| _ = try addNew(arena, &owners, action);
+    }
+    if (owners.items.len == 2 and isAxis(map, owners.items[0]) and isAxis(map, owners.items[1])) {
+        // Across first, as a stick has it.
+        std.mem.swap([]const u8, &owners.items[0], &owners.items[1]);
+        for (owners.items) |action| _ = try addNew(arena, actions, action);
+        return try std.fmt.allocPrint(arena, "{{action:{s},{s}}}", .{ owners.items[0], owners.items[1] });
+    }
+    var prompt: []const u8 = "";
+    for (owners.items) |action| {
+        _ = try addNew(arena, actions, action);
+        prompt = try std.fmt.allocPrint(arena, "{s}{{action:{s}}}", .{ prompt, action });
+    }
+    return if (prompt.len == 0) null else prompt;
+}
+
+fn isAxis(map: *const ActionMap, name: []const u8) bool {
+    const action = map.find(name) orelse return false;
+    return action.kind == .axis;
+}
+
+/// Whether `name` was not in `list` yet.
+fn addNew(arena: Allocator, list: *std.ArrayList([]const u8), name: []const u8) error{OutOfMemory}!bool {
+    for (list.items) |known| if (std.mem.eql(u8, known, name)) return false;
+    try list.append(arena, name);
+    return true;
+}
+
+fn oneOf(word: []const u8, words: []const []const u8) bool {
+    for (words) |known| if (std.ascii.eqlIgnoreCase(word, known)) return true;
+    return false;
+}
+
+/// `Q`, `Q and E`, `W, A and D`.
+fn together(arena: Allocator, names: []const []const u8) error{OutOfMemory}![]const u8 {
+    var line: std.Io.Writer.Allocating = .init(arena);
+    for (names, 0..) |name, index| {
+        const joint = if (index == 0) "" else if (index + 1 == names.len) " and " else ", ";
+        line.writer.print("{s}{s}", .{ joint, name }) catch return error.OutOfMemory;
+    }
+    return line.written();
 }
 
 /// Whose key or button is called `name` in a sentence: the player's word for
