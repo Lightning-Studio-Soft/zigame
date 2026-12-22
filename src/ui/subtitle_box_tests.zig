@@ -131,6 +131,82 @@ test "an arrow stands on the side the voice comes from, and on both for one behi
     }
 }
 
+/// Every letter of `said` is in `drawn`, whatever broke its lines.
+fn expectSameWords(said: []const u8, drawn: []const u8) !void {
+    var letters = std.mem.tokenizeAny(u8, said, " \n");
+    var pieces = std.mem.tokenizeAny(u8, drawn, " \n");
+    var left: []const u8 = "";
+    while (letters.next()) |word| {
+        var rest = word;
+        while (rest.len > 0) {
+            if (left.len == 0) left = pieces.next() orelse return error.TestUnexpectedResult;
+            const same = @min(rest.len, left.len);
+            try expectEqualStrings(rest[0..same], left[0..same]);
+            rest = rest[same..];
+            left = left[same..];
+        }
+    }
+    try expect(left.len == 0 and pieces.next() == null);
+}
+
+test "a box stays inside the window, whatever its shape, the letters' size and the length of the line" {
+    var boxes: Boxes = .{};
+    defer boxes.deinit();
+    const sentence = "We have one night, and the river is already over the bridge at the mill, so whoever stays behind stays for good. ";
+    const long = sentence ++ sentence ++ sentence;
+    var failed: usize = 0;
+    for ([_][2]u32{ .{ 720, 1280 }, .{ 1080, 2340 }, .{ 800, 600 }, .{ 360, 1280 }, .{ 1920, 1080 }, .{ 2560, 1080 } }) |window| {
+        const wide: f32 = @floatFromInt(window[0]);
+        const tall: f32 = @floatFromInt(window[1]);
+        for ([_]f32{ 1, 1.5, 2 }) |larger| {
+            for ([_]usize{ 80, 111, 240 }) |letters| {
+                for ([_]@import("../project/subtitles.zig").Place{ .bottom, .top }) |place| {
+                    for ([_]box.Line{ .{ .text = long[0..letters] }, .{ .text = long[0..letters], .speaker = "Mira", .turn = .behind } }) |line| {
+                        try boxes.make(&.{ .{ .text = "Go." }, line }, .{ .width = window[0], .height = window[1], .larger = larger, .place = place });
+                        // The newest is the last, and all of it is there.
+                        const words = boxes.find("Subtitle.words", if (boxes.find("Subtitle.words", 1) != null) 1 else 0).?;
+                        try expectSameWords(line.text, words.text);
+                        var highest: f32 = 0;
+                        for (boxes.nodes.items) |*node| {
+                            highest = @max(highest, node.rect.h);
+                            const inside = node.rect.y >= 0 and node.rect.bottom() <= tall and
+                                (node.kind != .panel or (node.rect.x >= 0 and node.rect.right() <= wide));
+                            if (inside) continue;
+                            std.debug.print("{d}x{d} size {d} letters {d} {s}: {s} {d:.0},{d:.0} {d:.0}x{d:.0}\n", .{ window[0], window[1], larger, letters, @tagName(place), node.name, node.rect.x, node.rect.y, node.rect.w, node.rect.h });
+                            failed += 1;
+                        }
+                        // Half of the window is left to the game.
+                        if (highest > tall / 2 + 1) failed += 1;
+                        // Smaller only as far as it has to be.
+                        if (window[0] == 1920 and letters <= 111) try expectEqual(@round(38 * larger), words.text_size);
+                    }
+                }
+            }
+        }
+    }
+    try expectEqual(@as(usize, 0), failed);
+}
+
+test "a name longer than a line is cut, with dots, and leaves the letters their size" {
+    var boxes: Boxes = .{};
+    defer boxes.deinit();
+    const look: box.Look = .{ .width = 720, .height = 1280 };
+    try boxes.make(&.{.{ .text = "Wait!", .speaker = "Mira" }}, look);
+    const size = boxes.find("Subtitle.words", 0).?.text_size;
+    for ([_][]const u8{ "Esmeralda Vane, keeper of the northern gate and of the bridge at the mill", "พลเอกหญิงผู้พิทักษ์ประตูทิศเหนือและสะพานข้างโรงสี" }) |name| {
+        try boxes.make(&.{.{ .text = "Wait!", .speaker = name }}, look);
+        const panel = boxes.find("Subtitle", 0).?;
+        try expect(panel.rect.x >= 0 and panel.rect.right() <= 720);
+        try expectEqual(size, boxes.find("Subtitle.words", 0).?.text_size);
+        const shown = boxes.find("Subtitle.speaker", 0).?.text;
+        try expect(std.unicode.utf8ValidateSlice(shown) and std.mem.endsWith(u8, shown, "…"));
+        try expect(shown.len > 20 and std.mem.startsWith(u8, name, shown[0 .. shown.len - "…".len]));
+    }
+    // In a wide window all of it is there.
+    try boxes.make(&.{.{ .text = "Wait!", .speaker = "Esmeralda Vane, keeper of the gate" }}, .{ .width = 1920, .height = 1080 });
+    try expectEqualStrings("Esmeralda Vane, keeper of the gate", boxes.find("Subtitle.speaker", 0).?.text);
+}
+
 test "the newest line is nearest to the edge, none covers another, and the oldest goes when there is no room" {
     var boxes: Boxes = .{};
     defer boxes.deinit();

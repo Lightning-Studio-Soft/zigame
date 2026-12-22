@@ -40,8 +40,11 @@ const between: f32 = 8;
 const from_edge: f32 = 64;
 /// The arrow, in the letters' height.
 const arrow_width: f32 = 1.3;
-/// The most of the window's height all of them take: the oldest go first.
+/// The most of the window's height they take: the oldest go first, and one
+/// that is taller alone is written smaller.
 const most_tall: f32 = 0.5;
+/// Where the rest of a long name was.
+const dots = "…";
 /// The words have a dark rim, for a player who wants no box.
 const rim: f32 = 2;
 const words_color: [4]f32 = .{ 1, 1, 1, 1 };
@@ -103,9 +106,10 @@ pub fn append(allocator: std.mem.Allocator, out: *std.ArrayList(Node), drawn: *[
     const wide: f32 = @floatFromInt(look.width);
     const tall: f32 = @floatFromInt(look.height);
     const pixel = layout.scaleFor(look.height);
-    const size = @max(1, text_size * pixel * std.math.clamp(look.larger, 1, 4));
-    const most = @max(1, @min(longest_line, (wide * window_share - 2 * room_x * pixel) / size - 2 * arrow_width));
     const count = @min(lines.len, drawn.len);
+    if (count == 0) return;
+    const size = sizeFor(&drawn[count - 1], &lines[count - 1], look);
+    const most = lineRoom(size, look);
     for (lines[0..count], drawn[0..count]) |*line, *kept| keep(kept, line, most);
 
     // From the edge inwards, the newest nearest to it.
@@ -125,6 +129,36 @@ pub fn append(allocator: std.mem.Allocator, out: *std.ArrayList(Node), drawn: *[
     }
     // As they were said, which is how a list of the widgets is read.
     for (first..count) |index| try appendBox(allocator, out, &drawn[index], &lines[index], boxes[index], size, pixel, look);
+}
+
+/// The letters as large as the player wants them, or as the newest line has
+/// room for in this window: an upright one has short lines, and large letters
+/// make many of them.
+fn sizeFor(drawn: *Drawn, newest: *const Line, look: Look) f32 {
+    const wanted = @max(1, text_size * layout.scaleFor(look.height) * std.math.clamp(look.larger, 1, 4));
+    if (fits(drawn, newest, wanted, look)) return wanted;
+    var small: f32 = 1;
+    var large = wanted;
+    for (0..8) |_| {
+        const middle = (small + large) / 2;
+        if (fits(drawn, newest, middle, look)) small = middle else large = middle;
+    }
+    return small;
+}
+
+fn fits(drawn: *Drawn, line: *const Line, size: f32, look: Look) bool {
+    const most = lineRoom(size, look);
+    keepName(drawn, line, most);
+    breakLines(drawn, line.text, most);
+    const box = boxOf(drawn, size, layout.scaleFor(look.height));
+    // A button in the words may be wider than a line.
+    return box[0] <= @ceil(@as(f32, @floatFromInt(look.width)) * window_share) and box[1] <= @as(f32, @floatFromInt(look.height)) * most_tall;
+}
+
+/// How wide a line may be, in the letters' height.
+fn lineRoom(size: f32, look: Look) f32 {
+    const room = @as(f32, @floatFromInt(look.width)) * window_share - 2 * room_x * layout.scaleFor(look.height);
+    return @max(1, @min(longest_line, room / size - 2 * arrow_width));
 }
 
 fn boxOf(drawn: *const Drawn, size: f32, pixel: f32) [2]f32 {
@@ -189,11 +223,26 @@ fn appendBox(allocator: std.mem.Allocator, out: *std.ArrayList(Node), drawn: *co
     }
 }
 
-/// What a box shows, kept where its widgets can borrow it.
-fn keep(drawn: *Drawn, line: *const Line, most: f32) void {
+/// Who speaks, as much of it as a line has room for, and the arrow.
+fn keepName(drawn: *Drawn, line: *const Line, most: f32) void {
     const name = letters.whole(line.speaker, drawn.name.len);
-    @memcpy(drawn.name[0..name.len], name);
-    drawn.name_len = @intCast(name.len);
+    var kept = name.len;
+    if (widthOf(name) * name_share > most) {
+        kept = 0;
+        var width = letter;
+        while (kept < name.len) {
+            const end = button_run.next(name, kept);
+            width += pieceWidth(name[kept..end]);
+            if (width * name_share > most or end + dots.len > drawn.name.len) break;
+            kept = end;
+        }
+    }
+    @memcpy(drawn.name[0..kept], name[0..kept]);
+    if (kept < name.len) {
+        @memcpy(drawn.name[kept..][0..dots.len], dots);
+        kept += dots.len;
+    }
+    drawn.name_len = @intCast(kept);
     drawn.arrow_len = 0;
     if (line.turn != .none) {
         var writer: std.Io.Writer = .fixed(&drawn.arrow);
@@ -204,6 +253,11 @@ fn keep(drawn: *Drawn, line: *const Line, most: f32) void {
         } }) catch {};
         drawn.arrow_len = @intCast(writer.buffered().len);
     }
+}
+
+/// What a box shows, kept where its widgets can borrow it.
+fn keep(drawn: *Drawn, line: *const Line, most: f32) void {
+    keepName(drawn, line, most);
     // As few lines as they fit in, and those as even as they can be.
     breakLines(drawn, line.text, most);
     const lines = drawn.lines;
