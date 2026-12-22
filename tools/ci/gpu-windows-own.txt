@@ -1,0 +1,17 @@
+# The GPU tier's tests that a run by hand runs on Windows, on WARP (docs/TESTING.md -> "CI"): the
+# code that is Windows' own, the device and its surfaces on Direct3D 12, the game and editor
+# windows, packaging. Linux runs all of the tier there; the nightly run runs all of it on Windows
+# too, as can a run by hand with `windows_full`, which takes hours. One `-Dtest-filter` word a
+# line: a module of src/ and a dot (`package.`), or a test file (`gpu.headless_tests`);
+# tools/ci/gpu_windows_own_test.sh checks each names one.
+gpu.headless_tests
+gpu.device_tests
+gpu.surface_format_tests
+gpu.surface_present_tests
+gpu.swapchain_release_tests
+gpu.d3d12_fxc_pipelines_tests
+gpu.overlay_surface_tests
+editor.window_icon_tests
+platform.
+runtime.
+package.

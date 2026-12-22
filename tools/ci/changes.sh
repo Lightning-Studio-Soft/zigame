@@ -5,19 +5,20 @@
 #   tools/ci/changes.sh --unlisted < paths   # print the paths no rule names (tools/ci/changes_test.sh)
 #   tools/ci/changes.sh --light < paths      # `true` when no test of the engine reads any path
 #
-# Prints one `<check>=true|false` line per check, for $GITHUB_OUTPUT. What a run does with them is
-# tools/ci/modes.sh's: a pull request runs the quick ones, the merge queue the tests.
-#   full   everything: the change can reach any test
-#   src    the core tier's and the GPU tier's test files that import a changed file
-#          (tools/ci/plan.sh); the binary, its play tests and the fuzz targets that import one
-#   core   the whole core tier on the Linux runner
-#   docs   the changelog's check and the docs site, on the Linux runner
-#   tools  `zig build test:tools` on the Linux runner
-#   web    `zig build web-check` on the Linux runner
-# `full` turns on every other check. On stderr it says, per path, what it needs.
+# Prints one `<check>=true|false` line per check, for $GITHUB_OUTPUT. A pull request and a push to
+# main run the ones that are true, on Linux; the nightly run and one by hand run everything
+# (tools/ci/modes.sh).
+#   full    the change can reach any test: every other check too
+#   near    the test files nearest the change that fit in a few minutes (tools/ci/plan.sh)
+#   binary  zigame's compile and its play tests, and the compile checks for macOS and Windows
+#   docs    the changelog's check and the docs site
+#   tools   `zig build test:tools`
+#   rest    `zig build test:rest`: the tools' tests, perf-check's and the server's
+#   web     `zig build web-check`
+# On stderr it says, per path, what it needs.
 #
-# The table below decides; the first rule a path matches wins. A path that no rule names runs
-# everything, and tools/ci/changes_test.sh fails until a rule names it. No input runs everything too.
+# The table below decides; the first rule a path matches wins. A path that no rule names needs
+# everything, and tools/ci/changes_test.sh fails until a rule names it. No input needs everything too.
 set -euo pipefail
 
 # <ERE over the whole repo-relative path>  <checks, or - for none>
@@ -30,17 +31,17 @@ rules='
 ^tools/ci/                                            full
 ^tools/zig(\.cmd|_bump\.sh|_sums\.txt)?$              full
 ^tools/web/                                           web
-^tools/perf_check/                                    core
+^tools/perf_check/                                    rest
 ^tools/                                               tools
 ^src/([^/]+/)?CLAUDE\.md$                             tools
-^src/                                                 src docs web
+^src/                                                 near binary docs web
 ^(game|vendor|tests|assets)/                          full
 ^(build\.zig|build\.zig\.zon|\.zigversion|\.gitattributes)$   full
-^docs/[^/]+\.md$                                      docs tools core
+^docs/[^/]+\.md$                                      docs tools near
 ^docs/                                                docs tools
 ^(README|AGENTS|CHANGELOG|CONTRIBUTING)\.md$          docs tools
-^(THIRD_PARTY_NOTICES\.md|LICENSE)$                   core
-^web/                                                 web core
+^(THIRD_PARTY_NOTICES\.md|LICENSE)$                   near
+^web/                                                 web near
 ^CLAUDE\.md$                                          -
 ^\.claude/                                            -
 ^\.gitignore$                                         -
@@ -48,12 +49,11 @@ rules='
 ^Taskfile\.yml$                                       -
 '
 
-# What the merge queue and main may treat as a pull request does, when it is all a change holds:
-# files no test of the engine reads and no job but the release's runs. Anything else in the queue
-# runs the tests, and the whole GPU tier on main after it.
+# Files no test of the engine reads and no job but the release's runs: a commit that changes
+# nothing else is as well tested as the one before it (tools/ci/release_gate.sh).
 light='^(\.github/workflows/release\.yml|tools/ci/(release_[a-z_]+|channel_pre_test)\.sh|tools/release/.+|(README|AGENTS|CHANGELOG|CONTRIBUTING|CLAUDE)\.md|\.github/[^/]+\.md|\.claude/.+)$'
 
-checks="full core src docs tools web"
+checks="full near binary docs tools rest web"
 
 if [ "${1:-}" = --light ]; then
     paths=0

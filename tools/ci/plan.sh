@@ -1,114 +1,121 @@
 #!/usr/bin/env bash
-# One runner's share of the core tier, as a GitHub matrix (docs/TESTING.md -> "CI").
+# Which tests a CI run runs, for $GITHUB_OUTPUT, from `tools/graph plan` (docs/TESTING.md -> "CI").
 #
-#   tools/ci/plan.sh <name> all|changed|none [--shards N] [--shard-tests M] [--weights f]
-#                     [--tier engine --budget S --procs P] < changed paths
+#   tools/ci/plan.sh <name> all|none --shards N --weights f
+#   tools/ci/plan.sh <name> all|changed|none --tier all --shards 1 --procs P --budget S --weights f < changed paths
+#   tools/ci/plan.sh --readers       # the table below, for tools/ci/plan_test.sh
 #
-# `all` runs every test file of the core tier; `changed` the ones that import a changed file
-# under src/ at any depth (`tools/graph plan`); `none` nothing. The tests are split into shards
-# of about the same number of tests: as many as hold M each, up to N. Prints, for $GITHUB_OUTPUT:
+# The first is the core tier's, for one runner: every test file, in N shards of about the same
+# time by the weights file. It prints a GitHub matrix:
 #
 #   <name>=true|false             whether the runner has anything to run
-#   <name>_matrix={"include":[…]} one entry per shard, `{"name":"1/4","kind":"core","filters":
-#                                 "-Dtest-filter=a_tests -Dtest-filter=b_tests …"}`, and one
-#                                 `{"name":"rest","kind":"rest"}` for `zig build test:rest`
-#   <name>_fuzz=all|<targets>     the fuzz targets (by `.name`) whose files import a changed file,
-#                                 or `all` when that is every one
+#   <name>_matrix={"include":[…]} one entry per shard, `{"name":"1/2","tests":2700,"filters":
+#                                 "-Dtest-filter=a_tests -Dtest-filter=b_tests …"}`
 #
-# With `--weights`, a file of measured times, the shards hold about the same time instead. With
-# `--tier engine --budget S` the plan is of the GPU tier: the test files nearest the change that
-# fit in S seconds for each of a shard's P processes, as entries of the kind `gpu`, and no `rest`;
-# what is left out is named on stderr, and runs on main after the merge.
+# The second is one job's tests near a change, from both tiers, the nearest first: `changed` takes
+# the test files that import or read a changed file, `all` every one (the change can reach any),
+# and the graph as many of them as fit in S seconds for each of P processes:
 #
-# On stderr: what the plan says. A plan that cannot be made (a test file no filter finds) fails
-# here, so the check fails with the graph's reason instead of leaving tests out.
-# ZIGAME_CI_GRAPH runs another graph (tools/ci/plan_test.sh); jq comes with the runner.
+#   <name>=true|false <name>_tests=<how many> <name>_filters=-Dtest-filter=…
+#
+# On stderr: what the plan says, and what it leaves out, for the nightly run. A plan that cannot
+# be made (a test file no filter finds) fails here, so the check fails with the graph's reason
+# instead of leaving tests out. ZIGAME_CI_GRAPH runs another graph (tools/ci/plan_test.sh); jq
+# comes with the runner.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
+
+# What the engine embeds from outside src/, which the graph follows no import to, and the test
+# files that read it: <ERE over the whole path>  <test files>
+readers='
+^docs/[^/]+\.md$                      src/components/docs_tests.zig src/project/engine_docs_tests.zig src/project/agent_guide_tests.zig src/knowhow/knowhow_tests.zig src/knowhow/knowhow_lua_tests.zig src/web/download_tests.zig
+^(THIRD_PARTY_NOTICES\.md|LICENSE)$   src/project/bundled_fonts_tests.zig src/package/notices_icons_tests.zig
+^web/                                 src/package/web_tests.zig src/package/web_archive_tests.zig src/package/web_wasm_tests.zig src/web/faces_tests.zig src/web/download_tests.zig
+'
+if [ "${1:-}" = --readers ]; then
+    echo "$readers"
+    exit 0
+fi
 
 name="${1:-}"
 mode="${2:-}"
 case "$mode" in all | changed | none) ;; *)
-    echo "usage: tools/ci/plan.sh <name> all|changed|none [--shards N] [--shard-tests M] < paths" >&2
+    echo "usage: tools/ci/plan.sh <name> all|changed|none [--shards N] [--weights f] [--tier all --procs P --budget S] < paths" >&2
     exit 2
     ;;
 esac
 shift 2
-shards=4
-shard_tests=1
-extra=()
-tier=core
+options=()
+near=false
 while [ $# -gt 0 ]; do
     case "$1" in
-    --shards) shards="$2"; shift 2 ;;
-    --shard-tests) shard_tests="$2"; shift 2 ;;
-    --tier) tier="$2"; extra+=("$1" "$2"); shift 2 ;;
-    --weights | --budget | --procs) extra+=("$1" "$2"); shift 2 ;;
+    --tier) near=true; options+=("$1" "$2"); shift 2 ;;
+    --shards | --weights | --budget | --procs) options+=("$1" "$2"); shift 2 ;;
     *) echo "tools/ci/plan.sh: unknown option $1" >&2; exit 2 ;;
     esac
 done
 
-if [ "$mode" = none ]; then
-    echo "$name: nothing to run" >&2
-    printf '%s=false\n%s_matrix={"include":[]}\n%s_fuzz=\n' "$name" "$name" "$name"
+nothing() {
+    echo "$name: $1" >&2
+    if [ "$near" = true ]; then
+        printf '%s=false\n%s_tests=0\n%s_filters=\n' "$name" "$name" "$name"
+    else
+        printf '%s=false\n%s_matrix={"include":[]}\n' "$name" "$name"
+    fi
     exit 0
-fi
+}
+[ "$mode" = none ] && nothing "nothing to run"
 
+# The changed paths, as the graph takes them.
 paths=()
-if [ "$mode" = changed ]; then
+if [ "$near" = true ]; then
     while IFS= read -r path || [ -n "$path" ]; do
         path="${path%$'\r'}"
-        case "$path" in src/*) paths+=("$path") ;; esac
+        [ -n "$path" ] || continue
+        if [ "$mode" = all ]; then
+            paths+=("$path")
+            continue
+        fi
+        case "$path" in
+        src/*) paths+=("$path") ;;
+        *)
+            while read -r re files; do
+                # shellcheck disable=SC2206 # a list of paths, none with a space
+                if [ -n "$re" ] && [[ "$path" =~ $re ]]; then paths+=($files); break; fi
+            done <<< "$readers"
+            ;;
+        esac
     done
-    if [ "${#paths[@]}" = 0 ]; then
-        echo "tools/ci/plan.sh: \`changed\` with no changed path under src/" >&2
-        exit 2
-    fi
+    [ "$mode" = all ] || [ "${#paths[@]}" -gt 0 ] || nothing "no test of the engine reads what this changes"
 fi
 
 graph="${ZIGAME_CI_GRAPH:-tools/graph}"
 # A graph that dies without a word (a binary built for another CPU) still leaves its exit code.
-human="$("$graph" plan --shards "$shards" --shard-tests "$shard_tests" ${extra[@]+"${extra[@]}"} ${paths[@]+"${paths[@]}"} 2>&1)" || {
+human="$("$graph" plan ${options[@]+"${options[@]}"} ${paths[@]+"${paths[@]}"} 2>&1)" || {
     code=$?
     echo "$human" >&2
     echo "tools/graph plan exited with $code" >&2
-    echo "::error::tools/graph plan could not split the core tier (above)" >&2
+    echo "::error::tools/graph plan could not say which tests to run (above)" >&2
     exit 1
 }
 echo "$human" | sed "s/^/$name: /" | cut -c1-300 >&2
-json="$("$graph" plan --json --shards "$shards" --shard-tests "$shard_tests" ${extra[@]+"${extra[@]}"} ${paths[@]+"${paths[@]}"})"
+json="$("$graph" plan --json ${options[@]+"${options[@]}"} ${paths[@]+"${paths[@]}"})"
 
-if [ "$tier" = engine ]; then
-    matrix="$(jq -c '.shards as $shards | {include: [$shards | to_entries[] | {
-        name: "\(.key + 1)/\($shards | length)",
-        kind: "gpu",
-        tests: .value.tests,
-        filters: (.value.filters | map("-Dtest-filter=" + .) | join(" "))
-    }]}' <<< "$json")"
-    any="$(jq -r '.shards | length > 0' <<< "$json")"
-    printf '%s=%s\n%s_matrix=%s\n%s_fuzz=\n' "$name" "$any" "$name" "$matrix" "$name"
+if [ "$near" = true ]; then
+    if [ "$(jq -r '.everything' <<< "$json")" = true ]; then
+        jq -r '"::notice::This change can reach any test (\(.reason)): \(.shards | map(.files) | add // 0) of the \(.test_files) test files run here, the nearest and the quickest. To run everything before the merge: gh workflow run ci.yml --ref <branch>"' <<< "$json" >&2
+    fi
+    jq -r --arg name "$name" '
+        (.shards | map(.filters) | add // []) as $words
+        | "\($name)=\($words | length > 0)",
+          "\($name)_tests=\(.shards | map(.tests) | add // 0)",
+          "\($name)_filters=\($words | map("-Dtest-filter=" + .) | join(" "))"' <<< "$json"
     exit 0
 fi
 
-matrix="$(jq -c '.shards as $shards | {include: (
-    [$shards | to_entries[] | {
-        name: "\(.key + 1)/\($shards | length)",
-        kind: "core",
-        tests: .value.tests,
-        filters: (.value.filters | map("-Dtest-filter=" + .) | join(" "))
-    }] + [{name: "rest", kind: "rest", tests: 0, filters: ""}]
-)}' <<< "$json")"
-
-if [ "$(jq -r '.everything or (.fuzz_targets | length) == .fuzz_total' <<< "$json")" = true ]; then
-    fuzz=all
-else
-    fuzz=""
-    while IFS= read -r file; do
-        [ -n "$file" ] || continue
-        for target in $(grep -oE '\.name = "[a-z0-9_]+"' "$file" | cut -d'"' -f2); do
-            fuzz="${fuzz:+$fuzz }$target"
-        done
-    done < <(jq -r '.fuzz_targets[]' <<< "$json")
-fi
-
-printf '%s=true\n%s_matrix=%s\n%s_fuzz=%s\n' "$name" "$name" "$matrix" "$name" "$fuzz"
+matrix="$(jq -c '.shards as $shards | {include: [$shards | to_entries[] | {
+    name: "\(.key + 1)/\($shards | length)",
+    tests: .value.tests,
+    filters: (.value.filters | map("-Dtest-filter=" + .) | join(" "))
+}]}' <<< "$json")"
+printf '%s=true\n%s_matrix=%s\n' "$name" "$name" "$matrix"

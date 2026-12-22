@@ -95,9 +95,9 @@ const Served = struct {
     }
 };
 
-/// Runs the fixture as `zig build` does: asks for its tests, runs each by
-/// the index it reported, and checks the result names that index.
-fn serve(rig: *Rig, shard: ?[]const u8, world: []const u8) !Served {
+/// Runs the fixture as `zig build` does, with `options` too: asks for its tests,
+/// runs each by the index it reported, and checks the result names that index.
+fn serve(rig: *Rig, shard: ?[]const u8, world: []const u8, options: []const []const u8) !Served {
     var argv: std.ArrayList([]const u8) = .empty;
     defer argv.deinit(allocator);
     try argv.append(allocator, runner_paths.fixture_exe);
@@ -106,6 +106,7 @@ fn serve(rig: *Rig, shard: ?[]const u8, world: []const u8) !Served {
     const world_arg = try rig.worldArg(world);
     defer allocator.free(world_arg);
     try argv.appendSlice(allocator, &.{ world_arg, "--seed=0x2a", "--listen=-" });
+    try argv.appendSlice(allocator, options);
 
     var child = try std.process.spawn(io, .{
         .argv = argv.items,
@@ -188,7 +189,7 @@ fn countOf(statuses: []const Status, wanted: Status) usize {
 test "over zig build's protocol, three shards report and run every test of the binary exactly once" {
     var rig = try Rig.init();
     defer rig.deinit();
-    var whole = try serve(&rig, null, "whole");
+    var whole = try serve(&rig, null, "whole", &.{});
     defer whole.deinit();
     try expectEqual(@as(usize, fixture_test_count), whole.names.items.len);
 
@@ -200,7 +201,7 @@ test "over zig build's protocol, three shards report and run every test of the b
     var world_passes: usize = 0;
     var shard_of: [fixture_test_count]usize = undefined;
     for ([_][]const u8{ "--shard=1/3", "--shard=2/3", "--shard=3/3" }, [_][]const u8{ "one", "two", "three" }, 0..) |shard, world, number| {
-        var served = try serve(&rig, shard, world);
+        var served = try serve(&rig, shard, world, &.{});
         defer served.deinit();
         // Each shard reports only its own tests, so zig build's totals add up,
         // and each has some: the fixture's three files are one a shard.
@@ -405,6 +406,68 @@ test "a times file names each test as it starts, so a run cut short names the te
     var weights = try Weights.parse(allocator, bytes);
     defer weights.deinit(allocator);
     try expectEqual(@as(u32, fixture_test_count), weights.map.count());
+}
+
+/// The fixture's tests in the order `--first` asks for below: the file of the
+/// world, whose last test holds on when asked, then the one of the outcomes.
+const nearest_first = [_][]const u8{ "fixture world: ", "fixture leaves ", "fixture holds on ", "fixture five", "fixture six", "fixture seven", "fixture skips", "fixture fails", "fixture one", "fixture two", "fixture three", "fixture four" };
+
+test "--seconds starts no test once its time is up, and --first says which run before that: the ones left are skipped, and the times file names each" {
+    var rig = try Rig.init();
+    defer rig.deinit();
+    try rig.tmp.dir.writeFile(io, .{ .sub_path = "first.txt", .data = "fixture holds on\nfixture_outcomes_tests.\n" });
+    const first_arg = try std.fmt.allocPrint(allocator, "--first={s}{c}first.txt", .{ rig.root, std.fs.path.sep });
+    defer allocator.free(first_arg);
+    const times_arg = try std.fmt.allocPrint(allocator, "--times={s}{c}left.tsv", .{ rig.root, std.fs.path.sep });
+    defer allocator.free(times_arg);
+
+    // An hour is enough for all of them, in that order.
+    {
+        var served = try serve(&rig, null, "an-hour", &.{ first_arg, "--seconds=3600" });
+        defer served.deinit();
+        try expectEqual(nearest_first.len, served.names.items.len);
+        for (nearest_first, served.names.items) |wanted, name| try expect(std.mem.indexOf(u8, name, wanted) != null);
+        try expectEqual(fixture_skips, countOf(served.statuses.items, .skip));
+        try expectEqual(@as(usize, 1), countOf(served.statuses.items, .fail));
+    }
+
+    // The third takes longer than the second they all have (on a machine so busy
+    // that the ones before it do, fewer run): every one after it is left, the
+    // failing one too.
+    try rig.environ.put("FIXTURE_HOLD_MS", "1100");
+    var served = try serve(&rig, null, "a-second", &.{ first_arg, "--seconds=1", times_arg });
+    defer served.deinit();
+    try expectEqual(nearest_first.len, served.names.items.len);
+    try expectEqual(@as(usize, 0), countOf(served.statuses.items, .fail));
+    try expectEqual(Status.pass, served.statuses.items[0]);
+    const bytes = try rig.tmp.dir.readFileAlloc(io, "left.tsv", allocator, .limited(1 << 20));
+    defer allocator.free(bytes);
+    var started: usize = 0;
+    var left: usize = 0;
+    var lines = std.mem.tokenizeScalar(u8, bytes, '\n');
+    while (lines.next()) |line| {
+        if (std.mem.startsWith(u8, line, "# started ")) started += 1;
+        if (!std.mem.startsWith(u8, line, "# left ")) continue;
+        try testing.expectEqualStrings(served.names.items[started + left], line["# left ".len..]);
+        try expectEqual(Status.skip, served.statuses.items[started + left]);
+        left += 1;
+    }
+    try expect(started >= 1 and started <= 3);
+    try expectEqual(nearest_first.len, started + left);
+
+    // Run by hand it says how many had no time, and the failing test, left too,
+    // fails nothing.
+    const world_arg = try rig.worldArg("by-hand");
+    defer allocator.free(world_arg);
+    const result = try std.process.run(allocator, io, .{
+        .argv = &.{ runner_paths.fixture_exe, world_arg, first_arg, "--seconds=1" },
+        .environ_map = &rig.environ,
+    });
+    defer allocator.free(result.stdout);
+    defer allocator.free(result.stderr);
+    try expect(result.term.success());
+    try expect(std.mem.indexOf(u8, result.stderr, " tests had no time left: they did not run\n") != null);
+    try expect(std.mem.indexOf(u8, result.stderr, " skipped; 0 failed.\n") != null);
 }
 
 test "a shard that is not i/n is refused before any test runs" {

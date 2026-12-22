@@ -1,33 +1,28 @@
 name: ci
 
 # What runs when (docs/TESTING.md -> "CI", tools/ci/modes.sh):
-# - a pull request runs what answers in a few minutes: the format, the docs, the tools' tests, the
-#   browser's compile and zigame's compile. One from a fork also runs the core tier's test files
-#   that import a changed file, on all three runners, the play tests and the fuzz targets that
-#   import one: its author has no merge queue to show them a failure;
-# - the merge queue runs the tests, once, on what main will be: the whole core tier on Linux and
-#   Windows, both binaries with their play tests, and of the GPU tier the test files nearest the
-#   change that fit in a few minutes (`gpu-affected`, `tools/graph plan --tier engine --budget`);
-# - a push to main of the commit the merge queue passed runs what the queue left out: the whole GPU
-#   tier on a software GPU, the Mac, the benches, the long fuzz. It builds what fills a cache main
-#   is missing, and runs no test twice (tools/ci/tested.sh, tools/ci/caches.sh). A failure there is
-#   fixed, or its change taken back, before anything else merges, and no release is built from a
-#   commit whose GPU tier did not pass (tools/ci/release_gate.sh);
-# - the nightly run, a push the queue did not test, and a run by hand run everything, and the
-#   nightly run the coverage-guided fuzzer too. A run by hand is how a branch gets all of it before
-#   its merge: `gh workflow run ci.yml --ref <branch>`, or with `-f gpu_only=true` the GPU tier
-#   alone; on Windows only the nightly run, or one by hand with `windows_full`, runs all of that
-#   tier, and the others its Windows set (tools/ci/gpu-windows-queue.txt).
-# `ubuntu-latest` and `windows-latest`, the checks main requires, are one job each that
-# passes when every job of its runner passed or had nothing to do; `macos-latest` is the same
-# for the Mac's jobs, and main does not require it.
+# - a pull request, and main after its merge, runs what the changed files ask for, on Linux, in a
+#   few minutes: the test files nearest the change (`tests near the change`), and in `linux checks`
+#   the format, zigame's build and its play tests, the compile for Windows and macOS, the tools'
+#   tests, the browser's compile and the docs;
+# - every night, and by hand, everything runs: both tiers of tests on Linux and Windows, the core
+#   tier on a Mac, each system's zigame with what runs on it, the benches and the fuzzers. What fails
+#   there is fixed, or its change taken back, before anything else merges, and no release is built
+#   from a commit whose GPU tier did not pass (tools/ci/release_gate.sh).
+# A large change gets all of it before its merge: `gh workflow run ci.yml --ref <branch>`, or the GPU
+# tier alone with `-f gpu_only=true`. On Windows a run by hand takes the tests of Windows' own code
+# (tools/ci/gpu-windows-own.txt), and the whole GPU tier with `-f windows_full=true`.
+# `ubuntu-latest` and `windows-latest`, the checks main requires, are one job each that passes when
+# every job of its runner passed or had nothing to do. A pull request has no Windows job, and GitHub
+# counts a required check that was skipped as passed.
 on:
   push:
     branches: [main]
   pull_request:
-  merge_group:
   schedule:
-    - cron: "23 5 * * *"
+    # GitHub starts a scheduled run late, by 5.5 to 8 hours on five nights in December 2026, and one
+    # that starts in the day takes the runners the pull requests wait for: hence this early hour.
+    - cron: "17 1 * * *"
   workflow_dispatch:
     inputs:
       gpu_only:
@@ -35,7 +30,7 @@ on:
         type: boolean
         default: false
       windows_full:
-        description: Run all of the GPU tier on Windows, as the nightly run does, not only its Windows set
+        description: Run all of the GPU tier on Windows, as the nightly run does, not only the tests of Windows' own code
         type: boolean
         default: false
 
@@ -43,18 +38,14 @@ permissions:
   contents: read
 
 # A new push to a pull request cancels the run of its old one. Any other run has a group of its own.
-# After a merge, the jobs that take long (the GPU tier, the Mac's) wait for the ones of the merge
-# before, and a newer merge's replace those still waiting (their `concurrency`): the newest commit is
-# always checked, and a row of merges never takes every runner from the pull requests behind it.
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 jobs:
   # Which checks this change needs, from the paths it changes against its base
   # (tools/ci/changes.sh, whose table docs/TESTING.md -> "CI" lists), what this kind of run does
-  # with them (tools/ci/modes.sh), and the shards of each tier (tools/ci/plan.sh over
-  # `tools/graph plan`).
+  # with them (tools/ci/modes.sh), and which tests it runs (tools/ci/plan.sh over `tools/graph plan`).
   changes:
     name: changes
     runs-on: ubuntu-latest
@@ -62,62 +53,41 @@ jobs:
     # The graph is built for any x86-64 CPU: its cache is restored on runners of other CPUs.
     env:
       ZIGAME_GRAPH_CPU: baseline
-    # `actions: read` lets tools/ci/tested.sh list this workflow's merge-queue runs, and
-    # tools/ci/caches.sh the caches main has.
+    # `actions: read` lets tools/ci/caches.sh list the caches main has.
     permissions:
       contents: read
       actions: read
     outputs:
-      # A push of a commit the merge queue tested whose runner is missing a cache: the core tier's
-      # jobs, the Linux checks and Windows' binary build what they build, and run no test.
-      build_only: ${{ steps.modes.outputs.build_only }}
+      # The tests near the change: whether there are any, how many, and their -Dtest-filter flags.
+      near: ${{ steps.plan.outputs.near || 'false' }}
+      near_tests: ${{ steps.plan.outputs.near_tests }}
+      near_filters: ${{ steps.plan.outputs.near_filters }}
+      # The `linux checks` job, and what it runs.
       checks: ${{ steps.modes.outputs.checks }}
+      binary: ${{ steps.modes.outputs.binary }}
       docs: ${{ steps.modes.outputs.docs }}
       tools: ${{ steps.modes.outputs.tools }}
+      rest: ${{ steps.modes.outputs.rest }}
       web: ${{ steps.modes.outputs.web }}
-      binary: ${{ steps.modes.outputs.binary }}
-      play: ${{ steps.modes.outputs.play }}
-      mac_check: ${{ steps.modes.outputs.mac_check }}
-      bench: ${{ steps.modes.outputs.bench }}
-      windows_binary: ${{ steps.modes.outputs.windows_binary }}
-      macos_binary: ${{ steps.modes.outputs.macos_binary }}
+      # The nightly run's: the core tier, Windows' and the Mac's checks, the benches and the fuzzers.
+      everything: ${{ steps.modes.outputs.everything }}
+      linux_matrix: ${{ steps.plan.outputs.linux_matrix || '{"include":[]}' }}
+      windows_matrix: ${{ steps.plan.outputs.windows_matrix || '{"include":[]}' }}
+      macos_matrix: ${{ steps.plan.outputs.macos_matrix || '{"include":[]}' }}
+      # The whole GPU tier on a software GPU.
+      gpu: ${{ steps.modes.outputs.gpu }}
+      # Which runners' caches this run saves.
       save_linux: ${{ steps.modes.outputs.save_linux }}
       save_windows: ${{ steps.modes.outputs.save_windows }}
       save_macos: ${{ steps.modes.outputs.save_macos }}
-      # The whole GPU tier on a software GPU, and the part of it nearest the change.
-      gpu: ${{ steps.modes.outputs.gpu }}
-      affected: ${{ steps.plan.outputs.affected || 'false' }}
-      affected_matrix: ${{ steps.plan.outputs.affected_matrix || '{"include":[]}' }}
-      linux: ${{ steps.plan.outputs.linux || 'false' }}
-      linux_matrix: ${{ steps.plan.outputs.linux_matrix || '{"include":[]}' }}
-      windows: ${{ steps.plan.outputs.windows || 'false' }}
-      windows_matrix: ${{ steps.plan.outputs.windows_matrix || '{"include":[]}' }}
-      macos: ${{ steps.plan.outputs.macos || 'false' }}
-      macos_matrix: ${{ steps.plan.outputs.macos_matrix || '{"include":[]}' }}
-      # The targets to fuzz, by name, or `all`.
-      fuzz: ${{ steps.plan.outputs.fuzz_fuzz }}
-      fuzz_iterations: ${{ steps.modes.outputs.fuzz_iterations }}
     steps:
       # The commit and the one before it, for the diff; the graph reads the tree.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
 
-      # When the merge queue merges, main becomes the commit its run just tested. Only a push
-      # whose commit has a successful merge_group run of this workflow says `tested=true`; any
-      # other event, run or answer, and a failed call, runs everything (tools/ci/tested_test.sh).
-      - name: Did the merge queue test this commit?
-        id: tested
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash tools/ci/tested.sh >> "$GITHUB_OUTPUT"
-
-      # Four at a time: one after another they took half a minute, which every job waits for.
-      - name: Test the table, the modes, the plan, the retry and the other scripts
-        if: steps.tested.outputs.tested != 'true'
-        run: printf '%s\n' tools/ci/*_test.sh | xargs -P 4 -n 1 bash
-
       # The files this run's commits change. A push may bring several commits: all since main's last.
+      # The nightly run and one by hand change nothing, which needs everything.
       - name: Pick the checks
         id: pick
         env:
@@ -126,16 +96,26 @@ jobs:
         run: |
           : > changed.txt
           case "$EVENT" in
-            pull_request | merge_group) git diff --no-renames --name-only HEAD^1 HEAD > changed.txt ;;
+            pull_request) git diff --no-renames --name-only HEAD^1 HEAD > changed.txt ;;
             push)
               if git fetch -q --depth=1 origin "$BEFORE"; then git diff --no-renames --name-only "$BEFORE" HEAD > changed.txt
               else echo "no commit '$BEFORE' to compare with, so everything runs"; fi
               ;;
           esac
-          echo "light=$(bash tools/ci/changes.sh --light < changed.txt)" | tee -a "$GITHUB_OUTPUT"
           bash tools/ci/changes.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
 
-      - name: Which caches is main missing?
+      # The scripts' own tests take half a minute, which every job waits for: they run when a script
+      # or a workflow changed. The five named here also read files outside tools/ and .github/ (a test
+      # file's name, a fuzz target, the packaging page), so those run every time.
+      - name: Test the scripts that pick and run the checks
+        env:
+          FULL: ${{ steps.pick.outputs.full }}
+        run: |
+          tests=(tools/ci/{fuzz,gpu_windows_own,plan,release_flags,release_runtime}_test.sh)
+          if [ "$FULL" = true ] || grep -qE '^(tools|\.github)/' changed.txt; then tests=(tools/ci/*_test.sh); fi
+          printf '%s\n' "${tests[@]}" | xargs -P 4 -n 1 bash
+
+      - name: Is main missing the cache pull requests use?
         id: caches
         if: github.ref == 'refs/heads/main'
         env:
@@ -149,23 +129,19 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
-          FORK: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository }}
           GPU_ONLY: ${{ inputs.gpu_only || false }}
-          TESTED: ${{ steps.tested.outputs.tested }}
-          LIGHT: ${{ steps.pick.outputs.light }}
           FULL: ${{ steps.pick.outputs.full }}
-          CORE: ${{ steps.pick.outputs.core }}
-          SRC: ${{ steps.pick.outputs.src }}
+          NEAR: ${{ steps.pick.outputs.near }}
+          BINARY: ${{ steps.pick.outputs.binary }}
           DOCS: ${{ steps.pick.outputs.docs }}
           TOOLS: ${{ steps.pick.outputs.tools }}
+          REST: ${{ steps.pick.outputs.rest }}
           WEB: ${{ steps.pick.outputs.web }}
           FILL_LINUX: ${{ steps.caches.outputs.fill_linux || 'false' }}
-          FILL_WINDOWS: ${{ steps.caches.outputs.fill_windows || 'false' }}
-          FILL_MACOS: ${{ steps.caches.outputs.fill_macos || 'false' }}
         run: |
           bash tools/ci/modes.sh | tee modes.txt
           cat modes.txt >> "$GITHUB_OUTPUT"
-          if grep -qxE '(linux|windows|macos|affected|fuzz)=(all|changed)' modes.txt; then echo plan=true; else echo plan=false; fi >> "$GITHUB_OUTPUT"
+          if grep -qxE 'near=(all|changed)|everything=true' modes.txt; then echo plan=true; else echo plan=false; fi >> "$GITHUB_OUTPUT"
 
       - name: Restore the graph
         id: graph
@@ -179,37 +155,22 @@ jobs:
         if: steps.modes.outputs.plan == 'true'
         run: tools/zig_bump.sh
 
-      - name: Plan the shards
+      # Someone waits for the tests near a change: one job runs, in the order of their distance from it,
+      # as many as four processes finish in two minutes. Nobody waits for the core tier's: two jobs a
+      # runner. The times are each runner's own: on a GPU machine other files are the slow ones.
+      - name: Plan the tests
         id: plan
         if: steps.modes.outputs.plan == 'true'
         env:
-          LINUX: ${{ steps.modes.outputs.linux }}
-          WINDOWS: ${{ steps.modes.outputs.windows }}
-          MACOS: ${{ steps.modes.outputs.macos }}
-          AFFECTED: ${{ steps.modes.outputs.affected }}
-          FUZZ: ${{ steps.modes.outputs.fuzz }}
-          BUILD_ONLY: ${{ steps.modes.outputs.build_only }}
-          MERGE: ${{ github.event_name == 'merge_group' }}
-        # Each job runs its list in shards on all of its runner's cores, the slowest tests dealt out
-        # first (`-Dtest-jobs`: docs/TESTING.md -> "Shards"). Someone waits for the merge queue, so
-        # it splits the tier until its slowest test file, minutes long, is what a job waits for.
-        # Elsewhere two jobs a runner are enough, and one for a change that reaches half the tier or
-        # less (2,700 named tests): every job more is one more setup and one more compile of the same
-        # binary. The times are each runner's own: on a GPU machine other files are the slow ones.
+          NEAR: ${{ steps.modes.outputs.near }}
+          CORE: ${{ steps.modes.outputs.everything == 'true' && 'all' || 'none' }}
         run: |
           lavapipe=tools/test_runner/slow-tests-lavapipe.tsv warp=tools/test_runner/slow-tests-warp.tsv
-          linux_shards="2 --shard-tests 2700" windows_shards="2 --shard-tests 2700"
-          if [ "$MERGE" = true ]; then linux_shards=3 windows_shards=4; fi
-          # A run that only fills the caches compiles the binary once.
-          if [ "$BUILD_ONLY" = true ]; then linux_shards=1 windows_shards=1; fi
           {
-            # shellcheck disable=SC2086 # a number, and an option with its own
-            bash tools/ci/plan.sh linux "$LINUX" --shards $linux_shards --weights $lavapipe < changed.txt
-            # shellcheck disable=SC2086
-            bash tools/ci/plan.sh windows "$WINDOWS" --shards $windows_shards --weights $warp < changed.txt
-            bash tools/ci/plan.sh macos "$MACOS" --shards 2 --shard-tests 2700 --weights $lavapipe < changed.txt
-            bash tools/ci/plan.sh affected "$AFFECTED" --tier engine --weights $lavapipe --shards 2 --procs 4 --budget 150 < changed.txt
-            bash tools/ci/plan.sh fuzz "$FUZZ" --shards 1 < changed.txt
+            bash tools/ci/plan.sh near "$NEAR" --tier all --shards 1 --procs 4 --budget 120 --weights $lavapipe < changed.txt
+            bash tools/ci/plan.sh linux "$CORE" --shards 2 --weights $lavapipe
+            bash tools/ci/plan.sh windows "$CORE" --shards 2 --weights $warp
+            bash tools/ci/plan.sh macos "$CORE" --shards 2 --weights $lavapipe
           } >> "$GITHUB_OUTPUT"
 
       - name: Save the graph
@@ -220,16 +181,153 @@ jobs:
           key: zig-graph-baseline-${{ hashFiles('.zigversion', 'tools/graph', 'tools/code_graph/*.zig') }}
         continue-on-error: true
 
-  # One shard of the core tier's test binary (`zig build test:core` with the shard's filters),
-  # or `zig build test:rest`: the release tools', perf-check's and the server's tests.
-  core-linux:
-    name: core ubuntu ${{ matrix.name }}
+  # The tests nearest the change, of both tiers in one binary (`test:engine`), on Mesa's software
+  # Vulkan driver, lavapipe: the changed files' own tests first, then the files that import one, as
+  # `changes` planned them. No test starts after two minutes (`-Dtest-seconds`), as one nobody has
+  # timed may be slow; the last step says which files had tests left, for the nightly run.
+  # ZIGAME_ADAPTER=software takes lavapipe and fails a GPU test when there is none, where it would
+  # skip; SDL's offscreen video gives the HUD and the editor's panes the window they draw through.
+  near:
+    name: tests near the change
     needs: changes
-    if: needs.changes.outputs.linux == 'true'
+    if: needs.changes.outputs.near == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      SAVE_CACHES: ${{ needs.changes.outputs.save_linux }}
+      ZIGAME_ADAPTER: software
+      ZIGAME_BACKEND: vulkan
+      SDL_VIDEO_DRIVER: offscreen
+      # lavapipe filters an 8-bit texture in 8-bit fixed point by default, and FXAA's edge search
+      # and gate 22's toon bands then land a few pixels differently from a GPU's: filtering in
+      # float, as a GPU does, draws the recorded pictures (docs/TESTING.md -> "CI").
+      GALLIVM_PERF: no_aos_sampling
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Mesa's software Vulkan driver (lavapipe)
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update -qq
+          sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1
+
+      - id: zig
+        uses: ./.github/actions/zig-setup
+
+      # `-j4` runs the four processes at once: unasked, zig build runs one step fewer than the cores.
+      # retry.sh stops a run that goes silent after 20 minutes, and prints every process still alive.
+      - name: The ${{ needs.changes.outputs.near_tests }} tests nearest the change
+        timeout-minutes: 22
+        env:
+          FILTERS: ${{ needs.changes.outputs.near_filters }}
+        run: |
+          # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
+          bash tools/ci/retry.sh --hang-after 1200 zig build test:engine --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-seconds=120 -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
+
+      - name: Test times
+        if: ${{ !cancelled() }}
+        run: bash tools/ci/test_times.sh "$RUNNER_TEMP/test-times"
+
+  # Everything else a change can need, on Linux, what fails most often first. It saves Linux's build
+  # cache, so on the runs that save it (tools/ci/modes.sh) it builds all of this.
+  linux:
+    name: linux checks
+    needs: changes
+    if: needs.changes.outputs.checks == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: zig
+        uses: ./.github/actions/zig-setup
+        with:
+          save: ${{ needs.changes.outputs.save_linux }}
+
+      - name: Format check
+        run: zig fmt --check build.zig src/ game/ tools/
+
+      # The harness (docs/TESTING.md). Building the binary is what makes the next steps possible:
+      # `zigame test` runs each template's tests/*.lua play tests, and the replay check proves the
+      # simulation is deterministic. This job has no GPU adapter, so the pixel and golden assertions
+      # inside those tests SKIP with a reason rather than fail, as on a developer's machine without one.
+      - name: Build the zigame binary
+        if: needs.changes.outputs.binary == 'true'
+        timeout-minutes: 30
+        run: bash tools/ci/retry.sh zig build ${{ steps.zig.outputs.flags }}
+
+      - name: Play tests, the Phase 13 gate and determinism
+        if: needs.changes.outputs.binary == 'true'
+        timeout-minutes: 25
+        run: bash tools/ci/harness.sh zig-out/bin/zigame
+
+      # The code only Windows compiles, up to the compiler's errors and no further. Linux's pkg-config
+      # knows nothing of Windows' libraries, so the build finds none.
+      - name: Windows compile check (zigame)
+        if: needs.changes.outputs.binary == 'true'
+        timeout-minutes: 20
+        env:
+          PKG_CONFIG: zigame-no-pkg-config
+        run: bash tools/ci/retry.sh zig build check -Dtarget=x86_64-windows-gnu --summary all
+
+      # The core tier's tests compiled and linked for aarch64-macos (docs/RENDERING.md -> "The
+      # surface, per platform"): no Mac and no Apple SDK needed.
+      - name: macOS compile check (core tier, aarch64-macos)
+        if: needs.changes.outputs.binary == 'true'
+        timeout-minutes: 20
+        run: bash tools/ci/retry.sh zig build mac-check --summary all
+
+      # The core stays free of everything a browser lacks. Compiles src/core_web.zig for
+      # wasm32-freestanding and asserts the artefact imports NOTHING — no libc, no WASI, no JS
+      # glue. The assertion is a Zig test over the emitted bytes, so this needs no Node, no
+      # browser and no second toolchain; it prints the size of the wasm. docs/WEB.md says what
+      # is covered. On a real regression the error names the std file that freestanding lacks —
+      # re-run locally with `-freference-trace=25` and the trace names ours.
+      - name: Browser-clean core (wasm32-freestanding)
+        if: needs.changes.outputs.web == 'true'
+        timeout-minutes: 15
+        run: bash tools/ci/retry.sh zig build web-check --summary all
+
+      # `test:rest` is `test:tools` with perf-check's and the server's tests.
+      - name: ${{ needs.changes.outputs.rest == 'true' && 'Tools, perf-check and server tests' || 'Tools tests' }}
+        if: needs.changes.outputs.tools == 'true' || needs.changes.outputs.rest == 'true'
+        timeout-minutes: 22
+        env:
+          STEP: ${{ needs.changes.outputs.rest == 'true' && 'test:rest' || 'test:tools' }}
+        run: bash tools/ci/retry.sh --hang-after 1200 zig build "$STEP" --summary new ${{ steps.zig.outputs.flags }}
+
+      # The release tools run as a release would run them. `changelog -- check` validates
+      # CHANGELOG.md's shape (the "commits not in it yet" count is information: this clone is
+      # shallow). `docs-site` renders every docs/*.md, README, AGENTS.md, CHANGELOG.md and the
+      # component reference, reads the output back and fails on any broken link or anchor.
+      # Nothing here uploads it.
+      - name: Changelog and docs site
+        if: needs.changes.outputs.docs == 'true'
+        timeout-minutes: 15
+        run: |
+          bash tools/ci/retry.sh zig build changelog -- check &&
+            bash tools/ci/retry.sh zig build docs-site
+
+      - name: Benches (counts gated, timings printed)
+        if: needs.changes.outputs.everything == 'true'
+        timeout-minutes: 20
+        run: bash tools/ci/bench.sh zig-out/bin/zigame
+
+      - if: ${{ !cancelled() && needs.changes.outputs.save_linux == 'true' }}
+        uses: ./.github/actions/zig-save
+        with:
+          pkg-key: ${{ steps.zig.outputs.pkg-key }}
+          pkg-hit: ${{ steps.zig.outputs.pkg-hit }}
+          cache-key: ${{ steps.zig.outputs.cache-key }}
+          fetched: ${{ steps.zig.outputs.fetched }}
+
+  # ─── Every night, and by hand ──────────────────────────────────────────────
+
+  # One shard of the core tier's test binary (`zig build test:core` with the shard's filters).
+  core-linux:
+    name: core ubuntu ${{ matrix.name }}
+    needs: changes
+    if: needs.changes.outputs.everything == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.linux_matrix) }}
@@ -238,38 +336,24 @@ jobs:
 
       - id: zig
         uses: ./.github/actions/zig-setup
-        with:
-          cache: ${{ matrix.kind }}
 
       # Twice on a Windows runner `zig build test` went silent until the step's timeout, and it
       # never hangs on a developer's machine: so a shard that passes 20 minutes has every zig,
       # build-runner and test process still alive printed with its command line, and fails.
-      - name: ${{ format('{0}{1}', needs.changes.outputs.build_only == 'true' && '(build only) ' || '', matrix.kind == 'core' && format('Core tests, shard {0} ({1} tests)', matrix.name, matrix.tests) || 'The release tools, perf-check and server tests') }}
+      - name: Core tests, shard ${{ matrix.name }} (${{ matrix.tests }} tests)
         timeout-minutes: 22
         env:
           FILTERS: ${{ matrix.filters }}
-          STEP: ${{ matrix.kind == 'core' && 'test:core' || 'test:rest' }}
-          BUILD_ONLY: ${{ needs.changes.outputs.build_only }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1200 zig build "$STEP" --summary new $FILTERS -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dbuild-only="$BUILD_ONLY" ${{ steps.zig.outputs.flags }}
-
-      - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && (matrix.kind == 'rest' || startsWith(matrix.name, '1/')) }}
-        uses: ./.github/actions/zig-save
-        with:
-          pkg-key: ${{ steps.zig.outputs.pkg-key }}
-          pkg-hit: ${{ steps.zig.outputs.pkg-hit }}
-          cache-key: ${{ steps.zig.outputs.cache-key }}
-          fetched: ${{ steps.zig.outputs.fetched }}
+          bash tools/ci/retry.sh --hang-after 1200 zig build test:core --summary new $FILTERS -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv ${{ steps.zig.outputs.flags }}
 
   core-windows:
     name: core windows ${{ matrix.name }}
     needs: changes
-    if: needs.changes.outputs.windows == 'true'
+    if: needs.changes.outputs.everything == 'true'
     runs-on: windows-latest
     timeout-minutes: 35
-    env:
-      SAVE_CACHES: ${{ needs.changes.outputs.save_windows }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.windows_matrix) }}
@@ -297,29 +381,17 @@ jobs:
 
       - id: zig
         uses: ./.github/actions/zig-setup
-        with:
-          cache: ${{ matrix.kind }}
 
-      - name: ${{ format('{0}{1}', needs.changes.outputs.build_only == 'true' && '(build only) ' || '', matrix.kind == 'core' && format('Core tests, shard {0} ({1} tests)', matrix.name, matrix.tests) || 'The release tools, perf-check and server tests') }}
+      - name: Core tests, shard ${{ matrix.name }} (${{ matrix.tests }} tests)
         timeout-minutes: 27
         shell: bash
         env:
           FILTERS: ${{ matrix.filters }}
-          STEP: ${{ matrix.kind == 'core' && 'test:core' || 'test:rest' }}
-          BUILD_ONLY: ${{ needs.changes.outputs.build_only }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1500 zig build "$STEP" --summary new $FILTERS -Dtest-weights=tools/test_runner/slow-tests-warp.tsv -Dbuild-only="$BUILD_ONLY" ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 1500 zig build test:core --summary new $FILTERS -Dtest-weights=tools/test_runner/slow-tests-warp.tsv ${{ steps.zig.outputs.flags }}
 
-      - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && (matrix.kind == 'rest' || startsWith(matrix.name, '1/')) }}
-        uses: ./.github/actions/zig-save
-        with:
-          pkg-key: ${{ steps.zig.outputs.pkg-key }}
-          pkg-hit: ${{ steps.zig.outputs.pkg-hit }}
-          cache-key: ${{ steps.zig.outputs.cache-key }}
-          fetched: ${{ steps.zig.outputs.fetched }}
-
-  # The same shards on an arm64 Mac, on main after a merge and nightly, where the code under `builtin.os.tag == .macos` and the
+  # The same shards on an arm64 Mac, where the code under `builtin.os.tag == .macos` and the
   # tests that run only on a Mac run: the ad-hoc codesign of a launcher copy, the updater's real
   # `codesign --verify`, the folders in ~/Library, a disk that ignores case (docs/TESTING.md ->
   # "CI"). A Mac has no `timeout` command; tools/ci/retry.sh keeps the hang's clock itself.
@@ -327,14 +399,9 @@ jobs:
   core-macos:
     name: core macos ${{ matrix.name }}
     needs: changes
-    if: needs.changes.outputs.macos == 'true'
+    if: needs.changes.outputs.everything == 'true'
     runs-on: macos-latest
     timeout-minutes: 50
-    # After a merge: behind the merge before's, and replaced by a newer one's while it waits.
-    concurrency:
-      group: ${{ github.event_name == 'push' && format('main-core-macos-{0}', matrix.name) || format('core-macos-{0}-{1}', github.run_id, matrix.name) }}
-    env:
-      SAVE_CACHES: ${{ needs.changes.outputs.save_macos }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.macos_matrix) }}
@@ -343,46 +410,29 @@ jobs:
 
       - id: zig
         uses: ./.github/actions/zig-setup
-        with:
-          cache: ${{ matrix.kind }}
 
-      - name: ${{ matrix.kind == 'core' && format('Core tests, shard {0} ({1} tests)', matrix.name, matrix.tests) || 'The release tools, perf-check and server tests' }}
+      - name: Core tests, shard ${{ matrix.name }} (${{ matrix.tests }} tests)
         timeout-minutes: 42
         env:
           FILTERS: ${{ matrix.filters }}
-          STEP: ${{ matrix.kind == 'core' && 'test:core' || 'test:rest' }}
         run: |
           # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 2400 zig build "$STEP" --summary new $FILTERS -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv ${{ steps.zig.outputs.flags }}
+          bash tools/ci/retry.sh --hang-after 2400 zig build test:core --summary new $FILTERS -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv ${{ steps.zig.outputs.flags }}
 
-      - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' && (matrix.kind == 'rest' || startsWith(matrix.name, '1/')) }}
-        uses: ./.github/actions/zig-save
-        with:
-          pkg-key: ${{ steps.zig.outputs.pkg-key }}
-          pkg-hit: ${{ steps.zig.outputs.pkg-hit }}
-          cache-key: ${{ steps.zig.outputs.cache-key }}
-          fetched: ${{ steps.zig.outputs.fetched }}
-
-  # The whole GPU tier, `zig build test:all`, on a software GPU, on main after a merge, every night and
-  # by hand: Mesa's lavapipe here, WARP on Windows.
-  # ZIGAME_ADAPTER=software takes that adapter even beside a real one, and fails every GPU test
-  # when there is none instead of skipping them; SDL's offscreen video gives the HUD and the
-  # editor's panes the window they draw through. Six jobs split the binary's 24 shards, four
-  # processes each (`-Dtest-part`); the first compiles the browser game too, so the six are
-  # all of `test:all`. `-j4` runs a job's four shards at once: unasked, zig build runs one step
-  # fewer than the cores, and a four-core runner ran its fourth shard after the other three.
-  # They restore the checks job's build cache (Jolt, SDL, Lua) and save none.
+  # The whole GPU tier, `zig build test:all`, on a software GPU: Mesa's lavapipe here, WARP on
+  # Windows (the settings are `tests near the change`'s). Six jobs split the binary's 24 shards, four
+  # processes each (`-Dtest-part`); the first compiles the browser game too, so the six are all of
+  # `test:all`. Three at a time, here and on Windows, so that a run never takes all twenty of the
+  # runners pull requests wait for.
   gpu-linux:
     name: gpu ubuntu ${{ matrix.part }}
     needs: changes
     if: needs.changes.outputs.gpu == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 65
-    # After a merge: behind the merge before's, and replaced by a newer one's while it waits.
-    concurrency:
-      group: ${{ github.event_name == 'push' && format('main-gpu-linux-{0}', matrix.part) || format('gpu-linux-{0}-{1}', github.run_id, matrix.part) }}
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
         include:
           - { part: 1/6, step: "test:all" }
@@ -395,9 +445,6 @@ jobs:
       ZIGAME_ADAPTER: software
       ZIGAME_BACKEND: vulkan
       SDL_VIDEO_DRIVER: offscreen
-      # lavapipe filters an 8-bit texture in 8-bit fixed point by default, and FXAA's edge search
-      # and gate 22's toon bands then land a few pixels differently from a GPU's: filtering in
-      # float, as a GPU does, draws the recorded pictures (docs/TESTING.md -> "CI").
       GALLIVM_PERF: no_aos_sampling
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -409,8 +456,6 @@ jobs:
 
       - id: zig
         uses: ./.github/actions/zig-setup
-        with:
-          cache: checks
 
       # The shards are dealt by what each file costs on lavapipe, not on a GPU machine
       # (tools/test_runner/slow-tests-lavapipe.tsv).
@@ -434,69 +479,24 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # The merge queue's part of the GPU tier: the test files nearest the change, by the imports
-  # between them, that two jobs of four processes run in 150 seconds each by lavapipe's measured
-  # times (`changes` plans them, and its log names what they leave out). `gpu-linux` runs all of the
-  # tier on main right after the merge.
-  gpu-affected:
-    name: gpu affected ${{ matrix.name }}
-    needs: changes
-    if: needs.changes.outputs.affected == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.changes.outputs.affected_matrix) }}
-    env:
-      ZIGAME_ADAPTER: software
-      ZIGAME_BACKEND: vulkan
-      SDL_VIDEO_DRIVER: offscreen
-      GALLIVM_PERF: no_aos_sampling
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Mesa's software Vulkan driver (lavapipe)
-        run: |
-          sudo apt-get -o Acquire::Retries=3 update -qq
-          sudo apt-get -o Acquire::Retries=3 install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1
-
-      - id: zig
-        uses: ./.github/actions/zig-setup
-        with:
-          cache: checks
-
-      - name: GPU tests nearest the change, ${{ matrix.name }} (${{ matrix.tests }} tests)
-        timeout-minutes: 22
-        env:
-          FILTERS: ${{ matrix.filters }}
-        run: |
-          # shellcheck disable=SC2086 # one -Dtest-filter=<word> per word
-          bash tools/ci/retry.sh --hang-after 1200 zig build test:engine --summary new -j4 -Dtest-jobs=4 $FILTERS -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv -Dtest-times="$RUNNER_TEMP/test-times" ${{ steps.zig.outputs.flags }}
-
-      - name: Test times
-        if: ${{ !cancelled() }}
-        run: bash tools/ci/test_times.sh "$RUNNER_TEMP/test-times"
-
-  # WARP draws about eight times slower than lavapipe, so on Windows a push to main and a run by
-  # hand run one job of the tier's tests whose code is Windows' own
-  # (tools/ci/gpu-windows-queue.txt), in Windows' own windows; the nightly run, and a run by hand
-  # with `windows_full`, run all of the tier in ten jobs of three shards, dealt by what each file
-  # costs on WARP (tools/test_runner/slow-tests-warp.tsv), with SDL's offscreen driver, as on
-  # Linux. Three shards, not four: four ran a runner out of memory. The slowest jobs are the ones
-  # with editor.gate16_tests and editor.chrome_tests, single files of nearly two hours there.
+  # WARP draws about eight times slower than lavapipe, so on Windows a run by hand runs one job of
+  # the tier's tests whose code is Windows' own (tools/ci/gpu-windows-own.txt), in Windows' own
+  # windows; the nightly run, and a run by hand with `windows_full`, run all of the tier in ten jobs
+  # of three shards, dealt by what each file costs on WARP (tools/test_runner/slow-tests-warp.tsv),
+  # with SDL's offscreen driver, as on Linux. Three shards, not four: four ran a runner out of
+  # memory. The slowest jobs are the ones with editor.gate16_tests and editor.chrome_tests, single
+  # files of nearly two hours there.
   gpu-windows:
     name: gpu windows ${{ matrix.part }}
     needs: changes
     if: needs.changes.outputs.gpu == 'true'
     runs-on: windows-latest
-    timeout-minutes: ${{ matrix.part == 'queue' && 45 || 200 }}
-    # After a merge: behind the merge before's, and replaced by a newer one's while it waits.
-    concurrency:
-      group: ${{ github.event_name == 'push' && format('main-gpu-windows-{0}', matrix.part) || format('gpu-windows-{0}-{1}', github.run_id, matrix.part) }}
+    timeout-minutes: ${{ matrix.part == 'own' && 45 || 200 }}
     strategy:
       fail-fast: false
+      max-parallel: 3
       matrix:
-        include: ${{ fromJSON((github.event_name == 'schedule' || inputs.windows_full) && '[{"part":"1/10","step":"test:all"},{"part":"2/10","step":"test:engine"},{"part":"3/10","step":"test:engine"},{"part":"4/10","step":"test:engine"},{"part":"5/10","step":"test:engine"},{"part":"6/10","step":"test:engine"},{"part":"7/10","step":"test:engine"},{"part":"8/10","step":"test:engine"},{"part":"9/10","step":"test:engine"},{"part":"10/10","step":"test:engine"}]' || '[{"part":"queue","step":"test:engine"}]') }}
+        include: ${{ fromJSON((github.event_name == 'schedule' || inputs.windows_full) && '[{"part":"1/10","step":"test:all"},{"part":"2/10","step":"test:engine"},{"part":"3/10","step":"test:engine"},{"part":"4/10","step":"test:engine"},{"part":"5/10","step":"test:engine"},{"part":"6/10","step":"test:engine"},{"part":"7/10","step":"test:engine"},{"part":"8/10","step":"test:engine"},{"part":"9/10","step":"test:engine"},{"part":"10/10","step":"test:engine"}]' || '[{"part":"own","step":"test:engine"}]') }}
     env:
       ZIGAME_ADAPTER: software
       ZIGAME_BACKEND: d3d12
@@ -520,18 +520,16 @@ jobs:
 
       - id: zig
         uses: ./.github/actions/zig-setup
-        with:
-          cache: checks
 
-      - name: GPU tests, ${{ matrix.part == 'queue' && 'the Windows set' || format('part {0}', matrix.part) }}
-        timeout-minutes: ${{ matrix.part == 'queue' && 35 || 185 }}
+      - name: GPU tests, ${{ matrix.part == 'own' && 'Windows'' own code' || format('part {0}', matrix.part) }}
+        timeout-minutes: ${{ matrix.part == 'own' && 35 || 185 }}
         shell: bash
         env:
           STEP: ${{ matrix.step }}
           PART: ${{ matrix.part }}
         run: |
-          if [ "$PART" = queue ]; then
-            mapfile -t chosen < <(grep -v '^#' tools/ci/gpu-windows-queue.txt | grep . | sed 's/^/-Dtest-filter=/')
+          if [ "$PART" = own ]; then
+            mapfile -t chosen < <(grep -v '^#' tools/ci/gpu-windows-own.txt | grep . | sed 's/^/-Dtest-filter=/')
             set -- -j4 -Dtest-jobs=4 "${chosen[@]}"
             hang=1800
           else
@@ -554,155 +552,48 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
-  # Everything else on Linux: the format, the docs, the browser and macOS compiles, the tools'
-  # tests when no `rest` shard ran them, and the binary with what runs on it.
-  linux:
-    name: linux checks
-    needs: changes
-    if: needs.changes.outputs.checks == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    env:
-      SAVE_CACHES: ${{ needs.changes.outputs.save_linux }}
-      # A commit the merge queue tested: what builds here is for the cache and the benches.
-      BUILD_ONLY: ${{ needs.changes.outputs.build_only }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - id: zig
-        uses: ./.github/actions/zig-setup
-        with:
-          cache: checks
-
-      - name: Format check
-        if: env.BUILD_ONLY != 'true'
-        run: zig fmt --check build.zig src/ game/ tools/
-
-      # The release tools' tests on their own, when no `rest` shard runs them.
-      - name: Tools tests
-        if: needs.changes.outputs.tools == 'true' && needs.changes.outputs.linux != 'true'
-        timeout-minutes: 15
-        run: bash tools/ci/retry.sh zig build test:tools --summary all -Dbuild-only="$BUILD_ONLY"
-
-      # The core stays free of everything a browser lacks. Compiles src/core_web.zig for
-      # wasm32-freestanding and asserts the artefact imports NOTHING — no libc, no WASI, no JS
-      # glue. The assertion is a Zig test over the emitted bytes, so this needs no Node, no
-      # browser and no second toolchain; it prints the size of the wasm. docs/WEB.md says what
-      # is covered. On a real regression the error names the std file that freestanding lacks —
-      # re-run locally with `-freference-trace=25` and the trace names ours.
-      - name: Browser-clean core (wasm32-freestanding)
-        if: needs.changes.outputs.web == 'true'
-        timeout-minutes: 15
-        run: bash tools/ci/retry.sh zig build web-check --summary all -Dbuild-only="$BUILD_ONLY"
-
-      # The core tier's tests compiled and linked for aarch64-macos (docs/RENDERING.md -> "The
-      # surface, per platform"): no Mac and no Apple SDK needed, so a change that breaks the
-      # macOS build of the core is caught here, before it lands.
-      - name: macOS compile check (core tier, aarch64-macos)
-        if: needs.changes.outputs.mac_check == 'true'
-        timeout-minutes: 20
-        run: bash tools/ci/retry.sh zig build mac-check --summary all
-
-      # The release tools. Their unit tests ran in a `rest` shard or `test:tools`; here the
-      # tools themselves run as a release would run them. `changelog -- check` validates
-      # CHANGELOG.md's shape (the "commits not in it yet" count is information: this clone is
-      # shallow). `docs-site` renders every docs/*.md, README, AGENTS.md, CHANGELOG.md and the
-      # component reference, reads the output back and fails on any broken link or anchor.
-      # Nothing here uploads it. After a tested merge the changelog tool is built, not run; the
-      # docs site's pages are what that step builds, so they are rendered and checked.
-      - name: Changelog and docs site
-        if: needs.changes.outputs.docs == 'true'
-        timeout-minutes: 15
-        run: |
-          bash tools/ci/retry.sh zig build changelog -Dbuild-only="$BUILD_ONLY" -- check &&
-            bash tools/ci/retry.sh zig build docs-site
-
-      # The harness (docs/TESTING.md). Building the binary is what makes the steps below
-      # possible: `zigame test` runs each template's tests/*.lua play tests, and the replay
-      # check proves the simulation is deterministic. The runner has no GPU adapter, so the
-      # pixel and golden assertions inside those tests SKIP with a reason rather than fail —
-      # the same behaviour a developer gets on a machine without one.
-      - name: Build the zigame binary
-        if: needs.changes.outputs.binary == 'true'
-        timeout-minutes: 30
-        run: bash tools/ci/retry.sh zig build ${{ steps.zig.outputs.flags }}
-
-      - name: Play tests, the Phase 13 gate and determinism
-        if: needs.changes.outputs.play == 'true'
-        timeout-minutes: 25
-        run: bash tools/ci/harness.sh zig-out/bin/zigame
-
-      - name: Benches (counts gated, timings printed)
-        if: needs.changes.outputs.bench == 'true'
-        timeout-minutes: 20
-        run: bash tools/ci/bench.sh zig-out/bin/zigame
-
-      - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' }}
-        uses: ./.github/actions/zig-save
-        with:
-          pkg-key: ${{ steps.zig.outputs.pkg-key }}
-          pkg-hit: ${{ steps.zig.outputs.pkg-hit }}
-          cache-key: ${{ steps.zig.outputs.cache-key }}
-          fetched: ${{ steps.zig.outputs.fetched }}
-
   # Fuzzing (docs/TESTING.md -> "Fuzzing"). The core shards already run every parser of a
-  # stranger's file over its corpus at the defaults. Here, from a printed seed (a finding is a
-  # (target, seed, iteration) triple anyone re-runs): before a merge, 1,000 variants of each target
-  # whose files import a changed file; on main after it, 5,000 of every target. The seed is fixed
-  # there (FUZZ_SEED, the harness's default), so a run fails only for
-  # what its change brought and a re-run gives the same answer; the nightly run takes its run
-  # number to reach new variants. The nightly run adds Zig's coverage-guided fuzzer
+  # stranger's file over its corpus at the defaults. Here, 5,000 variants of each target from a
+  # printed seed: a finding is a (target, seed, iteration) triple anyone re-runs. The nightly run
+  # takes its run number as the seed, to reach new variants; one by hand takes a fixed seed
+  # (the harness's default), so it fails only for what its branch brought and a re-run gives the
+  # same answer. The nightly run adds Zig's coverage-guided fuzzer
   # (`--fuzz` exists only off Windows on this pin), each target for the inputs
   # tools/ci/fuzz_budgets.txt gives it: measured so a runner three times slower than the machine
   # they were measured on ends the step in a third of its limit. Only a finding fails; a run
-  # still going at GUIDED_MINUTES stops with a warning. It is nightly, not in the merge queue:
-  # the instrumented build and the runs take far more than a few minutes, and what it finds is
-  # most often in code the pull request did not touch. Nothing is discarded: the output is
+  # still going at GUIDED_MINUTES stops with a warning. Nothing is discarded: the output is
   # printed on failure, with the input (corpus mode keeps it in ZIGAME_FUZZ_CURRENT, Zig's
   # fuzzer in .zig-cache/f/crash) and the command that runs it again.
   fuzz:
     name: fuzz
     needs: changes
-    if: needs.changes.outputs.fuzz != ''
+    if: needs.changes.outputs.everything == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: ${{ github.event_name == 'schedule' && 130 || 45 }}
-    env:
-      SAVE_CACHES: ${{ needs.changes.outputs.save_linux }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - id: zig
         uses: ./.github/actions/zig-setup
-        with:
-          cache: fuzz
 
       - name: Fuzz the parsers
         timeout-minutes: ${{ github.event_name == 'schedule' && 120 || 35 }}
         env:
-          TARGETS: ${{ needs.changes.outputs.fuzz }}
-          ITERATIONS: ${{ needs.changes.outputs.fuzz_iterations }}
+          TARGETS: all
+          ITERATIONS: 5000
           GUIDED: ${{ github.event_name == 'schedule' }}
-          FUZZ_SEED: ${{ contains(fromJSON('["pull_request", "merge_group", "push"]'), github.event_name) && '0x2160F022' || '' }}
+          FUZZ_SEED: ${{ github.event_name != 'schedule' && '0x2160F022' || '' }}
           GUIDED_MINUTES: 110
         run: bash tools/ci/fuzz.sh
 
-      - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' }}
-        uses: ./.github/actions/zig-save
-        with:
-          pkg-key: ${{ steps.zig.outputs.pkg-key }}
-          pkg-hit: ${{ steps.zig.outputs.pkg-hit }}
-          cache-key: ${{ steps.zig.outputs.cache-key }}
-          fetched: ${{ steps.zig.outputs.fetched }}
-
-  # Windows' binary and what runs on it, in the merge queue and nightly.
+  # What `linux checks` runs, on Windows: its binary with the play tests and the benches, and the
+  # tools', perf-check's and the server's tests. It saves Windows' build cache.
   windows:
-    name: windows binary
+    name: windows checks
     needs: changes
-    if: needs.changes.outputs.windows_binary == 'true'
+    if: needs.changes.outputs.everything == 'true'
     runs-on: windows-latest
-    timeout-minutes: 60
-    env:
-      SAVE_CACHES: ${{ needs.changes.outputs.save_windows }}
+    timeout-minutes: 90
     steps:
       - name: Real-time scanning off
         shell: pwsh
@@ -724,7 +615,7 @@ jobs:
       - id: zig
         uses: ./.github/actions/zig-setup
         with:
-          cache: checks
+          save: ${{ needs.changes.outputs.save_windows }}
 
       - name: Build the zigame binary
         timeout-minutes: 30
@@ -732,25 +623,21 @@ jobs:
         run: bash tools/ci/retry.sh zig build ${{ steps.zig.outputs.flags }}
 
       - name: Play tests, the Phase 13 gate and determinism
-        if: needs.changes.outputs.build_only != 'true'
         timeout-minutes: 25
         shell: bash
         run: bash tools/ci/harness.sh zig-out/bin/zigame.exe
 
+      - name: Tools, perf-check and server tests
+        timeout-minutes: 27
+        shell: bash
+        run: bash tools/ci/retry.sh --hang-after 1500 zig build test:rest --summary new ${{ steps.zig.outputs.flags }}
+
       - name: Benches (counts gated, timings printed)
-        if: needs.changes.outputs.build_only != 'true'
         timeout-minutes: 20
         shell: bash
         run: bash tools/ci/bench.sh zig-out/bin/zigame.exe ${{ steps.zig.outputs.flags }}
 
-      # What the benches build, the fixtures writer of the scale scene, for the cache.
-      - name: Build the benches' fixtures writer, not run
-        if: needs.changes.outputs.build_only == 'true'
-        timeout-minutes: 15
-        shell: bash
-        run: bash tools/ci/retry.sh zig build fixtures -Dbuild-only ${{ steps.zig.outputs.flags }}
-
-      - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' }}
+      - if: ${{ !cancelled() && needs.changes.outputs.save_windows == 'true' }}
         uses: ./.github/actions/zig-save
         with:
           pkg-key: ${{ steps.zig.outputs.pkg-key }}
@@ -758,28 +645,22 @@ jobs:
           cache-key: ${{ steps.zig.outputs.cache-key }}
           fetched: ${{ steps.zig.outputs.fetched }}
 
-  # The Mac's binary and what runs on it, on main after a merge and nightly: the play tests,
-  # the Phase 13 gate and determinism, then the platformer packaged as a person ships it from a
-  # Mac and checked as macOS checks it (tools/ci/mac_app.sh: the .app's layout, its ad-hoc
-  # signature under `codesign --verify --strict --deep`, the single file), each played headless.
+  # The same on a Mac, and the platformer packaged as a person ships it from a Mac and checked as
+  # macOS checks it (tools/ci/mac_app.sh: the .app's layout, its ad-hoc signature under `codesign
+  # --verify --strict --deep`, the single file), each played headless. It saves the Mac's build cache.
   macos:
-    name: macos binary
+    name: macos checks
     needs: changes
-    if: needs.changes.outputs.macos_binary == 'true'
+    if: needs.changes.outputs.everything == 'true'
     runs-on: macos-latest
-    timeout-minutes: 60
-    # After a merge: behind the merge before's, and replaced by a newer one's while it waits.
-    concurrency:
-      group: ${{ github.event_name == 'push' && 'main-macos' || format('macos-{0}', github.run_id) }}
-    env:
-      SAVE_CACHES: ${{ needs.changes.outputs.save_macos }}
+    timeout-minutes: 100
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - id: zig
         uses: ./.github/actions/zig-setup
         with:
-          cache: checks
+          save: ${{ needs.changes.outputs.save_macos }}
 
       - name: Build the zigame binary
         timeout-minutes: 30
@@ -793,7 +674,11 @@ jobs:
         timeout-minutes: 15
         run: bash tools/ci/mac_app.sh zig-out/bin/zigame
 
-      - if: ${{ !cancelled() && env.SAVE_CACHES == 'true' }}
+      - name: Tools, perf-check and server tests
+        timeout-minutes: 42
+        run: bash tools/ci/retry.sh --hang-after 2400 zig build test:rest --summary new ${{ steps.zig.outputs.flags }}
+
+      - if: ${{ !cancelled() && needs.changes.outputs.save_macos == 'true' }}
         uses: ./.github/actions/zig-save
         with:
           pkg-key: ${{ steps.zig.outputs.pkg-key }}
@@ -801,12 +686,14 @@ jobs:
           cache-key: ${{ steps.zig.outputs.cache-key }}
           fetched: ${{ steps.zig.outputs.fetched }}
 
-  # The two checks main requires, one per runner: red when `changes` did not finish or any job
-  # of the runner failed or was cancelled, green when each passed or had nothing to do. On main a job
-  # a newer merge's replaced while it waited is no failure: the newer one runs the same tests.
+  # ─── The checks main requires ──────────────────────────────────────────────
+
+  # One per system: red when `changes` did not finish or any job of it failed or was cancelled, green
+  # when each passed or had nothing to do. Windows' and the Mac's run when their jobs do; `main`
+  # requires Linux's and Windows', and a required check that was skipped counts as passed.
   ubuntu-latest:
     name: ubuntu-latest
-    needs: [changes, core-linux, gpu-affected, gpu-linux, linux, fuzz]
+    needs: [changes, near, linux, core-linux, gpu-linux, fuzz]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -814,38 +701,34 @@ jobs:
       - name: Every Linux job passed or had nothing to do
         env:
           NEEDS: ${{ toJSON(needs) }}
-          REPLACED: ${{ github.event_name == 'push' && 'cancelled' || 'success' }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e --arg replaced "$REPLACED" '.changes.result == "success" and ([.[].result] | all(. == "success" or . == "skipped" or . == $replaced))' <<< "$NEEDS" > /dev/null
+          jq -e '.changes.result == "success" and ([.[].result] | all(. == "success" or . == "skipped"))' <<< "$NEEDS" > /dev/null
 
   windows-latest:
     name: windows-latest
     needs: [changes, core-windows, gpu-windows, windows]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && (needs.changes.outputs.everything == 'true' || needs.changes.outputs.gpu == 'true') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every Windows job passed or had nothing to do
         env:
           NEEDS: ${{ toJSON(needs) }}
-          REPLACED: ${{ github.event_name == 'push' && 'cancelled' || 'success' }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e --arg replaced "$REPLACED" '.changes.result == "success" and ([.[].result] | all(. == "success" or . == "skipped" or . == $replaced))' <<< "$NEEDS" > /dev/null
+          jq -e '.changes.result == "success" and ([.[].result] | all(. == "success" or . == "skipped"))' <<< "$NEEDS" > /dev/null
 
-  # The same for the Mac's jobs. The `main` ruleset does not require it yet.
   macos-latest:
     name: macos-latest
     needs: [changes, core-macos, macos]
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() && needs.changes.outputs.everything == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
       - name: Every Mac job passed or had nothing to do
         env:
           NEEDS: ${{ toJSON(needs) }}
-          REPLACED: ${{ github.event_name == 'push' && 'cancelled' || 'success' }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e --arg replaced "$REPLACED" '.changes.result == "success" and ([.[].result] | all(. == "success" or . == "skipped" or . == $replaced))' <<< "$NEEDS" > /dev/null
+          jq -e '.changes.result == "success" and ([.[].result] | all(. == "success" or . == "skipped"))' <<< "$NEEDS" > /dev/null

@@ -40,7 +40,7 @@ pub fn build(b: *std.Build) void {
     // The core and full test binaries each run as several processes at once,
     // every one with a share of the tests and a world of its own
     // (docs/TESTING.md -> "Shards").
-    const sharding = Sharding.fromOptions(b);
+    const sharding = Sharding.fromOptions(b, test_filters);
     // The Tracy profiler (docs/TESTING.md): compiles its client from a
     // Tracy checkout (`-Dtracy-src`, never vendored, never fetched) into the
     // `zigame` executable and turns `src/util/trace.zig`'s zones on. Off, the
@@ -54,11 +54,6 @@ pub fn build(b: *std.Build) void {
     if (released and !std.Target.Cpu.baseline(target.result.cpu.arch, target.result.os).features.isSuperSetOf(target.result.cpu.features))
         std.process.fatal("-Drelease=true is for every PC, and this build is for {s} only: pass -Dcpu=baseline (on a Mac, build on an M1)", .{target.result.cpu.model.name});
     const tracy_src = b.option([]const u8, "tracy-src", "A checkout of wolfpld/tracy (v0.11.1) whose public/TracyClient.cpp -Dtracy=true compiles");
-    // Builds a step's tests and programs without running them, into the same cache entries a
-    // run uses: CI's push of a commit the merge queue already tested (docs/TESTING.md -> "CI").
-    // Deferred, so it rewires the steps once every one is declared.
-    const build_only = b.option(bool, "build-only", "Build what the steps need, their tests and programs too, but run none of them (`test:core`, `fuzz`, `fixtures`, ...)") orelse false;
-    defer if (build_only) skipRuns(b);
 
     // ─── External dependencies ───────────────────────────────────────────────
     // zmath is vendored (vendor/zmath). Everything GPU/platform/UI comes through the
@@ -233,6 +228,10 @@ pub fn build(b: *std.Build) void {
         b.installArtifact(zigame_exe);
         b.step("zigame", "Build the zigame binary alone, without the game template: half the time and memory of a plain build").dependOn(&b.addInstallArtifact(zigame_exe, .{}).step);
         zigame_artifact = zigame_exe;
+        // `check`: nothing asks this one for its binary, so the compiler stops after its errors.
+        // CI asks a pull request for it for Windows, from Linux (docs/TESTING.md -> "CI").
+        b.step("check", "Compile zigame as far as the compiler's errors go, and make no binary: with -Dtarget=x86_64-windows-gnu, the Windows check a machine without Windows can make")
+            .dependOn(&b.addExecutable(.{ .name = "zigame", .root_module = zigame_mod, .use_llvm = use_llvm }).step);
 
         // `zig build run -- <args>` runs the CLI; with no args it opens the editor on
         // the current directory when it is a project (Zig master: `b.args` is gone,
@@ -730,6 +729,7 @@ const ZigBackend = enum { llvm, self };
 ///   -Dtest-part=i/n  only shards i, i + n, ...: one of n machines (CI's GPU jobs)
 ///   -Dtest-times=dir every test's time, a file per shard, to remake the weights
 ///   -Dtest-weights=f the weights to deal by (default tools/test_runner/slow-tests.tsv)
+///   -Dtest-seconds=n start no test after n seconds, the first -Dtest-filter's first
 const Sharding = struct {
     b: *std.Build,
     jobs: u32,
@@ -737,18 +737,23 @@ const Sharding = struct {
     part: test_shard.Shard,
     times_dir: ?[]const u8,
     weights: []const u8,
+    seconds: ?u32,
+    /// The `-Dtest-filter` words, one a line, when `seconds` is given: the order
+    /// the tests are dealt and run in.
+    first: ?std.Build.LazyPath,
 
     /// More shards than this gains nothing: the slowest few tests bound the
     /// time, and each shard is a process with its own GPU device.
     const default_cap = 16;
 
-    fn fromOptions(b: *std.Build) Sharding {
+    fn fromOptions(b: *std.Build, test_filters: []const []const u8) Sharding {
         const cores: u32 = @intCast(@min(std.Thread.getCpuCount() catch 1, default_cap));
         const jobs = b.option(u32, "test-jobs", "Run each big test binary (test and test:core, test:all), filtered or not, as this many processes at once (default: the cores, at most 16; 1 = one process)") orelse cores;
         const only = b.option(u32, "test-shard", "Run only this shard (1 to -Dtest-jobs) of each big test binary: what a failing shard's name says");
         const times_dir = b.option([]const u8, "test-times", "Write every test's time to this folder, a file per shard, to remake tools/test_runner/slow-tests.tsv");
         const weights = b.option([]const u8, "test-weights", "Deal the big test binaries' shards by this weights file, relative to the build root (default: tools/test_runner/slow-tests.tsv, a GPU machine's; CI's lavapipe jobs pass tools/test_runner/slow-tests-lavapipe.tsv)") orelse "tools/test_runner/slow-tests.tsv";
         const part_text = b.option([]const u8, "test-part", "Run only part i of n (i/n) of each big test binary's shards: shards i, i + n, i + 2n, ... of -Dtest-jobs, so n machines share them");
+        const seconds = b.option(u32, "test-seconds", "Start no test once a process has run its tests this long, and run them in the order of the -Dtest-filter words; each one left counts as skipped (what CI checks a pull request with: docs/TESTING.md -> \"CI\")");
         if (jobs == 0) std.debug.panic("-Dtest-jobs=0: a test binary needs at least one process", .{});
         if (only) |number| if (number == 0 or number > jobs)
             std.debug.panic("-Dtest-shard={d}: the shards are 1 to {d} (-Dtest-jobs)", .{ number, jobs });
@@ -758,7 +763,11 @@ const Sharding = struct {
             std.debug.panic("-Dtest-part={d}/{d}: more parts than the {d} shards (-Dtest-jobs)", .{ part.number, part.count, jobs });
         if (only != null and part.count > 1)
             std.debug.panic("-Dtest-shard and -Dtest-part: give one or the other", .{});
-        return .{ .b = b, .jobs = jobs, .only = only, .part = part, .times_dir = times_dir, .weights = weights };
+        const first: ?std.Build.LazyPath = if (seconds != null and test_filters.len > 0)
+            b.addWriteFiles().add("first.txt", std.mem.join(b.allocator, "\n", test_filters) catch @panic("OOM"))
+        else
+            null;
+        return .{ .b = b, .jobs = jobs, .only = only, .part = part, .times_dir = times_dir, .weights = weights, .seconds = seconds, .first = first };
     }
 
     fn testRunner(sharding: Sharding) std.Build.Step.Compile.TestRunner {
@@ -783,6 +792,12 @@ const Sharding = struct {
             _ = run.addOutputDirectoryArg2("world", .{ .prefix = "--world=" });
             if (sharding.times_dir) |dir| {
                 run.addArg(b.fmt("--times={s}{c}{s}-{d}-of-{d}.tsv", .{ dir, std.fs.path.sep, label, number, sharding.jobs }));
+                run.has_side_effects = true;
+            }
+            if (sharding.seconds) |seconds| {
+                run.addArg(b.fmt("--seconds={d}", .{seconds}));
+                if (sharding.first) |first| run.addFileArg2(first, .{ .prefix = "--first=" });
+                // A run that left tests out is no result to keep.
                 run.has_side_effects = true;
             }
             run.setName(if (sharding.jobs > 1)
@@ -818,31 +833,6 @@ fn testRunnerTests(
     const run = b.addRunArtifact(tests);
     test_step.dependOn(&run.step);
     if (b.top_level_steps.get("test:tools")) |tools| tools.step.dependOn(&run.step);
-}
-
-/// `-Dbuild-only`: every top-level step builds what it builds, but none of the programs it
-/// runs itself (a test binary, the fixtures writer, the changelog check) runs. Each run step a
-/// top-level step depends on, through run steps only, is replaced by what that run depends on:
-/// the compiled test, the program and their inputs, each the same cache entry a run would use.
-/// A run whose output another step needs (a generator, the docs site's pages) is that step's
-/// input, so it still runs.
-fn skipRuns(b: *std.Build) void {
-    const arena = b.allocator;
-    for (b.top_level_steps.values()) |top| {
-        var kept: std.ArrayList(*std.Build.Step) = .empty;
-        var pending: std.ArrayList(*std.Build.Step) = .empty;
-        var seen: std.AutoHashMapUnmanaged(*std.Build.Step, void) = .empty;
-        pending.appendSlice(arena, top.step.dependencies.items) catch @panic("OOM");
-        while (pending.pop()) |dependency| {
-            if ((seen.getOrPut(arena, dependency) catch @panic("OOM")).found_existing) continue;
-            if (dependency.tag == .run) {
-                pending.appendSlice(arena, dependency.dependencies.items) catch @panic("OOM");
-            } else {
-                kept.append(arena, dependency) catch @panic("OOM");
-            }
-        }
-        top.step.dependencies = kept;
-    }
 }
 
 /// What every module rooted in `src/` needs: the math library, the Lua binding

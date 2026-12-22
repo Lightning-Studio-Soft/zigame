@@ -30,17 +30,19 @@ tools/zig build test:all -Dtest-filter="name"   # COMPILE only the tests whose n
 tools/watch.sh start test:core a_tests b_tests   # keep those tests built and run them again 1 to 5 seconds after every save (`test:engine` for the
                                 # GPU ones); `tools/watch.sh wait` prints what is wrong, `stop` ends it (docs/TESTING.md -> "Seconds after a save")
 tools/zig build test -Dtest-filter=a_tests -Dtest-filter=b.c_tests.test   # given again, a test runs when its name contains any word
-tools/zig build test:core       # the core tier's own binary only (src/core.zig), and `test:rest` the rest of `test`: CI runs
-                                # `test:core` as jobs, each a list of filters from `tools/graph plan` and each in -Dtest-jobs
-                                # shards on its runner's cores (docs/TESTING.md -> "CI")
+tools/zig build test:core       # the core tier's own binary only (src/core.zig), and `test:rest` the rest of `test`: CI's nightly
+                                # run has `test:core` as jobs, each a list of filters from `tools/graph plan` and each in
+                                # -Dtest-jobs shards on its runner's cores (docs/TESTING.md -> "CI")
 tools/zig build test -Dtest-jobs=8 [-Dtest-shard=3]   # each big test binary (test, test:core, test:all) as 8 processes (default:
                                 # the cores, at most 16; 1 = one process); a failing step names its shard, -Dtest-shard runs that
                                 # one alone; -Dtest-times=<dir> writes every test's time, -Dtest-weights=<file> deals by
                                 # another weights file than tools/test_runner/slow-tests.tsv (docs/TESTING.md -> "Shards")
 tools/zig build test:engine -Dtest-jobs=12 -Dtest-part=2/3   # `test:all` without the browser game's compile; -Dtest-part runs
                                 # every third shard from the second, one of three machines (CI's GPU jobs, docs/TESTING.md -> "CI")
-tools/zig build test:core -Dbuild-only   # any step, built with its tests and programs, none of them run: the cache entries a
-                                # run would fill (CI's push of a commit the merge queue already tested)
+tools/zig build test:engine -Dtest-filter=wire -Dtest-filter=server -Dtest-seconds=120   # the first filter's tests first, and
+                                # none starts after 120 s: how CI runs the tests nearest a change (docs/TESTING.md -> "Shards")
+tools/zig build check -Dtarget=x86_64-windows-gnu   # zigame up to the compiler's errors, with no binary: the Windows check a
+                                # machine without Windows can make, and the one CI makes on Linux
 tools/zig build test:all -Dzig-backend=self   # a Windows Debug build's Zig code (zigame, the game template, the test binaries)
                                 # through Zig's own x86_64 backend instead of LLVM, which compiles it faster. Stock Zig cannot link
                                 # that; zigame-zig, our patched build of the pinned Zig, can (the zig-toolchain skill). `llvm` is
@@ -73,10 +75,12 @@ tools/graph show|outline|def|refs|callers|calls|examples|cap|tests|imports|impor
                                 # filter word, imports and layer, the doc of a folder. Builds the binary (ReleaseFast) into the main
                                 # tree's .zig-cache/graph/bin/ when missing or stale, for every worktree; `tools/zig build graph`
                                 # installs it — docs/TESTING.md -> "Finding code: tools/graph"
-tools/graph plan [--shards N] [--shard-tests M] [--json] [changed file …]   # CI's shards of the core tier: every test file, or those
-                                # that import a changed file at any depth (a file that is not Zig: through the Zig that embeds it)
-                                # and the ones that read src/ when they run, as `-Dtest-filter` words in up to N shards of about M
-                                # tests, and the fuzz targets that import one; exit 1, naming it, on a test file no filter finds
+tools/graph plan [--tier core|engine|all] [--shards N] [--weights f] [--budget S] [--procs P] [--json] [changed file …]   # what CI
+                                # runs of a tier: every test file, or those that import a changed file at any depth (a file that is
+                                # not Zig: through the Zig that embeds it) and the ones that read src/ when they run, as
+                                # `-Dtest-filter` words in N shards of about the same time; with --budget, the nearest the change
+                                # that fit in S seconds of P processes a shard (docs/TESTING.md -> "CI"), and the ones left out;
+                                # exit 1, naming it, on a test file no filter finds
 tools/zig fmt build.zig src/ game/ tools/ && tools/zig fmt --check build.zig src/ game/ tools/
 tools/verify.sh [--core]        # the local verification before a push: fmt, web-check, web-test, mac-check, test, test:all,
                                 # one line per step, logs in .zig-cache/verify/; --core runs fmt, web-check and test only

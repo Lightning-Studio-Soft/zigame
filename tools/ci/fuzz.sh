@@ -8,8 +8,8 @@
 #   GUIDED_MINUTES  minutes from this script's start after which no coverage-guided run goes on
 #                   (default 40); set it below the step's timeout, which is for a hang
 #   FUZZ_SEED       where corpus mode starts (decimal or 0x...); unset or empty, the run number.
-#                   ci.yml fixes it on a pull request, in the merge queue and on main, so a run
-#                   there fails only for what its change brought; the nightly run explores
+#                   ci.yml fixes it for a run by hand, so one on a branch fails only for what the
+#                   branch brought; the nightly run explores
 #
 # Only a finding fails: a crash, a failed check, an input over its memory or time, a hang (the
 # harness's watchdog ends a case after 60 s and names it). A coverage-guided run that ends its

@@ -14,6 +14,12 @@
 //! each to the shard with the least weight so far; every other file goes
 //! round-robin by its place in the binary. With no weights it is plain
 //! round-robin, by file.
+//!
+//! A run that may end before its last test (`-Dtest-seconds`) says which come
+//! first: a list of words, the nearest to a change first. The files are then
+//! dealt out in the order of the first word their tests' names hold, each to
+//! the shard with the least weight so far, and a shard runs its own in that
+//! order, so what it has no time for is what is farthest from the change.
 const std = @import("std");
 const Allocator = std.mem.Allocator;
 
@@ -73,9 +79,15 @@ pub const Weights = struct {
     }
 };
 
-/// The indexes into `names` that `shard` runs, ascending (so a shard keeps
-/// the binary's order). Caller frees.
-pub fn select(gpa: Allocator, names: []const []const u8, shard: Shard, weights: ?*const Weights) Allocator.Error![]u32 {
+/// What a file no line of the weights names counts for each of its tests when
+/// the files are dealt by a list of words: the weights keep every file that
+/// takes a tenth of a second or more.
+pub const unweighed_test_ns = 20 * std.time.ns_per_ms;
+
+/// The indexes into `names` that `shard` runs, in the order it runs them: the
+/// binary's, or with `first`, words from the nearest on, the order of the first
+/// word each file's tests hold (a file that holds none comes last). Caller frees.
+pub fn select(gpa: Allocator, names: []const []const u8, shard: Shard, weights: ?*const Weights, first: []const []const u8) Allocator.Error![]u32 {
     std.debug.assert(shard.number >= 1 and shard.number <= shard.count);
     const ours = shard.number - 1;
 
@@ -117,6 +129,51 @@ pub fn select(gpa: Allocator, names: []const []const u8, shard: Shard, weights: 
 
     const owner = try gpa.alloc(u32, file_count);
     defer gpa.free(owner);
+    const loads = try gpa.alloc(u64, shard.count);
+    defer gpa.free(loads);
+    @memset(loads, 0);
+
+    if (first.len > 0) {
+        // Each file's place among the words, and the files in that order (the
+        // binary's among equals).
+        const place = try gpa.alloc(u32, file_count);
+        defer gpa.free(place);
+        @memset(place, @intCast(first.len));
+        const tests = try gpa.alloc(u32, file_count);
+        defer gpa.free(tests);
+        @memset(tests, 0);
+        for (names, file_of) |name, file| {
+            tests[file] += 1;
+            for (first[0..place[file]], 0..) |word, at| if (std.mem.indexOf(u8, name, word) != null) {
+                place[file] = @intCast(at);
+                break;
+            };
+        }
+        const order = try gpa.alloc(u32, file_count);
+        defer gpa.free(order);
+        for (order, 0..) |*file, at| file.* = @intCast(at);
+        const Nearest = struct {
+            place: []const u32,
+            file_of: []const u32,
+            fn file(by: @This(), left: u32, right: u32) bool {
+                return by.place[left] < by.place[right];
+            }
+            fn of(by: @This(), left: u32, right: u32) bool {
+                return by.file(by.file_of[left], by.file_of[right]);
+            }
+        };
+        const nearest: Nearest = .{ .place = place, .file_of = file_of };
+        std.mem.sort(u32, order, nearest, Nearest.file);
+        for (order) |file| {
+            const lightest = lightestOf(loads);
+            loads[lightest] += if (weighed_file[file]) file_ns[file] else @as(u64, tests[file]) * unweighed_test_ns;
+            owner[file] = lightest;
+        }
+        const picked = try ownedBy(gpa, file_of, owner, ours);
+        std.mem.sort(u32, picked, nearest, Nearest.of);
+        return picked;
+    }
+
     var weighed: std.ArrayList(u32) = .empty;
     defer weighed.deinit(gpa);
     var unweighed_count: u32 = 0;
@@ -140,18 +197,21 @@ pub fn select(gpa: Allocator, names: []const []const u8, shard: Shard, weights: 
         }
     };
     std.mem.sort(u32, weighed.items, Order{ .file_ns = file_ns }, Order.heavierFirst);
-    const loads = try gpa.alloc(u64, shard.count);
-    defer gpa.free(loads);
-    @memset(loads, 0);
     for (weighed.items) |file| {
-        var lightest: u32 = 0;
-        for (loads, 0..) |load, candidate| {
-            if (load < loads[lightest]) lightest = @intCast(candidate);
-        }
+        const lightest = lightestOf(loads);
         loads[lightest] += file_ns[file];
         owner[file] = lightest;
     }
+    return ownedBy(gpa, file_of, owner, ours);
+}
 
+/// The shard with the least so far, the lowest number on a tie.
+fn lightestOf(loads: []const u64) u32 {
+    return @intCast(std.mem.findMin(u64, loads));
+}
+
+/// The tests of the files `ours` owns, in the binary's order. Caller frees.
+fn ownedBy(gpa: Allocator, file_of: []const u32, owner: []const u32, ours: u32) Allocator.Error![]u32 {
     var picked: std.ArrayList(u32) = .empty;
     errdefer picked.deinit(gpa);
     for (file_of, 0..) |file, index| {

@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Tests for tools/ci/gpu-windows-queue.txt, the GPU tier's tests the merge queue runs on Windows
+# Tests for tools/ci/gpu-windows-own.txt, the GPU tier's tests a run by hand runs on Windows
 # (docs/TESTING.md -> "CI"). Each line is a `-Dtest-filter` word, and a word that names nothing
 # would quietly run nothing: every module named must be a folder of src/, and every test file one
 # of its files. A word with a space matches no test at all.
 #
-#   bash tools/ci/gpu_windows_queue_test.sh
+#   bash tools/ci/gpu_windows_own_test.sh
 set -uo pipefail
 cd "$(dirname "$0")/../.." || exit 2
 
-list=tools/ci/gpu-windows-queue.txt
+list=tools/ci/gpu-windows-own.txt
 passed=0
 failed=0
 fail() {
@@ -18,7 +18,7 @@ fail() {
 
 if [ ! -f "$list" ]; then
     fail "the list $list exists"
-    echo "tools/ci/gpu_windows_queue_test.sh: $passed passed, $failed failed"
+    echo "tools/ci/gpu_windows_own_test.sh: $passed passed, $failed failed"
     exit 1
 fi
 
@@ -45,5 +45,5 @@ done < "$list"
 
 if [ "$words" -gt 0 ]; then passed=$((passed + 1)); else fail "the list names at least one test"; fi
 
-echo "tools/ci/gpu_windows_queue_test.sh: $passed passed, $failed failed"
+echo "tools/ci/gpu_windows_own_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

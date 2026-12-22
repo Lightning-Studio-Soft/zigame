@@ -44,7 +44,8 @@ on:
   push:
     tags: ["v*"]
   schedule:
-    - cron: "41 3 * * *"
+    # Early, as GitHub starts it hours late (ci.yml's schedule says how late).
+    - cron: "47 0 * * *"
   pull_request:
     paths: [".github/workflows/release.yml"]
   workflow_dispatch:
@@ -106,14 +107,14 @@ jobs:
           [ "$TAG" = "v$ENGINE" ] || { echo "::error::tag $TAG is not v$ENGINE (src/version.zig): cut the release on v$ENGINE, or bump the version first"; exit 1; }
           echo "releasing engine $ENGINE from $TAG"
 
-      # The merge queue runs the GPU tests nearest a change, and main all of them after the merge:
-      # no release is made from a commit before they passed. This waits for a run still going.
+      # A pull request runs the tests nearest its change, and only the nightly run and one by hand run
+      # them all: no release is made from a commit before they passed. This waits for a run still going.
       - name: The whole GPU tier passed on this commit
         if: steps.tag.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          # The script is the tag's own, and a tag older than it was made after a merge queue that ran the tier.
+          # The script is the tag's own, and before a tag older than it every merge had run the tier.
           if [ -f tools/ci/release_gate.sh ]; then bash tools/ci/release_gate.sh HEAD; else echo "this tag is from before the check"; fi
 
       - name: Make the release for this tag

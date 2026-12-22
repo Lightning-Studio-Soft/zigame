@@ -4,12 +4,13 @@
 #
 #   GH_TOKEN=<token with actions: read> bash tools/ci/release_gate.sh <commit>
 #
-# The merge queue runs the GPU tests nearest a change, and main all of them after the merge
-# (docs/TESTING.md -> "CI"), so a commit can be on main before its whole tier has run. This finds a
-# run of ci.yml on the commit whose GPU jobs (`gpu ubuntu 1/6` to `6/6`, `gpu windows ...`) are all
-# there and passed. It waits for one that is still going, up to ZIGAME_CI_GATE_MINUTES (default
-# 150). A commit with none, whose files no test of the engine reads (changes.sh --light), is
-# answered for by the commit before it. Anything else is refused, with the command that runs them.
+# A pull request runs the tests nearest its change, and main the same after the merge
+# (docs/TESTING.md -> "CI"), so a commit is on main before its whole GPU tier has run: that is the
+# nightly run's, or one by hand. This finds a run of ci.yml on the commit whose GPU jobs (`gpu ubuntu
+# 1/6` to `6/6`, `gpu windows ...`) are all there and passed. It waits for one that is still going,
+# up to ZIGAME_CI_GATE_MINUTES (default 150). A commit with none, whose files no test of the engine
+# reads (changes.sh --light), is answered for by the commit before it. Anything else is refused, with
+# the command that runs them.
 #
 # It reads GITHUB_REPOSITORY and git's history; ZIGAME_CI_GH runs another gh, and
 # ZIGAME_CI_GATE_PAUSE is the seconds between two looks (tools/ci/release_gate_test.sh).

@@ -126,8 +126,8 @@ else
     echo "skip: no timeout command here, so the clock test does not run"
 fi
 
-# The seed: FUZZ_SEED when it is set (ci.yml fixes it on a pull request, in the merge queue and on
-# main), else the run number; the command that reproduces a finding names the one that ran.
+# The seed: FUZZ_SEED when it is set (ci.yml fixes it for a run by hand), else the run number; the
+# command that reproduces a finding names the one that ran.
 FUZZ_SEED=0x2160F022 GITHUB_RUN_NUMBER=77 run fixed-seed
 if [ "$code" = 0 ] && grep -qx "corpus seed=0x2160F022" "$FAKE_LOG" && grep -q "ZIGAME_FUZZ_SEED=0x2160F022 " "$out"; then ok; else
     fail "a set FUZZ_SEED is the seed corpus mode runs and prints, not the run number" "$out"

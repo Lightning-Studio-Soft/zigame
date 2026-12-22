@@ -192,7 +192,7 @@ tools/                  zig + zig.cmd (run the pinned compiler), zig_bump.sh, ve
 docs/                   one doc per subsystem (AGENTS.md -> "Read before...")
 CHANGELOG.md            Keep a Changelog, kept by tools/changelog (only ever adds; a sha anywhere in it counts as recorded)
 .claude/                skills/ and agents/
-.github/workflows/      ci.yml — ubuntu + windows, pinned Zig, fmt + core tests; release.yml — an engine release on a v* tag
+.github/workflows/      ci.yml — a pull request's checks and the night's (docs/TESTING.md → "CI"); release.yml — an engine release on a v* tag
 ```
 ```
 

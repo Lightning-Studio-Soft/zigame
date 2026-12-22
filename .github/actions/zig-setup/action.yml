@@ -1,11 +1,11 @@
 name: Set up the pinned Zig
 description: >-
-  The pinned Zig, the packages and one kind of job's build cache, for ci.yml (docs/TESTING.md ->
+  The pinned Zig, the packages and the runner's build cache, for ci.yml (docs/TESTING.md ->
   "CI"). Runs after actions/checkout; .github/actions/zig-save saves the caches.
 inputs:
-  cache:
-    description: The build cache's name. Each kind of job keeps its own, as each builds other things.
-    required: true
+  save:
+    description: Whether this job saves the build cache afterwards. It then starts from an empty one.
+    default: "false"
 outputs:
   flags:
     description: The target flags every `zig build` on this runner passes
@@ -50,17 +50,18 @@ runs:
           echo "flags=-Dcpu=baseline" >> "$GITHUB_OUTPUT"
         fi
 
-    # Two caches, each saved by a run on main that finds one missing for these packages, and by the
-    # nightly run (tools/ci/modes.sh, tools/ci/caches.sh), and restored by every run: a pull request
+    # Two caches a system, saved by its `checks` job (`linux checks`, `windows checks`, `macos
+    # checks`) in the nightly run, and Linux's by a push to main that finds none for these packages
+    # (tools/ci/modes.sh, tools/ci/caches.sh). Every job restores them, a pull request's too, which
     # reads its base branch's. Saved more often, or by a branch, their gigabytes would push main's
     # out of the repository's 10 GB.
     # - The packages (zig-pkg/) and Zig's global cache, keyed by the dependency manifests: a
     #   changed manifest still restores the last one, so only the new package is fetched and a
     #   mirror outage cannot fail a run that already had the tarball.
-    # - The build cache (.zig-cache/), keyed by the Zig pin, the dependency manifests and the kind of
-    #   job, the newest first and the last manifests' when these have none: Jolt, Lua,
-    #   Box2D, miniaudio, the translated C headers and every tool and test binary whose inputs
-    #   did not change come from it instead of being compiled again.
+    # - The build cache (.zig-cache/), keyed by the Zig pin and the dependency manifests, the newest
+    #   first and the last manifests' when these have none: Jolt, Lua, Box2D, miniaudio, the
+    #   translated C headers and every tool and test binary whose inputs did not change come from it
+    #   instead of being compiled again.
     - name: Restore the Zig packages
       id: pkg
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -77,23 +78,19 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: .zig-cache
-        key: zig-cache-${{ runner.os }}-${{ inputs.cache }}-${{ hashFiles('.zigversion') }}-${{ hashFiles('build.zig.zon', 'vendor/*/build.zig.zon', '.zigversion') }}-${{ github.sha }}
+        key: zig-cache-${{ runner.os }}-checks-${{ hashFiles('.zigversion') }}-${{ hashFiles('build.zig.zon', 'vendor/*/build.zig.zon', '.zigversion') }}-${{ github.sha }}
         restore-keys: |
-          zig-cache-${{ runner.os }}-${{ inputs.cache }}-${{ hashFiles('.zigversion') }}-${{ hashFiles('build.zig.zon', 'vendor/*/build.zig.zon', '.zigversion') }}-
-          zig-cache-${{ runner.os }}-${{ inputs.cache }}-${{ hashFiles('.zigversion') }}-
+          zig-cache-${{ runner.os }}-checks-${{ hashFiles('.zigversion') }}-${{ hashFiles('build.zig.zon', 'vendor/*/build.zig.zon', '.zigversion') }}-
+          zig-cache-${{ runner.os }}-checks-${{ hashFiles('.zigversion') }}-
+        # Nothing in a build cache is ever thrown out (a dropped output under a kept manifest would
+        # break the build), and one saved over and over grew to 4.6 GB, which every job spent half a
+        # minute unpacking. So the job that saves it only looks up its key, compiles everything, and
+        # saves what one run needs.
+        lookup-only: ${{ inputs.save == 'true' }}
 
-    # Nothing in a cache entry is ever thrown out (a dropped output under a kept manifest
-    # would break the build), so a run that saves a build cache past 4 GB starts it again from
-    # empty: that run compiles everything, and the cache it saves holds only what is used.
-    # SAVE_CACHES is the job's, from the environment.
     - name: Size of the restored caches
       shell: bash
-      run: |
-        du -sh zig-pkg .zig-cache ~/.cache/zig ~/AppData/Local/zig 2>/dev/null || true
-        if [ "$SAVE_CACHES" = true ] && [ -d .zig-cache ] && [ "$(du -sk .zig-cache | cut -f1)" -gt 4194304 ]; then
-          echo "the build cache is past 4 GB: starting it again"
-          rm -rf .zig-cache
-        fi
+      run: du -sh zig-pkg .zig-cache ~/.cache/zig ~/AppData/Local/zig 2>/dev/null || true
 
     # The pin is in .zigversion, and its archives' SHA-256 in tools/zig_sums.txt.
     - name: Set up the pinned Zig and FreeType's sources

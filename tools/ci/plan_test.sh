@@ -23,7 +23,6 @@ if [ "$2" = --json ]; then cat "$here/answer.json"; else cat "$here/answer.txt";
 exit "$(cat "$here/code")"
 EOF
 chmod +x "$scratch/graph"
-printf '.{ .name = "png", .parse = parse }\n.{ .name = "png_chunks" }\n' > "$scratch/png_target.zig"
 
 # answer <code> <json>: what the fake graph says next.
 answer() {
@@ -54,65 +53,66 @@ check() { # <name> <condition result>
 }
 line() { grep -qxF -- "$1" <<< "$out"; }
 
-two_shards='{"everything":true,"shards":[{"tests":3,"files":2,"filters":["a_tests","net.wire_tests.test"]},{"tests":2,"files":1,"filters":["b_tests"]}],"fuzz_targets":["x"],"fuzz_total":1,"unfindable":[]}'
+two_shards='{"everything":true,"reason":"no changed file was given","test_files":6,"shards":[{"tests":3,"files":2,"filters":["a_tests","net.wire_tests.test"]},{"tests":2,"files":1,"filters":["b_tests"]}],"unfindable":[]}'
 
 # A graph that dies without a word (a binary built for another CPU stops on an instruction
 # this one lacks): the error names its exit code, so the log is never empty.
 answer 132 '{}'
 : > "$scratch/answer.txt"
-run $'src/image/png.zig\n' linux changed
+run "" linux all
 check "a graph that dies silently is named with its exit code" "$(! [ "$code" = 0 ] && grep -qF "tools/graph plan exited with 132" "$scratch/stderr"; echo $?)"
 
+# The core tier's shards, one matrix a runner: the nightly run's.
 answer 0 "$two_shards"
 run "" linux none
-check "none runs nothing and asks the graph nothing" "$(line linux=false && line 'linux_matrix={"include":[]}' && line linux_fuzz= && [ "$code" = 0 ] && [ ! -s "$scratch/args" ]; echo $?)"
+check "none runs nothing and asks the graph nothing" "$(line linux=false && line 'linux_matrix={"include":[]}' && [ "$code" = 0 ] && [ ! -s "$scratch/args" ]; echo $?)"
 
 answer 0 "$two_shards"
-run "" linux all --shards 2 --shard-tests 500
-check "all asks for every test file, in at most --shards shards of --shard-tests" "$(grep -qxF -- "plan --json --shards 2 --shard-tests 500" "$scratch/args" && [ "$code" = 0 ]; echo $?)"
-check "each shard's words become -Dtest-filter flags, and the rest is one more entry" "$(line linux=true && line 'linux_matrix={"include":[{"name":"1/2","kind":"core","tests":3,"filters":"-Dtest-filter=a_tests -Dtest-filter=net.wire_tests.test"},{"name":"2/2","kind":"core","tests":2,"filters":"-Dtest-filter=b_tests"},{"name":"rest","kind":"rest","tests":0,"filters":""}]}'; echo $?)"
-check "a plan of everything fuzzes every target" "$(line linux_fuzz=all; echo $?)"
-check "the plan's own words go to the log, named by the runner" "$(grep -qF "linux: plan: the fake graph's words" "$scratch/stderr"; echo $?)"
+run "" macos all --shards 2 --weights w.tsv
+check "all asks for every test file, in --shards shards by the weights" "$(grep -qxF -- "plan --json --shards 2 --weights w.tsv" "$scratch/args" && [ "$code" = 0 ]; echo $?)"
+check "each shard is an entry, and its words are -Dtest-filter flags" "$(line macos=true && line 'macos_matrix={"include":[{"name":"1/2","tests":3,"filters":"-Dtest-filter=a_tests -Dtest-filter=net.wire_tests.test"},{"name":"2/2","tests":2,"filters":"-Dtest-filter=b_tests"}]}'; echo $?)"
+check "the plan's own words go to the log, named by the runner" "$(grep -qF "macos: plan: the fake graph's words" "$scratch/stderr"; echo $?)"
 
-answer 0 "{\"everything\":false,\"shards\":[{\"tests\":1,\"files\":1,\"filters\":[\"png_tests\"]}],\"fuzz_targets\":[\"$scratch/png_target.zig\"],\"fuzz_total\":2,\"unfindable\":[]}"
-run $'src/image/png.zig\ndocs/RENDERING.md\r\nsrc/shaders/sky.wgsl\n' windows changed --shards 5
-check "changed hands the graph the paths under src/ only" "$(grep -qxF -- "plan --json --shards 5 --shard-tests 1 src/image/png.zig src/shaders/sky.wgsl" "$scratch/args"; echo $?)"
-check "a target file's names are the targets to fuzz" "$(line 'windows_fuzz=png png_chunks' && line windows=true; echo $?)"
+# The tests near a change: one job's words, nearest first, from both tiers.
+near=(--tier all --shards 1 --procs 4 --budget 120 --weights w.tsv)
+answer 0 '{"everything":false,"reason":"2 changed files reach 9 of 40 test files","test_files":40,"shards":[{"tests":4,"files":3,"seconds":80,"filters":["png_tests","gpu.sky_tests.test","sky_look_tests"]}],"left_out":["src/editor/gate16_tests.zig"],"unfindable":[]}'
+run $'src/image/png.zig\ntools/changelog/main.zig\r\nsrc/shaders/sky.wgsl\n' near changed "${near[@]}"
+check "changed hands the graph the paths under src/, with the budget" "$(grep -qxF -- "plan --json --tier all --shards 1 --procs 4 --budget 120 --weights w.tsv src/image/png.zig src/shaders/sky.wgsl" "$scratch/args"; echo $?)"
+check "one shard's words are the job's, in the graph's order" "$(line near=true && line near_tests=4 && line 'near_filters=-Dtest-filter=png_tests -Dtest-filter=gpu.sky_tests.test -Dtest-filter=sky_look_tests' && [ "$code" = 0 ]; echo $?)"
+check "a change the graph can follow gets no notice" "$(! grep -qF "::notice" "$scratch/stderr"; echo $?)"
 
-# ci.yml plans the Mac's shards as it plans the other two runners': its outputs carry its name.
-answer 0 "$two_shards"
-run $'src/package/mac_app.zig\n' macos changed --shards 2 --shard-tests 2700
-check "the Mac's plan is named macos, with the same shards and the rest" "$(line macos=true && line 'macos_matrix={"include":[{"name":"1/2","kind":"core","tests":3,"filters":"-Dtest-filter=a_tests -Dtest-filter=net.wire_tests.test"},{"name":"2/2","kind":"core","tests":2,"filters":"-Dtest-filter=b_tests"},{"name":"rest","kind":"rest","tests":0,"filters":""}]}' && grep -qxF -- "plan --json --shards 2 --shard-tests 2700 src/package/mac_app.zig" "$scratch/args"; echo $?)"
-run "" macos none
-check "a change the Mac need not test runs nothing there" "$(line macos=false && line 'macos_matrix={"include":[]}'; echo $?)"
+answer 0 '{"everything":false,"shards":[],"left_out":[],"unfindable":[]}'
+run $'src/net/wire.zig\n' near changed "${near[@]}"
+check "a change no test file imports runs nothing" "$(line near=false && line near_tests=0 && line near_filters= && [ "$code" = 0 ]; echo $?)"
 
-answer 0 '{"everything":false,"shards":[],"fuzz_targets":[],"fuzz_total":2,"unfindable":[]}'
-run $'src/editor/menu.zig\n' linux changed
-check "a change no test file imports still runs the rest, and no shard" "$(line 'linux_matrix={"include":[{"name":"rest","kind":"rest","tests":0,"filters":""}]}' && line linux_fuzz= && line linux=true; echo $?)"
+# What the engine embeds from outside src/ is no import the graph sees.
+answer 0 '{"everything":false,"shards":[{"tests":1,"files":1,"filters":["engine_docs_tests"]}],"left_out":[],"unfindable":[]}'
+run $'docs/EDITOR.md\ndocs/media/icon.png\n' near changed "${near[@]}"
+check "a doc stands for the test files that read it" "$(grep -qF -- " src/project/engine_docs_tests.zig" "$scratch/args" && ! grep -qF -- "docs/" "$scratch/args" && line near=true; echo $?)"
+run $'web/page.zig\nsrc/image/png.zig\n' near changed "${near[@]}"
+check "the web page stands for its own, beside what else changed" "$(grep -qF -- " src/package/web_tests.zig" "$scratch/args" && grep -qF -- " src/image/png.zig" "$scratch/args"; echo $?)"
+: > "$scratch/args"
+run $'README.md\ntools/changelog/main.zig\n' near changed "${near[@]}"
+check "a change no test of the engine reads asks the graph nothing" "$(line near=false && [ ! -s "$scratch/args" ] && [ "$code" = 0 ]; echo $?)"
 
-answer 0 "{\"everything\":false,\"shards\":[],\"fuzz_targets\":[\"$scratch/png_target.zig\"],\"fuzz_total\":1,\"unfindable\":[]}"
-run $'src/util/span.zig\n' linux changed
-check "a change every target imports fuzzes them all" "$(line linux_fuzz=all; echo $?)"
-
-# Before a merge the GPU tier gives the test files nearest the change that fit.
-answer 0 '{"everything":false,"shards":[{"tests":3,"files":2,"seconds":190,"filters":["culling_tests","gpu.wire_tests.test"]},{"tests":1,"files":1,"seconds":80,"filters":["climb_tests"]}],"left_out":["src/editor/gate16_tests.zig"],"fuzz_targets":[],"fuzz_total":0,"unfindable":[]}'
-run $'src/gpu/culling.zig\ndocs/RENDERING.md\n' affected changed --shards 2 --tier engine --weights w.tsv --procs 4 --budget 200
-check "the GPU tier's plan is asked for with its weights and its budget" "$(grep -qxF -- "plan --json --shards 2 --shard-tests 1 --tier engine --weights w.tsv --procs 4 --budget 200 src/gpu/culling.zig" "$scratch/args"; echo $?)"
-check "its entries are of the kind gpu, with no rest and no fuzz target" "$(line affected=true && line 'affected_matrix={"include":[{"name":"1/2","kind":"gpu","tests":3,"filters":"-Dtest-filter=culling_tests -Dtest-filter=gpu.wire_tests.test"},{"name":"2/2","kind":"gpu","tests":1,"filters":"-Dtest-filter=climb_tests"}]}' && line affected_fuzz=; echo $?)"
-answer 0 '{"everything":false,"shards":[],"left_out":[],"fuzz_targets":[],"fuzz_total":0,"unfindable":[]}'
-run $'src/net/wire.zig\n' affected changed --tier engine --budget 200
-check "a change no GPU test imports has no GPU job" "$(line affected=false && line 'affected_matrix={"include":[]}' && [ "$code" = 0 ]; echo $?)"
+# One that can reach any test: what fits, and the way to run the rest.
+answer 0 '{"everything":true,"reason":"build.zig is not Zig source under src/ that the graph follows","test_files":900,"shards":[{"tests":50,"files":40,"filters":["a_tests"]}],"left_out":["src/b_tests.zig"],"unfindable":[]}'
+run $'build.zig\nsrc/image/png.zig\nassets/fonts/bundled.zig\n' near all "${near[@]}"
+check "all with a budget names every path, so the near ones still come first" "$(grep -qxF -- "plan --json --tier all --shards 1 --procs 4 --budget 120 --weights w.tsv build.zig src/image/png.zig assets/fonts/bundled.zig" "$scratch/args"; echo $?)"
+check "and says how many test files ran, and the command that runs everything" "$(grep -qF "::notice::" "$scratch/stderr" && grep -qF "40 of the 900 test files" "$scratch/stderr" && grep -qF "gh workflow run ci.yml --ref" "$scratch/stderr"; echo $?)"
 
 answer 1 '{}'
-run $'src/lazy_host.zig\n' linux changed
-check "a plan the graph refuses fails, with its words and an error line" "$(! [ "$code" = 0 ] && grep -qF "plan: the fake graph's words" "$scratch/stderr" && grep -qF "::error::tools/graph plan could not split the core tier" "$scratch/stderr" && [ -z "$out" ]; echo $?)"
-
-answer 0 "$two_shards"
-run $'docs/EDITOR.md\n' linux changed
-check "changed with nothing under src/ is a mistake in the workflow" "$([ "$code" = 2 ] && echo 0 || echo 1)"
+run $'src/lazy_host.zig\n' near changed "${near[@]}"
+check "a plan the graph refuses fails, with its words and an error line" "$(! [ "$code" = 0 ] && grep -qF "plan: the fake graph's words" "$scratch/stderr" && grep -qF "::error::tools/graph plan could not" "$scratch/stderr" && [ -z "$out" ]; echo $?)"
 
 run "" linux sometimes
 check "an unknown mode is a usage error" "$([ "$code" = 2 ] && echo 0 || echo 1)"
+
+# The table of what the engine embeds: every test file it names is there.
+while read -r file; do
+    check "$file, which tools/ci/plan.sh names, exists" "$([ -f "$file" ]; echo $?)"
+done < <(bash tools/ci/plan.sh --readers | tr ' ' '\n' | grep '^src/' | sort -u)
+check "the table names some" "$(bash tools/ci/plan.sh --readers | grep -q 'src/'; echo $?)"
 
 echo "tools/ci/plan_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

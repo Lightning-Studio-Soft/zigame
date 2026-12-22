@@ -94,6 +94,18 @@ if [ "$code" = 0 ]; then passed=$((passed + 1)); else echo "FAIL older costs exi
 expect "older costs still name their shard" "all-1-of-1: finished, 1 tests"
 refuse "older costs read no memory" "held at most"
 
+# Tests that `-Dtest-seconds` left no time for: how many, and in which files.
+mkdir -p "$scratch/left"
+printf '# started e.chat_tests.test.one\n7\te.chat_tests.test.one\n# left e.chat_tests.test.two\n# left f.far_tests.test.a.test.b\n' > "$scratch/left/all-1-of-2.tsv"
+printf '# started g.one\n5\tg.one\n# left f.far_tests.decltest.c\n' > "$scratch/left/all-2-of-2.tsv"
+bash tools/ci/test_times.sh "$scratch/left" > "$scratch/out" 2>&1
+expect "a shard whose time ran out finished, with the tests it ran" "all-1-of-2: finished, 1 tests"
+expect "the tests left are counted" "3 tests had no time left here (-Dtest-seconds); the nightly run has them:"
+expect "by file, the most first" "  2  f.far_tests"
+expect "each file once" "  1  e.chat_tests"
+bash tools/ci/test_times.sh "$scratch/times" > "$scratch/out" 2>&1
+refuse "a run with none left says nothing of it" "no time left"
+
 # A whole tier's times, more than a pipe holds, and a short list: the list stops early, and the
 # summary still exits 0 (a `sort | head` under pipefail exits 141 when head stops reading).
 mkdir -p "$scratch/many"

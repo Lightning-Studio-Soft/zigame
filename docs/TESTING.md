@@ -2086,6 +2086,7 @@ tools/zig build test -Dtest-jobs=8 -Dtest-shard=3   # shard 3 of 8 alone
 tools/zig build test:engine -Dtest-jobs=12 -Dtest-part=2/3   # shards 2, 5, 8 and 11 of 12: one of three machines
 tools/zig build test -Dtest-times=zig-out/times # every test's time, a file per shard
 tools/zig build test:engine -Dtest-weights=tools/test_runner/slow-tests-lavapipe.tsv   # dealt by other weights
+tools/zig build test:engine -Dtest-filter=wire -Dtest-filter=server -Dtest-seconds=120 # wire's first, none after 120 s
 ```
 
 **A failing test names its shard:** its step is `run core tests, shard 3/8` (`run all
@@ -2116,6 +2117,11 @@ cost on a software GPU is not its cost on a GPU (the Direct3D 12 and Blender fil
 nothing on Linux, and the render tests cost several times more). A file a crash cut short keeps the
 more of its time there and its earlier weight; a file a run never reached weighs its weight in
 another list times that run's ratio to it in the file's module.
+
+**As many as fit in a time:** with `-Dtest-seconds=<n>` no test starts once a process has run its
+tests for that long, and the files are dealt and run in the order of the `-Dtest-filter` words that
+pick them, so what is left out is what the last words name. A test left out counts as skipped, and
+its line in the times file is `# left <name>`. It is how CI runs the tests nearest a change ("CI" below).
 
 **What a test costs besides its time:** next to each `<shard>.tsv`, `-Dtest-times` writes
 `<shard>.tsv.cpu`, a line a test: `<wall ns>`, `<CPU ns>` (the test process's and every
@@ -2148,9 +2154,8 @@ keeps Zig's own cache where it was. So a new test:
   from `std.testing.random_seed` is the same port in all of them;
 - never counts on another test having run before it: that test may be in another process.
 
-**On CI** each job of the core tier runs its list of `-Dtest-filter` words this way, on all
-of its runner's cores ("CI" below): a filter narrows the binary, and the shards split what
-is left.
+**On CI** each job runs its list of `-Dtest-filter` words this way, on all of its runner's cores
+("CI" below): a filter narrows the binary, and the shards split what is left.
 
 **The clock is busy in a shard.** Its siblings load the machine, so the runner sets
 `ZIGAME_BUSY=1` in every shard of more than one: a wall-clock budget (`t.expect_frame_ms`,
@@ -2289,11 +2294,10 @@ const`s. The rule for a new file is the one that was always there, taken one ste
 further: a `_tests.zig` is pulled in by its sibling's `test {}` block, and **that sibling
 must itself be reached from a root's `test {}` block**, not merely from code a test runs.
 
-CI holds every file to it, because it runs the core tier as lists of filters ("CI" below):
-`tools/graph plan` names any test file a filter cannot find, with the chain that reaches it,
-and the plan fails until `core.zig`'s test block names the file that reaches it. The merge queue
-runs GPU tests by filters too, so `tools/graph plan --tier engine` does the same for the files only
-the engine's binary holds, and `engine.zig`'s test block names theirs.
+CI holds every file to it, because it picks the tests nearest a change by filters ("CI" below):
+`tools/graph plan --tier all` names any test file a filter cannot find, with the chain that reaches
+it, and the plan fails until a root's test block names the file that reaches it: `core.zig`'s for the
+core tier, `engine.zig`'s for the files only the engine's binary holds.
 
 ## The museum: games older versions made
 
@@ -2572,7 +2576,7 @@ finding fails. The budgets are measured: on a runner three times slower than the
 were measured on, the whole step (the corpus pass, the build and these runs) ends within a third
 of its time limit. A run still going at `GUIDED_MINUTES`, counted from the step's start and set
 below the step's limit (which is there for a hang), stops and passes with a warning that names
-the targets it did not finish. It is not in the merge queue: it takes far longer than a few
+the targets it did not finish. No pull request runs it: it takes far longer than a few
 minutes, and what it finds is most often in code the pull request did not touch.
 
 ### Property tests
@@ -2630,115 +2634,100 @@ nixpkgs through `nix shell` (`tools/linux/nested_session.sh`).
 
 ## CI
 
-`.github/workflows/ci.yml` runs on every pull request, in the merge queue, on every push to
-`main` and every night. Someone waits for the first two, so they do what answers in minutes, and
-each test runs once on the way to `main` (`tools/ci/modes.sh`, `bash tools/ci/modes_test.sh`):
+`.github/workflows/ci.yml` runs on every pull request, on every push to `main`, every night and by
+hand. Someone waits for the first two, so they run what the change itself asks for, on Linux, in a
+few minutes, and the night runs everything (`tools/ci/modes.sh`, `bash tools/ci/modes_test.sh`):
 
 | A run | does |
 | --- | --- |
-| of a pull request | the format, the docs checks, the tools' tests, `web-check` and zigame's own compile, each only when the change needs it |
-| of a pull request from a fork | that, and the tests its change can affect: its author has no merge queue to show them a failure |
-| in the merge queue, on what `main` will be | the whole core tier on Linux and Windows, both binaries with their play tests, 1,000 variants of each fuzz target that imports a changed file, and the GPU tests nearest the change |
-| on `main`, right after the merge | what the queue left out: the whole GPU tier, the Mac, the benches, 5,000 variants of every fuzz target |
-| every night, and by hand | everything; at night the coverage-guided fuzzer and all of the GPU tier on Windows too |
+| of a pull request, and of `main` after its merge | `tests near the change`: the tests nearest the changed files, on a software GPU. `linux checks`: the format, and each only for a change that needs it, zigame's build with its play tests, the compile for Windows and macOS, the tools' tests, `web-check` and the docs checks |
+| every night, and by hand | everything: both tiers of tests on Linux and Windows, the core tier on a Mac, zigame with its play tests on all three, the benches and 5,000 variants of every fuzz target; at night the coverage-guided fuzzer too, and the whole GPU tier on Windows |
 
-**A failure on `main`** is fixed, or the change that brought it taken back, before anything else
-merges, and no release is built from a commit whose whole GPU tier did not pass
-(`tools/ci/release_gate.sh`: docs/PACKAGING.md → "The engine's release"). A change that is likely to
-break a test far from it gets everything before its merge by hand:
-`gh workflow run ci.yml --ref <branch>`.
-
-After a merge, `main` is the very commit the queue tested. When `tools/ci/tested.sh` finds the
-merge-queue run of that commit whose required checks passed, no test runs twice; any other push, or
-an answer it cannot read, runs everything (`bash tools/ci/tested_test.sh`). The jobs that take long
-there (the GPU tier, the Mac's) wait for the ones of the merge before, and a newer merge's replace
-those still waiting: the newest commit is always checked, and a row of merges leaves runners for the
-pull requests behind it. A change to nothing but the release workflow, its scripts and the root
-Markdown files gets its pull request's checks everywhere (`tools/ci/changes.sh --light`).
+**A change that may break a test far from it** (the renderer, a component, the editor's frame, the
+build) gets everything before its merge by hand: `gh workflow run ci.yml --ref <branch>`. **What fails
+at night** is fixed, or the change that brought it taken back, before anything else merges, and no
+release is built from a commit whose whole GPU tier did not pass (`tools/ci/release_gate.sh`:
+docs/PACKAGING.md → "The engine's release"). The nightly run is scheduled for 01:17 UTC and starts
+hours later, whenever GitHub gets to it. Its GPU jobs run three at a time on each system, so a whole
+run never holds all twenty of the runners that pull requests wait for.
 
 **What a change needs.** The `changes` job reads the paths a change touches against its
-base, and `tools/ci/changes.sh` says which checks they need. The first rule a path matches wins; the
-tests in the table run in the merge queue, and on a fork's pull request:
+base, and `tools/ci/changes.sh` says which checks they need. The first rule a path matches wins:
 
 | A change to | needs |
 | --- | --- |
-| `src/` | the core tier's test files that import a changed file, on all three runners (Linux, Windows, an arm64 Mac); on Linux the binary, the play tests, the fuzz targets that import one, the docs checks and `zig build web-check` |
-| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh` | `zig build test:tools`; the release scripts' own tests run in the `changes` job |
-| `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, the rest of `tools/ci/` and `.github/workflows/`, `.github/actions/` | the whole core tier on all three runners, and on Linux all of the above with every fuzz target |
-| `docs/*.md` | the docs checks and the whole core tier on Linux (the engine embeds these docs, and its tests read them) |
-| `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, the rest of `docs/`, `.github/*.md` | the docs checks |
-| `THIRD_PARTY_NOTICES.md`, `LICENSE`, `tools/perf_check/` | the whole core tier on Linux |
-| `web/` | `zig build web-check` and the whole core tier on Linux |
+| `src/` | the tests nearest it; zigame's build, its play tests and the compile for Windows and macOS; the docs checks; `zig build web-check` |
+| `docs/*.md` | the docs checks, the tools' tests, and the tests that read these docs (the engine embeds them) |
+| `README.md`, `AGENTS.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, the rest of `docs/`, `.github/*.md` | the docs checks and the tools' tests |
+| `THIRD_PARTY_NOTICES.md`, `LICENSE` | the tests that read them |
+| `web/` | `zig build web-check` and the tests that read it |
 | `tools/web/` | `zig build web-check` |
-| the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | `zig build test:tools` |
+| `tools/perf_check/` | `zig build test:rest`: the tools', perf-check's and the server's tests |
+| `.github/workflows/release.yml`, `tools/ci/release_*.sh`, `tools/ci/channel_pre_test.sh`, the rest of `tools/`, `src/CLAUDE.md`, `src/*/CLAUDE.md` | the tools' tests, `zig build test:tools` |
+| `game/`, `vendor/`, `tests/`, `assets/`, `build.zig`, `build.zig.zon`, `.zigversion`, `.gitattributes`, `tools/zig*`, the rest of `tools/ci/` and `.github/workflows/`, `.github/actions/` | all of the above: it can reach any test |
 | `CLAUDE.md`, `.claude/`, `.gitignore`, `flake.*`, `Taskfile.yml`, the rest of `.github/` | nothing |
 
-The docs checks are `zig build test:tools`, `zig build changelog -- check` and `zig build
-docs-site`. Several paths add up. A path no rule names runs everything, and `bash
-tools/ci/changes_test.sh` fails until a rule names it; run it after you change the table.
+The docs checks are `zig build changelog -- check` and `zig build docs-site`. Several paths add up. A
+path no rule names needs everything, and `bash tools/ci/changes_test.sh` fails until a rule names it;
+run it after you change the table. The scripts' own tests run in the `changes` job: five that read
+files outside `tools/` every time, the others when a script or a workflow changed.
 
-**Which tests, in shards.** `tools/graph plan` lists the core tier's test files that import a
-changed file at any depth, and splits them into shards of about the same time by the
-runner's own weights (`--weights`: the lavapipe and WARP files, "Shards" above), each a list of
-`-Dtest-filter` words; `tools/ci/plan.sh` turns that into each runner's matrix
-(`bash tools/ci/plan_test.sh` tests it). Each shard is one job, `zig build test:core` with
-its words (`--summary new` prints each step it built or ran and how long that took), and one more
-job runs `zig build test:rest` (the release tools', perf-check's and the server's tests). A
-job splits its share again, into a process per core of its runner ("Shards: one test binary on
-every core" above: `-Dtest-jobs` is the cores unless given, and the heaviest files are dealt out
-first), so its steps are `run core tests, shard 3/4`. The merge queue takes three shards on Linux and
-four on Windows: more would wait for the same slowest file, `net.gate28_tests`, four minutes long.
-Elsewhere two are enough (`--shards 2`), and one for a change that reaches half the tier or less
-(`--shard-tests 2700`): each job more is one more setup and one more compile of the same binary. The
-files most of the engine imports reach most of the tests, so a change to one runs most of the
-tier. A test that opens the
-source tree when it runs (one that names `"src"` in a string: the scans for blocking calls,
-libc's environ, shader writes) runs for every change. A file under `src/` that is not Zig
-(a shader, a fixture) is followed through the Zig files that `@embedFile` it; one nothing
-embeds (a C source build.zig compiles, a note) runs every test file. A test file no filter
-can find would be in no shard, so the plan fails on one by name ("A test file a filter
-cannot find" above).
-
-**The GPU tests nearest a change.** All of the GPU tier takes hours of a software GPU's time, so
-the merge queue runs the part of it most likely to fail: `tools/graph plan --tier engine
---budget 150` takes the test files only the engine's binary holds that import a changed file, the
-ones with the fewest imports between first and the cheapest first among equals, until two jobs of
-four processes have 150 seconds each by lavapipe's weights. That is about two thirds of the tier's
-files for a change most of the engine imports; the files left out are the heaviest, and the plan
-names them in the `changes` job's log. A change to the build takes the cheapest files of the whole
-tier. The rest runs on `main` right after the merge. To see what a change would run:
+**The tests nearest a change.** `tools/graph plan` orders the test files by how many imports lie
+between them and a changed file: first the tests of the file's own family (for `chat_transcript.zig`,
+each `chat_*` test file that reaches it), then the test files of what imports it, and so on, the
+quickest first among equals. It takes as many as four processes run in two minutes by lavapipe's
+measured times, and one job runs them in that order, in one binary: `zig build test:engine` holds the
+core tier's tests too. After two minutes no test starts (`-Dtest-seconds`, "Shards" above), as a
+test nobody has timed may be slow. What was left out is the night's: the `changes` job's log names the
+files the plan had no time for, and the job's last step the files whose tests did not start.
+`tools/ci/plan.sh` turns the plan into flags (`bash tools/ci/plan_test.sh`). To see what a change
+would run:
 
 ```bash
-tools/graph plan --tier engine --shards 2 --budget 150 \
+tools/graph plan --tier all --shards 1 --procs 4 --budget 120 \
   --weights tools/test_runner/slow-tests-lavapipe.tsv src/gpu/culling.zig
 ```
 
-**What else runs where.** One more Linux job
- runs `zig fmt --check`, the docs checks, `zig
-build web-check`, `zig build test:tools` when no `rest` job ran, and for a change to `src/` or
-everything, the binary with **`zigame test`** for every template and example, the Phase 13
-gate and a determinism check that replays the platformer twice and diffs the per-frame digests
-(`tools/ci/harness.sh`). The `fuzz` job runs **`zig build fuzz`** (`tools/ci/fuzz.sh`).
-On a pull request, in the merge queue and on
-`main` the seed is fixed (`FUZZ_SEED`, the harness's default `0x2160F022`), so a run fails only
-for what its change brought and running it again gives the same answer; the nightly run takes
-its run number, so it reaches new variants every night, and what it finds becomes a fix with its
-repro. The seed is printed with the command that reproduces a finding. The merge queue
-adds the macOS compile check and the Windows binary with its play tests, gate, determinism check and
-benches; `main` and the nightly run the Mac's binary (below) and, on Linux, the benches
-(`tools/ci/bench.sh`: the counts and the report's shape gate, three timed samples are printed,
-then the same for the scale scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets"
-above). The nightly run adds the coverage-guided fuzzer, each target for its own
-number of inputs ("Fuzzing" above → "In CI"): only a finding fails it. `CI` being set turns
-frame budgets into measurements.
+A test that opens the source tree when it runs (one that names `"src"` in a string: the scans for
+blocking calls, libc's environ, shader writes) is as near to any change as a test that imports it. A
+file under `src/` that is not Zig (a shader, a fixture) is followed through the Zig files that
+`@embedFile` it. One nothing embeds (a C source build.zig compiles, a note) can reach any test, as a
+change to the build can: the plan then takes the nearest and the quickest files of the whole engine,
+and a notice on the run says how many it left and how to run them all. A test file no filter can
+find could never be picked, so the plan fails on one by name ("A test file a filter cannot find"
+above).
 
-**The Mac.** `macos-latest` is an arm64 Mac, and the core tier runs there in shards after each
-merge and at night, so the code under `builtin.os.tag == .macos` runs and the tests that run only on a
+**The core tier at night** runs in two jobs a system, each `zig build test:core` with a list of
+`-Dtest-filter` words from `tools/graph plan --shards 2`, which splits the test files by the runner's
+own weights (`--weights`: the lavapipe and WARP files, "Shards" above). A job splits its share again,
+into a process per core ("Shards": `-Dtest-jobs` is the cores unless given), so its steps are `run
+core tests, shard 3/4`. `--summary new` prints each step it built or ran and how long that took.
+
+**The checks of each system.** `linux checks` builds zigame and runs **`zigame test`** for every
+template and example, the Phase 13 gate and a determinism check that replays the platformer twice and
+diffs the per-frame digests (`tools/ci/harness.sh`). Two compile checks stand in for the systems a
+pull request does not run on: `zig build check -Dtarget=x86_64-windows-gnu`, zigame's code for
+Windows as far as the compiler's errors go, and `zig build mac-check`, the core tier's tests compiled
+and linked for macOS. At night it adds `zig build test:rest` and the benches (`tools/ci/bench.sh`: the
+counts and the report's shape gate, three timed samples are printed, then the same for the scale
+scene, `zig build fixtures -- --scale`, 10,502 entities: "Targets" above), and `windows checks` and
+`macos checks` do the same there. `CI` being set turns frame budgets into measurements.
+
+**Fuzzing** is the night's (`tools/ci/fuzz.sh`): 5,000 variants of every target, then the
+coverage-guided fuzzer, each target for its own number of inputs ("Fuzzing" above → "In CI"). Only a
+finding fails it. The seed is printed with the command that reproduces a finding. The nightly run
+takes its run number, so it reaches new variants every night, and what it finds becomes a fix with its
+repro; a run by hand takes a fixed one (`FUZZ_SEED`, the harness's default `0x2160F022`), so on a branch it
+fails only for what the branch brought. A pull request that changes a parser runs that parser's
+targets over their corpus with the tests nearest it.
+
+**The Mac.** `macos-latest` is an arm64 Mac, and the core tier runs there in shards at night, so the
+code under `builtin.os.tag == .macos` runs and the tests that run only on a
 Mac do: the ad-hoc `codesign` of a launcher copied out of `zigame.app` (with a stand-in
 codesign), the updater refusing an unsigned app at the real `codesign --verify`, the folders in
 `~/Library` each per-user file lives in, miniaudio built with CoreAudio, a disk that ignores case (a
 project and an output named in another case still keep the bundle out of its own copy), and the
-updater's handover, whose ticket is a file lock. Beside it runs the `macos binary` job: the play
+updater's handover, whose ticket is a file lock. Beside it, `macos checks` runs the play
 tests, the gate and the determinism check (`tools/ci/harness.sh`),
 then `tools/ci/mac_app.sh` packages the platformer as a person ships it from a Mac and checks it
 as macOS does. The `.app`'s `Info.plist` passes `plutil -lint`, its `CFBundleExecutable` is the
@@ -2757,16 +2746,15 @@ fallback adapter (the CPU kind) even on a machine that has a GPU beside it, and 
 adapter" from a skip into a failure of every GPU test, so a runner whose driver did not install
 fails instead of passing on skips; an unknown value is refused (`gpu/headless.zig`).
 
-- **Linux** runs all of `test:all`, on `main` and at night, in six jobs that split the binary's 24
-  shards
+- **Linux** runs all of `test:all` in six jobs that split the binary's 24 shards
   (`-Dtest-part`, "Shards" above): the first runs `zig build test:all`, which compiles the
   browser game too, and the others `zig build test:engine`, the engine's test binary alone. They
   deal the shards by lavapipe's own weights (`-Dtest-weights`, "Shards" above).
-- **Windows:** WARP draws about eight times slower than lavapipe, so a push to `main` and a run
-  by hand run one job of the tier's tests whose code is Windows' own, listed in
-  `tools/ci/gpu-windows-queue.txt` as `-Dtest-filter` words: the device and its surfaces on
+- **Windows:** WARP draws about eight times slower than lavapipe, so a run by hand runs one job of
+  the tier's tests whose code is Windows' own, listed in
+  `tools/ci/gpu-windows-own.txt` as `-Dtest-filter` words: the device and its surfaces on
   Direct3D 12, the window code (`platform.`), the game window (`runtime.`), packaging
-  (`package.`) and the window icon, in Windows' own windows (`tools/ci/gpu_windows_queue_test.sh`
+  (`package.`) and the window icon, in Windows' own windows (`tools/ci/gpu_windows_own_test.sh`
   checks every word names a module or a test file). The nightly run runs all of the tier there in
   ten jobs of three shards, dealt by WARP's own weights; a run by hand does too with
   `-f windows_full=true`. Its slowest jobs hold `editor.gate16_tests` and `editor.chrome_tests`,
@@ -2812,11 +2800,10 @@ It needs Mesa's Vulkan drivers (`mesa-vulkan-drivers` on Debian and Ubuntu). On 
 `ZIGAME_ADAPTER=software ZIGAME_BACKEND=d3d12` runs on WARP.
 
 **The two checks `main` requires**, `ubuntu-latest` and `windows-latest`, are one job each that
-passes when every job of its runner passed or had nothing to do, and fails when `changes` did
-not finish or any of them failed. They report on every pull request and every merge-queue run.
-`macos-latest` is the same for the Mac's jobs; `main` does not require it.
-A new push to a pull request cancels its running CI. No other running job is ever cancelled; on `main`
-a job a newer merge's replaced while it waited counts as neither passed nor failed.
+passes when every job of its system passed or had nothing to do, and fails when `changes` did
+not finish or any of them failed. A pull request has no Windows job, so `windows-latest` is skipped
+there, which GitHub counts as passed. `macos-latest` is the same for the Mac's jobs; `main` does not
+require it. A new push to a pull request cancels its running CI; no other run is ever cancelled.
 
 **A compile error fails once.** Every job fetches the packages in a step of its own
 (`.github/actions/zig-setup`), and every `zig build` goes through `tools/ci/retry.sh`, which
@@ -2832,14 +2819,15 @@ command (`timeout` stays as a backstop where there is one). No other failure in 
 run again. On
 Windows, Defender's real-time scanning is off for the job when it was on; a runner whose
 Defender is not running, or refuses, goes on with a warning (`bash tools/ci/defender_test.sh`,
-with pwsh). The caches are saved by the nightly
-run and by a push to `main` that finds one missing for the packages it pins (`tools/ci/caches.sh`,
-`bash tools/ci/caches_test.sh`), and every run restores them (`.github/actions/zig-save`). A full set
-is over 6 GB of the 10 GB the repository holds: saved on every push, they pushed each other out, and
-each job fetched and compiled it all again. They are the packages with Zig's global
-cache, and a build cache `.zig-cache/` per kind of job (the core shards, `rest`, the checks,
-fuzzing; the GPU jobs restore the checks' and save none), started again from empty by a run that
-saves it past 4 GB. Linux builds for any x86-64
+with pwsh).
+
+**Two caches a system.** The packages with Zig's global cache, and the build cache `.zig-cache/`:
+every job restores them, and the system's checks job saves them (`.github/actions/zig-save`), at night
+and, for Linux, on a push to `main` that finds one missing for the packages it pins
+(`tools/ci/caches.sh`, `bash tools/ci/caches_test.sh`). Saved on every push, they pushed each other out
+of the 10 GB the repository holds, and each job fetched and compiled it all again. The job that saves
+a build cache starts from an empty one: nothing in one is ever thrown out, and saved over and over it
+grew to 4.6 GB, half a minute to unpack in every job. Linux builds for any x86-64
 CPU (`-Dcpu=baseline`, as Windows' `-Dtarget` does): the runners differ in CPU, and what one
 built for its own is a cache miss on another.
 
