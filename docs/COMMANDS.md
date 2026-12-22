@@ -536,6 +536,10 @@ zig-out/bin/zigame planet <dir> regenerate <id> [--at x,y,z] [--radius R]   # dr
 zig-out/bin/zigame planet <dir> dig|fill|smooth <id> --at x,y,z [--radius R]   # one edit, appended to the edit log file and the scene saved
 zig-out/bin/zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit p] [--update-golden] [--no-pictures] [--no-native]   # the project's tests/*.lua play tests,
                                                # a long suite's files side by side; --scene: the scene each file starts from; --no-pictures: no GPU; --no-native: no native code
+zig-out/bin/zigame play-look <dir> "<moment>"... [--size WxH] [--sheet] [--out p] [--json]      # play a list of moments from the start and picture each (docs/TESTING.md ->
+                                               # "Play and look in one call"): "90 up:hold", "25 jump", "jump until=landed look=game,editor
+                                               # read=Hero.Transform.position name=landed perf"; look=none needs no GPU; --sheet: one labelled
+                                               # sheet; --out shots/run is shots/run-1.png...; exit 1 when a moment failed. The `play_look` tool
 zig-out/bin/zigame events <dir> [--since N] [--kind K] [--entity N] [--max N] [--json]          # the event trace the last run left in .zigame/events.jsonl
 zig-out/bin/zigame bench <dir> [--scene S] [--frames N] [--render WxH] [--runs N] [--compare] [--write-baseline] [--baseline file.json] [--reason TEXT] [--chrome-trace out.json] [--json] # frame time by system, headless;
                                                # --render draws each frame too, and prints the GPU's time pass by pass

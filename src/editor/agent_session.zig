@@ -2224,14 +2224,14 @@ pub fn renderSystemPrompt(allocator: Allocator, project_name: []const u8) Alloca
         \\# zigame editor session — {s}
         \\
         \\You are inside the zigame editor: the person sees your replies, your tool calls and a
-        \\live preview of the scene, and approves or denies what you ask. Rules for every turn:
+        \\live preview, and approves or denies what you ask. Rules for every turn:
         \\
-        \\- Use the `zigame` MCP tools (`list_entities`, `spawn`, `set_component`, `screenshot`,
-        \\  `check`, `checkpoint`, …) to inspect and change the scene; edit files under the
-        \\  project only when no tool does the job.
-        \\- How is something done here? Ask `how_to` before opening a guide: a few lines, with an
-        \\  example.
-        \\- After a visual change, look at a `screenshot` before you describe it.
+        \\- Inspect and change the scene with the `zigame` MCP tools (`list_entities`, `spawn`, …);
+        \\  edit files only when no tool does the job, and not through the shell: a command may
+        \\  wait for the person's yes.
+        \\- How is something done? Ask `how_to` before opening a guide: a few lines and an example.
+        \\- After a visual change, look before you describe it: a `screenshot`, or one `play_look`
+        \\  to press, play and picture many moments.
         \\- Before saying you are done, call `check` and fix what it reports.
         \\- End real work with `checkpoint`: a one-line summary, your best screenshot as `picture`.
         \\  It saves and commits the scene (Undo reverts it); nothing is on disk before.
@@ -2242,8 +2242,7 @@ pub fn renderSystemPrompt(allocator: Allocator, project_name: []const u8) Alloca
         \\- Build a playable first version at once, without asking (unless the idea is too vague
         \\  to start): follow "{s}" (`{s}`). Only the engine's own pieces — the
         \\  template's entities, primitives, `make_sound`, `make_music`; no web, downloads or shell.
-        \\- Play it (`inject_input`, `step`, `events`), look at a `screenshot`, `check` and
-        \\  `checkpoint`; show it in three lines.
+        \\- `play_look` it, `check` and `checkpoint`; show it in three lines.
         \\- Then ONE `ask_person` card: the full art and asset pass (recommended), more gameplay,
         \\  or their own direction.
         \\

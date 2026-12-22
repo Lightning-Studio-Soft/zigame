@@ -27,7 +27,7 @@ pub const TurnFacts = struct {
     unresolved_errors: u32 = 0,
     /// What the turn's last `check` or `run_tests` said.
     last_verify: Verdict = .none,
-    /// The turn called the engine's `screenshot` (the agent already looked).
+    /// The turn called the engine's `screenshot` or `play_look` (the agent already looked).
     screenshot_taken: bool = false,
     /// The turn started the game (`play`).
     played: bool = false,
@@ -45,7 +45,7 @@ pub const TurnFacts = struct {
     /// name (the provider's engine prefix already stripped).
     pub fn noteToolUse(self: *TurnFacts, name: []const u8, input_json: []const u8) void {
         self.tools +|= 1;
-        if (std.mem.eql(u8, name, "screenshot")) self.screenshot_taken = true;
+        if (std.mem.eql(u8, name, "screenshot") or std.mem.eql(u8, name, "play_look")) self.screenshot_taken = true;
         if (std.mem.eql(u8, name, "play")) self.played = true;
         if (writesFiles(name) and std.mem.indexOf(u8, input_json, ".lua") != null) self.scripts_touched = true;
     }

@@ -1927,7 +1927,8 @@ a scene or prefab naming one is missing, since a packaged game carries no `art/`
 **What comes back.** One PNG per view and one labelled contact sheet (`sheet.png`, the pictures
 in order, as near square as the count allows, shrunk by a whole factor past 2048 px) under
 `.zigame/captures/views/<stem>[-<node>]/` (`--out` may name another folder under `.zigame/`,
-never project content). With them, the file's numbers: bounds and size in metres, primitives,
+never project content). The tool's answer carries the sheet as an image too, at most 1280 px on a
+side, so an agent looks without opening the file. With them, the file's numbers: bounds and size in metres, primitives,
 triangles, vertices, each material (base colour, textured, emissive, alpha cutoff,
 double-sided), each skin with its joint count, each primitive's morph targets with their names
 and default weights, the clips, the looks it offers (`variants`), and the `#Node` names it can pick (`nodes`, each once, in file

@@ -128,14 +128,27 @@ fn runRecipeFrom(fresh: *Fresh, recipe: *const recipes.Recipe, last: *std.String
                 std.debug.print("recipe {s}: `{s}` names {s} and this run has no download folder\n", .{ recipe.key, step.tool, recipes.download_placeholder });
                 return error.NoDownloadFolder;
             }
-            const answer = try reply(ctx, step.tool, args);
-            if (answer.failed) {
+            const drives = std.mem.eql(u8, step.tool, "play_look");
+            const answer = try reply(ctx, step.tool, if (drives) try withoutPictures(ctx.arena, args) else args);
+            // A drive that stops half way still answers, so its words are read.
+            const fell_short = drives and (std.mem.indexOf(u8, answer.text, "FAILED") != null or std.mem.indexOf(u8, answer.text, "did NOT happen") != null);
+            if (answer.failed or fell_short) {
                 std.debug.print("recipe {s}: `{s} {s}` answered an error: {s}\n", .{ recipe.key, step.tool, step.args, answer.text });
                 return error.RecipeStepFailed;
             }
             try last.put(step.tool, answer.text);
         }
     }
+}
+
+/// A `play_look` step's arguments with every moment's pictures left out: this test has no GPU
+/// (`gpu/play_look_render_tests.zig` takes them). All else runs as printed.
+fn withoutPictures(arena: std.mem.Allocator, args: []const u8) ![]const u8 {
+    var parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, args, .{});
+    for (parsed.object.getPtr("moments").?.array.items) |*moment| {
+        try moment.object.put(arena, "look", .{ .array = .init(arena) });
+    }
+    return std.json.Stringify.valueAlloc(arena, parsed, .{});
 }
 
 /// The last reply a tool gave in a recipe run. An error, not a `.?`, when the
@@ -440,9 +453,9 @@ test "the first-look recipe, run as printed: the fox walks into a mushroom and t
     try runRecipe(&fresh, recipe, &last);
 
     // The pickup was taken while it played: its variable changed.
-    const changed = try lastReply(&last, "events");
-    if (std.mem.indexOf(u8, changed, "mushrooms") == null) {
-        std.debug.print("the fox took no mushroom; events answered: {s}\n", .{changed});
+    const changed = try lastReply(&last, "play_look");
+    if (std.mem.indexOf(u8, changed, "mushrooms = 1") == null) {
+        std.debug.print("the fox took no mushroom; play_look answered: {s}\n", .{changed});
         return error.NothingCollected;
     }
     try expect(fresh.session.project.exists("assets/sounds/pickup.wav"));

@@ -69,6 +69,13 @@ test "a turn that changed nothing suggests looking, testing and checking" {
     try expectActions(&.{ .check, .screenshot }, turn_summary.suggest(&looked, .{}));
 }
 
+test "a turn that looked with play_look is not offered another picture, and is still offered Play: the game was stopped again" {
+    var facts: TurnFacts = .{};
+    facts.noteToolUse("spawn", "{\"name\":\"Ball\"}");
+    facts.noteToolUse("play_look", "{\"moments\":[{\"frames\":30}]}");
+    try expectActions(&.{ .play, .undo }, turn_summary.suggest(&facts, .{ .files_changed = 1, .can_undo = true }));
+}
+
 test "an error comes first and fills the composer; an interrupt is not an error" {
     var facts: TurnFacts = .{};
     facts.noteToolUse("set_component", "{}");

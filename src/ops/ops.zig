@@ -93,6 +93,7 @@ const entity_ops = @import("entity_ops.zig");
 const transform_ops = @import("transform_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const play_ops = @import("play_ops.zig");
+const play_look_ops = @import("play_look_ops.zig");
 const checkpoint_ops = @import("checkpoint_ops.zig");
 const history_ops = @import("history_ops.zig");
 /// `art/`, the Blender sources' folder.
@@ -1740,6 +1741,7 @@ pub const Session = struct {
         // The authoring doors run 6 lacked (docs/GAME_QUALITY.md).
         .aim = aim_ops.opAim,
         .place = place_ops.opPlace,
+        .playLook = play_look_ops.opPlayLook,
         .getEntities = entity_batch_ops.opGetEntities,
         .editEntities = entity_batch_ops.opEditEntities,
         .makeTexture = texture_ops.opMakeTexture,
@@ -2299,6 +2301,8 @@ test {
     _ = @import("bundled_font_ops.zig");
     // Phase 22: the capture op's refusals (its renders are a GPU test).
     _ = @import("capture_ops.zig");
+    // `play_look`: the same digests as the calls one by one, `until`, a failure in the middle.
+    _ = @import("play_look_ops.zig");
     // `render_asset`: the views, the numbers, the refusals, the sheet.
     _ = @import("asset_render_ops.zig");
     // Which audio mode a host opens, and why a device cannot change a digest.

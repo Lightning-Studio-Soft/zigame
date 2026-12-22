@@ -15,7 +15,7 @@ const ops_api = @import("../ops/api.zig");
 /// step it, press things, then read what happened and look at it.
 const playtest_loop = [_][]const u8{
     "play",      "pause",  "stop",         "step",       "inject_input", "eval",
-    "get_state", "events", "probe_pixels", "screenshot", "run_tests",
+    "get_state", "events", "probe_pixels", "screenshot", "run_tests",    "play_look",
 };
 
 fn listed(name: []const u8) bool {

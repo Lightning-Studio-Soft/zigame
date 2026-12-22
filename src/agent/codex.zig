@@ -394,16 +394,17 @@ pub const lane_bearer_override = "mcp_servers." ++ mcp_server_name ++ ".bearer_t
 /// lanes. It rides every turn: `lane_guide_budget_bytes` holds it short.
 pub const lane_guide =
     \\
-    \\## Lanes: takes side by side
+    \\## Lanes: work side by side
     \\
-    \\- For several takes on one thing, or parts that can be built apart, call `lane_agent`
-    \\  once each: a short description (its name in the chat) and a prompt that stands alone.
-    \\  Each starts a Codex session in its own copy of the project, shown beside the others.
-    \\- Go on meanwhile: your next zigame answer says when one ends; `lane_wait` waits. Each
-    \\  ends in a checkpoint in its copy; the person picks what to keep (`merge_lane`).
+    \\- For takes on one thing, or parts that can be built apart, call `lane_agent` once each: a
+    \\  short description (its name in the chat) and a prompt that stands alone. Each has its
+    \\  own copy; the person picks the take to keep.
+    \\- Full pass, look approved: layout, scenery and props, sound and music, menus and screens
+    \\  go to lanes at once (when not: the recipe). Say what runs where.
+    \\- A zigame answer says when one ends (`lane_wait` waits); then `merge_lane`.
     \\- spawn_agent's agents share your copy: they are not lanes.
     \\- `@<name>` in the person's message means that lane.
-    \\- A single small change is yours to make, on the main copy.
+    \\- A small change is yours.
     \\
 ;
 pub const lane_guide_budget_bytes = 640;

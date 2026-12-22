@@ -1131,6 +1131,12 @@ test "the lane guide tells the main agent when to start lanes, under its own typ
     try std.testing.expect(std.mem.indexOf(u8, claude.lane_guide, "in the background") != null);
     // The person names a lane as the view's Ask about this copy does.
     try std.testing.expect(std.mem.indexOf(u8, claude.lane_guide, "`@<name>` in the person's message means that lane") != null);
+    // The full pass goes to lanes part by part, once the look is approved, and each comes back.
+    for ([_][]const u8{ "look approved", "layout, scenery and props, sound and music, menus and screens", "at once", "Say what runs where", "`merge_lane`" }) |needle| {
+        if (std.mem.indexOf(u8, claude.lane_guide, needle) != null) continue;
+        std.debug.print("the lane guide does not say \"{s}\":\n{s}\n", .{ needle, claude.lane_guide });
+        return error.LanesNotTaught;
+    }
     try std.testing.expect(claude.lane_guide.len <= claude.lane_guide_budget_bytes);
 }
 

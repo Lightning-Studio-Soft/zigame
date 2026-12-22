@@ -447,11 +447,7 @@ pub fn freeCaptureResult(allocator: Allocator, result: api.CaptureResult) void {
 /// The `screenshot` op: `Session.ops()` calls it through the vtable.
 pub fn opScreenshot(ctx: *anyopaque, request: api.ScreenshotRequest) api.Error!void {
     const self = from(ctx);
-    const renderer = self.renderer orelse return opsFail("screenshot", "no renderer in this session", error.NotSupported);
-    if (request.width == 0 or request.height == 0) return opsFail("screenshot", "size must be at least 1x1", error.InvalidField);
-    if (request.width > api.max_render_side or request.height > api.max_render_side) {
-        return opsFail("screenshot", "at most 8192 pixels on a side (the GPU's texture limit)", error.InvalidField);
-    }
+    try checkScreenshot(self, request);
     // Inside the project and a .png, unless the command line asked:
     // the tool runs without a prompt.
     const absolute = if (request.allow_outside_project and std.fs.path.isAbsolute(request.path))
@@ -464,6 +460,37 @@ pub fn opScreenshot(ctx: *anyopaque, request: api.ScreenshotRequest) api.Error!v
     };
     defer self.allocator.free(absolute);
 
+    const pixels = try screenshotPixels(self, request);
+    defer self.allocator.free(pixels);
+    try writeScreenshot(self, absolute, request.width, request.height, pixels);
+    if (request.bookmark) |key| {
+        ops_log.info("screenshot written: {s} ({d}x{d}, camera bookmark {s})", .{ request.path, request.width, request.height, key });
+    } else {
+        ops_log.info("screenshot written: {s} ({d}x{d}, {s} camera)", .{ request.path, request.width, request.height, @tagName(request.camera) });
+    }
+    const drawn = request.debug_draw orelse self.debug_draw;
+    if (drawn.any()) {
+        var buffer: [@import("../debug_draw/toggles.zig").max_list_len]u8 = undefined;
+        ops_log.info("  with debug draw: {s}", .{drawn.format(&buffer)});
+    }
+}
+
+/// What a screenshot refuses before it draws: no renderer, a size the GPU has
+/// no texture for. The detail is logged.
+fn checkScreenshot(self: *Session, request: api.ScreenshotRequest) api.Error!void {
+    if (self.renderer == null) return opsFail("screenshot", "no renderer in this session", error.NotSupported);
+    if (request.width == 0 or request.height == 0) return opsFail("screenshot", "size must be at least 1x1", error.InvalidField);
+    if (request.width > api.max_render_side or request.height > api.max_render_side) {
+        return opsFail("screenshot", "at most 8192 pixels on a side (the GPU's texture limit)", error.InvalidField);
+    }
+}
+
+/// **A screenshot's pixels**, RGBA8 rows top to bottom, no file written: what
+/// `screenshot` encodes and `play_look`'s contact sheet composes. `request.path`
+/// is not read. Free them with the session's allocator.
+pub fn screenshotPixels(self: *Session, request: api.ScreenshotRequest) api.Error![]u8 {
+    try checkScreenshot(self, request);
+    const renderer = self.renderer.?;
     // **One resolution pass before the render.** A screenshot may be the
     // first thing that ever happens to a freshly loaded session, and a
     // `{name}` binding is substituted by the tick — which a headless
@@ -488,13 +515,16 @@ pub fn opScreenshot(ctx: *anyopaque, request: api.ScreenshotRequest) api.Error!v
         renderer.renderPose(self.allocator, self, view, request.width, request.height)
     else
         renderer.renderSession(self.allocator, self, request.camera, request.width, request.height);
-    const pixels = rendered catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.NotSupported => return opsFail("screenshot", "this renderer cannot draw a saved camera view", error.NotSupported),
-        else => return opsFail("screenshot: render", @errorName(err), error.RenderFailed),
+    return rendered catch |err| switch (err) {
+        error.OutOfMemory => error.OutOfMemory,
+        error.NotSupported => opsFail("screenshot", "this renderer cannot draw a saved camera view", error.NotSupported),
+        else => opsFail("screenshot: render", @errorName(err), error.RenderFailed),
     };
-    defer self.allocator.free(pixels);
-    const encoded = png.encodeRgba(self.allocator, request.width, request.height, pixels) catch |err| switch (err) {
+}
+
+/// Encode `pixels` as the PNG at `absolute`, its folders made.
+pub fn writeScreenshot(self: *Session, absolute: []const u8, width: u32, height: u32, pixels: []const u8) api.Error!void {
+    const encoded = png.encodeRgba(self.allocator, width, height, pixels) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
         else => return opsFail("screenshot: encode", @errorName(err), error.RenderFailed),
     };
@@ -505,16 +535,6 @@ pub fn opScreenshot(ctx: *anyopaque, request: api.ScreenshotRequest) api.Error!v
         cwd.createDirPath(self.io, dir) catch |err| return opsFail("screenshot: create directory", @errorName(err), error.IoFailed);
     }
     cwd.writeFile(self.io, .{ .sub_path = absolute, .data = encoded }) catch |err| return opsFail("screenshot: write", @errorName(err), error.IoFailed);
-    if (request.bookmark) |key| {
-        ops_log.info("screenshot written: {s} ({d}x{d}, camera bookmark {s})", .{ request.path, request.width, request.height, key });
-    } else {
-        ops_log.info("screenshot written: {s} ({d}x{d}, {s} camera)", .{ request.path, request.width, request.height, @tagName(request.camera) });
-    }
-    const drawn = request.debug_draw orelse self.debug_draw;
-    if (drawn.any()) {
-        var buffer: [@import("../debug_draw/toggles.zig").max_list_len]u8 = undefined;
-        ops_log.info("  with debug draw: {s}", .{drawn.format(&buffer)});
-    }
 }
 
 test {

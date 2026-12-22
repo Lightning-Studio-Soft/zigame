@@ -10,7 +10,8 @@ The harness has **two users** and one implementation behind them:
 | | The developer, or an agent in a terminal / CI | The agent hosted inside the editor |
 | --- | --- | --- |
 | Runs tests | `zigame test .` | the `run_tests` tool |
-| Plays the game | `zigame run . --replay bug.replay` | `inject_input` → `step` |
+| Plays the game | `zigame run . --replay bug.replay` | `play_look`, or `inject_input` → `step` |
+| Plays it and looks | `zigame play-look . "90 up:hold" "25 jump"` | `play_look` |
 | Sees what happened | `zigame events .` | the `events` tool, `zigame://events` |
 | Sees the picture | a golden PNG in a test | `probe_pixels`, then `screenshot` |
 | Measures | `zigame bench .` | the `bench` tool; `get_timings` for the numbers the session already has |
@@ -531,6 +532,7 @@ trace: `run_tests` and `bench` never forward them to the person's pad.
 ## Live control — the agent's loop
 
 ```
+play_look                                                        many moments, one call
 inject_input  →  step  →  events / get_state / probe_pixels  →  screenshot
 ```
 
@@ -565,6 +567,58 @@ session reproducible.
 | `restart_from_checkpoint` | Stop, load the open scene as the last checkpoint committed it, Play — nothing written |
 | `net_simulate` | N sessions of the project in this process through a simulated network (latency, jitter, loss, duplication, reordering, one seed), in lockstep or rollback, with random inputs per player: in sync or the first desync tick, rollbacks, bytes — how netcode is verified with no second machine (docs/NETWORKING.md → "Verifying netcode") |
 | `net_status` | the live match this editor hosts or joined (`zigame net host` / `join`): players, round trips, the tick, rollbacks or stalls, a desync tick |
+
+### Play and look in one call
+
+`play_look` (`ops/play_look_ops.zig`; `zigame play-look`, `/play_look`) plays a list of **moments**
+and brings back what each looked like and what happened in it:
+
+```json
+{"moments": [
+  {"name": "the start", "frames": 30},
+  {"name": "running", "input": "up:hold", "frames": 90, "perf": true},
+  {"name": "landed", "input": "jump", "until": "landed", "look": ["game", "editor"], "read": ["Hero.Transform.position"]}
+]}
+```
+
+| A moment's key | What it does |
+| --- | --- |
+| `input` | words, or `inject_input`'s own objects: `jump` (a press of one frame), `jump:20` (twenty), `up:hold`, `up:release`, `key:F9`, `gamepad_button:south` |
+| `frames` | fixed frames to step; 1 when absent, 0 looks at once |
+| `until` | stop on the frame this happens: an event a script emits, a variable that changes (whoever writes it), a fight's `hit` or `ko`, or an event kind (`trigger_enter`, `collision_begin`). `frames` is then the longest wait, 600 when absent. Not happening is an answer, not a failure |
+| `look` | the cameras to picture at its end: `game` (the default), `editor`, a saved view; `[]` for none |
+| `read` | `Entity.Component.field`, `Entity.Component` or `vars.name`, as they stand at its end |
+| `perf` | the time a frame of the moment took (the mean and the worst) and the entities; with a renderer, the draw calls and triangles of the moment's last frame, drawn once more from the game camera at the pictures' size |
+| `name` | what its line and its picture are called |
+
+**The whole run.** `from` is `start` (Stop, then Play, paused at frame 0) or `here` (the running
+game as it is). `end` leaves the game `stopped`, `paused` or `playing`; when absent, it is stopped
+after `start` and as it was found after `here`. Stop empties the trace, so `"end": "paused"` is how
+`events` still has every row. `width` x `height` is each picture's size, 640x360 when absent: a
+quarter of a 1280x720 picture's pixels, so about a third of its cost to a model. `sheet: true` puts
+every picture on one labelled sheet. At most 24 moments, 16 pictures and `step`'s own most frames.
+
+**The answer** is a line for each moment (its frame, what happened with counts, then fields, times,
+warnings and errors), and after it each picture under a caption. The command line prints the
+pictures' files; `--json` prints everything.
+
+```
+zigame play-look . "30 name=start" "90 up:hold perf" "jump until=landed look=game,editor read=Hero.Transform.position" --sheet
+```
+
+**It is the same game as the calls one by one.** The op runs Play, Pause, `inject_input`, `step`
+and `screenshot` themselves, so the same moments end on the same state digest, and a picture is the
+one `screenshot` takes on that frame. One thing is better: in a live editor a few
+frames pass between a `play` and the `pause` after it, a different number each time, and here none do.
+
+**When a moment fails** (an input nobody knows, a picture that cannot be written, pause on error)
+the run ends there: the first line says which moment and why, the moments before it are answered in
+full, and the game is left as `end` says. A request that cannot run at all (a camera that is not
+there, too many pictures) is refused before the game is touched.
+
+Tests: `ops/play_look_ops_tests.zig` (the digests, `until`, the ends, the failures),
+`gpu/play_look_render_tests.zig` (the pictures), `mcp/play_look_tool_tests.zig`,
+`ops/play_look_report_tests.zig`.
 
 ### Frame numbering, and what Stop resets
 

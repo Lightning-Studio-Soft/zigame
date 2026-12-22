@@ -595,6 +595,10 @@ pub fn toolSummary(self: *ChatPane, raw_name: []const u8, input_json: []const u8
     if (object.get("questions")) |questions| {
         if (try questionHeaders(arena, questions)) |headers| return self.convo.own(try clipLine(arena, headers, tool_summary_max_len));
     }
+    // A `play_look`'s row names its moments.
+    if (object.get("moments")) |moments| {
+        if (try momentNames(arena, moments)) |names| return self.convo.own(try clipLine(arena, names, tool_summary_max_len));
+    }
     const preferred = [_][]const u8{ "command", "file_path", "path", "notebook_path", "url", "pattern", "query", "name", "entity", "component", "summary", "description", "prompt", "frames", "max" };
     var out: std.Io.Writer.Allocating = .init(arena);
     var parts: usize = 0;
@@ -631,6 +635,22 @@ fn questionHeaders(arena: std.mem.Allocator, questions: std.json.Value) !?[]cons
         try out.writer.writeAll(header.string);
     }
     return if (out.written().len > 0) out.written() else null;
+}
+
+/// "the start · mid-jump": the moments that have a name, or "3 moments" when none has.
+fn momentNames(arena: std.mem.Allocator, moments: std.json.Value) !?[]const u8 {
+    if (moments != .array or moments.array.items.len == 0) return null;
+    var out: std.Io.Writer.Allocating = .init(arena);
+    for (moments.array.items) |moment| {
+        if (moment != .object) continue;
+        const name = moment.object.get("name") orelse continue;
+        if (name != .string or name.string.len == 0) continue;
+        if (out.written().len > 0) try out.writer.writeAll(" · ");
+        try out.writer.writeAll(name.string);
+    }
+    if (out.written().len > 0) return out.written();
+    const count = moments.array.items.len;
+    return try std.fmt.allocPrint(arena, "{d} moment{s}", .{ count, if (count == 1) "" else "s" });
 }
 
 /// "A, B": the first field that is a list of strings, or null.

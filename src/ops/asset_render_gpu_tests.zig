@@ -15,6 +15,7 @@ const core_tests = @import("asset_render_ops_tests.zig");
 const asset_render_ops = @import("asset_render_ops.zig");
 const gate23 = @import("gate23/fixture.zig");
 const tripo = @import("../tripo/mod.zig");
+const tools = @import("../mcp/tools.zig");
 
 const Fixture = core_tests.Fixture;
 const allocator = std.testing.allocator;
@@ -315,6 +316,42 @@ test "render_asset in pixels: a Tripo job's own model is drawn where it is, befo
     try expectSeen(find(left, .red), "left: Left marker");
     // Nothing was written under assets/.
     try expect(!studio.fixture.session.project.exists("assets/art"));
+}
+
+// ─── The tool's answer ──────────────────────────────────────────────────────
+
+test "the render_asset tool answers its contact sheet as an image, shrunk when it is large, so looking takes no second call" {
+    var studio: Studio = undefined;
+    try studio.init();
+    defer studio.deinit();
+    var arena_state = std.heap.ArenaAllocator.init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    const ctx: tools.Context = .{ .arena = arena, .io = std.testing.io, .ops = studio.fixture.session.ops(), .project_dir = studio.fixture.root };
+    const file = "assets/marked.glb";
+    const cases = [_]struct { args: []const u8, blocks: usize }{
+        .{ .args = "\"views\":[\"front\",\"left\"],\"width\":128,\"height\":128", .blocks = 2 },
+        // Eight pictures of 512 are a sheet over 1,500 pixels wide.
+        .{ .args = "\"views\":[\"turntable\"]", .blocks = 2 },
+        .{ .args = "\"views\":[\"none\"]", .blocks = 1 },
+    };
+    for (cases) |case| {
+        const arguments = try std.json.parseFromSliceLeaky(std.json.Value, arena, try std.fmt.allocPrint(arena, "{{\"file\":\"{s}\",{s}}}", .{ file, case.args }), .{});
+        var document: std.Io.Writer.Allocating = .init(arena);
+        var out: std.json.Stringify = .{ .writer = &document.writer };
+        var problem: []const u8 = "";
+        try tools.call(ctx, "render_asset", arguments.object, &out, &problem);
+        const parsed = try std.json.parseFromSliceLeaky(std.json.Value, arena, document.written(), .{});
+        const content = parsed.object.get("content").?.array.items;
+        try expectEqual(case.blocks, content.len);
+        if (content.len < 2) continue;
+        const data = content[1].object.get("data").?.string;
+        const decoder = std.base64.standard.Decoder;
+        const bytes = try arena.alloc(u8, try decoder.calcSizeForSlice(data));
+        try decoder.decode(bytes, data);
+        const shown = try png.decode(arena, bytes);
+        try expect(shown.width > 256 and @max(shown.width, shown.height) <= 1280);
+    }
 }
 
 // ─── tripo_clean's views ────────────────────────────────────────────────────

@@ -579,10 +579,12 @@ test {
     _ = @import("video/avi.zig");
     _ = @import("mcp/jsonrpc.zig");
     _ = @import("mcp/lane_session_tools.zig");
+    _ = @import("mcp/play_look_tool.zig");
     _ = @import("mcp/server.zig");
     _ = @import("mcp/tools.zig");
     _ = @import("ops/agent_model_ops.zig");
     _ = @import("ops/gpu_times.zig");
+    _ = @import("ops/play_look_report.zig");
     _ = @import("procgen/noise.zig");
     _ = @import("procgen/terrain.zig");
     _ = @import("project/procgen_check.zig");

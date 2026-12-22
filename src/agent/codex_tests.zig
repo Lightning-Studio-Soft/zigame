@@ -2267,6 +2267,12 @@ test "the lane guide tells the main Codex agent how to start lanes and hear from
     try expect(std.mem.indexOf(u8, codex.lane_guide, "spawn_agent's agents share your copy: they are not lanes") != null);
     // The person names a lane as the view's Ask about this copy does.
     try expect(std.mem.indexOf(u8, codex.lane_guide, "`@<name>` in the person's message means that lane") != null);
+    // The full pass goes to lanes part by part, once the look is approved, and each comes back.
+    for ([_][]const u8{ "look approved", "layout, scenery and props, sound and music, menus and screens", "at once", "Say what runs where", "`merge_lane`" }) |needle| {
+        if (std.mem.indexOf(u8, codex.lane_guide, needle) != null) continue;
+        std.debug.print("the lane guide does not say \"{s}\":\n{s}\n", .{ needle, codex.lane_guide });
+        return error.LanesNotTaught;
+    }
     try expect(codex.lane_guide.len <= codex.lane_guide_budget_bytes);
 }
 

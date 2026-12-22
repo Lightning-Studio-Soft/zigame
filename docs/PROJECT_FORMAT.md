@@ -2852,7 +2852,7 @@ field or a template id change fails a test:
   its passes in order, every line of the bar with its evidence, only registered
   components, and a model-sizing sidecar the importer parses;
 - `project/agent_guide_tests.zig` reads what a created project gets: the guide indexes
-  every recipe by its file, title and when to read it, every file is there and starts with
+  every recipe by its name and when to read it, every file is there and starts with
   its title, with doors, example and verify; a write over an older project removes its
   `.zigame/RECIPES.md` and a retired recipe's file and keeps the person's own files; every backticked `snake_case` name is a tool, a
   field, an enum value, a trace kind or a manifest key (a renamed tool fails — so did the
@@ -3002,9 +3002,8 @@ title and file (`.zigame/recipes/real_game.md`; a renamed recipe is a compile er
 then at only the one recipe a step needs.
 Every tool they name is checked against `api.tools`. An agent CLI started in the project by
 hand (or beside `zigame mcp`) never reads them, so the guide's recipe index opens with the
-same two pointers: "A first idea for a game? Start with **A first look in minutes, from a
-first idea**" and "The full art pass, a level or a big change? Start with **A real game,
-from a description**" (`agent_guide_tests`).
+same two pointers: "A first idea for a game? Start with **first_look**" and "The full art pass, a
+level or a big change? Start with **real_game**" (`agent_guide_tests`).
 
 ## What a version promises
 
