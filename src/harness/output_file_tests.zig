@@ -8,6 +8,7 @@
 //! path as it is; every output file of a run now follows that one rule.
 const std = @import("std");
 const output_file = @import("output_file.zig");
+const EventLog = @import("events.zig").EventLog;
 
 const allocator = std.testing.allocator;
 const io = std.testing.io;
@@ -59,6 +60,25 @@ test "an absolute --trace path outside the project is written exactly there" {
     const text = try readAll(wanted);
     defer allocator.free(text);
     try std.testing.expectEqualStrings("{\"frame\":0,\"kind\":\"play_state\"}\n", text);
+}
+
+test "what a frame said is in the trace file as the frame ends, so a run that is stopped or crashes keeps it" {
+    var place = try Place.init();
+    defer place.deinit();
+    const wanted = try std.fs.path.join(allocator, &.{ place.elsewhere, "trace.jsonl" });
+    defer allocator.free(wanted);
+    const trace = try output_file.TraceFile.open(allocator, io, place.project, wanted);
+    defer trace.close(allocator);
+    var log = try EventLog.init(allocator, 8);
+    defer log.deinit(allocator);
+    log.sink = trace.sink();
+    log.record(.script_event, null, "Boss", "{\"event\":\"fell\"}");
+    log.nextFrame();
+
+    // Not closed: a run that is killed never comes to that.
+    const text = try readAll(wanted);
+    defer allocator.free(text);
+    try std.testing.expect(std.mem.indexOf(u8, text, "\"fell\"") != null);
 }
 
 test "a relative output path is the project's, wherever the command ran from" {

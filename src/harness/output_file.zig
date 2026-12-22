@@ -42,7 +42,7 @@ pub fn resolvePath(allocator: std.mem.Allocator, project_root: []const u8, path:
 }
 
 /// A `.jsonl` sink for the session's event log (`zigame run --trace`).
-/// Buffered; flushed on `close`.
+/// Buffered; written out as each frame that said something ends.
 pub const TraceFile = struct {
     file: std.Io.File,
     io: std.Io,
@@ -68,7 +68,16 @@ pub const TraceFile = struct {
 
     /// The sink to hand to `EventLog.sink`. Valid until `close`.
     pub fn sink(self: *TraceFile) @import("events.zig").Sink {
-        return .{ .ctx = self, .write = writeLine };
+        return .{ .ctx = self, .write = writeLine, .flush = writeOut };
+    }
+
+    fn writeOut(ctx: *anyopaque) void {
+        const self: *TraceFile = @ptrCast(@alignCast(ctx));
+        // A frame that said nothing asks nothing of the system.
+        if (self.writer.interface.buffered().len == 0) return;
+        self.writer.interface.flush() catch {
+            self.dropped += 1;
+        };
     }
 
     fn writeLine(ctx: *anyopaque, line: []const u8) void {

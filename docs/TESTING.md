@@ -458,7 +458,8 @@ zigame events <dir> [--since N] [--kind K] [--entity N] [--max N] [--json]
 ```
 
 Every run writes its trace to `.zigame/events.jsonl` (or `--trace <path>`), which is what
-makes `zigame events` useful **after** the run rather than only live. In the editor and over
+makes `zigame events` useful **after** the run rather than only live. It is written as each frame
+ends, so a run that was stopped with Ctrl+C or that crashed left its trace too. In the editor and over
 MCP the same ring is read live, through the `events` tool or the `zigame://events` resource.
 
 ```

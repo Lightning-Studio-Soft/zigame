@@ -175,6 +175,9 @@ pub const Filter = struct {
 pub const Sink = struct {
     ctx: *anyopaque,
     write: *const fn (ctx: *anyopaque, line: []const u8) void,
+    /// Called as each frame ends: a run that is stopped (Ctrl+C) or crashes keeps
+    /// what every frame before that said.
+    flush: ?*const fn (ctx: *anyopaque) void = null,
 };
 
 /// A variable that a script or an op goes on writing.
@@ -228,6 +231,7 @@ pub const EventLog = struct {
     /// Advance the frame the next events are stamped with.
     pub fn nextFrame(self: *EventLog) void {
         self.frame += 1;
+        if (self.sink) |sink| if (sink.flush) |flush| flush(sink.ctx);
     }
 
     /// Record an event. `entity_name` and `detail_json` are copied (and cut to
