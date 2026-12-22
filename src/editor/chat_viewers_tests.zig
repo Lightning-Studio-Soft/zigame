@@ -29,14 +29,14 @@ const expect = std.testing.expect;
 
 /// A git project, a Claude session with no CLI running behind it, and the
 /// live chat pane over both.
-const Fixture = struct {
+pub const Fixture = struct {
     tmp: std.testing.TmpDir,
     session: *ops.Session,
     agent: *session_mod.AgentSession,
     pane: ChatPane,
     ctx: Context = .{ .window = undefined, .now = 1, .dt = 0.016, .settle_pass = true, .text_input_active = false, .fps = 60, .frame_ms = 16 },
 
-    fn create() !*Fixture {
+    pub fn create() !*Fixture {
         const self = try allocator.create(Fixture);
         errdefer allocator.destroy(self);
         var tmp = std.testing.tmpDir(.{});
@@ -64,7 +64,7 @@ const Fixture = struct {
         return self;
     }
 
-    fn destroy(self: *Fixture) void {
+    pub fn destroy(self: *Fixture) void {
         self.pane.deinit();
         self.agent.destroy();
         self.session.deinit();
@@ -77,7 +77,7 @@ const Fixture = struct {
         self.pane.draw(&self.ctx);
     }
 
-    fn fold(self: *Fixture, event: agent_mod.api.Event) !void {
+    pub fn fold(self: *Fixture, event: agent_mod.api.Event) !void {
         try self.pane.foldEventForTest(event);
     }
 
@@ -109,7 +109,7 @@ const Fixture = struct {
 };
 
 /// The `occurrence`-th visible widget whose text contains `needle`.
-fn findText(harness: *harness_mod.Harness, fixture: *Fixture, needle: []const u8, occurrence: usize) !?ui_lint.Rect {
+pub fn findText(harness: *harness_mod.Harness, fixture: *Fixture, needle: []const u8, occurrence: usize) !?ui_lint.Rect {
     var lint = try harness.lintUi(fixture, allocator);
     defer lint.findings.deinit();
     defer lint.dump.deinit();
@@ -135,7 +135,7 @@ fn findNumber(harness: *harness_mod.Harness, fixture: *Fixture, text: []const u8
 }
 
 /// The visible widget tagged `tag`.
-fn findTag(harness: *harness_mod.Harness, fixture: *Fixture, tag: []const u8) !?ui_lint.Rect {
+pub fn findTag(harness: *harness_mod.Harness, fixture: *Fixture, tag: []const u8) !?ui_lint.Rect {
     var lint = try harness.lintUi(fixture, allocator);
     defer lint.findings.deinit();
     defer lint.dump.deinit();
@@ -145,7 +145,7 @@ fn findTag(harness: *harness_mod.Harness, fixture: *Fixture, tag: []const u8) !?
     return null;
 }
 
-fn clickRect(harness: *harness_mod.Harness, fixture: *Fixture, rect: ui_lint.Rect) !void {
+pub fn clickRect(harness: *harness_mod.Harness, fixture: *Fixture, rect: ui_lint.Rect) !void {
     try harness.clickAt(fixture, rect.x + rect.w / 2, rect.y + rect.h / 2);
     try harness.settle(fixture, 3);
 }
@@ -168,7 +168,7 @@ fn clickExact(harness: *harness_mod.Harness, fixture: *Fixture, text: []const u8
 }
 
 /// No layout finding anywhere in the pane.
-fn expectLintClean(harness: *harness_mod.Harness, fixture: *Fixture, what: []const u8) !void {
+pub fn expectLintClean(harness: *harness_mod.Harness, fixture: *Fixture, what: []const u8) !void {
     try harness.settle(fixture, 3);
     var lint = try harness.lintUi(fixture, allocator);
     defer lint.findings.deinit();
@@ -179,7 +179,7 @@ fn expectLintClean(harness: *harness_mod.Harness, fixture: *Fixture, what: []con
     try std.testing.expectEqual(@as(usize, 0), lint.findings.items.len);
 }
 
-fn writeReview(harness: *harness_mod.Harness, name: []const u8) !void {
+pub fn writeReview(harness: *harness_mod.Harness, name: []const u8) !void {
     const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
     defer allocator.free(pixels);
     var path: [96]u8 = undefined;

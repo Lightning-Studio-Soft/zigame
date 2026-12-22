@@ -46,6 +46,8 @@ pub fn examplePath() []const u8 {
 
 fn swap(comptime template: []const u8, comptime name: []const u8) []const u8 {
     comptime {
+        // Room for a paragraph: the search alone fills a table of 256.
+        @setEvalBranchQuota(20_000);
         var out: []const u8 = "";
         var rest = template;
         while (std.mem.indexOf(u8, rest, "{primary}")) |at| {

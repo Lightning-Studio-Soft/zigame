@@ -873,7 +873,7 @@ pub const all = [_]Recipe{
         .intro =
         \\Tripo makes a model from pictures on the PERSON's account and credits; zigame's own
         \\pipeline comes first (D37), so offer it only when they ask or agree. The key is theirs:
-        \\when `tripo_check` says none is set, ask them to link it in Settings → General → Tripo
+        \\when `tripo_check` says none is set, ask them to link it in Settings → Art tools
         \\account or with `zigame tripo key set` in a terminal, and never ask for the key in chat.
         \\Presets: prop (one picture of an object),
         \\character (a sheet of four views side by side: front, left, back, right, one pose,

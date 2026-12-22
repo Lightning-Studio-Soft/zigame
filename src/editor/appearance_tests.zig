@@ -127,7 +127,7 @@ test "the high-contrast theme reaches the design system's tokens and dvui's own 
     try expectEqual(theme_dvui.tokens.surface_0, harness.window().theme.fill);
 }
 
-// ─── Settings → General, in a real frame ────────────────────────────────────
+// ─── Settings → Appearance, in a real frame ─────────────────────────────────
 
 const settings_sheet = @import("settings_sheet.zig");
 const preview_pane_mod = @import("preview_pane.zig");
@@ -212,8 +212,7 @@ const SheetFixture = struct {
         for (0..count) |_| try self.frame();
     }
 
-    /// Wheel the sheet down until `tag` is on screen: Accessibility and
-    /// Privacy are the last sections of General, under the mix.
+    /// Wheel the page down until `tag` is on screen.
     fn reveal(self: *SheetFixture, tag: []const u8) !void {
         for (0..40) |_| {
             if (self.harness.window().tags.get(tag)) |found| {
@@ -248,7 +247,7 @@ const SheetFixture = struct {
     }
 };
 
-test "Settings → General: + makes the interface bigger, High contrast swaps the palette, the crash switch is off until pressed" {
+test "Settings → Appearance and Privacy: + makes the interface bigger, High contrast swaps the palette, the crash switch is off until pressed" {
     var harness = try harness_mod.openShared(allocator, 1100, 900);
     defer harness.deinit();
     var fixture = try SheetFixture.init(&harness);
@@ -277,15 +276,17 @@ test "Settings → General: + makes the interface bigger, High contrast swaps th
     try expectEqual(appearance.Theme.standard, fixture.store.current.theme);
     try expectEqual(theme_dvui.tokens.surface_0, ds.tokens.current.surface_0);
 
+    fixture.preview.settings_sheet.go(.privacy, fixture.session, allocator);
+    try fixture.settle(4);
     try fixture.click(settings_sheet.crash_reports_tag);
     try expect(fixture.store.current.crash_reports);
 }
 
-test "General's last two sections stack under the mix: nothing is drawn on top of a bus row" {
+test "a page's settings stack: none is drawn on top of another" {
     // A box with `gravity_y = 0.5` directly in a VERTICAL list is placed like
     // an overlay, not packed (docs/TESTING.md → "The UI dump and lint", the
-    // fourth gap) — the crash-report switch first landed in the middle of the
-    // list, over the `music` and `ui` sliders, and no lint rule saw it.
+    // fourth gap): a switch once landed in the middle of its list, over the
+    // rows before it, and no lint rule saw it.
     var harness = try harness_mod.openShared(allocator, 1100, 900);
     defer harness.deinit();
     var fixture = try SheetFixture.init(&harness);
@@ -293,21 +294,17 @@ test "General's last two sections stack under the mix: nothing is drawn on top o
     try fixture.settle(4);
     fixture.preview.openSettings();
     try fixture.settle(6);
-    try fixture.reveal(settings_sheet.crash_reports_tag);
-    try fixture.settle(2);
     const window = harness.window();
-    const crash = (window.tags.get(settings_sheet.crash_reports_tag) orelse return error.TagNotFound).rect;
-    const contrast = (window.tags.get(settings_sheet.high_contrast_tag) orelse return error.TagNotFound).rect;
-    const larger = (window.tags.get(settings_sheet.ui_larger_tag) orelse return error.TagNotFound).rect;
-    const bus = (window.tags.get(settings_sheet.first_bus_tag) orelse return error.TagNotFound).rect;
-    // Top to bottom: the first bus, the interface size, High contrast, the
-    // crash-report switch — each starting at or below where the last ended.
-    try expect(larger.y >= bus.y + bus.h - 0.5);
-    try expect(contrast.y >= larger.y + larger.h - 0.5);
-    try expect(crash.y >= contrast.y + contrast.h - 0.5);
+    // Top to bottom, each starting at or below where the last ended.
+    var bottom: f32 = 0;
+    for ([_][]const u8{ settings_sheet.ui_larger_tag, settings_sheet.high_contrast_tag, settings_sheet.transparency_tag, settings_sheet.motion_tag }) |tag| {
+        const rect = (window.tags.get(tag) orelse return error.TagNotFound).rect;
+        try expect(rect.y >= bottom - 0.5);
+        bottom = rect.y + rect.h;
+    }
 }
 
-test "Accessibility and Privacy at 175 %, in both palettes: linted and photographed" {
+test "Settings → Appearance at 175 %, in both palettes: linted and photographed" {
     const fixtures = @import("input_sheet_tests.zig");
     for ([_]appearance.Theme{ .standard, .high_contrast }) |theme| {
         var harness = try harness_mod.openShared(allocator, 1100 * 7 / 4, 900 * 7 / 4);
@@ -324,15 +321,13 @@ test "Accessibility and Privacy at 175 %, in both palettes: linted and photograp
         try fixture.settle(24);
         fixture.preview.openSettings();
         try fixture.settle(24);
-        try fixture.reveal(settings_sheet.crash_reports_tag);
-        try fixture.settle(24);
         try fixtures.blessTagged(
             &harness,
             &fixture,
             if (theme == .standard) "settings_accessibility@1.75" else "settings_accessibility_hc@1.75",
             settings_sheet.sheet_tag,
             8,
-            &.{"settings_sheet.zig"},
+            &settings_sheet.source_files,
             0,
         );
     }
@@ -410,7 +405,7 @@ test "the tool bar's compact rung comes after the narrow one, and nothing comes 
     try expect(!preview_mod.planBar(without).compact);
 }
 
-test "Privacy's update rows lint clean in the Settings sheet at 1280x720, 1.0 and 1.75, and are photographed for review" {
+test "Settings → Updates lints clean at 1280x720, 1.0 and 1.75, and are photographed for review" {
     const update_notice = @import("update_notice.zig");
     const headless = @import("../gpu/headless.zig");
     const ui_dump = @import("ui_dump.zig");
@@ -423,8 +418,9 @@ test "Privacy's update rows lint clean in the Settings sheet at 1280x720, 1.0 an
         defer fixture.deinit();
         try fixture.settle(4);
         fixture.preview.openSettings();
+        fixture.preview.settings_sheet.go(.updates, fixture.session, allocator);
         try fixture.settle(24);
-        // Check for updates is the rows' last line: every row above it is in view.
+        // Check for updates is under the switches: every row above it is in view.
         try fixture.reveal(update_notice.check_now_tag);
         // The wheel left the pointer over a row: off the sheet, so every row
         // is drawn at rest.
@@ -438,9 +434,8 @@ test "Privacy's update rows lint clean in the Settings sheet at 1280x720, 1.0 an
         defer lint.dump.deinit();
         var ours: usize = 0;
         for (lint.findings.items) |finding| {
-            const mine = std.mem.endsWith(u8, finding.src_file, "settings_sheet.zig") or std.mem.endsWith(u8, finding.src_file, "update_notice.zig");
-            if (!mine) continue;
-            std.debug.print("privacy @{d}: {s}:{d} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
+            if (!settings_sheet.isOwnSource(finding.src_file)) continue;
+            std.debug.print("updates @{d}: {s}:{d} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
             ours += 1;
         }
         try expectEqual(@as(usize, 0), ours);
@@ -449,7 +444,7 @@ test "Privacy's update rows lint clean in the Settings sheet at 1280x720, 1.0 an
         const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
         defer allocator.free(pixels);
         var path_buffer: [96]u8 = undefined;
-        const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/settings-privacy@{d}.png", .{scale});
+        const path = try std.fmt.bufPrint(&path_buffer, ".zig-cache/ui-review/settings-updates@{d}.png", .{scale});
         try ui_dump.writeShot(allocator, .{ .width = harness.width, .height = harness.height, .pixels = pixels }, path);
     }
 }

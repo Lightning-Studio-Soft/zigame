@@ -8,6 +8,7 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const input_sheet = @import("input_sheet.zig");
+const settings_sheet = @import("settings_sheet.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const preview_pane_mod = @import("preview_pane.zig");
 const context_mod = @import("context.zig");
@@ -199,6 +200,7 @@ pub const Fixture = struct {
     }
 
     pub fn clickTag(self: *Fixture, name: []const u8) !void {
+        try @import("settings_pages_tests.zig").reachPage(self.harness, self, name);
         const found = self.tagged(name) orelse return error.TagNotFound;
         if (!found.visible) return error.TagNotVisible;
         const middle = found.rect.center();
@@ -346,7 +348,7 @@ test "project input settings share bindings with the input sheet and own capture
         try expect(bound);
         try expectEqual(@as(usize, 1), fixture.preview.direct_edits.count());
         try fixture.clickTag(input_sheet.first_binding_tag);
-        try fixture.clickTag("settings.general-tab");
+        try fixture.clickTag("settings.appearance-tab");
         try expect(!fixture.preview.input.isListening());
         fixture.preview.openInput(action);
         try fixture.settle(6);
@@ -427,7 +429,7 @@ test "project input settings filter and reset bindings in a compact editor at 17
     }
     try expect(reset);
     try fixture.settle(24);
-    try blessTagged(&harness, &fixture, "settings_input_compact@1.75", "settings-sheet", 8, &.{ "settings_sheet.zig", "input_sheet.zig" }, 0);
+    try blessTagged(&harness, &fixture, "settings_input_compact@1.75", "settings-sheet", 8, &settings_sheet.source_files, 0);
 }
 
 test "project input settings capture deliberate stick direction and ignore a held stick" {
@@ -512,8 +514,8 @@ test "project input settings capture mouse buttons and let navigation cancel cap
     try harness.close();
     try fixture.settle(4);
     try fixture.clickTag(input_sheet.first_binding_tag);
-    try fixture.clickTag("settings.general-tab");
-    try expect(fixture.preview.settings_sheet.page == .general);
+    try fixture.clickTag("settings.appearance-tab");
+    try expect(fixture.preview.settings_sheet.page == .appearance);
     try expect(!fixture.preview.input.isListening());
     try fixture.clickTag("settings.input-tab");
     try fixture.clickTag(input_sheet.first_binding_tag);
@@ -529,7 +531,7 @@ fn expectCleanInputLayout(harness: *Harness, fixture: *Fixture) !void {
     defer result.findings.deinit();
     var found: usize = 0;
     for (result.findings.items) |finding| {
-        if (!std.mem.endsWith(u8, finding.src_file, "settings_sheet.zig") and !std.mem.endsWith(u8, finding.src_file, "input_sheet.zig")) continue;
+        if (!settings_sheet.isOwnSource(finding.src_file)) continue;
         std.debug.print("{s}:{d}: {s}: {s}\n", .{ finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
         found += 1;
     }

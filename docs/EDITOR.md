@@ -50,7 +50,7 @@ project's files, plays the game, looks at screenshots and runs the tests through
   that helper's card. (In a project you have not trusted, Codex 0.166 can show a helper done while it
   still works on a message the agent sent it.)
 - **Approval cards** ask before anything that needs your yes, and show the whole request. *Always
-  allow* remembers your answer on this computer, and Settings → General → Permissions… lists them.
+  allow* remembers your answer on this computer, and Settings → Permissions lists them.
 - **`/`** opens every command zigame has, so a small change doesn't need the agent: `/place`, `/undo`,
   `/test`, `/publish`.
 - **`@`** mentions a file, an entity or a copy of the project.
@@ -68,24 +68,41 @@ project's files, plays the game, looks at screenshots and runs the tests through
   for your answer*. Both go away when the turn ends.
 - **The chat moves, it never jumps.** New messages fade in, a reply appears a few words at a time
   (a whole reply within half a second), the chat glides to its end, and an answered card shrinks to
-  its one line. If you scroll up to read, the chat stays where you are and a *New messages* button
-  takes you back down. Under reduced motion everything stops at its end at once and the bar stands
-  still.
+  its one line. Under reduced motion everything stops at its end at once and the bar stands still.
+- **It follows the newest line only while you are at its end.** Scroll up by the wheel, the scroll
+  bar, `Page Up` or `Home`, and the line you are reading stays where it is on the screen, whatever
+  arrives, grows, folds or loads above and below it, and when you resize the window or drag the panes.
+  While you hold the scroll bar, only your hand moves the chat. Go back to the end, press `End` or
+  click *New messages*, and it follows again.
 - **Many calls to one tool in a row are one card**, such as *set_component ×452 · 140 entities*: its
   status is the worst of the calls, and it shows a working sign while the newest one runs. Click
-  it to see every call.
+  it to see every call. The calls that play the game and look at it (`step`, `screenshot` and the like)
+  share one card, *playtest ×30*.
+- **Pictures stand side by side**: the screenshots of such a run, several pictures in one answer of a
+  tool, and the ones a reply shows. They are equally tall, wrap when the chat is narrow, and each has a
+  few words under it, such as the frame of the game it shows. Click one to enlarge it; the left and
+  right arrow keys go to the next, and `Esc` closes it.
 
 ### Choosing the agent and model
 
-Click the agent in the title bar, or the model under the message box, or press `Ctrl+Shift+M`:
+The button under the message box names the model the next turn uses (*Opus 5.6 · High*). Click it, or
+the agent in the title bar, or press `Ctrl+Shift+M`. Typing searches the models, and
+`Tab` moves to everything else in it:
 
 - **The agent**: Claude Code, Codex or Gemini CLI. One you haven't installed shows how to install it.
-- **The model**: the ones your CLI offers. Type to search; *Show more* lists the ones it hides.
+- **The model**: the ones your CLI offers. Type to search; *Show more* lists the ones it hides. Rest
+  the pointer on one for its exact name, as `zigame agent-model` and the CLI's own `--model` take it.
 - **Reasoning**: how hard the model thinks, for the models that let you choose.
-- **Ask first** or **Skip prompts**: skipping asks you to confirm it first, in Settings.
+- **Ask first** or **Skip prompts**: skipping asks you to confirm it first, in Settings. While every
+  prompt is skipped the button under the message box is red with a crossed-out shield, and the picker
+  says what runs without asking. *Ask first* turns it off.
+- **Plan first**: the agent plans each message you send and shows the plan on a card. Nothing changes
+  until you press *Approve*, with prompts skipped too. It stays on until you switch it off, and the
+  button says *Plan first* while it is on. You can switch it during a turn, for the messages after it.
+  Only Claude Code has a plan step, and in Turbo mode it waits: nobody is there to approve a plan.
 
-A change applies from the next turn, on the same conversation. It is saved for the project in
-`.zigame/agent.json`, and `zigame agent-model` sets it from a terminal
+A change of agent, model or reasoning applies from the next turn, on the same conversation. It is
+saved for the project in `.zigame/agent.json`, and `zigame agent-model` sets it from a terminal
 ([commands](COMMANDS.md)).
 
 ## The preview
@@ -161,7 +178,7 @@ The same picture is a PNG for the agent: the `animation_graph` tool, or
 | `Ctrl+F5` | play from where the editor's camera is |
 | `Ctrl+Shift+F5` | restart from the last checkpoint |
 | `Ctrl+Shift+,`, `Ctrl+Shift+.` | slower, faster |
-| `Ctrl+Shift+R` | record a replay |
+| `Ctrl+Shift+R` | record a video of play, and stop recording |
 | `F3` | frame times, and what costs the most |
 | `F11`, `Shift+F11` | photo mode, a 4K picture |
 
@@ -177,7 +194,32 @@ doesn't see that press; switching to another window or stopping gives it back to
 
 The strip under the picture shows the frame rate averaged over the last second, the entities and this
 run's errors. `` Ctrl+` `` opens the log drawer. It follows new lines while you are at the bottom;
-scroll up and it stays where you are, and **Jump to latest** follows again.
+scroll up or hold its scroll bar and it stays where you are, and **Jump to latest** follows again.
+
+### Record a video
+
+**Record** (the circle in the tool bar) starts the game from the scene as it is and records until you
+stop it. While it runs the button is red, with the time: press it to stop recording and go on playing,
+or press Stop to end both. A notice then comes up over the picture, and a card in the chat, with a still,
+the length and how far the video is.
+
+| | |
+| --- | --- |
+| **Watch** | plays it again in the preview. `Esc` or Stop ends it |
+| **Show in folder** | opens the folder the video is in, `.zigame/videos/` |
+| **Attach to chat** | puts the recording's name in your message, for the agent |
+
+The video is made while you work, 720 tall, with the game's sound: an MP4 where
+[ffmpeg](https://ffmpeg.org) is installed, else an AVI, which takes about 1 MB a second (an MP4 is
+a tenth of that or less) and plays in a desktop's video player but not in a browser. Nothing is
+downloaded for it. A recording shorter than a second is not kept.
+
+A recording is two things. The **video** is for people. The **`.replay`** in `replays/` holds what you
+pressed, a few kilobytes: it is what Watch and the agent play back, frame for frame, and what to send with
+a report of a bug ([testing](TESTING.md)). Git keeps `replays/` and not the videos: copy one out of
+`.zigame/videos/` to keep it. `/replays` lists the recordings of earlier sessions, each with its video or
+a button that makes one. The button at the end of the chat card's title runs the recording again without a
+window and says whether it still plays out the same.
 
 ## Several agents at once
 
@@ -198,11 +240,47 @@ Turbo mode lets the agent work with no one at the keyboard, under rules you writ
 rules don't name is refused. Publishing, signing and spending money never pass. It's in Settings →
 Permissions, or `/turbo`.
 
+## Closing the editor
+
+The window goes the moment you close it, whatever is still running. What zigame has to finish goes on
+for a moment without it:
+
+- **Your last change is saved.** The editor saves what you change by itself a moment after you make it;
+  closing sooner than that saves it on the spot, and it gets its checkpoint like any other.
+- **What the agent built is saved too.** A turn under way is stopped, as the Stop button does it, and
+  what it had changed is a checkpoint named "interrupted, the editor was closed", which Undo and
+  History have.
+- **The chat is written**, with what the agent said last, and so is the conversation it resumes the
+  next time.
+- **The agent, the lanes' workers and their agents are all asked to end at once**, and get a second and
+  a half together. One that is still there is ended, with what it started. Nothing zigame started for
+  the project stays behind, except what you opened yourself: a browser, a game's window.
+- **A merge being written, an `.art` export under way and a model order just being sent to Tripo
+  finish.** A play-test run or a Blender step the agent had asked for is ended.
+
+**If the scene cannot be saved, the editor stays open and says why**: the disk is full, zigame may not
+write there, the file was changed and no longer opens. **Try again** (Enter) saves and closes once that
+is put right, **Close without saving** gives up what changed since the last save, and **Cancel** (Esc,
+or a click beside the dialog) goes back to the editor with the change still there. The scene's file is
+never left half written. You are not asked when nobody is there to answer: a log-out or a signal that
+ends the editor, and an editor started with `--driver`, `--say` or `--demo`, save what they can and
+close. On Windows a log-out ends the editor before it can save anything more.
+
+A save by itself that fails while you work is said in the chat, once, with the reason, and so is the
+first one that works again.
+
+While a game plays, what is saved is the scene as it was when you pressed Play. A scene file that
+something else changed at that very moment is left as it is.
+
+You can open the project again at once: the new window waits up to five seconds for the one that is
+still closing, and the chat says so when that took a moment. **Update and restart**, and handing a
+project to its own version of zigame, close this one the same way first.
+
 ## A newer zigame
 
 The editor never checks for a newer zigame until you say so. The first launch asks once, in the
 chat: **Check once a day** or **No thanks**. Closing or ignoring the question counts as no, and it
-is not asked again. Settings → General → Privacy turns the daily check on or off later, and has
+is not asked again. Settings → Updates turns the daily check on or off later, and has
 **Check for updates** (asks GitHub now, whatever the switch, and says "zigame 1.0.1 is out", "zigame
 1.0.0 is the newest" or "Couldn't reach GitHub") and **Release notes** (the latest release's page).
 `zigame update check` does the same from a terminal.
@@ -224,7 +302,7 @@ it and deletes what arrived. Putting the new version in place shows in a small w
 with its steps, a bar and **Release notes**; it stays until the new editor's window is up, and if
 that never comes it says so, with **Go back to <version>**, **Open release page** and **Close**
 (docs/PACKAGING.md → "The updater window"). Nothing downloads before you click,
-unless you turned on **Install updates automatically** in Settings → General → Privacy: then a
+unless you turned on **Install updates automatically** in Settings → Updates: then a
 newer version downloads in the background and goes in the next time zigame starts. The version
 it replaced is kept, and **Go back to <version>** in the same place returns to it; the automatic
 download then leaves the version you went back from alone. If a new version (or one you went back
@@ -286,14 +364,35 @@ report is one-sided. What a try compares, and when taking it is refused: docs/PA
 | `/upgrade` | try the project on this zigame on a copy, then take it or leave it |
 | `/settings` | preferences, permissions and the project's settings |
 
-A sheet sits on a scrim over the picture: what it covers is blurred under a dim (over the lane grid,
-the dim alone), fading in and out with the sheet. A click there still reaches the picture behind.
+A sheet sits on a scrim over the picture: what it covers is blurred under a dim (the picture, or the
+whole lane grid), fading in and out with the sheet. A click there still reaches the picture behind.
+One sheet is up at a time: opening another, `F1` too, closes it.
+
+## Settings
+
+The gear at the right end of the title bar opens Settings, and so do `Ctrl+,` (`Cmd+,` on a Mac) and
+`/settings`. It is there on the welcome screen too, before any project is open. The same press closes
+it, and so does `Esc`.
+
+The list on the left has two groups. **This computer** is yours, for every project (`editor.json`):
+Appearance, Agent, Permissions, Privacy, Updates, Lanes, Art tools and Code signing. **This project**
+is in the project's own files, so it travels with the game: Game window, Project details, Rendering,
+Physics, Audio, Input and Snapping. The welcome screen shows only the pages that need no project.
+
+**Search** at the top of the list finds a setting on any page by its name, by what its line says or by
+a word you might call it ("zoom" finds the interface size). A result opens its page with the setting
+outlined. `Esc` clears the search first, then closes the sheet. `Tab` walks the controls, and the arrow
+keys walk the list.
+
+A change applies at once. Where several values are written together (Game window, Project details,
+Rendering, Physics, the volumes a game starts with, Snapping and Code signing), **Apply** writes them,
+and the page says when they count.
 
 ## Accessibility
 
 The whole editor works from the keyboard: `Tab` moves between controls and `F6` between panels.
 Settings has an interface size from 80 to 200 % and a high-contrast theme. **Reduced transparency**
-(General) makes the glass panels solid and the scrim under a sheet a plain dim.
+(Appearance) makes the glass panels solid and the scrim under a sheet a plain dim.
 
 ## Motion
 
@@ -306,7 +405,7 @@ and photo mode change on one frame: they re-lay out the live picture, which woul
 the game's render target every frame. The chat's own motion (its glide, fades, reveal and bar) is
 under "The chat" above.
 
-**Reduced motion** (Settings → General → Appearance, `reduced_motion` in `editor.json`) makes every
+**Reduced motion** (Settings → Appearance, `reduced_motion` in `editor.json`) makes every
 animation still: each change shows its last state on the frame it is asked for. It is the design
 system's `ds.motion.reduced()`, which dvui's own widgets read too. A pane test runs still unless it
 sets `harness.motion` (`src/editor/motion.zig`, `motion_tests.zig`).

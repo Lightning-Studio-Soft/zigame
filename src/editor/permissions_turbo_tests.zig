@@ -272,10 +272,7 @@ const Fixture = struct {
         defer lint.dump.deinit();
         var ours: usize = 0;
         for (lint.findings.items) |finding| {
-            const mine = std.mem.endsWith(u8, finding.src_file, "settings_sheet.zig") or
-                std.mem.endsWith(u8, finding.src_file, "permissions_settings_page.zig") or
-                std.mem.endsWith(u8, finding.src_file, "permissions_turbo.zig");
-            if (!mine) continue;
+            if (!settings_sheet.isOwnSource(finding.src_file)) continue;
             std.debug.print("{s} @{d}: {s}:{d} {s}: {s}\n", .{ label, self.harness.scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
             ours += 1;
         }
@@ -380,7 +377,7 @@ test "Turbo mode's switch in Settings > Permissions: each policy with what it al
             // thumb, whose length follows the whole page, and the page names
             // the sandbox's random folder, which wraps differently run to run
             // (the thumb's ends moved by under a pixel: 9 pixels differed).
-            try fixtures.blessTagged(&harness, fixture, "settings_permissions_turbo@1.75", section_mod.policy_tags[night_row], 4, &.{ "settings_sheet.zig", "permissions_settings_page.zig", "permissions_turbo.zig" }, 0);
+            try fixtures.blessTagged(&harness, fixture, "settings_permissions_turbo@1.75", section_mod.policy_tags[night_row], 4, &settings_sheet.source_files, 0);
         }
 
         // Turn on safe: it takes over from night.

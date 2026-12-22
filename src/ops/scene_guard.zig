@@ -22,6 +22,7 @@ const prefab_mod = @import("../scene/prefab.zig");
 const serialization = @import("../scene/serialization.zig");
 const scene_set = @import("../scene/scene_set.zig");
 const manifest_mod = @import("../project/manifest.zig");
+const Unsaved = @import("unsaved.zig").Unsaved;
 const World = @import("../ecs/world.zig").World;
 const log = @import("../util/log.zig").scoped(.ops);
 
@@ -35,6 +36,8 @@ pub const Files = struct {
     /// The scene whose load failed last, until it loads or is written.
     unread: [scene_set.max_path_len]u8 = @splat(0),
     unread_len: usize = 0,
+    /// The open scene the last save did not write, and why, until one does.
+    unsaved: Unsaved = .{},
 
     const Known = struct { path: u64 = 0, content: u64 = 0 };
 
@@ -46,6 +49,7 @@ pub const Files = struct {
     /// `path` holds `bytes`, and the session read them or wrote them.
     pub fn noteGood(self: *Files, path: []const u8, bytes: []const u8) void {
         if (scene_set.samePath(self.unreadPath(), path)) self.unread_len = 0;
+        if (scene_set.samePath(self.unsaved.path(), path)) self.unsaved.clear();
         const entry = Known{ .path = pathHash(path), .content = std.hash.Wyhash.hash(0, bytes) };
         for (&self.known) |*known| {
             if (known.path != entry.path) continue;
@@ -71,6 +75,16 @@ pub const Files = struct {
         return false;
     }
 
+    /// Whether the file at `path` holds something else than this session last
+    /// read from it or wrote to it: a change the watcher has yet to report.
+    pub fn changedSince(self: *const Files, path: []const u8, bytes: []const u8) bool {
+        const hash = pathHash(path);
+        for (self.known) |known| {
+            if (known.path == hash) return known.content != std.hash.Wyhash.hash(0, bytes);
+        }
+        return false;
+    }
+
     fn pathHash(path: []const u8) u64 {
         var hasher = std.hash.Wyhash.init(1);
         for (path) |byte| hasher.update(&.{if (byte == '\\') '/' else byte});
@@ -83,6 +97,8 @@ pub const Files = struct {
 pub const Refusal = struct {
     buffer: [384]u8 = undefined,
     len: usize = 0,
+    /// The same for a person, who has no tools to name.
+    words: []const u8 = "",
 
     pub fn text(self: *const Refusal) []const u8 {
         return self.buffer[0..self.len];
@@ -105,6 +121,7 @@ pub fn refuses(session: *Session, path: []const u8, refusal: *Refusal) error{Out
         error.FileNotFound, error.PathEscapesProject => return false,
         else => {
             refusal.set("{s} was not saved: the file there could not be read ({s}), and saving would replace it", .{ path, @errorName(err) });
+            refusal.words = "Its file could not be read, and saving would replace it.";
             return true;
         },
     };
@@ -122,11 +139,13 @@ pub fn refuses(session: *Session, path: []const u8, refusal: *Refusal) error{Out
             if (err == error.OutOfMemory) return error.OutOfMemory;
             const detail = if (diag.message().len > 0) diag.message() else @errorName(err);
             refusal.set("{s} was not saved: the file there does not load ({s}). Fix it, go back to a checkpoint, or save under another name", .{ path, detail });
+            refusal.words = "Its file was changed and no longer opens, and saving would replace it.";
             return true;
         };
     }
     if (files.unread_len > 0 and scene_set.samePath(files.unreadPath(), path)) {
         refusal.set("{s} was not saved: it did not load, so what is open here is not that scene. Load it first (load_scene), or save under another name", .{path});
+        refusal.words = "It did not open, so what is here is not what its file holds, and saving would replace it.";
         return true;
     }
     return false;
@@ -138,6 +157,27 @@ pub fn check(session: *Session, path: []const u8) api.Error!void {
     if (!try refuses(session, path, &refusal)) return;
     log.err("save_scene: {s}", .{refusal.text()});
     return error.InvalidField;
+}
+
+/// Writing the scene at `path` failed with `err`: kept while that scene is
+/// open here (`Files.unsaved`). A save under another name is not.
+pub fn noteFailedWrite(session: *Session, path: []const u8, err: anyerror) void {
+    if (isOpen(session, path)) session.scene_files.unsaved.noteError(path, err);
+}
+
+/// The open scene whose last save did not reach its file, and why.
+pub fn unsaved(session: *const Session) ?*const Unsaved {
+    const kept = &session.scene_files.unsaved;
+    return if (kept.isSet() and isOpen(session, kept.path())) kept else null;
+}
+
+fn isOpen(session: *const Session, path: []const u8) bool {
+    for ([_]?[]const u8{ session.scene_path, session.snapshot_scene_path }) |open| {
+        if (open) |name| if (scene_set.samePath(name, path)) return true;
+    }
+    // What was made with no scene file open has no path to keep it under.
+    if (path.len == 0) return session.scene_path == null;
+    return session.scene_set.indexOf(path) != null;
 }
 
 /// Whether `engine` (a project's `"engine"`) is a later version than this one.
@@ -165,4 +205,5 @@ pub fn openingNote(session: *const Session, buffer: []u8) ?[]const u8 {
 
 test {
     _ = @import("scene_guard_tests.zig");
+    _ = @import("unsaved.zig");
 }

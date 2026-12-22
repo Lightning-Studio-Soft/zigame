@@ -42,6 +42,8 @@ const ui = @import("../ui/mod.zig");
 const log = @import("../util/log.zig").scoped(.ops);
 const SceneLoaderFade = components.scene_loader_mod.Fade;
 
+const replay_watch = @import("replay_watch.zig");
+
 const Session = ops_mod.Session;
 
 /// Advance the world by `dt` seconds if playing (the per-frame systems).
@@ -49,6 +51,11 @@ const Session = ops_mod.Session;
 /// an MCP edit just added should be audible without pressing Play, and a
 /// clip removed while paused should stop.
 pub fn tick(self: *Session, dt: f32) void {
+    if (self.watching != null) {
+        // A scene load ends a play without Stop.
+        if (self.play_state == .stopped) replay_watch.end(self);
+        if (self.play_state == .playing and !replay_watch.feed(self)) return;
+    }
     if (self.play_state != .playing) {
         if (self.audio) |sound| {
             sound.occluder = audio_ops.audioOccluder(self);

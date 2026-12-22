@@ -25,7 +25,7 @@ want() {
     local name="$1" line missing=""
     shift
     for line in "$@"; do
-        printf '%s\n' "$out" | grep -qxF -- "$line" || missing="$missing $line"
+        grep -qxF -- "$line" <<< "$out" || missing="$missing $line"
     done
     if [ -z "$missing" ] && [ "$code" = 0 ]; then
         passed=$((passed + 1))

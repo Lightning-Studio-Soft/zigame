@@ -9,13 +9,16 @@
 //!
 //! One watcher thread per worker reads its standard output to the end and
 //! then reaps it; `stop` never reaps, it asks (a `stop` line, then standard
-//! input closed) and, past `Options.stop_grace_ms`, kills by process id.
+//! input closed) and, past `Options.stop_grace_ms`, kills it with what it started.
+//! `stopBy` stops them all in one grace: closing the editor takes as long for
+//! ten lanes as for one.
 const std = @import("std");
 const builtin = @import("builtin");
 const api = @import("../ops/api.zig");
 const lane_route = @import("../mcp/lane_route.zig");
 const forward = @import("forward.zig");
 const StdinWriter = @import("../agent/stdin_writer.zig").StdinWriter;
+const process_tree = @import("../agent/process_tree.zig");
 
 const Allocator = std.mem.Allocator;
 const log = std.log.scoped(.lanes);
@@ -55,6 +58,8 @@ const Worker = struct {
     token: [64]u8,
     trusted: bool,
     child: std.process.Child,
+    /// The worker with what it starts, for a kill.
+    tree: process_tree.ProcessTree,
     pid: i64,
     /// Its stdin, written by a thread of its own (`agent/stdin_writer.zig`);
     /// closed when it is asked to stop, freed when it is released.
@@ -108,9 +113,9 @@ pub const Workers = struct {
         return self;
     }
 
-    /// Stops every worker (each with its grace) and frees everything.
+    /// Stops every worker, all in one grace, and frees everything.
     pub fn destroy(self: *Workers) void {
-        for (self.lanes.keys()) |name| _ = self.stopWorker(name);
+        self.stopBy(.startWith(self.io, self.options.stop_grace_ms, self.options.stop_grace_ms));
         for (self.lanes.values()) |worker| self.release(worker);
         self.lanes.deinit(self.allocator);
         self.allocator.free(self.exe_path);
@@ -247,15 +252,20 @@ pub const Workers = struct {
             .stdout = .pipe,
             .stderr = if (self.options.quiet) .ignore else .inherit,
             .create_no_window = true,
+            // What it starts ends with it (`agent/process_tree.zig`).
+            .pgid = process_tree.spawn_pgid,
+            .start_suspended = process_tree.start_suspended,
         }) catch |err| {
             log.warn("lane '{s}': cannot start its worker: {s}", .{ name, @errorName(err) });
             return error.SpawnFailed;
         };
+        var tree = process_tree.ProcessTree.adopt(&child, "a lane's worker");
         // Written by a thread of its own: a worker that reads late never
         // holds the editor, or this lock (`agent/stdin_writer.zig`).
         const stdin = StdinWriter.start(self.allocator, child.stdin.?, "a lane's worker") catch {
-            killProcess(&child);
+            tree.kill(&child, true);
             _ = child.wait(self.io) catch {};
+            tree.release();
             return error.SpawnFailed;
         };
         const stdout = child.stdout.?;
@@ -267,6 +277,7 @@ pub const Workers = struct {
             .token = token,
             .trusted = trusted,
             .child = child,
+            .tree = tree,
             .pid = processId(child),
             .stdin = stdin,
             .restarts = restarts,
@@ -278,8 +289,9 @@ pub const Workers = struct {
         };
         worker.watcher = std.Thread.spawn(.{}, watch, .{ self, worker, stdout }) catch {
             stdout.close(self.io);
-            if (!worker.reaping) killProcess(&worker.child);
+            worker.tree.kill(&worker.child, true);
             _ = worker.child.wait(self.io) catch {};
+            worker.tree.release();
             stdin.finish();
             worker.stdin = null;
             return error.SpawnFailed;
@@ -335,10 +347,13 @@ pub const Workers = struct {
         stdout.close(self.io);
         self.mutex.lockUncancelable(self.io);
         worker.reaping = true;
+        // A worker that was asked to go takes what it started with it.
+        if (worker.stopping) worker.tree.kill(&worker.child, true);
         self.mutex.unlock(self.io);
         const term = worker.child.wait(self.io) catch std.process.Child.Term{ .unknown = 0 };
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
+        worker.tree.release();
         worker.state = if (worker.stopping) .stopped else .crashed;
         var writer: std.Io.Writer = .fixed(&worker.ended.buffer);
         describeEnd(&writer, term) catch {};
@@ -355,25 +370,60 @@ pub const Workers = struct {
         defer self.mutex.unlock(self.io);
         const worker = self.lanes.get(name) orelse return false;
         if (worker.state != .starting and worker.state != .running) return false;
-        worker.stopping = true;
-        // Closed, not freed: `release` ends the writer once the worker is reaped.
-        if (worker.stdin) |writer| {
-            writer.write("stop\n") catch {};
-            writer.close();
-        }
+        askWorker(worker);
         if (!self.waitEnded(name, worker, self.options.stop_grace_ms)) {
             log.warn("lane '{s}': worker {d} did not stop within {d} ms; killing it", .{ name, worker.pid, self.options.stop_grace_ms });
-            if (!worker.reaping) killProcess(&worker.child);
+            if (!worker.reaping) worker.tree.kill(&worker.child, true);
             _ = self.waitEnded(name, worker, self.options.stop_grace_ms);
         }
         return true;
     }
 
+    /// Ask every worker to go, all at once. Never waits; `stopBy` does.
+    pub fn askToStop(self: *Workers) void {
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        for (self.lanes.values()) |worker| if (live(worker)) askWorker(worker);
+    }
+
+    /// Wait for every worker until `grace` is over, together, then kill the
+    /// ones still there. A lane's worker has no use for the signal between.
+    pub fn stopBy(self: *Workers, grace: process_tree.Grace) void {
+        self.askToStop();
+        self.mutex.lockUncancelable(self.io);
+        defer self.mutex.unlock(self.io);
+        // By index: the list may change while a wait lets go of the lock.
+        var index: usize = 0;
+        while (index < self.lanes.count()) : (index += 1) {
+            _ = self.waitEndedUntil(self.lanes.keys()[index], self.lanes.values()[index], grace.kill);
+        }
+        for (self.lanes.values()) |worker| if (live(worker)) {
+            log.warn("lane '{s}': worker {d} still ran when its time to stop was over; killing it", .{ worker.name, worker.pid });
+            if (!worker.reaping) worker.tree.kill(&worker.child, true);
+        };
+        index = 0;
+        while (index < self.lanes.count()) : (index += 1) {
+            _ = self.waitEnded(self.lanes.keys()[index], self.lanes.values()[index], process_tree.kill_drain_ms);
+        }
+    }
+
+    /// With the mutex held: the line that ends a worker, then its input closed.
+    fn askWorker(worker: *Worker) void {
+        worker.stopping = true;
+        // Closed, not freed: `release` ends the writer once the worker is reaped.
+        const writer = worker.stdin orelse return;
+        writer.write("stop\n") catch {};
+        writer.close();
+    }
+
     /// With the mutex held: wait up to `ms` for the worker's watcher to see it
     /// end. True as well when `worker` is no longer `name`'s (a later start
     /// replaced it): it is never touched again then.
-    fn waitEnded(self: *Workers, name: []const u8, worker: *Worker, ms: u32) bool {
-        const deadline = (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } }).toDeadline(self.io);
+    fn waitEnded(self: *Workers, name: []const u8, worker: *Worker, ms: i64) bool {
+        return self.waitEndedUntil(name, worker, (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(ms), .clock = .awake } }).toDeadline(self.io));
+    }
+
+    fn waitEndedUntil(self: *Workers, name: []const u8, worker: *Worker, deadline: std.Io.Timeout) bool {
         while (true) {
             const current = self.lanes.get(name) orelse return true;
             if (current != worker or !live(worker)) return true;
@@ -511,15 +561,6 @@ fn processId(child: std.process.Child) i64 {
     };
 }
 
-/// Kill without reaping: the worker's watcher reaps it.
-fn killProcess(child: *std.process.Child) void {
-    const id = child.id orelse return;
-    switch (builtin.os.tag) {
-        .windows => _ = std.os.windows.ntdll.NtTerminateProcess(id, @fromBackingInt(1)),
-        else => std.posix.kill(id, .KILL) catch {},
-    }
-}
-
 fn nowSeconds(io: std.Io) i64 {
     return @divFloor(std.Io.Timestamp.now(io, .real).toMilliseconds(), 1000);
 }
@@ -555,6 +596,10 @@ const Text = struct {
 const kernel32 = struct {
     extern "kernel32" fn GetProcessId(process: std.os.windows.HANDLE) callconv(.winapi) u32;
 };
+
+test {
+    _ = @import("workers_stop_tests.zig");
+}
 
 /// Starting or serving: not yet seen to end.
 fn live(worker: *const Worker) bool {

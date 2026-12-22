@@ -278,6 +278,9 @@ pub const QuestionEntry = struct {
 /// A picture the agent saw: a frame it captured, a PNG it read.
 pub const Screenshot = struct {
     caption: []const u8,
+    /// The few words under it in a strip (`chat_pictures.label`): the moment or
+    /// the frame it shows; "" when only its file's name says so.
+    label: []const u8 = "",
     /// What the card shows: a thumbnail at most `chat_images.max_thumbnail_side`
     /// on its longer side (the demo's own pixels in the demo).
     image: ds.Source,

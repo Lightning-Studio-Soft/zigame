@@ -8,6 +8,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const chat_links = @import("chat_links.zig");
 const chat_images = @import("chat_images.zig");
+const chat_pictures = @import("chat_pictures.zig");
 const chat_log = @import("chat_log.zig");
 const document_sheet = @import("document_sheet.zig");
 const log = @import("../util/log.zig").scoped(.chat);
@@ -44,7 +45,7 @@ pub fn openScreenshot(self: *ChatPane, index: usize) void {
         else => return,
     };
     const sheet = document_sheet.Sheet.openPicture(self.allocator, &self.session.project, .{
-        .caption = shot.caption,
+        .caption = chat_pictures.title(&shot),
         .png = shot.png,
         .source = shot.image,
     }) catch |err| {
@@ -52,6 +53,7 @@ pub fn openScreenshot(self: *ChatPane, index: usize) void {
         return;
     };
     show(self, sheet);
+    chat_pictures.notePlace(self, index, "");
 }
 
 fn show(self: *ChatPane, sheet: document_sheet.Sheet) void {
@@ -74,15 +76,29 @@ pub fn closeDocument(self: *ChatPane) void {
 /// Esc closes the document sheet — taken before any widget of the pane
 /// draws, as the history sheet's is (`consumeSheetKeys`). The mention popup
 /// and the history sheet answer Esc first.
+/// The arrow keys show the chat's picture before and after an open one, while
+/// the sheet has the keyboard (a game in the preview keeps its own arrows).
 pub fn consumeDocumentKeys(self: *ChatPane) void {
     if (self.document == null or self.sheet != null or self.mention != null or self.script_sheet != null) return;
     for (dvui.events()) |*event| {
         if (event.handled or event.evt != .key) continue;
         const key = event.evt.key;
-        if (key.action != .down or key.code != .escape) continue;
-        event.handled = true;
-        closeDocument(self);
-        return;
+        if (key.action == .up) continue;
+        switch (key.code) {
+            .escape => if (key.action == .down) {
+                event.handled = true;
+                closeDocument(self);
+                return;
+            },
+            .left, .right => {
+                const sheet = self.document.?;
+                if (sheet.place == null or key.mod.control() or key.mod.alt() or key.mod.command()) continue;
+                if (sheet.subwindow == null or dvui.focusedSubwindowId() != sheet.subwindow.?) continue;
+                event.handled = true;
+                chat_pictures.step(self, if (key.code == .left) -1 else 1);
+            },
+            else => {},
+        }
     }
 }
 
@@ -90,11 +106,16 @@ pub fn consumeDocumentKeys(self: *ChatPane) void {
 /// either mode (no agent is involved). True when `followup` was one.
 pub fn applyDocument(self: *ChatPane, followup: Followup) bool {
     switch (followup) {
-        .open_document => |path| openDocument(self, path),
+        .open_document => |path| {
+            openDocument(self, path);
+            chat_pictures.notePlace(self, null, path);
+        },
         .screenshot => |index| openScreenshot(self, index),
         .document_action => |action| switch (action) {
             .none => {},
             .close => closeDocument(self),
+            .previous => chat_pictures.step(self, -1),
+            .next => chat_pictures.step(self, 1),
             .open => |target| openLink(self, target),
         },
         else => return false,
@@ -183,8 +204,8 @@ pub fn resultText(content: []const u8) []const u8 {
 /// decoded with the engine's decoder, shrunk to a thumbnail the card shows
 /// at its natural size, and kept so a click shows it whole. A picture the
 /// decoder refuses leaves no card (the tool card's details still say
-/// "[image]").
-pub fn notePicture(self: *ChatPane, caption: []const u8, png: []const u8) void {
+/// "[image]"). `label` is the few words under it in a strip.
+pub fn notePicture(self: *ChatPane, caption: []const u8, label: []const u8, png: []const u8) void {
     var full = chat_images.decode(self.allocator, png) catch |err| {
         log.warn("a tool result's picture was not shown: {s}", .{@errorName(err)});
         return;
@@ -195,6 +216,7 @@ pub fn notePicture(self: *ChatPane, caption: []const u8, png: []const u8) void {
     const kept = self.convo.own(png) catch return;
     self.convo.append(.{ .screenshot = .{
         .caption = caption,
+        .label = label,
         .image = ds.Source.pixels(thumb.rgba, thumb.width, thumb.height),
         .png = kept,
         .kept = chat_log.keepPicture(arena, self.allocator, &self.session.project, thumb),
@@ -203,11 +225,11 @@ pub fn notePicture(self: *ChatPane, caption: []const u8, png: []const u8) void {
 
 /// A picture a result named by path instead of carrying it (Codex's MCP
 /// results arrive as text): the project's PNG at `rel`, as a card.
-pub fn notePictureFile(self: *ChatPane, caption: []const u8, rel: []const u8) void {
+pub fn notePictureFile(self: *ChatPane, caption: []const u8, label: []const u8, rel: []const u8) void {
     if (!std.ascii.eqlIgnoreCase(std.fs.path.extension(rel), ".png")) return;
     const bytes = self.session.project.readFile(self.allocator, rel, chat_images.max_png_bytes) catch return;
     defer self.allocator.free(bytes);
-    notePicture(self, caption, bytes);
+    notePicture(self, caption, label, bytes);
 }
 
 /// How wide a picture card may be in a row `room` logical pixels wide: the card's own cap, or

@@ -38,6 +38,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
+const glass_capture = @import("glass_capture.zig");
 const conversation = @import("conversation.zig");
 const fake = @import("fake_conversation.zig");
 const agent_session = @import("agent_session.zig");
@@ -75,6 +76,7 @@ const settings_mod = @import("settings.zig");
 const interrupted_text = @import("../agent/stream.zig").interrupted_text;
 const checkpoint_summary = @import("checkpoint_summary.zig");
 const transcript_window = @import("transcript_window.zig");
+const transcript_scroll = @import("transcript_scroll.zig");
 const Session = @import("../ops/ops.zig").Session;
 const context_mod = @import("context.zig");
 const Context = @import("context.zig").Context;
@@ -105,6 +107,7 @@ const chat_mentions = @import("chat_mentions.zig");
 const chat_documents = @import("chat_documents.zig");
 const chat_subagents = @import("chat_subagents.zig");
 const chat_motion = @import("chat_motion.zig");
+const chat_pictures = @import("chat_pictures.zig");
 const chat_runs = @import("chat_runs.zig");
 
 /// Every file the chat pane's code lives in: this one and the siblings its methods
@@ -129,6 +132,7 @@ pub const source_files = [_][]const u8{
     "chat_activity.zig",
     "chat_motion.zig",
     "chat_runs.zig",
+    "chat_pictures.zig",
 };
 
 /// Whether `src_file` (a widget's or a lint finding's) is one of `source_files`.
@@ -158,8 +162,6 @@ pub const history_all_tag = "chat.history.all";
 pub const history_return_tag = "chat.history.return";
 /// The timeline's rows, newest first.
 pub const history_row_tags = [_][]const u8{ "chat.history.row.0", "chat.history.row.1", "chat.history.row.2", "chat.history.row.3", "chat.history.row.4", "chat.history.row.5", "chat.history.row.6", "chat.history.row.7" };
-/// "Plan first", the composer's toggle, by tag.
-pub const plan_first_tag = "chat.plan-first";
 
 /// The caption of the person's own checkpoint made before a turn
 /// (`chat_fold.noteTurnStart`; docs/HISTORY.md -> "Your changes before a turn").
@@ -173,6 +175,14 @@ pub const checkpoint_strip_tag = "chat-checkpoint-strip";
 /// One recording card at a time is what a test
 /// presses, so the tag is shared; `idExtra` keeps the buttons apart.
 pub const recording_replay_tag = "chat-recording-replay";
+/// The newest recording card's controls.
+pub const recording_tags: @import("recording_card.zig").Tags = .{
+    .watch = "chat-recording-watch",
+    .show = "chat-recording-show",
+    .attach = "chat-recording-attach",
+    .make = "chat-recording-make",
+    .corner = recording_replay_tag,
+};
 
 /// The newest thinking card's header:
 /// what a test clicks to open it.
@@ -260,10 +270,10 @@ pub const confirm_window_seconds: f64 = 4.0;
 /// Caption bytes on a checkpoint chip in the strip. A chip is a place, not a
 /// sentence; the full caption is in its hover and in `/history`.
 const chip_caption_max: usize = 16;
-/// Thumbnail size in the sheet's rows and the strip's hover preview, in
-/// logical pixels (16:9, the shape `history_cards.thumb_width` writes).
-pub const thumb_row_width: f32 = 96;
-pub const thumb_row_height: f32 = 54;
+/// The narrowest and widest picture in the sheet's rows, in logical pixels
+/// (16:9; the widest at 200 % is what `history_cards.thumb_width` writes).
+pub const thumb_row_min: f32 = 112;
+pub const thumb_row_max: f32 = 176;
 /// Widest the `/history` sheet grows, in logical pixels. A wide chat column
 /// gets a readable sheet, not a stretched one; a narrow one gets the column
 /// minus its margin.
@@ -382,7 +392,7 @@ pub const Followup = union(enum) {
     suggestion: turn_summary.Action,
     /// A model or reasoning effort picked in the agent picker.
     agent_choice: chat_model_picker.Choice,
-    /// "Plan first" pressed.
+    /// "Plan first" switched in the agent picker.
     toggle_plan_first,
     question: usize,
     /// "Fix it" on the error card at this index.
@@ -668,7 +678,8 @@ pub const ChatPane = struct {
     /// The chat column's top edge (window logical coordinates): where the
     /// picker hangs when nothing else names a place.
     top_anchor: dvui.Rect = .{},
-    /// Follow the newest entry; a wheel-up lets the reader scroll back.
+    /// Follow the newest entry; the person's own moves turn it off and on
+    /// (`transcript_scroll.zig`), and setting it is "take them to the end".
     stick_to_bottom: bool = true,
     /// The keyboard was on a widget in the transcript last frame (Phase 16):
     /// following the stream pauses while it is, and resumes when it leaves.
@@ -684,6 +695,8 @@ pub const ChatPane = struct {
     newest_thinking: ?usize = null,
     /// A user turn is in flight (send → result).
     busy: bool = false,
+    /// The editor is closing (`keepLast`): checkpoints commit what is on disk.
+    closing: bool = false,
     /// Turns completed in this pane.
     turn: u32 = 0,
     /// **Answers from cards the agent stopped waiting on**, oldest first: each
@@ -730,8 +743,9 @@ pub const ChatPane = struct {
     /// The "Sign in" chip was pressed: the setup card scrolls its active
     /// provider's Sign in row into view and arms it (`drawProviderRow`).
     open_sign_in: bool = false,
-    /// **"Plan first"**: the next turn the person sends is a plan turn
-    /// (`api.Turn.plan`). Stays on until they turn it off.
+    /// **"Plan first"** (the agent picker's switch): every turn the person
+    /// sends is a plan turn (`api.Turn.plan`) until they turn it off. Read it
+    /// through `planFirstOn`: not every CLI, nor Turbo mode, has one.
     plan_first: bool = false,
     /// A plan turn is in flight: its transcript note has been shown.
     plan_turn: bool = false,
@@ -800,6 +814,8 @@ pub const ChatPane = struct {
     ///. Owned by the preview pane; `Shell.update` copies
     /// the pointer every frame, as it does the selection label.
     direct_edits: ?*context_mod.DirectEdits = null,
+    /// The preview's recordings, with their pictures and videos (`Shell.update`).
+    recordings: ?*@import("recordings.zig").Shelf = null,
     /// The shared selection (`context.Selection`), so clicking a failing test
     /// case selects the entity its event tail names — the preview outlines it
     /// and the drawer shows it, with no search. The preview pane owns it;
@@ -826,6 +842,8 @@ pub const ChatPane = struct {
     /// Which words of the replies are project files, remembered between
     /// frames (`chat_links.Cache`).
     links_cache: chat_links.Cache = .{},
+    /// The pictures the replies show (`chat_pictures.zig`).
+    reply_pictures: chat_pictures.ReplyPictures = .{},
     /// The view has been opened on its own once this play session (the first
     /// runtime error opens it; the rest only add cards).
     script_sheet_shown: bool = false,
@@ -842,6 +860,21 @@ pub const ChatPane = struct {
     /// (`transcript_window.zig`): its measured height, so an entry out of
     /// sight is a spacer of that height instead of its widgets.
     transcript_heights: transcript_window.Heights = .{},
+    /// The heights could be kept on this pass (memory), and the two boxes the rows
+    /// were in on the last one: their ids, so they can be read before they are made,
+    /// and the width a row has.
+    transcript_kept: bool = false,
+    transcript_column: ?dvui.Id = null,
+    transcript_list: ?dvui.Id = null,
+    transcript_room: f32 = 0,
+    /// Where its first row started on the last pass, logical px from the top of
+    /// what scrolls.
+    transcript_top: f32 = 0,
+    /// **Who moves the transcript** (`transcript_scroll.zig`), the scroll it
+    /// writes and the one its bar shows.
+    scroll: transcript_scroll.Scroll = .{},
+    scroll_info: dvui.ScrollInfo = .{},
+    scroll_bar: dvui.ScrollInfo = .{},
     /// Lay out every entry on every pass, as the chat did before it drew only
     /// what is in view. The reference a test holds the windowed layout to;
     /// also what the pane falls back to when the heights cannot be kept.
@@ -1039,6 +1072,40 @@ pub const ChatPane = struct {
         chat_composer.focusComposerEnd();
     }
 
+    /// **The editor is closing**: what the agent said since the last frame
+    /// joins the chat, and the chat is written.
+    pub fn keepLast(self: *ChatPane) void {
+        const agent = switch (self.mode) {
+            .live => |agent| agent,
+            .demo => return,
+        };
+        agent.closing = true;
+        self.closing = true;
+        if (agent.poll(self.allocator)) |events| {
+            defer agent.freeEvents(self.allocator, events);
+            for (events) |event| self.fold(agent, event) catch |err| log.err("agent event not applied: {s}", .{@errorName(err)});
+        } else |err| log.warn("the agent's last words were not read: {s}", .{@errorName(err)});
+        self.saveChat();
+    }
+
+    /// **The turn the editor closed in the middle of ends**, once the agent has
+    /// stopped: as Stop ends one, so what it changed has its checkpoint.
+    pub fn endClosedTurn(self: *ChatPane) void {
+        const agent = switch (self.mode) {
+            .live => |agent| agent,
+            .demo => return,
+        };
+        if (!self.busy) return;
+        self.fold(agent, .{ .result = .{
+            .ok = false,
+            .text = chat_fold.closed_text,
+            .num_turns = 0,
+            .cost_usd = 0,
+            .duration_ms = 0,
+            .session_id = "",
+        } }) catch |err| log.err("the turn the editor closed in was not checkpointed: {s}", .{@errorName(err)});
+    }
+
     /// **Put back what was said before the project was closed**
     /// (`chat_log.zig`). The caller has seen that the project is trusted.
     pub fn restoreChat(self: *ChatPane) void {
@@ -1080,6 +1147,7 @@ pub const ChatPane = struct {
         self.side_arena.deinit();
         self.transcript_heights.deinit(self.allocator);
         self.runs.deinit(self.allocator);
+        self.reply_pictures.deinit(self.allocator);
         for (self.late_answers.items) |late| {
             self.allocator.free(late.shown);
             self.allocator.free(late.text);
@@ -1309,16 +1377,6 @@ pub const ChatPane = struct {
     pub const applyKeepBoth = chat_history_actions.applyKeepBoth;
     const versionProblemText = chat_history_actions.versionProblemText;
 
-    /// The thumbnail every checkpoint the EDITOR makes leaves behind. Best
-    /// effort and never an error: a session with no renderer simply has none,
-    /// and the rows draw a placeholder (`history_thumbs.zig`).
-    pub fn captureThumbnail(self: *ChatPane, commit: []const u8) void {
-        if (commit.len == 0) return;
-        history_thumbs.capture(self.session, self.allocator, commit);
-        // A sha that was "looked at, not there" a moment ago now has a file.
-        self.thumbs.forget(commit[0..@min(7, commit.len)]);
-    }
-
     /// A screenshot was taken (by the preview's button or the agent): the next
     /// turn's context names it.
     pub fn noteScreenshot(self: *ChatPane, path: []const u8) void {
@@ -1444,14 +1502,13 @@ pub const ChatPane = struct {
         // it but still inside** (ds `widgets/glass.zig`): an open bracket is
         // what makes dvui defer the backdrop's drawing, so a panel drawn after
         // `scene.end()` is painted first and then covered by the replayed
-        // background — invisible, with no error. The witness is the
-        // conversation's own revision, so the blur is recaptured when the
-        // messages under it change and never on a quiet frame.
+        // background — invisible, with no error.
         var scene_plan = ds.glassScene(@src()).witness(self.glassWitness());
         if (theme_dvui.backdropCapture() and (self.sheet != null or self.script_sheet != null or self.document != null)) {
             scene_plan = scene_plan.rect(dvui.windowRectScale().rectFromPhysical(column_rect));
         }
-        const scene = scene_plan.begin();
+        const glass = glass_capture.begin(scene_plan);
+        const scene = glass.handle;
         {
             var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .both });
             defer column.deinit();
@@ -1459,11 +1516,9 @@ pub const ChatPane = struct {
             // The lines over the conversation, in a stack of their own: the
             // top row is a tool bar of their height, and as three siblings
             // ui_lint's column rule read them as rows of one grid.
-            if (self.bypassLineShown() or chat_turbo.lineShown(self) or update_notice.lineShown(self)) {
+            if (chat_turbo.lineShown(self) or update_notice.lineShown(self)) {
                 var lines = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
                 defer lines.deinit();
-                // D49: every permission prompt skipped — always on screen.
-                self.drawBypassLine();
                 // Turbo mode: no one at the keyboard, and what the policy did.
                 chat_turbo.drawLine(self);
                 // A newer zigame is out (the daily check is on), last and quiet.
@@ -1497,13 +1552,13 @@ pub const ChatPane = struct {
             dvui.focusSubwindow(parent, null);
             self.sheet_subwindow = null;
         }
-        scene.end();
+        glass.end();
         self.applyFollowups();
     }
 
-    /// What re-blurs the sheet's backdrop: the conversation's own revision plus
-    /// the checkpoint strip's, so a sheet over a streaming reply keeps up and a
-    /// sheet over a quiet column captures once.
+    /// What re-blurs the sheet's backdrop at once: a card more in the column, a
+    /// checkpoint more in the strip. A reply that streams in is in the blur a
+    /// moment later (`glass_capture.zig`: no capture gets old).
     fn glassWitness(self: *const ChatPane) u64 {
         var hash = std.hash.Wyhash.init(0);
         const revision = self.history_revision orelse 0;
@@ -1518,9 +1573,9 @@ pub const ChatPane = struct {
     // `chat_history_strip.zig`.
     const drawTopRow = chat_top_row.drawTopRow;
     const drawHistoryPopover = chat_top_row.drawHistoryPopover;
-    const drawBypassLine = @import("permissions_danger_line.zig").drawBypassLine;
-    const bypassLineShown = @import("permissions_danger_line.zig").shown;
     pub const modelPillLabel = chat_composer.modelPillLabel;
+    pub const modelPillTooltip = chat_composer.modelPillTooltip;
+    pub const planFirstOn = chat_composer.planFirstOn;
     const drawAgentPicker = chat_model_picker.drawAgentPicker;
     pub const historyIcon = chat_history_strip.historyIcon;
     const pointerOver = chat_history_strip.pointerOver;
@@ -1671,6 +1726,7 @@ pub const ChatPane = struct {
     pub const max_replay_cards = chat_commands.max_replay_cards;
     pub const showReplays = chat_commands.showReplays;
     pub const offerRecording = chat_commands.offerRecording;
+    pub const followRecordings = chat_commands.followRecordings;
     pub const runReplay = chat_commands.runReplay;
     pub const consoleCommands = chat_commands.consoleCommands;
     const runConsoleCommand = chat_commands.runConsoleCommand;
@@ -1878,6 +1934,7 @@ test {
     _ = @import("chat_attach_tests.zig");
     _ = @import("chat_top_row_tests.zig");
     _ = @import("chat_model_picker_tests.zig");
+    _ = @import("chat_composer_tests.zig");
     _ = @import("agent_parity_tests.zig");
     // Always allow on the card, kept by the engine across a restart.
     _ = @import("permissions_card_tests.zig");
@@ -1906,10 +1963,14 @@ test {
     _ = @import("turn_limit_tests.zig");
     // A long turn costs what is on screen: the transcript draws what is in view.
     _ = @import("transcript_window_tests.zig");
+    _ = @import("transcript_scroll_tests.zig");
     // The transcript holds still: answers, streams, bursts, resizes.
     _ = @import("chat_scroll_tests.zig");
+    _ = @import("chat_scroll_hand_tests.zig");
+    _ = @import("chat_scroll_cases_tests.zig");
     _ = @import("chat_motion_tests.zig");
     _ = @import("chat_runs_tests.zig");
+    _ = @import("chat_pictures_tests.zig");
 }
 
 test {

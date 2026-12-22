@@ -176,6 +176,7 @@ zigame run <dir> --record bug.replay             # play; every key you press is 
 zigame run <dir> --replay bug.replay --digest    # re-run it headless, digest per frame
 zigame run <dir> --replay bug.replay --until 600 # stop at frame 600
 zigame run <dir> --replay bug.replay --watch     # play it in the game window, in real time
+zigame capture <dir> --replay bug.replay --out bug.mp4   # a video of it, with sound (docs/RENDERING.md → "Capture")
 ```
 
 **Both hosts record input the same way.** `zigame run --record` and the editor's Record
@@ -682,7 +683,9 @@ A `screenshot` (and `probe_pixels`, and a `bench` that renders) needs a `Rendere
 to the session with `Session.setRenderer`: the editor gives it its live preview renderer,
 `zigame screenshot` and `zigame mcp` a headless one (`gpu/headless.SessionRenderer`). A
 Session without one answers `error.NotSupported`. The file is a PNG written by
-`image/png.zig`, at `.zigame/screenshots/<UTC>.png` unless a path is given.
+`image/png.zig`, at `.zigame/screenshots/<UTC>.png` unless a path is given. While the game plays or
+is paused, the tool's answer also has `"frame"`, the frame the picture shows; the chat puts it under
+the picture.
 
 ### Seeing a collider in a screenshot
 
@@ -1422,7 +1425,7 @@ zigame ui lint <project> [--pane …] [--scale …] [--ui-scale …] [--theme �
 zigame ui shots <project> [--pane …] [--scale …] [--ui-scale …] [--theme …] [--live] [--out dir]  # a PNG per pane
 ```
 
-**`--ui-scale`** is the person's interface size on top of the display (Settings → General →
+**`--ui-scale`** is the person's interface size on top of the display (Settings →
 Accessibility): dvui's `Window.content_scale`, which the
 harness folds into its natural scale the way `Window.begin` does (`Harness.naturalScale`).
 Unlike `--scale` it does NOT keep the logical window: the person's window is the same number
@@ -1773,11 +1776,30 @@ Three things make them reproducible, and all three were paid for:
 A machine with no headless GPU adapter skips both, like every other pane test.
 
 `settings_accessibility@1.75` and `settings_accessibility_hc@1.75` (`appearance_tests.zig`)
-are the General page scrolled to its last two sections, in each palette — linted as well as
-photographed. The first render of them is how the crash-report switch was found drawn ON TOP
-of the bus sliders (a `gravity_y = 0.5` cell straight in a vertical list is placed like an
+are Settings → Appearance in each palette, linted as well as photographed. The first render of
+them is how the crash-report switch was found drawn ON TOP of the bus sliders (a `gravity_y = 0.5` cell straight in a vertical list is placed like an
 overlay; the "fourth gap" above), which no rule reported; the test that holds it now checks
 that each row starts below the one before it.
+
+`settings_pages_tests.zig` lints every page of Settings and its search, in a usual and a small window
+at 1.0 and 1.75, with no words cut off, and leaves a picture of each in
+`.zig-cache/ui-review/settings/`.
+
+### The blur under a sheet
+
+The editor builds every frame twice: a layout pass with no render target, where drawing does nothing,
+then the pass that draws (`src/game.zig`). A harness that draws one pass can't see what goes wrong
+between the two, so `sheet_blur_tests.zig` has an `Editor` that draws both, as the editor does
+(`Harness.openSettle`, `ui_dump.Scene.pass`). It hangs a wall of thin bars in the scene and measures how
+much of their detail is left in the margin beside each sheet: every `preview_sheets.Sheet`, with and
+without an open scene, stopped and playing, beside the drawer, over the lanes, at 1.0 and 1.75. A blur
+leaves almost none; a dim alone leaves more than half. Two scans keep a new sheet from missing it: every
+sheet the pane draws is a `Sheet`, and every glass scene is opened by `glass_capture.zig`.
+
+A blur is drawn again when the scene says it changed, once more when the view has settled, and four times
+a second besides, for what nobody counts (an agent's edit before its checkpoint, a texture that arrives
+late). The tests count how often a still view is, and compare each frame with the one before it: a frame
+that draws the blur must look like one that doesn't, or the window flickers.
 
 ### Pictures
 
@@ -2734,6 +2756,9 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   `close`), as a window's present does with two frames in flight: on a software adapter nothing
   else holds a test back, and a test that recorded frames faster than they were drawn kept every
   frame's capture targets alive until the runner ran out of memory.
+- A pane test that asks where things are and never reads a pixel sets `Harness.drawn = false`: the
+  frame is laid out and answers its input as ever, and its drawing never reaches the GPU. The
+  chat's scroll tests, thousands of frames each, do.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
   The two window-icon tests and the window-surface test skip under it, since it has no window

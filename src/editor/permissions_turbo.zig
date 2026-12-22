@@ -18,7 +18,7 @@
 //! Turbo mode is the chat's (`chat_turbo.zig`): a click only asks, and the
 //! shell carries the ask across between frames with the chat's state back
 //! (`Shell.handOverSheets`: `takeRequest`, `answered`, `now`), the way
-//! General's "Sign in again…" crosses. The policies are read when the page
+//! the Agent page's "Sign in again…" crosses. The policies are read when the page
 //! opens and after a change, never on the draw path. Nothing here is the
 //! project's: the files are the person's, outside every project.
 const std = @import("std");
@@ -26,6 +26,7 @@ const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
+const settings_rows = @import("settings_rows.zig");
 const fitText = @import("chat_mentions.zig").fitText;
 const page_mod = @import("permissions_settings_page.zig");
 const turbo = @import("../agent/turbo.zig");
@@ -366,14 +367,18 @@ pub const Section = struct {
     pub fn draw(self: *Section, project_root: []const u8) ?Click {
         const theme = ds.tokens.current;
         var clicked: ?Click = null;
-        page_mod.heading(@src(), 205, "Turbo mode (no one at the keyboard)");
-        page_mod.words(@src(), 40, "For a run nobody watches: a policy answers every prompt, the agent decides its own questions and writes why in DESIGN.md, and the run ends at the policy's limits. The chat's /turbo does the same.", chrome.onGlass(.weak));
+        var card = settings_rows.card(@src(), 205, "Turbo mode (no one at the keyboard)");
+        defer card.end();
+        card.setting = .turbo;
+        card.note(@src(), 40, "For a run nobody watches: a policy answers every prompt, the agent decides its own questions and writes why in DESIGN.md, and the run ends at the policy's limits. The chat's /turbo does the same.", chrome.onGlass(.weak), null);
         var state_buffer: [320]u8 = undefined;
-        tagged(@src(), 41, self.stateText(&state_buffer), if (self.now.on) theme.accent else chrome.onGlass(.primary), state_tag);
-        if (self.note.len > 0) tagged(@src(), 42, self.note.slice(), chrome.onGlass(.weak), note_tag);
+        card.note(@src(), 41, self.stateText(&state_buffer), if (self.now.on) theme.accent else chrome.onGlass(.primary), state_tag);
+        if (self.note.len > 0) card.note(@src(), 42, self.note.slice(), chrome.onGlass(.weak), note_tag);
         // The policy that is on, no longer in the list (its file went): its
         // Turn off stays reachable.
         if (self.now.on and self.indexOf(self.now.policyName()) == null) {
+            const group = card.open(@src(), 500);
+            defer group.deinit();
             var line = page_mod.row(@src(), 500, layout.control_height);
             defer line.deinit();
             ds.spacer(@src());
@@ -382,25 +387,25 @@ pub const Section = struct {
 
         const shown = @min(self.listed.len, max_rows);
         for (0..shown) |index| {
-            if (self.drawPolicy(index, project_root)) |click| clicked = click;
+            if (self.drawPolicy(&card, index, project_root)) |click| clicked = click;
         }
         if (self.listed.len > shown) {
             var more_buffer: [96]u8 = undefined;
-            page_mod.words(@src(), 43, std.fmt.bufPrint(&more_buffer, "and {d} more (`zigame turbo ls` lists them all)", .{self.listed.len - shown}) catch "and more", chrome.onGlass(.weak));
+            card.note(@src(), 43, std.fmt.bufPrint(&more_buffer, "and {d} more (`zigame turbo ls` lists them all)", .{self.listed.len - shown}) catch "and more", chrome.onGlass(.weak), null);
         }
         var never_buffer: [256]u8 = undefined;
-        page_mod.words(@src(), 44, std.fmt.bufPrint(&never_buffer, "Never, whatever a policy says: {s}.", .{turbo_report.never_text}) catch "", chrome.onGlass(.weak));
+        card.note(@src(), 44, std.fmt.bufPrint(&never_buffer, "Never, whatever a policy says: {s}.", .{turbo_report.never_text}) catch "", chrome.onGlass(.weak), null);
 
         var where_buffer: [std.Io.Dir.max_path_bytes + 200]u8 = undefined;
-        tagged(@src(), 45, self.whereText(&where_buffer), chrome.onGlass(.primary), where_tag);
-        if (self.drawCopy()) clicked = .copy;
-        if (self.copy_note.len > 0) tagged(@src(), 46, self.copy_note.slice(), if (self.copy_note.problem) theme.destructive else chrome.onGlass(.weak), copy_note_tag);
+        card.note(@src(), 45, self.whereText(&where_buffer), chrome.onGlass(.primary), where_tag);
+        if (self.drawCopy(&card)) clicked = .copy;
+        if (self.copy_note.len > 0) card.note(@src(), 46, self.copy_note.slice(), if (self.copy_note.problem) theme.destructive else chrome.onGlass(.weak), copy_note_tag);
         return clicked;
     }
 
     /// One policy: its name and its button, then its rules, limits and the
     /// Codex money note, or why it cannot be turned on.
-    fn drawPolicy(self: *Section, index: usize, project_root: []const u8) ?Click {
+    fn drawPolicy(self: *Section, card: *settings_rows.Card, index: usize, project_root: []const u8) ?Click {
         const theme = ds.tokens.current;
         const entry = &self.listed[index];
         const on = self.isOn(index);
@@ -410,6 +415,8 @@ pub const Section = struct {
         {
             // A group per policy, so its words are not a column of its rows
             // (`ui_lint` → column).
+            const padded = card.open(@src(), index);
+            defer padded.deinit();
             var group = dvui.box(@src(), .{ .dir = .vertical }, .{ .id_extra = index, .expand = .horizontal, .tag = policy_tags[index] });
             defer group.deinit();
             {
@@ -451,8 +458,8 @@ pub const Section = struct {
 
     /// The copy's field and its button. Answers whether a copy was asked
     /// (the button, or Enter in the field).
-    fn drawCopy(self: *Section) bool {
-        var group = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+    fn drawCopy(self: *Section, card: *settings_rows.Card) bool {
+        const group = card.open(@src(), 700);
         defer group.deinit();
         var line = page_mod.row(@src(), 700, layout.control_height);
         defer line.deinit();
@@ -589,17 +596,7 @@ pub fn grouped(buffer: []u8, value: u64) []const u8 {
 
 /// Words that wrap, tagged so a dump and a test can find them.
 fn tagged(src: std.builtin.SourceLocation, id_extra: usize, value: []const u8, color: dvui.Color, tag: []const u8) void {
-    var layout_words = dvui.textLayout(src, .{ .break_lines = true }, .{
-        .id_extra = id_extra,
-        .expand = .horizontal,
-        .background = false,
-        .margin = dvui.Rect.all(0),
-        .font = ds.font(ds.tokens.current.font_size_md),
-        .color_text = .{ .color = color },
-        .tag = tag,
-    });
-    defer layout_words.deinit();
-    layout_words.addText(value, .{});
+    settings_rows.words(src, id_extra, value, color, tag);
 }
 
 test "grouped puts a comma every three digits" {

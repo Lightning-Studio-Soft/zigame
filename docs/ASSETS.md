@@ -505,7 +505,7 @@ every call is on the person's own Tripo account and key — zigame holds no acco
 and proxies nothing (`src/tripo/`, `src/ops/tripo_ops.zig`; the `tripo` recipe in
 `project/agent_recipes.zig` says the same to the agent).
 
-- **Linking** is the person's API key, set in Settings → General → Tripo account…
+- **Linking** is the person's API key, set in Settings → Art tools
   (a field that shows a dot per character) or with `zigame tripo
   key set` (read from the terminal, not echoed) into `tripo.json` beside `signing.json` in zigame's
   per-user config folder, mode 0600 on POSIX (`tripo/key.zig`). Never in a
@@ -1478,7 +1478,7 @@ Tripo is the one there is ("Tripo" above). Every pipeline stage runs locally.
 ### Setting up
 
 The setup is one op, `setup_blender`, the person's alone (never an MCP tool; `/blender`, the
-card, `zigame blender <dir> setup`, Settings → General → Code signing and Blender):
+card, `zigame blender <dir> setup`, Settings → Art tools):
 
 1. **Find Blender** (`blender/discover.zig`): `ZIGAME_BLENDER`, then `PATH` (absolute entries
    only, never the working directory), then zigame's per-user tools folder
@@ -1509,7 +1509,7 @@ card, `zigame blender <dir> setup`, Settings → General → Code signing and Bl
 
 | Door | How |
 | --- | --- |
-| Click | `/blender` (the card: status, Install / Enable add-on, Check again), Settings → General → Code signing and Blender |
+| Click | `/blender` (the card: status, Install / Enable add-on, Check again), Settings → Art tools |
 | CLI | `zigame blender <dir> status \| setup [--force] \| run [script.py] --file art/x.blend [--stage S] [--params {…}] [--background] \| stage S art/x.blend [--params {…}] \| stages [S] \| render art/x.blend [--views a,b] [--size WxH] \| export art/x.blend [--to assets/….glb] \| check mesh\|rig\|animation art/x.blend`, each with `--json` |
 | MCP | `blender_status`, `blender_run` (a script: **asks the person**, who may choose "always"; refused in an untrusted project and by a read-only turn), `blender_stage` (a shipped stage, headless: no approval), `blender_stages`, `blender_render`, `blender_export`, `art_check_mesh`, `art_check_rig`, `art_check_animation` — **no `setup_blender` tool** |
 
@@ -1560,9 +1560,10 @@ thread with its own `Io` and arena that touches no Session and no World, and onc
 chat pane's Blender card folds a finished one on the
 owner thread — the same answer the call makes in line — and answers the waiting call. So the
 agent's call still waits for Blender, and the editor keeps drawing. Closing the session fails
-a waiting call at once, as a queued one is failed, and lets its Blender finish on its own. The
-CLI and `zigame mcp` have no host stepping the jobs, so there the call runs in line as before;
-nothing threaded is reached from the Session's tick or by a single-threaded build.
+a waiting call at once, as a queued one is failed. The editor ends that Blender with itself; any
+other host lets it finish on its own. The CLI and `zigame mcp` have no host stepping the jobs, so
+there the call runs in line as before; nothing threaded is reached from the Session's tick or by a
+single-threaded build.
 `blender_background_tests.zig` holds the stand-in Blender until ten frames have run.
 
 ### The stages and their checks

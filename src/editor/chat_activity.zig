@@ -45,7 +45,8 @@ pub fn reduced(self: *const ChatPane) bool {
 /// **The frame's motion**, once per pass before the transcript is drawn:
 /// the clock, the rows that arrived (they fade in; a reply among them is
 /// revealed), the reveal's words, the line and the pill.
-pub fn syncMotion(self: *ChatPane, ctx: *const Context) void {
+/// True on a frame's first pass.
+pub fn syncMotion(self: *ChatPane, ctx: *const Context) bool {
     const motion = &self.motion;
     const fresh = motion.tick(ctx.now);
     const entries = self.convo.entries.items;
@@ -75,7 +76,7 @@ pub fn syncMotion(self: *ChatPane, ctx: *const Context) void {
         }
     }
     motion.scanned = entries.len;
-    if (!fresh) return;
+    if (!fresh) return false;
     const dt = motion.dt();
     if (motion.reveal.index) |index| {
         if (index < entries.len and entries[index] == .assistant) {
@@ -92,7 +93,10 @@ pub fn syncMotion(self: *ChatPane, ctx: *const Context) void {
     if (!busy and motion.turn_since != null and motion.turn_ended == null) motion.turn_ended = ctx.now;
     motion.activity.step(busy, dt, still);
     if (self.stick_to_bottom) motion.seen = entries.len;
-    motion.pill.step(!self.stick_to_bottom and entries.len > motion.seen, dt, still);
+    // Under a hand on the scroll bar it neither comes nor goes: the track would
+    // get longer or shorter under the pointer, and the thumb with it.
+    if (self.scroll.grab == null) motion.pill.step(!self.stick_to_bottom and entries.len > motion.seen, dt, still);
+    return true;
 }
 
 /// **A card answered shrinks to its line** (`chat_motion.Collapse`): its row
@@ -155,10 +159,26 @@ pub fn activityNow(self: *const ChatPane) ?Now {
     return .{ .kind = .thinking };
 }
 
+/// How tall the activity line is on this pass with the gap over it, logical px:
+/// 0 when it is not there.
+pub fn lineHeight(self: *const ChatPane) f32 {
+    const shown = self.motion.activity.shown();
+    if (shown <= 0) return 0;
+    return layout.snapUp(layout.control_height * shown) + ds.tokens.current.space_sm;
+}
+
+/// How much of the transcript's foot is on its way out, logical px: the New
+/// messages row, and the activity line once the turn is over. The end comes up
+/// by it, so a follow goes no further than where the end will be.
+pub fn leaving(self: *const ChatPane) f32 {
+    return pillHeight(self) + if (self.isBusy()) 0 else lineHeight(self);
+}
+
 /// **The activity line**, under the newest entry: a spinner, what the turn
 /// does and how long it has run. It grows in when a turn starts and shrinks
 /// away after it ends, over the design system's normal duration.
 pub fn drawActivity(self: *ChatPane) void {
+    self.motion.line_laid = lineHeight(self);
     const shown = self.motion.activity.shown();
     if (shown <= 0) return;
     const theme = ds.tokens.current;
@@ -173,10 +193,11 @@ pub fn drawActivity(self: *ChatPane) void {
     const time = chat_motion.elapsed((self.motion.turn_ended orelse self.motion.now) - since, &time_buffer);
 
     const height = layout.control_height;
+    const room = layout.snapUp(height * shown);
     var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{
         .expand = .horizontal,
-        .min_size_content = .{ .w = 0, .h = height * shown },
-        .max_size_content = .{ .w = dvui.max_float_safe, .h = height * shown },
+        .min_size_content = .{ .w = 0, .h = room },
+        .max_size_content = .{ .w = dvui.max_float_safe, .h = room },
         .tag = activity_tag,
     });
     defer row.deinit();
@@ -261,13 +282,15 @@ pub fn pillHeight(self: *const ChatPane) f32 {
 /// grows in and away over the normal duration.
 pub fn drawNewMessages(self: *ChatPane) void {
     const shown = self.motion.pill.shown();
-    const height = pillFullHeight();
-    self.motion.pill_laid = if (shown > 0) height * shown else 0;
+    // Whole pixels: the transcript gives it no fraction of one, and the end it
+    // follows to is counted from this.
+    const height = if (shown > 0) layout.snapUp(pillFullHeight() * shown) else 0;
+    self.motion.pill_laid = height;
     if (shown <= 0) return;
     var row = dvui.box(@src(), .{ .dir = .horizontal }, .{
         .expand = .horizontal,
-        .min_size_content = .{ .w = 0, .h = height * shown },
-        .max_size_content = .{ .w = dvui.max_float_safe, .h = height * shown },
+        .min_size_content = .{ .w = 0, .h = height },
+        .max_size_content = .{ .w = dvui.max_float_safe, .h = height },
         .tag = new_messages_tag,
     });
     defer row.deinit();

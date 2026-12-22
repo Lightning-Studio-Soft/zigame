@@ -6,6 +6,7 @@ const sdl3 = @import("sdl3");
 const wgpu = @import("wgpu");
 const corner_radius = @import("corner_radius.zig");
 const macos_window = @import("macos_window.zig");
+const close_request = @import("close_request.zig");
 const libc_environ = @import("../util/libc_environ.zig");
 
 /// Where a window's wgpu surface comes from (docs/RENDERING.md -> "The
@@ -335,7 +336,14 @@ pub const Window = struct {
 
     /// Ask the event loop to quit (same path as the OS close button).
     pub fn requestClose(_: *Window) void {
-        sdl3.events.push(.{ .quit = .{ .common = .{ .timestamp = 0 } } }) catch {};
+        close_request.ask() catch |err| std.log.warn("the window did not close: {s}", .{@errorName(err)});
+    }
+
+    /// **Take the window off the screen now.** SDL only queues it on Wayland:
+    /// the pump sends it, or it would stay up until the window is destroyed.
+    pub fn hide(self: *Window) void {
+        self.handle.hide() catch |err| return std.log.warn("the window was not hidden: {s}", .{@errorName(err)});
+        sdl3.events.pump();
     }
 
     /// Smallest size the user can resize to, in window coordinates.
@@ -654,4 +662,5 @@ fn hitTestCallback(window: sdl3.video.Window, area: sdl3.rect.IPoint, _: ?*void)
 test {
     _ = @import("window_sdl3_tests.zig");
     _ = @import("macos_window_tests.zig");
+    _ = close_request;
 }

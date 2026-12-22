@@ -603,6 +603,8 @@ test "end to end: spawn a fake CLI, read init, send a turn, get the result and e
 /// only then leaves what it was sent unread for as long as the test needs,
 /// with no clock.
 const sh_gate = "while [ ! -e go ]; do sleep 0.05; done\n";
+/// A time no test reaches: a wait for it would never return.
+const never_ms: i64 = 24 * 60 * 60 * 1000;
 const ps_gate = "while (-not (Test-Path -LiteralPath 'go')) { Start-Sleep -Milliseconds 50 }\r\n";
 
 /// Lets a stand-in waiting at `sh_gate` / `ps_gate` go on.
@@ -1195,4 +1197,53 @@ test "Stop ends a Claude Code that keeps running with everything it started, and
         tmp.dir.access(testing.io, "survived", .{}) catch break :blk true;
         break :blk false;
     });
+}
+
+/// A Claude Code whose body is `posix`, started in `tmp`, and what it said on
+/// stderr waited for.
+fn startClosing(tmp: *testing.TmpDir, comptime name: []const u8, posix: []const u8, cwd_buffer: []u8) !*ClaudeHost {
+    const executable = try writeStandIn(tmp, name, posix);
+    defer testing.allocator.free(executable);
+    const cwd_len = try tmp.dir.realPath(testing.io, cwd_buffer);
+    const host = try ClaudeHost.create(testing.allocator, .{});
+    errdefer host.destroy();
+    try host.host().spawn(.{ .provider = .claude, .executable = executable, .cwd = cwd_buffer[0..cwd_len], .mcp_url = "http://127.0.0.1:1/mcp" });
+    var seen: Seen = .{};
+    try pollUntil(host.host(), &seen, sawStarted);
+    return host;
+}
+
+fn wrote(tmp: *testing.TmpDir, name: []const u8) bool {
+    tmp.dir.access(testing.io, name, .{}) catch return false;
+    return true;
+}
+
+test "an editor that closes takes what a Claude Code that ended by itself left running" {
+    // A job object ends the same on Windows (`process_tree_tests.zig`).
+    if (is_windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    defer release(&tmp) catch {};
+    var cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const host = try startClosing(&tmp, "leaving-claude", "#!/bin/sh\n(" ++ sh_gate ++ "echo > survived) >/dev/null 2>&1 &\necho started >&2\nwhile read -r line; do :; done\necho > ended\n", &cwd_buffer);
+    defer host.destroy();
+    // A grace that never passes: only its own end ends this.
+    host.stopBy(.startWith(testing.io, never_ms, never_ms));
+    try expect(wrote(&tmp, "ended"));
+    try release(&tmp);
+    try std.Io.sleep(testing.io, .fromMilliseconds(300), .awake);
+    try expect(!wrote(&tmp, "survived"));
+}
+
+test "a Claude Code that stays after its stdin closed is asked by a signal, so it can end what it started" {
+    // Windows has no such signal.
+    if (is_windows) return error.SkipZigTest;
+    var tmp = testing.tmpDir(.{});
+    defer tmp.cleanup();
+    defer release(&tmp) catch {};
+    var cwd_buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const host = try startClosing(&tmp, "signalled-claude", "#!/bin/sh\ntrap 'echo > asked; exit 0' TERM\necho started >&2\n" ++ sh_gate, &cwd_buffer);
+    defer host.destroy();
+    host.stopBy(.startWith(testing.io, 50, never_ms));
+    try expect(wrote(&tmp, "asked"));
 }

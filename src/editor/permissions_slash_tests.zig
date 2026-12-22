@@ -16,9 +16,10 @@ const harness_mod = @import("pane_test_harness.zig");
 const ui_dump = @import("ui_dump.zig");
 const permissions = @import("../project/permissions.zig");
 const slash_commands = @import("slash_commands.zig");
-const danger_line = @import("permissions_danger_line.zig");
+const picker = @import("chat_model_picker.zig");
+const dvui = @import("dvui");
+const headless = @import("../gpu/headless.zig");
 const driver_chat = @import("driver_chat.zig");
-const fixtures = @import("input_sheet_tests.zig");
 
 const ChatPane = chat_pane.ChatPane;
 const Session = ops_mod.Session;
@@ -359,7 +360,69 @@ fn keyboardOn(harness: *harness_mod.Harness, tag: []const u8) bool {
     return id == found.id;
 }
 
-test "D49: while every prompt is skipped a danger line over the chat says so, at 800x600 at 1.0 and 1.75, lint clean; its Turn off is on the keyboard; editor_status says so too" {
+const PillLook = struct {
+    shown: bool,
+    /// Pixels of the pill that are clearly red: its tint, its words, its icon.
+    red_pixels: usize,
+    /// Where the conversation starts: a line put over it moves it down.
+    messages_top: f32,
+};
+
+/// The agent pill as the person sees it, read from the frame's own pixels.
+fn pillLook(harness: *harness_mod.Harness) !PillLook {
+    const win = harness.window();
+    const pill = win.tags.get(chat_pane.model_pill_tag) orelse return error.NoPill;
+    const messages = win.tags.get(chat_pane.messages_tag) orelse return error.NoMessages;
+    const pixels = try headless.readback(allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+    defer allocator.free(pixels);
+    var look: PillLook = .{ .shown = pill.visible, .red_pixels = 0, .messages_top = messages.rect.y };
+    const left: usize = @intFromFloat(@max(0, pill.rect.x));
+    const top: usize = @intFromFloat(@max(0, pill.rect.y));
+    const right = @min(harness.width, left + @as(usize, @intFromFloat(pill.rect.w)));
+    const bottom = @min(harness.height, top + @as(usize, @intFromFloat(pill.rect.h)));
+    for (top..bottom) |y| for (left..right) |x| {
+        const at = (y * harness.width + x) * 4;
+        const strongest_other = @max(pixels[at + 1], pixels[at + 2]);
+        if (@as(u32, pixels[at]) > @as(u32, strongest_other) + 24) look.red_pixels += 1;
+    };
+    return look;
+}
+
+/// The input and the picker have no lint finding of their own.
+fn expectNoFindings(harness: *harness_mod.Harness, fixture: *Fixture, state: []const u8) !void {
+    var lint = try harness.lintUi(fixture, allocator);
+    defer lint.findings.deinit();
+    defer lint.dump.deinit();
+    var ours: usize = 0;
+    for (lint.findings.items) |finding| {
+        const mine = for ([_][]const u8{ "chat_composer.zig", "chat_model_picker.zig", "composer.zig", "agent_picker.zig" }) |name| {
+            if (std.mem.endsWith(u8, finding.src_file, name)) break true;
+        } else false;
+        if (!mine) continue;
+        std.debug.print("{s} @{d}: {s}:{d} {s}: {s}\n", .{ state, harness.scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
+        ours += 1;
+    }
+    try expectEqual(@as(usize, 0), ours);
+}
+
+fn pressIn(harness: *harness_mod.Harness, fixture: *Fixture, key: dvui.enums.Key) !void {
+    try harness.open();
+    try harness.pressKey(key);
+    fixture.draw();
+    try harness.close();
+}
+
+/// Tab until the keyboard is on `tag`.
+fn tabTo(harness: *harness_mod.Harness, fixture: *Fixture, tag: []const u8) !void {
+    for (0..120) |_| {
+        if (keyboardOn(harness, tag)) return;
+        try pressIn(harness, fixture, .tab);
+    }
+    std.debug.print("Tab never reached {s}\n", .{tag});
+    return error.NotOnTheKeyboard;
+}
+
+test "D49: while every prompt is skipped the agent pill is in the danger tint and says so, never by colour alone, at 800x600 at 1.0 and 1.75, lint clean; Ask first in the picker, reached by the keyboard, ends it; editor_status says so too" {
     if (!hasGit()) return error.SkipZigTest;
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(800 * scale), @intFromFloat(600 * scale));
@@ -368,30 +431,24 @@ test "D49: while every prompt is skipped a danger line over the chat says so, at
         harness.fixed_clock = true;
         var fixture = try Fixture.init();
         defer fixture.deinit();
+        fixture.agent.status = .ready;
         try harness.settle(&fixture, 4);
-        try expect(harness.window().tags.get(danger_line.tag) == null);
+        const calm = try pillLook(&harness);
+        try expect(calm.shown and calm.red_pixels == 0);
 
         try permissions.setBypassIn(allocator, io, fixture.store_file, fixture.session.project.root, true);
         fixture.agent.followPermissions(false);
         try harness.settle(&fixture, 6);
-        const line = harness.window().tags.get(danger_line.tag) orelse return error.NoDangerLine;
-        try expect(line.visible);
-        {
-            var lint = try harness.lintUi(&fixture, allocator);
-            defer lint.findings.deinit();
-            defer lint.dump.deinit();
-            var ours: usize = 0;
-            for (lint.findings.items) |finding| {
-                if (!std.mem.endsWith(u8, finding.src_file, "permissions_danger_line.zig")) continue;
-                std.debug.print("@{d}: {s}:{d} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
-                ours += 1;
-            }
-            try expectEqual(@as(usize, 0), ours);
-        }
-        if (scale == 1.75) {
-            try harness.settle(&fixture, 24);
-            try fixtures.blessTagged(&harness, &fixture, "chat_bypass_line@1.75", danger_line.tag, 4, &.{"permissions_danger_line.zig"}, 0);
-        }
+        // The pill is red, and nothing was put over the conversation: it
+        // starts where it did.
+        const skipped = try pillLook(&harness);
+        try expect(skipped.shown and skipped.red_pixels > 200);
+        try expectEqual(calm.messages_top, skipped.messages_top);
+        // Not by colour alone: the words on hover.
+        var tooltip_buffer: [512]u8 = undefined;
+        const tooltip = fixture.pane.modelPillTooltip(&tooltip_buffer);
+        try expect(std.mem.indexOf(u8, tooltip, "Every permission prompt is skipped in this project") != null);
+        try expectNoFindings(&harness, &fixture, "the red pill");
 
         // The driver is told, and has no door to change it.
         var buffer: [4096]u8 = undefined;
@@ -399,23 +456,26 @@ test "D49: while every prompt is skipped a danger line over the chat says so, at
         try driver_chat.status(&writer, &fixture.pane);
         try expect(std.mem.indexOf(u8, writer.buffered(), "every permission prompt is skipped in this project") != null);
 
-        // Tab reaches Turn off, and Space presses it.
-        var presses: usize = 0;
-        while (presses < 120 and !keyboardOn(&harness, danger_line.off_tag)) : (presses += 1) {
-            try harness.open();
-            try harness.pressKey(.tab);
-            fixture.draw();
-            try harness.close();
-        }
-        try expect(keyboardOn(&harness, danger_line.off_tag));
-        try harness.open();
-        try harness.pressKey(.space);
-        fixture.draw();
-        try harness.close();
+        // Tab reaches the pill and Space opens the picker, which says it.
+        try tabTo(&harness, &fixture, chat_pane.model_pill_tag);
+        try pressIn(&harness, &fixture, .space);
+        try harness.settle(&fixture, 6);
+        try expect(fixture.pane.picker.open);
+        const words = harness.window().tags.get(picker.skipped_tag) orelse return error.PickerDoesNotSay;
+        try expect(words.visible);
+        try expectNoFindings(&harness, &fixture, "the picker while every prompt is skipped");
+        // Tab reaches Ask first, and Space turns it off.
+        try tabTo(&harness, &fixture, picker.mode_tags[0]);
+        try pressIn(&harness, &fixture, .space);
         try harness.settle(&fixture, 4);
         try expect(!fixture.agent.bypassOn());
         try expect(!permissions.bypassIn(allocator, io, fixture.store_file, fixture.session.project.root));
-        try expect(harness.window().tags.get(danger_line.tag) == null);
+        try expect(fixture.note("Every permission prompt asks again") != null);
+        try expect(harness.window().tags.get(picker.skipped_tag) == null);
+        try pressIn(&harness, &fixture, .escape);
+        try harness.settle(&fixture, 4);
+        const after = try pillLook(&harness);
+        try expect(after.shown and after.red_pixels == 0);
         try fixture.expectNoTurn();
     }
 }

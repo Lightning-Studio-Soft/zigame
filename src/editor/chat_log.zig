@@ -57,6 +57,7 @@ const Line = struct {
     text: ?[]const u8 = null,
     /// A tool's name, a thought's title, a picture's file.
     name: ?[]const u8 = null,
+    /// A tool's summary, a picture's few words.
     summary: ?[]const u8 = null,
     path: ?[]const u8 = null,
     status: ?conversation.ToolStatus = null,
@@ -162,7 +163,7 @@ fn lineOf(entry: *const conversation.Entry) ?Line {
             .status = tool.status,
             .text = if (tool.details.len > 0) head(tool.details, max_details_bytes) else null,
         },
-        .screenshot => |picture| .{ .is = .picture, .text = picture.caption, .name = if (picture.kept.len > 0) picture.kept else null },
+        .screenshot => |picture| .{ .is = .picture, .text = picture.caption, .name = if (picture.kept.len > 0) picture.kept else null, .summary = if (picture.label.len > 0) picture.label else null },
         .thinking => |thinking| .{ .is = .thinking, .name = thinking.title, .text = head(thinking.body, max_text_bytes) },
         .todo => |todo| .{ .is = .checklist, .items = todo.items },
         .checkpoint => |checkpoint| .{ .is = .checkpoint, .text = checkpoint.label, .turn = checkpoint.turn, .files = checkpoint.files_changed, .changes = checkpoint.changes },
@@ -256,6 +257,7 @@ fn openPicture(allocator: Allocator, project: *const Project, convo: *Conversati
     const thumb = chat_images.thumbnail(arena, picture, chat_images.max_thumbnail_side) catch return null;
     return .{ .screenshot = .{
         .caption = line.text orelse "",
+        .label = line.summary orelse "",
         .image = ds.Source.pixels(thumb.rgba, thumb.width, thumb.height),
         .kept = name,
     } };

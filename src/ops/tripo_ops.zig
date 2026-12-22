@@ -64,7 +64,7 @@ pub const opTripoClean = @import("tripo_clean.zig").opTripoClean;
 /// Where an imported job lands under `assets/` unless the caller says.
 pub const default_into = "models/tripo";
 
-pub const no_key_sentence = "no Tripo key is set: the person links their own Tripo account in Settings → General → Tripo account, or with `zigame tripo key set` in a terminal (the key is never given to a tool, and never kept in the project)";
+pub const no_key_sentence = "no Tripo key is set: the person links their own Tripo account in Settings → Art tools, or with `zigame tripo key set` in a terminal (the key is never given to a tool, and never kept in the project)";
 pub const no_fetcher_sentence = "no fetcher: a test build never reaches the network (set Session.asset_host.fetcher)";
 const cancelled_sentence = "cancelled before Tripo had it: nothing was created and nothing spent";
 
@@ -873,8 +873,8 @@ fn readKey(session: *Session, arena: Allocator) error{OutOfMemory}!KeyState {
     const path = try keyPath(session, arena) orelse return .missing;
     const loaded = key_mod.load(arena, blocking_io.io(), path) catch |err| switch (err) {
         error.OutOfMemory => return error.OutOfMemory,
-        error.InvalidKeyFile => return .{ .unreadable = "the Tripo key file is not one zigame wrote, or holds no key: the person sets it again in Settings → General → Tripo account, or with `zigame tripo key set` in a terminal" },
-        else => return .{ .unreadable = try std.fmt.allocPrint(arena, "the Tripo key file could not be read ({s}): the person sets it again in Settings → General → Tripo account, or with `zigame tripo key set` in a terminal", .{@errorName(err)}) },
+        error.InvalidKeyFile => return .{ .unreadable = "the Tripo key file is not one zigame wrote, or holds no key: the person sets it again in Settings → Art tools, or with `zigame tripo key set` in a terminal" },
+        else => return .{ .unreadable = try std.fmt.allocPrint(arena, "the Tripo key file could not be read ({s}): the person sets it again in Settings → Art tools, or with `zigame tripo key set` in a terminal", .{@errorName(err)}) },
     };
     return if (loaded) |value| .{ .key = value } else .missing;
 }

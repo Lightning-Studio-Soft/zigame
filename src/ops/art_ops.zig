@@ -431,6 +431,7 @@ pub fn exportWith(arena: Allocator, io: std.Io, project_root: []const u8, source
         .out = out_absolute,
         .project_root = project_root,
         .budget_ms = budget_ms,
+        .waited_on_close = true,
     };
     const job_dir = try bridge.writeJob(arena, io, job);
     const outcome = try bridge.runBackground(arena, io, blender_path, job, job_dir);

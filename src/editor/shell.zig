@@ -11,6 +11,7 @@ const settings = @import("settings.zig");
 const update_notice = @import("update_notice.zig");
 const chat_pane = @import("chat_pane.zig");
 const chat_model_picker = @import("chat_model_picker.zig");
+const model_names = @import("../agent/model_names.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const preview_pane = @import("preview_pane.zig");
 const agent_session = @import("agent_session.zig");
@@ -20,6 +21,7 @@ const keyboard_focus = @import("keyboard_focus.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const layout = @import("layout.zig");
 const tour_mod = @import("tour.zig");
+const closing_question = @import("closing_question.zig");
 const Session = @import("../ops/ops.zig").Session;
 pub const Context = @import("context.zig").Context;
 /// The window's other state: what it shows before a project is open.
@@ -40,6 +42,8 @@ pub const Shell = struct {
     settings: settings.Store,
     chat: ChatPane,
     preview: PreviewPane,
+    /// A close that could not save, and its dialog.
+    closing: closing_question.Question = .{},
     /// The ratio the paned widget edits in place (a clamped copy of the setting).
     layout_ratio: f32,
     /// The preview's screenshot counter last handed to the chat pane.
@@ -157,7 +161,7 @@ pub const Shell = struct {
         // pointer each frame (the way the chat gets the direct-edit ring).
         self.preview.settings_store = &self.settings;
         // The chat hands the agent the person's compaction window from it each
-        // frame: a change in Settings → General → Agent needs no restart.
+        // frame: a change in Settings → Agent needs no restart.
         self.chat.settings_store = &self.settings;
         // **The version check** (`update_notice.zig`): a finished check kept
         // in the person's `editor.json`, the daily one started when it is on
@@ -174,6 +178,8 @@ pub const Shell = struct {
             defer self.allocator.free(recording.path);
             self.chat.offerRecording(recording.frames, recording.rows, recording.path);
         }
+        // Their pictures and videos are the preview's; the chat's card shows them.
+        self.chat.followRecordings(&self.preview.recordings);
         // `/tour` in the chat and the F1 sheet's button: the tour is the
         // shell's, since it points at both panes.
         if (self.chat.takeTourRequest()) self.tour.start();
@@ -182,6 +188,7 @@ pub const Shell = struct {
         // state on its view's label, its View link, and the views' Ask about
         // this copy (`chat_subagents.joinViews`).
         if (self.preview.lane_views) |views| self.chat.joinLaneViews(views);
+        closing_question.tellSaves(self);
         self.chat.update(dt);
     }
 
@@ -190,7 +197,19 @@ pub const Shell = struct {
         try self.preview.renderScene(ctx);
     }
 
-    /// Draw the whole window: title bar, then chat | preview.
+    /// Draw the whole window, and over it the question a close may ask.
+    pub fn draw(self: *Shell, ctx: *Context) void {
+        const Window = struct {
+            shell: *Shell,
+            ctx: *Context,
+            pub fn draw(window: @This()) void {
+                window.shell.drawWindow(window.ctx);
+            }
+        };
+        self.closing.over(Window{ .shell = self, .ctx = ctx });
+    }
+
+    /// Title bar, then chat | preview.
     ///
     /// The outermost widget is `title_bar.windowRoot`: on a borderless window
     /// `ds.windowFrame`, the double hairline (a near-black outer ring against
@@ -199,7 +218,7 @@ pub const Shell = struct {
     /// rectangle of paint; the inner ring dims when the OS takes focus away, so
     /// an unfocused window recedes. On macOS, where the OS draws the window's
     /// edge, a plain fill.
-    pub fn draw(self: *Shell, ctx: *Context) void {
+    fn drawWindow(self: *Shell, ctx: *Context) void {
         var root = title_bar.windowRoot(@src(), ctx.window.isFocused(), title_bar.edgeOf(ctx.window));
         defer root.deinit();
         // The chords that work from anywhere — `Ctrl+P`, `Ctrl+K`, ``Ctrl+` ``
@@ -278,10 +297,10 @@ pub const Shell = struct {
     /// the other for. Public so a test scene can make the same hand-over the
     /// shell makes between frames (`ui_dump.Scene.hand_over`).
     pub fn handOverSheets(chat: *ChatPane, preview: *PreviewPane) void {
-        // …and the one request that goes the OTHER way: Settings → General →
+        // …and the one request that goes the OTHER way: Settings → Art tools →
         // Blender opens the chat's Set up Blender card.
         if (preview.takeBlenderCardRequest()) chat.openBlenderCard();
-        // …and Settings → General → Agent → "Sign in again…" its sign-in.
+        // …and Settings → Agent → "Sign in again…" its sign-in.
         if (preview.takeSignInRequest()) chat.signInAgain();
         // …and Settings → Permissions → Turbo mode's Turn on and Turn off:
         // Turbo mode is the chat's, so the page asks, the chat answers in
@@ -336,16 +355,17 @@ pub const Shell = struct {
     }
 
     /// The actual provider and model while the host runs, else "Agent: none".
-    /// The model is the one the CLI reported, or — between a pick in the
-    /// session strip and the `init` that confirms it — the one picked
-    /// (`AgentSession.titleModel`), never the model a restart left behind.
+    /// The model by its name ("Opus 5.6", `AgentSession.modelName`): the one
+    /// the CLI reported, or — between a pick and the `init` that confirms it —
+    /// the one picked, never the model a restart left behind.
     pub fn agentCaption(self: *const Shell, buffer: []u8) []const u8 {
         const agent = self.agent orelse return "Agent: none";
         const name = agent.capabilities().display_name;
         // A folder opened without trusting says so where the agent is named.
         const trust_suffix: []const u8 = if (agent.trust == .untrusted) " · untrusted" else "";
+        var name_buffer: [model_names.max_len]u8 = undefined;
         return switch (agent.status) {
-            .starting, .ready => if (agent.titleModel()) |model|
+            .starting, .ready => if (agent.modelName(&name_buffer)) |model|
                 std.fmt.bufPrint(buffer, "Agent: {s} · {s}{s}", .{ name, model, trust_suffix }) catch name
             else
                 std.fmt.bufPrint(buffer, "Agent: {s}{s}", .{ name, trust_suffix }) catch name,
@@ -380,6 +400,7 @@ pub const Shell = struct {
             },
         });
         if (agent_clicked) self.chat.toggleAgentPicker(title_bar.pressable_caption);
+        if (title_bar.takeSettingsPress()) self.preview.toggleSettings();
     }
 };
 

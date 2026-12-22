@@ -48,12 +48,12 @@ const pointer_lock = @import("pointer_lock.zig");
 const frame_readout = @import("frame_readout.zig");
 const harness_cards = @import("harness_cards.zig");
 const perf_overlay_mod = @import("perf_overlay.zig");
-const history_thumbs = @import("history_thumbs.zig");
 const asset_drop = @import("asset_drop.zig");
 const model_bounds = @import("../assets/model_bounds.zig");
 const assets_sheet_mod = @import("assets_sheet.zig");
 const input_sheet_mod = @import("input_sheet.zig");
 const settings_sheet_mod = @import("settings_sheet.zig");
+const glass_capture = @import("glass_capture.zig");
 const theme_sheet_mod = @import("theme_sheet.zig");
 const style_sheet_mod = @import("style_sheet.zig");
 const sound_sheet_mod = @import("sound_sheet.zig");
@@ -236,6 +236,8 @@ pub const Tool = enum {
     debug,
     screenshot,
     record,
+    /// Record while one runs: red, with its time, in every tier of the bar.
+    recording,
     snapshot,
     /// The inline "name this snapshot" field, only while it is open.
     name_field,
@@ -255,6 +257,7 @@ pub const Tool = enum {
             .separator => ds.hairline(scale),
             .name_field => snapshot_field_width,
             .play_copy => lane_views_mod.play_pick_width,
+            .recording => layout.snapAt(preview_recording.recording_slot_width, scale),
             else => ds.tokens.current.chrome_chip_size,
         };
     }
@@ -286,6 +289,9 @@ pub const Tool = enum {
             .debug => "preview-tool-debug",
             .screenshot => "preview-tool-screenshot",
             .record => "preview-tool-record",
+            // Record's own name, one control: pressed where it was, it starts
+            // and stops (`preview_recording.drawRecordingChip`).
+            .recording => null,
             .snapshot => "preview-tool-snapshot",
             .load => "preview-tool-load",
             .perf => "preview-tool-perf",
@@ -558,6 +564,8 @@ pub const errors_tag = "preview.errors";
 /// The tag of the drawer's "all lines" button, back from this run's errors to
 /// the whole log.
 pub const log_all_tag = "preview.log-all";
+/// The tag of the scrim under the merge sheet, over the whole lane grid.
+pub const merge_scrim_tag = "merge-scrim";
 /// The tag of the log drawer's list of lines (where a wheel scrolls it).
 pub const log_list_tag = "preview.log-list";
 /// The tag of "Jump to latest", shown while the log is scrolled up from its end.
@@ -603,6 +611,8 @@ const preview_drop = @import("preview_drop.zig");
 const preview_sheets = @import("preview_sheets.zig");
 const preview_commands = @import("preview_commands.zig");
 const preview_play = @import("preview_play.zig");
+const preview_recording = @import("preview_recording.zig");
+const recordings_mod = @import("recordings.zig");
 const preview_toolbar = @import("preview_toolbar.zig");
 const preview_status = @import("preview_status.zig");
 
@@ -617,6 +627,8 @@ pub const source_files = [_][]const u8{
     "preview_sheets.zig",
     "preview_commands.zig",
     "preview_play.zig",
+    "preview_recording.zig",
+    "recording_card.zig",
     "preview_toolbar.zig",
     "preview_status.zig",
 };
@@ -819,6 +831,12 @@ pub const PreviewPane = struct {
     /// A finished recording waiting for `Shell.update` to hand it to the chat
     /// pane, which shows the card. Owns `path`.
     recording_offer: ?RecordingOffer = null,
+    /// The recordings of this session, their pictures and their videos.
+    recordings: recordings_mod.Shelf,
+    /// What the notice over the picture says about one (`preview_recording.zig`).
+    recording_notice: preview_recording.Notice = .{},
+    /// The recording Watch is playing: its notice comes back when that ends.
+    watched: ?*recordings_mod.Item = null,
     /// The snapshot name field is open on the overlay bar.
     snapshot_naming: bool = false,
     snapshot_name: [snapshot_name_bytes]u8 = @splat(0),
@@ -876,10 +894,10 @@ pub const PreviewPane = struct {
     /// **The `/settings` sheet**: the editor's own preferences and the
     /// project's mix.
     settings_sheet: settings_sheet_mod.SettingsSheet = .{},
-    /// Settings → General → Code signing and Blender asked for the chat's Set up Blender card;
+    /// Settings → Art tools asked for the chat's Set up Blender card;
     /// the shell takes it (`takeBlenderCardRequest`).
     blender_card_request: bool = false,
-    /// Settings → General → Agent → "Sign in again…" asked the chat to sign
+    /// Settings → Agent → "Sign in again…" asked the chat to sign
     /// the agent in again; the shell takes it (`takeSignInRequest`).
     sign_in_request: bool = false,
     theme_sheet: theme_sheet_mod.ThemeSheet = .{},
@@ -960,8 +978,8 @@ pub const PreviewPane = struct {
 
     /// How many times the STILL picture has changed since the editor opened.
     /// It is the glass panels' witness while the scene is stopped or paused,
-    /// so a preview nobody is touching is captured once and then costs nothing
-    /// — and one that is being orbited, edited or reloaded re-blurs.
+    /// so a preview nobody is touching costs next to nothing — and one that is
+    /// being orbited, edited or reloaded re-blurs.
     still_revision: u64 = 0,
     /// The value `stillKey` answered last frame; a difference is what bumps
     /// `still_revision`.
@@ -982,6 +1000,13 @@ pub const PreviewPane = struct {
     /// The merge sheet and its conflict page, over the lane grid
     /// (`merge_sheet.zig`).
     merge_sheet: merge_sheet_mod.MergeSheet = .{},
+    /// How far the scrim under a sheet, and under the merge sheet, was open last
+    /// frame: the grid is captured until it is gone.
+    sheet_frost: f32 = 0,
+    merge_frost: f32 = 0,
+    /// The grid's frames, for its capture's witness: a lane plays while the main
+    /// view is stopped.
+    grid_frames: u64 = 0,
 
     /// Create the scene over the session; the target is created on the first frame with a size.
     pub fn init(allocator: std.mem.Allocator, device: wgpu.WGPUDevice, queue: wgpu.WGPUQueue, instance: wgpu.WGPUInstance, renderer: *dvui.render_backend, session: *Session) PreviewPane {
@@ -990,6 +1015,7 @@ pub const PreviewPane = struct {
             .scene = PreviewScene.init(allocator, device, queue, instance, session),
             .renderer = renderer,
             .overlay = overlay_mod.Batch.init(allocator),
+            .recordings = recordings_mod.Shelf.init(allocator),
         };
     }
 
@@ -1004,6 +1030,7 @@ pub const PreviewPane = struct {
         self.recorder.cancel();
         if (self.recording_offer) |offer| self.allocator.free(offer.path);
         self.recording_offer = null;
+        self.recordings.deinit(self.scene.session);
         // The `/assets` sheet's thumbnail cache holds PNG bytes for the whole
         // session (dvui keys its texture cache on the bytes' POINTER, so the
         // cache never evicts — `asset_thumbs.zig`, rule 3).
@@ -1131,6 +1158,7 @@ pub const PreviewPane = struct {
             self.syncDebugDraw();
             self.answerQuit();
             self.trackPlayState();
+            self.stepRecordings(ctx.dt);
             self.trackStill();
             self.updatePerfLine();
             // The tree's double click (and its row menu's Frame) asks for an
@@ -1147,6 +1175,10 @@ pub const PreviewPane = struct {
             // The agent's `play_from_here` with no view starts from what the
             // person is looking at: the session is told every frame.
             self.scene.session.host_view = self.editorPose();
+            self.scene.session.host_camera = switch (self.scene.active_camera) {
+                .game => .game,
+                .editor => .editor,
+            };
             self.followPlayFromHere();
         }
 
@@ -1246,8 +1278,7 @@ pub const PreviewPane = struct {
             // background — no error, just an invisible panel (ds
             // `widgets/glass.zig`). The witness is what re-blurs: the render's
             // frame counter while the scene is playing, the scene's revision
-            // when it is not, so a stopped preview captures once and then
-            // costs nothing.
+            // when it is not, so a stopped preview costs next to nothing.
             // ⚠ The capture is GATED (`theme_dvui.backdropCapture`): the wgpu
             // render backend cannot render into a texture target correctly yet,
             // and asking it to costs the whole frame's command buffer. Without
@@ -1255,7 +1286,8 @@ pub const PreviewPane = struct {
             // falls back to the design system's near-opaque surface.
             var scene_plan = ds.glassScene(@src()).witness(self.glassWitness());
             if (theme_dvui.backdropCapture()) scene_plan = scene_plan.rect(viewport);
-            const scene = scene_plan.begin();
+            const glass = glass_capture.begin(scene_plan);
+            const scene = glass.handle;
 
             // ⚠ **With no picture yet, the capture starts opaque.** The frame's
             // own fill is drawn before the bracket opens, so it is not in the
@@ -1267,7 +1299,7 @@ pub const PreviewPane = struct {
             // ⚠ **Never under the picture.** The capture taken on the frame the
             // picture arrives can come back without the picture in it; with
             // this fill under it, that capture is a flat wash and every glass
-            // panel hides the scene until something else moves
+            // panel hides the scene until it is taken again
             // (`chrome_tests`: the inspect drawer blurs the picture).
             if (self.texture == null) rect.fill(.{}, .{ .color = .{ .color = theme.surface_0 } });
             if (self.texture) |texture| {
@@ -1304,7 +1336,7 @@ pub const PreviewPane = struct {
             // With a lane's view focused the drawer is that lane's (`drawLaneEdit`).
             self.drawPanels(ctx, scene, free, sheets, if (self.lane_editing) null else viewport);
             // Last of the bracket, after every panel that samples it.
-            scene.end();
+            glass.end();
 
             // Last: the overlay bar's buttons and the drawer's own widgets
             // (scroll area, sliders, text fields) have already drawn and, for
@@ -1383,6 +1415,10 @@ pub const PreviewPane = struct {
                 .budget => |milliseconds| self.setFrameBudget(milliseconds),
             }
         }
+        // A finished recording's notice, and the line while one is watched:
+        // under the sheets, like the overlay.
+        preview_recording.drawRecordingNotice(self, free.bounds, scene);
+        preview_recording.drawWatching(self, free.bounds, scene);
         // ⚠ **A sheet centres on the FREE area, not on the whole picture.**
         // Centred on the picture, F1 with the drawer open put its left half
         // under the drawer and cut the labels down that edge — the drawer
@@ -1401,7 +1437,13 @@ pub const PreviewPane = struct {
         // under a dim, fading with the sheet — and the dim alone under
         // reduced transparency, whose scene has no capture. Every frame, so
         // it fades out after the sheet has gone; it never takes the pointer.
-        _ = ds.scrim(@src()).rect(area).scene(scene).open(self.sheetOpen()).tag(preview_sheets.scrim_tag).draw();
+        // It has the picture's corners, square where the drawer cuts it off.
+        var corners = sheets.corners();
+        if (viewport) |picture| if (area.x + area.w < picture.x + picture.w - 0.5) {
+            corners.tr = .square;
+            corners.br = .square;
+        };
+        self.sheet_frost = ds.scrim(@src()).rect(area).corners(corners).scene(scene).open(self.sheetOpen()).tag(preview_sheets.scrim_tag).draw();
         if (motion.present("shortcuts", self.show_shortcuts, .sheet)) |p| {
             const fade = ds.appear(p);
             defer fade.end();
@@ -1594,6 +1636,19 @@ pub const PreviewPane = struct {
         if (lane_edit) |edit| if (ctx.settle_pass) {
             edit.gizmo.space = self.gizmo.space;
         };
+        // **The grid in one capture while a sheet covers it**, for the blur
+        // under the merge sheet, and under any sheet while a lane's view has
+        // the pane. The main picture's own capture sits inside this one.
+        const covered = self.merge_sheet.isOpen() or self.merge_frost > 0 or
+            (!views.mainShown() and (self.sheetOpen() or self.sheet_frost > 0));
+        self.grid_frames +%= 1;
+        var grid_plan = ds.glassScene(@src()).witness(playWitness(self.grid_frames));
+        if (covered and theme_dvui.backdropCapture()) grid_plan = grid_plan.rect(whole);
+        const grid_glass = glass_capture.begin(grid_plan);
+        defer grid_glass.end();
+        const grid_scene = grid_glass.handle;
+        // The pane's own colour under it, so the capture has no holes.
+        if (covered) dvui.windowRectScale().rectToPhysical(whole).fill(.{}, .{ .color = .{ .color = ds.tokens.current.surface_0 } });
         var drawn = views.begin();
         var main_shown = false;
         for (drawn.shown, 0..) |view, slot| {
@@ -1616,19 +1671,17 @@ pub const PreviewPane = struct {
             self.viewport_rect = null;
             self.hovered = false;
             self.picture_focused = false;
-            const scene = ds.glassScene(@src()).witness(self.glassWitness()).begin();
             const sheets = lane_views_mod.boundsHandle(whole);
-            self.drawPanels(ctx, scene, sheets, sheets, null);
-            scene.end();
+            self.drawPanels(ctx, grid_scene, sheets, sheets, null);
         }
         views.drawMenus(self.scene.session.trusted);
         // The merge sheet over the whole grid (`⋯` Merge into main… or the
         // tool bar's Merge chip).
         if (views.takeMergeAsk()) |name| self.openMergeSheet(name);
         merge_sheet_mod.MergeSheet.releasePointer(&held);
-        // On a scrim like every sheet: the dim alone, as the grid has no
-        // capture to frost (each lane is its own picture).
-        _ = ds.scrim(@src()).rect(whole).open(self.merge_sheet.isOpen()).draw();
+        // On a scrim like every sheet, over the whole grid.
+        const corners = dvui.CornerRect.round(ds.tokens.current.preview_radius);
+        self.merge_frost = ds.scrim(@src()).rect(whole).corners(corners).scene(grid_scene).open(self.merge_sheet.isOpen()).tag(merge_scrim_tag).draw();
         // It fades and rises in like every sheet; it keeps its own open state
         // and draws nothing once closed, so its way out is not animated.
         const merge_phase = if (motion.present("merge", self.merge_sheet.isOpen(), .sheet)) |p| p.phase else 1;
@@ -1670,11 +1723,12 @@ pub const PreviewPane = struct {
         }
         self.drawer.refreshLabel(&edit.mirror.world);
         if (picture) |rect| {
-            const scene = ds.glassScene(@src()).witness(self.glassWitness()).begin();
+            const glass = glass_capture.begin(ds.glassScene(@src()).witness(self.glassWitness()));
+            const scene = glass.handle;
             self.keepDrawerWidth(.before);
             self.drawer.draw(ctx, edit.mirror, dvui.windowRectScale().rectFromPhysical(rect), scene);
             self.keepDrawerWidth(.after);
-            scene.end();
+            glass.end();
         }
         if (ctx.settle_pass) if (self.drawer.takeEdit()) |made| edit.noteEdit(made.caption, made.key, ctx.now);
     }
@@ -1738,9 +1792,10 @@ pub const PreviewPane = struct {
     /// While the scene is PLAYING the picture is different every simulated
     /// frame, so the frame counter is the honest witness. While it is stopped
     /// or paused the picture only changes when somebody changes it — the
-    /// camera, an edit, a reload, the selection outline, the drawer sliding —
-    /// and `still_revision` counts exactly those, so a stopped scene captures
-    /// once and never again.
+    /// camera, a checkpoint, a reload, the selection outline, the drawer
+    /// sliding — and `still_revision` counts those. What it does not count (an
+    /// agent's edit before its checkpoint, a texture that arrives late) is in
+    /// the blur a moment later (`glass_capture.zig`: no capture gets old).
     pub fn glassWitness(self: *const PreviewPane) u64 {
         const session = self.scene.session;
         if (session.play_state == .playing) return playWitness(session.frame);
@@ -1909,10 +1964,8 @@ pub const PreviewPane = struct {
     /// A failure is a log line and a note, never a lost edit: the world
     /// already has the change.
     ///
-    /// The commit is also where the checkpoint's **thumbnail** comes from: the
-    /// preview is rendered small into `.zigame/thumbs/<short sha>.png` so the
-    /// strip and `/history` can show what the project looked like here
-    /// (`history_thumbs.zig` — best effort, never an error).
+    /// Its picture is the Session's (`ops/checkpoint_pictures.zig`), as every
+    /// checkpoint's is.
     // ─── Dropping a file on the picture (docs/ASSETS.md) ────────────────────
 
     // Files dropped on the picture: `preview_drop.zig`.
@@ -1931,10 +1984,13 @@ pub const PreviewPane = struct {
     // The sheets the preview opens: `preview_sheets.zig`.
     pub const openAssets = preview_sheets.openAssets;
     pub const closeSheets = preview_sheets.closeSheets;
+    pub const toggleShortcuts = preview_sheets.toggleShortcuts;
+    pub const toggleSnapshots = preview_sheets.toggleSnapshots;
     pub const sheetOpen = preview_sheets.sheetOpen;
     pub const openInput = preview_sheets.openInput;
     pub const openSettings = preview_sheets.openSettings;
     pub const openPermissions = preview_sheets.openPermissions;
+    pub const toggleSettings = preview_sheets.toggleSettings;
     pub const openTheme = preview_sheets.openTheme;
     pub const openStyle = preview_sheets.openStyle;
     pub const openCamera = preview_sheets.openCamera;
@@ -1971,6 +2027,7 @@ pub const PreviewPane = struct {
     pub const recordDirectEditKeyed = preview_commands.recordDirectEditKeyed;
     pub const recordHistoryAction = preview_commands.recordHistoryAction;
     pub const flushCheckpoint = preview_commands.flushCheckpoint;
+    pub const commitLastEdit = preview_commands.commitLastEdit;
     pub const checkpoint = preview_commands.checkpoint;
     pub const recallBookmark = preview_commands.recallBookmark;
     pub const saveBookmark = preview_commands.saveBookmark;
@@ -2018,7 +2075,12 @@ pub const PreviewPane = struct {
     pub const commitSnapshotField = preview_play.commitSnapshotField;
     pub const refreshSnapshotList = preview_play.refreshSnapshotList;
     pub const loadSnapshotNamed = preview_play.loadSnapshotNamed;
-    const trackPlayState = preview_play.trackPlayState;
+    pub const trackPlayState = preview_play.trackPlayState;
+    // Record's red control, its notice and Watch: `preview_recording.zig`.
+    const stepRecordings = preview_recording.stepRecordings;
+    pub const watchRecording = preview_recording.watchRecording;
+    pub const notePlayChange = preview_recording.notePlayChange;
+    pub const drawRecordingChip = preview_recording.drawRecordingChip;
     pub const drawSnapshotField = preview_play.drawSnapshotField;
     const drawSnapshotSheet = preview_play.drawSnapshotSheet;
     const drawTimeMenu = preview_play.drawTimeMenu;
@@ -2343,7 +2405,6 @@ pub fn commitDirectEdit(session: *Session, allocator: std.mem.Allocator, caption
         return;
     };
     defer Session.freeCheckpointResult(allocator, result);
-    history_thumbs.capture(session, allocator, result.commit);
 }
 
 pub const Lanes = struct { position: bool = false, rotation: bool = false, scale: bool = false };
@@ -2454,6 +2515,13 @@ test {
     _ = @import("time_controls_tests.zig");
     // Snapshot and Load snapshot, clicked.
     _ = @import("snapshot_buttons_tests.zig");
+    // Record and Stop, and what the person sees of the recording.
+    _ = @import("record_flow_tests.zig");
+    // Named here too: a filtered build finds a test file from a root alone.
+    _ = @import("recordings_tests.zig");
+    _ = @import("video_maker_tests.zig");
+    // Checkpoints made with the agent's tool, and the picture each leaves.
+    _ = @import("checkpoint_pictures_ui_tests.zig");
     // Reached only through this pane, so named here or their tests never run
     // (a plain `@import` does not pull in a file's test block).
     _ = @import("harness_cards.zig");

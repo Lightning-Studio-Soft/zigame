@@ -11,7 +11,7 @@
 //!
 //! The agent and its model are chosen in the picker (`chat_model_picker`),
 //! from the title bar's agent caption or the composer's model pill; "Plan
-//! first" is the composer's toggle.
+//! first" is a switch in that picker.
 //!
 //! Methods of `ChatPane`, re-declared on it (`chat_pane.zig`).
 const std = @import("std");
@@ -26,10 +26,11 @@ const ChatPane = chat_pane.ChatPane;
 
 /// The timeline's width and its tallest, in logical pixels.
 pub const popover_width: f32 = 380;
-pub const popover_max_height: f32 = 440;
-/// A row's picture in the timeline (16:9).
-pub const row_thumb_width: f32 = 64;
-pub const row_thumb_height: f32 = 36;
+pub const popover_max_height: f32 = 520;
+/// A row's picture in the timeline (16:9): big enough to tell two moments of
+/// the same level apart, which is what the list is for.
+pub const row_thumb_width: f32 = 128;
+pub const row_thumb_height: f32 = 72;
 
 /// **The row.** Drawn in every mode: the agent's state is always worth a
 /// glance, and Undo stays where the hand expects it.
@@ -244,24 +245,16 @@ fn drawTimelineRow(self: *ChatPane, row: history_cards.Row, index: usize) bool {
 
     var line = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_xs) }, .{ .expand = .horizontal });
     defer line.deinit();
-    self.drawThumbnail(@src(), row.short, row_thumb_width, row_thumb_height, index);
-    var text = dvui.box(@src(), .{ .dir = .vertical, .gap = 0 }, .{ .expand = .horizontal, .gravity_y = 0.5 });
+    self.drawThumbnail(@src(), row, row_thumb_width, row_thumb_height, index);
+    var text = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_2xs) }, .{ .expand = .horizontal, .gravity_y = 0.5 });
     defer text.deinit();
-    {
-        var title = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_2xs) }, .{ .expand = .horizontal });
-        defer title.deinit();
-        if (chat_history_strip.historyIcon(row.kind).resolveToTvg()) |resolved| {
-            dvui.icon(@src(), resolved.name, resolved.bytes, .{
-                .fill_color = .{ .color = theme.text_muted },
-                .stroke_color = .{ .color = theme.text_muted },
-            }, .{ .min_size_content = .{ .w = theme.icon_sm, .h = theme.icon_sm }, .gravity_y = 0.5 });
-        }
-        dvui.labelNoFmt(@src(), if (row.caption.len > 0) row.caption else history_cards.kindLabel(row.kind), .{ .ellipsize = true, .align_y = 0.5 }, .{
-            .font = ds.font(theme.font_size_md),
-            .color_text = .{ .color = if (row.newer_than_current) theme.text_muted else theme.text_primary },
-            .expand = .horizontal,
-        });
-    }
+    // The whole caption (`history_cards.max_caption` characters, three lines
+    // at most beside the picture): cut to one line it was half a sentence.
+    theme_dvui.words(@src(), if (row.caption.len > 0) row.caption else history_cards.kindLabel(row.kind), .{
+        .font = ds.font(theme.font_size_md),
+        .color_text = .{ .color = if (row.newer_than_current) theme.text_muted else theme.text_primary },
+        .expand = .horizontal,
+    });
     var meta_buffer: [160]u8 = undefined;
     const meta = std.fmt.bufPrint(&meta_buffer, "{s} · {s}{s}", .{
         history_cards.kindLabel(row.kind),

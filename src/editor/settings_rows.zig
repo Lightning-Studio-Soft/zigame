@@ -1,0 +1,494 @@
+//! **How a settings page is drawn**: one scrolled body of cards, one row shape
+//! for every setting, and one footer where a page has something to apply.
+//!
+//! A row is the setting's name and its line of help on the left, its control on
+//! the right; in a sheet too narrow for both, a wide control goes under its
+//! words (`narrow`). The words come from `settings_catalog.zig`, which is what
+//! the search reads, and a setting the search was asked for is scrolled to and
+//! outlined for a moment (`show`).
+const std = @import("std");
+const dvui = @import("dvui");
+const ds = @import("dvui_ds");
+const layout = @import("layout.zig");
+const chrome = @import("theme_dvui.zig");
+const drawer = @import("inspect_drawer.zig");
+const catalog = @import("settings_catalog.zig");
+
+const Setting = catalog.Setting;
+
+/// A page narrower than this puts a wide control under its words.
+const narrow_width: f32 = 440;
+/// A text field's width beside its words, and a number's.
+pub const text_width: f32 = 240;
+pub const number_width: f32 = 112;
+
+/// How long a setting the search opened stays outlined, in nanoseconds.
+const outline_ns: i128 = 1_600_000_000;
+
+/// The page being drawn: set by the sheet before each page (`beginPage`).
+var page_width: f32 = 0;
+var page_dirty: bool = false;
+/// How tall the footer's words were when last drawn: a sentence that wraps
+/// makes the footer taller, and the page under it shorter.
+var footer_words: f32 = 0;
+
+/// The setting the search opened, and since when it is outlined.
+var wanted: ?struct { setting: Setting, since: i128, scrolled: bool } = null;
+
+/// The sheet's word to the page it is about to draw: how wide its content is,
+/// and whether its draft holds a change that is not applied.
+pub fn beginPage(width: f32, dirty: bool) void {
+    page_width = width;
+    page_dirty = dirty;
+    if (wanted) |target| if (dvui.frameTimeNS() - target.since > outline_ns) {
+        wanted = null;
+    };
+}
+
+/// What a page keeps free at its right for the scroll bar.
+pub fn gutter() f32 {
+    return layout.snap(ds.tokens.current.space_md);
+}
+
+/// Whether this page is too narrow for a wide control beside its words.
+pub fn narrow() bool {
+    return page_width < narrow_width;
+}
+
+/// Scroll to `setting` and outline it: the search's answer was pressed.
+pub fn show(setting: Setting) void {
+    wanted = .{ .setting = setting, .since = dvui.frameTimeNS(), .scrolled = false };
+}
+
+/// Forget what `show` asked for (the sheet closed, another page was picked).
+pub fn forget() void {
+    wanted = null;
+}
+
+/// The setting outlined now, for a test.
+pub fn shown() ?Setting {
+    return if (wanted) |target| target.setting else null;
+}
+
+/// `rect` is where `setting` was drawn: scroll it into view and outline it
+/// when it is the one the search opened.
+pub fn mark(setting: Setting, rect: dvui.RectScale) void {
+    const target = if (wanted) |*live| live else return;
+    if (target.setting != setting) return;
+    const theme = ds.tokens.current;
+    // The first frame of a page has no layout yet; the one after it does.
+    if (!target.scrolled and rect.r.h > 0) {
+        target.scrolled = true;
+        dvui.scrollTo(.{ .screen_rect = rect.r });
+    }
+    const width = @max(1, @round(1.5 * rect.s));
+    rect.r.insetAll(width).stroke(dvui.CornerRect.Physical.round(theme.radius_sm * rect.s), .{
+        .thickness = width,
+        .color = .{ .color = theme.accent },
+    });
+    dvui.refresh(null, @src(), null);
+}
+
+// ─── The body ───────────────────────────────────────────────────────────────
+
+/// A page's scrolled content.
+pub const Body = struct {
+    viewport: *dvui.BoxWidget,
+    scroll: *dvui.ScrollAreaWidget,
+    list: *dvui.BoxWidget,
+
+    pub fn end(self: Body) void {
+        self.list.deinit();
+        self.scroll.deinit();
+        self.viewport.deinit();
+    }
+};
+
+/// Open the scrolled part of a page, `height` logical pixels tall.
+pub fn body(src: std.builtin.SourceLocation, info: *dvui.ScrollInfo, height: f32, tag: ?[]const u8) Body {
+    const theme = ds.tokens.current;
+    const tall = layout.snapDown(@max(40, height));
+    const viewport = dvui.box(src, .{ .dir = .vertical }, .{
+        .expand = .horizontal,
+        .min_size_content = .{ .h = tall },
+        .max_size_content = .{ .w = dvui.max_float_safe, .h = tall },
+        .tag = tag,
+    });
+    // Scrolling subtracts this offset from every row: on whole pixels, or every
+    // border under it blurs at 175 %.
+    const scroll = dvui.scrollArea(@src(), .{
+        .scroll_info = info,
+        .frame_viewport = .{ .x = 0, .y = layout.snapDown(info.viewport.y) },
+        .vertical_bar = .auto_overlay,
+    }, .{ .expand = .both, .background = false, .color_text = .{ .color = chrome.onGlass(.weak) } });
+    // The overlay scroll bar has a gutter of its own, so it never covers a
+    // control at a row's right end.
+    const list = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_lg) }, .{
+        .expand = .horizontal,
+        .padding = .{ .y = layout.snap(theme.space_2xs), .w = gutter(), .h = layout.snap(theme.space_md) },
+    });
+    return .{ .viewport = viewport, .scroll = scroll, .list = list };
+}
+
+// ─── A card of rows ─────────────────────────────────────────────────────────
+
+/// A titled group of rows.
+pub const Card = struct {
+    outer: *dvui.BoxWidget,
+    surface: *dvui.BoxWidget,
+    rows: usize = 0,
+    /// The setting the whole card is, for the search to point at.
+    setting: ?Setting = null,
+
+    pub fn end(self: *Card) void {
+        if (self.setting) |setting| mark(setting, self.surface.data().borderRectScale());
+        self.surface.deinit();
+        self.outer.deinit();
+    }
+
+    /// A row's box, for a row that is not words and a control: the hairline
+    /// over it and the padding every row has. The caller ends it.
+    pub fn open(self: *Card, src: std.builtin.SourceLocation, id: usize) *dvui.BoxWidget {
+        const theme = ds.tokens.current;
+        // A group of its own per row: rows with different controls are not one
+        // grid (`ui_lint` → column).
+        const group = dvui.box(src, .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{
+            .id_extra = id,
+            .expand = .horizontal,
+            .padding = ds.paddingXY(layout.snap(theme.space_sm), layout.snap(theme.space_sm)),
+        });
+        if (self.rows > 0) hairline(group.data().borderRectScale());
+        self.rows += 1;
+        return group;
+    }
+
+    /// Open `setting`'s row; draw its control, then `end()`.
+    pub fn row(self: *Card, src: std.builtin.SourceLocation, setting: Setting, options: RowOptions) Row {
+        const info = setting.info();
+        var filled = options;
+        if (filled.name == null) filled.name = info.name;
+        if (filled.help == null) filled.help = info.help;
+        return self.rowAt(src, @backingInt(setting), setting, filled);
+    }
+
+    /// A row that is no setting of the catalog's: one of a list.
+    pub fn rowAt(self: *Card, src: std.builtin.SourceLocation, id: usize, setting: ?Setting, options: RowOptions) Row {
+        const theme = ds.tokens.current;
+        const group = self.open(src, id);
+        const stacked = options.control == .below or (options.control == .wide and narrow());
+        const line = dvui.box(@src(), .{ .dir = if (stacked) .vertical else .horizontal, .gap = layout.snap(if (stacked) theme.space_sm else theme.space_md) }, .{ .expand = .horizontal });
+        var result: Row = .{ .setting = setting, .group = group, .line = line, .cell = undefined, .stacked = stacked, .options = options };
+        if (stacked) _ = result.drawWords();
+        // The control first, packed from the right, so the words wrap in what
+        // it leaves; both centred on whole pixels against last frame's heights.
+        const heights = dvui.dataGetPtrDefault(null, line.data().id, "heights", Heights, .{});
+        result.cell = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{
+            .gravity_x = if (stacked) 0 else 1,
+            .expand = if (stacked) .horizontal else .none,
+            .margin = .{ .y = if (stacked) 0 else layout.snapDown(@max(0, heights.words - heights.control) / 2) },
+        });
+        return result;
+    }
+
+    /// An on/off setting; `tag` is on the switch's cell. True when it changed.
+    pub fn toggle(self: *Card, src: std.builtin.SourceLocation, setting: Setting, tag: []const u8, value: *bool) bool {
+        var line = self.row(src, setting, .{});
+        const changed = switchCell(tag, value);
+        line.end();
+        return changed;
+    }
+
+    /// A setting typed into a field; `tag` is on the field's cell.
+    pub fn field(self: *Card, src: std.builtin.SourceLocation, setting: Setting, tag: []const u8, buffer: []u8, placeholder: []const u8, width: f32) void {
+        var line = self.row(src, setting, .{ .control = .wide });
+        defer line.end();
+        _ = fieldCell(@src(), @backingInt(setting), tag, buffer, .{ .placeholder = placeholder, .width = width, .fill = line.stacked });
+    }
+
+    /// A line of words across the card.
+    pub fn note(self: *Card, src: std.builtin.SourceLocation, id: usize, text: []const u8, color: dvui.Color, tag: ?[]const u8) void {
+        const group = self.open(src, 0x4000 + id);
+        defer group.deinit();
+        words(@src(), id, text, color, tag);
+    }
+
+    /// A row that is one button, for the search: the setting's name, where it
+    /// is and its help. True when it was pressed.
+    pub fn link(self: *Card, src: std.builtin.SourceLocation, index: usize, setting: Setting, tag: []const u8) bool {
+        const theme = ds.tokens.current;
+        const info = setting.info();
+        var button: dvui.ButtonWidget = undefined;
+        button.init(src, .{}, .{
+            .id_extra = index,
+            .expand = .horizontal,
+            .padding = ds.paddingXY(layout.snap(theme.space_sm), layout.snap(theme.space_sm)),
+            .margin = dvui.Rect.all(0),
+            .border = dvui.Rect.all(0),
+            .corners = dvui.CornerRect.round(layout.snap(theme.radius_md)),
+            .background = false,
+            .color_fill_hover = .{ .color = theme.surface_3 },
+            .color_fill_press = .{ .color = theme.surface_3 },
+            .label = .{ .text = info.name },
+            .tag = tag,
+        });
+        defer button.deinit();
+        button.processEvents();
+        button.drawBackground();
+        if (self.rows > 0) hairline(button.data().borderRectScale());
+        self.rows += 1;
+        const column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
+        defer column.deinit();
+        chrome.words(@src(), info.name, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .padding = tight });
+        var buffer: [256]u8 = undefined;
+        const where = std.fmt.bufPrint(&buffer, "{s} · {s}{s}{s}", .{ info.page.group().title(), info.page.title(), if (info.help.len > 0) ". " else "", info.help }) catch info.page.title();
+        chrome.words(@src(), where, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) }, .padding = tight });
+        return button.clicked();
+    }
+};
+
+/// The line between two rows, on a whole pixel.
+fn hairline(area: dvui.RectScale) void {
+    const theme = ds.tokens.current;
+    const inset = @round(theme.space_md * area.s);
+    const line: dvui.Rect.Physical = .{ .x = area.r.x + inset, .y = @round(area.r.y), .w = @max(0, area.r.w - 2 * inset), .h = 1 };
+    line.fill(.{}, .{ .color = .{ .color = theme.border_subtle } });
+}
+
+const Heights = struct { words: f32 = 0, control: f32 = 0 };
+
+pub const RowOptions = struct {
+    /// The words instead of the catalog's.
+    name: ?[]const u8 = null,
+    help: ?[]const u8 = null,
+    /// A `.wide` control goes under the words on a narrow page, a `.below` one
+    /// always (a path, a certificate's name).
+    control: enum { small, wide, below } = .small,
+    /// The name's colour, when it says something is wrong.
+    name_color: ?dvui.Color = null,
+    /// The name is a path or a person's own words: one line, cut with "…".
+    name_is_path: bool = false,
+    /// The name is spelled like code (a tool's name): the mono face.
+    name_mono: bool = false,
+    /// A tag on the words.
+    words_tag: ?[]const u8 = null,
+};
+
+/// An open row: its control is drawn into it.
+pub const Row = struct {
+    setting: ?Setting,
+    group: *dvui.BoxWidget,
+    line: *dvui.BoxWidget,
+    cell: *dvui.BoxWidget,
+    stacked: bool,
+    options: RowOptions,
+
+    pub fn end(self: *Row) void {
+        const id = self.line.data().id;
+        const cell_id = self.cell.data().id;
+        const cell_margin = self.cell.data().options.marginGet().y;
+        self.cell.deinit();
+        const control = naturalHeight(cell_id, cell_margin);
+        const words_tall = if (self.stacked) 0 else self.drawWords();
+        const heights = dvui.dataGetPtrDefault(null, id, "heights", Heights, .{});
+        if (@abs(heights.control - control) > 0.01 or @abs(heights.words - words_tall) > 0.01) dvui.refresh(null, @src(), id);
+        heights.* = .{ .control = control, .words = words_tall };
+        self.line.deinit();
+        if (self.setting) |setting| mark(setting, self.group.data().borderRectScale());
+        self.group.deinit();
+    }
+
+    /// The name over its help. Answers how tall they ask to be.
+    fn drawWords(self: *Row) f32 {
+        const theme = ds.tokens.current;
+        const heights = dvui.dataGetPtrDefault(null, self.line.data().id, "heights", Heights, .{});
+        const margin = if (self.stacked) 0 else layout.snapDown(@max(0, heights.control - heights.words) / 2);
+        var column = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .tag = self.options.words_tag, .margin = .{ .y = margin } });
+        const column_id = column.data().id;
+        const name = self.options.name orelse "";
+        const color = self.options.name_color orelse chrome.onGlass(.primary);
+        if (self.options.name_is_path) {
+            // A folder's path: the row's button stays, the path gives way.
+            chrome.oneLine(@src(), name, .{}, .{ .expand = .horizontal, .font = if (self.options.name_mono) ds.fontMono(theme.font_size_sm) else ds.font(theme.font_size_md), .color_text = .{ .color = color }, .padding = tight });
+        } else if (name.len > 0) chrome.words(@src(), name, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = color }, .padding = tight });
+        const help = self.options.help orelse "";
+        if (help.len > 0) chrome.words(@src(), help, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) }, .padding = tight });
+        column.deinit();
+        return naturalHeight(column_id, margin);
+    }
+};
+
+/// How tall a closed box asks to be, without its margin. Not the rect it was
+/// given: that is laid out from the last frame's margin, so centring by it moved
+/// the margin again, and a control bounced around its line for ten frames.
+fn naturalHeight(id: dvui.Id, margin: f32) f32 {
+    const size = dvui.minSizeGet(id) orelse return 0;
+    return @max(0, size.h - margin);
+}
+
+/// A row's words start on the row's own padding, with no more of their own.
+const tight: dvui.Rect = .{ .x = text_inset, .w = text_inset };
+
+/// dvui's own label inset.
+pub const text_inset: f32 = 6;
+
+/// The one line every word of a page starts on: its title, what it is for, the
+/// headings and, inside a card, the names of its settings.
+pub fn textColumn() f32 {
+    return layout.snap(ds.tokens.current.space_sm) + text_inset;
+}
+
+/// Open a card, under `title` when it has one.
+pub fn card(src: std.builtin.SourceLocation, id: usize, title: ?[]const u8) Card {
+    const theme = ds.tokens.current;
+    const outer = dvui.box(src, .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .id_extra = id, .expand = .horizontal });
+    if (title) |text| dvui.labelNoFmt(@src(), text, .{}, .{
+        .font = ds.fontMedium(theme.font_size_md),
+        .color_text = .{ .color = chrome.onGlass(.primary) },
+        .padding = .{ .x = textColumn() },
+    });
+    const surface = dvui.box(@src(), .{ .dir = .vertical }, .{
+        .expand = .horizontal,
+        .background = true,
+        .color_fill = .{ .color = cardFill() },
+        .corners = dvui.CornerRect.round(layout.snap(theme.radius_md)),
+    });
+    return .{ .outer = outer, .surface = surface };
+}
+
+/// A card's fill on the sheet's glass: a step up from it, not a panel of its own.
+pub fn cardFill() dvui.Color {
+    return ds.tokens.current.surface_2;
+}
+
+// ─── Controls ───────────────────────────────────────────────────────────────
+
+/// A switch in a cell a test can aim at. True when it changed.
+pub fn switchCell(tag: []const u8, value: *bool) bool {
+    var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .tag = tag });
+    defer cell.deinit();
+    return ds.toggle(@src(), value).size(.sm).draw();
+}
+
+/// How a field is drawn in its row.
+pub const FieldOptions = struct {
+    placeholder: []const u8 = "",
+    /// Its width beside its words, logical pixels.
+    width: f32 = text_width,
+    /// As wide as its row instead.
+    fill: bool = false,
+    font: ?dvui.Font = null,
+};
+
+/// A text field in a cell of its own a test can aim at. True on Enter.
+pub fn fieldCell(src: std.builtin.SourceLocation, id: usize, tag: ?[]const u8, buffer: []u8, options: FieldOptions) bool {
+    const across = layout.snap(@min(options.width, @max(80, page_width / 2)));
+    // The field keeps a margin over and under it (`drawer.textFieldEx`).
+    const down = layout.snap(layout.control_height) + 2 * layout.snap(4);
+    var cell = dvui.box(src, .{ .dir = .horizontal }, .{
+        .id_extra = id,
+        .expand = if (options.fill) .horizontal else .none,
+        .min_size_content = .{ .w = if (options.fill) 0 else across, .h = down },
+        .max_size_content = .{ .w = if (options.fill) dvui.max_float_safe else across, .h = down },
+        .tag = tag,
+    });
+    defer cell.deinit();
+    return drawer.textFieldEx(@src(), field_ids + id, buffer, .{ .fill_cell = true, .flush_cell = true, .placeholder = options.placeholder, .font = options.font }).enter_pressed;
+}
+
+/// `textFieldEx` keeps a field's focus by its number alone: the settings' are
+/// their own range.
+const field_ids: usize = 0x7000;
+
+/// A paragraph straight on the page, outside its cards.
+pub fn paragraph(src: std.builtin.SourceLocation, id: usize, text: []const u8, color: dvui.Color, tag: ?[]const u8) void {
+    chrome.words(src, text, .{ .id_extra = id, .font = ds.font(ds.tokens.current.font_size_md), .color_text = .{ .color = color }, .padding = .{ .x = textColumn(), .w = text_inset }, .tag = tag });
+}
+
+/// A paragraph in a card, or in a box with a padding of its own.
+pub fn words(src: std.builtin.SourceLocation, id: usize, text: []const u8, color: dvui.Color, tag: ?[]const u8) void {
+    chrome.words(src, text, .{ .id_extra = id, .font = ds.font(ds.tokens.current.font_size_md), .color_text = .{ .color = color }, .padding = tight, .tag = tag });
+}
+
+// ─── The footer ─────────────────────────────────────────────────────────────
+
+/// What a page's footer takes from its height.
+pub fn footerHeight() f32 {
+    const theme = ds.tokens.current;
+    const button = layout.snap(layout.control_height);
+    const text = layout.snapUp(footer_words);
+    return layout.snap(theme.space_md) + if (narrow()) button + text else @max(button, text);
+}
+
+/// An open footer: draw its buttons, then `end()`.
+pub const Footer = struct {
+    outer: *dvui.BoxWidget,
+    buttons: *dvui.BoxWidget,
+    text: []const u8,
+    problem: bool,
+    tag: ?[]const u8,
+
+    pub fn end(self: Footer) void {
+        self.buttons.deinit();
+        if (!narrow()) self.say();
+        self.outer.deinit();
+    }
+
+    fn say(self: Footer) void {
+        if (self.text.len == 0) {
+            if (footer_words != 0) dvui.refresh(null, @src(), self.outer.data().id);
+            footer_words = 0;
+            return;
+        }
+        const theme = ds.tokens.current;
+        const cell = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .gravity_y = if (narrow()) 0 else 0.5 });
+        const id = cell.data().id;
+        defer {
+            cell.deinit();
+            // What the words ask for at the width they had, for the next frame.
+            const tall = if (dvui.minSizeGet(id)) |size| size.h else 0;
+            if (@abs(tall - footer_words) > 0.5) dvui.refresh(null, @src(), id);
+            footer_words = tall;
+        }
+        chrome.words(@src(), self.text, .{
+            .font = ds.font(theme.font_size_md),
+            .color_text = .{ .color = if (self.problem) theme.destructive else chrome.onGlass(.weak) },
+            .padding = .{ .x = textColumn(), .w = text_inset },
+            .tag = self.tag,
+        });
+    }
+};
+
+/// The bottom of a page that applies its draft: what is wrong with it
+/// (`problem`, tagged), or that it is not applied yet, beside its buttons.
+pub fn footer(src: std.builtin.SourceLocation, problem: []const u8, problem_tag: ?[]const u8) Footer {
+    const wrong = problem.len > 0;
+    return footerSaying(src, if (wrong) problem else if (page_dirty) "Not applied yet." else "", wrong, if (wrong) problem_tag else null);
+}
+
+/// A footer with words of its own beside its buttons.
+pub fn footerSaying(src: std.builtin.SourceLocation, text: []const u8, problem: bool, tag: ?[]const u8) Footer {
+    const theme = ds.tokens.current;
+    const tall = footerHeight();
+    const outer = dvui.box(src, .{ .dir = if (narrow()) .vertical else .horizontal, .gap = if (narrow()) 0 else layout.snap(theme.space_md) }, .{
+        .expand = .horizontal,
+        .min_size_content = .{ .h = tall - layout.snap(theme.space_md) },
+        .max_size_content = .{ .w = dvui.max_float_safe, .h = tall - layout.snap(theme.space_md) },
+        // Its buttons end where the cards above them do.
+        .padding = .{ .y = layout.snap(theme.space_md), .w = gutter() },
+    });
+    var result: Footer = .{
+        .outer = outer,
+        .buttons = undefined,
+        .text = text,
+        .problem = problem,
+        .tag = tag,
+    };
+    if (narrow()) result.say();
+    result.buttons = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .gravity_x = 1 });
+    return result;
+}
+
+/// A page's main button: filled once there is something to apply.
+pub fn applyButton(src: std.builtin.SourceLocation, text: []const u8, tag: []const u8, enabled: bool) bool {
+    return ds.button(src, text).tag(tag).disabled(!enabled).variant(if (page_dirty) .filled else .outlined).size(.sm).draw();
+}

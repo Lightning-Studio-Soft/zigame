@@ -19,6 +19,9 @@ const chat_pane = @import("chat_pane.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const chat_model_picker = @import("chat_model_picker.zig");
 const chat_activity = @import("chat_activity.zig");
+const model_names = @import("../agent/model_names.zig");
+const permissions_skipped = @import("permissions_skipped.zig");
+const shortcuts = @import("shortcuts.zig");
 const ChatPane = chat_pane.ChatPane;
 const composer_tag = chat_pane.composer_tag;
 const context_error_lines = chat_pane.context_error_lines;
@@ -178,44 +181,83 @@ pub fn drawFooter(self: *ChatPane) void {
     self.popup_anchor = footer.data().rectScale().r;
 
     self.drawSuggestions();
-    var pill_buffer: [64]u8 = undefined;
-    const pill = self.modelPillLabel(&pill_buffer);
-    const plan_turns = self.mode == .live and self.mode.live.status != .no_cli and self.mode.live.capabilities().plan_turns;
+    // Both outlive the `if` below: the composer reads them in `draw`.
+    var pill_buffer: [pill_max_len]u8 = undefined;
+    var tooltip_buffer: [512]u8 = undefined;
     var composer = ds.chat.composer(@src(), &self.composer_buffer)
         .tag(composer_tag)
         // No longer than the usual invitation: a placeholder that wraps
         // grows the entry to two lines at the compact width.
-        .placeholder(if (self.plan_first) "Plan it first… (@ files, / commands)" else "Ask anything… (@ files, / commands)")
+        .placeholder(if (self.planFirstOn()) "Plan it first… (@ files, / commands)" else "Ask anything… (@ files, / commands)")
         .busy(self.isBusy())
         .attachTag(chat_pane.attach_tag)
         .sendTag(chat_pane.send_tag);
-    if (pill) |label| composer = composer.modelLabel(label).modelTag(chat_pane.model_pill_tag);
-    if (plan_turns) composer = composer.toggle("Plan first", self.plan_first).toggleTag(chat_pane.plan_first_tag);
+    if (self.modelPillLabel(&pill_buffer)) |label| {
+        const skipped = permissions_skipped.shown(self);
+        composer = composer.modelLabel(label)
+            .modelTag(chat_pane.model_pill_tag)
+            .modelDanger(skipped)
+            .modelIcon(if (skipped)
+                ds.Source.namedIcon("shield-off", ds.icons.shield_off)
+            else if (self.planFirstOn())
+                ds.Source.namedIcon("list-checks", ds.icons.list_checks)
+            else
+                null)
+            // Not while the picker it opened hangs over it: that says it all.
+            .modelTooltip(if (self.picker.open) "" else self.modelPillTooltip(&tooltip_buffer));
+    }
     const result = composer.draw();
     if (result.submitted) self.submit();
     if (result.interrupted) self.interrupt();
     // The picker opens from `draw`, which has the window.
     if (result.attach_clicked) self.attach_clicked = true;
     if (result.model_clicked) self.toggleAgentPicker(if (result.model_anchor) |anchor| .cast(anchor) else null);
-    // Not during a turn: the turn already running was asked one way.
-    if (result.toggle_clicked and !self.isBusy()) self.queue(.toggle_plan_first);
 }
 
-/// **The composer's model pill**: the model the next turn uses, and its
-/// effort when one is chosen ("Opus · High"); null before a CLI exists.
-pub fn modelPillLabel(self: *ChatPane, buffer: []u8) ?[]const u8 {
+/// Room for the pill's text: a model's name, its effort and "Plan first".
+pub const pill_max_len = model_names.max_len + 48;
+
+/// **"Plan first" as the next message meets it**: on, for a CLI that has a
+/// plan step, with a person there to approve the plan (not Turbo mode).
+pub fn planFirstOn(self: *const ChatPane) bool {
+    return switch (self.mode) {
+        .live => |agent| self.plan_first and agent.capabilities().plan_turns and agent.turboMode() == null,
+        .demo => false,
+    };
+}
+
+/// **The composer's agent pill**: the model the next turn uses by its name
+/// ("Opus 5.6"), its effort when one is chosen, and "Plan first" before them
+/// while that is on; null before a CLI exists.
+pub fn modelPillLabel(self: *ChatPane, buffer: *[pill_max_len]u8) ?[]const u8 {
     if (self.mode != .live) return null;
     const agent = self.mode.live;
     if (agent.status == .no_cli) return null;
-    const list = agent.modelList();
-    const name: []const u8 = if (agent.model_choice) |choice| blk: {
-        for (list.models) |model| {
-            if (std.mem.eql(u8, model.value, choice) and model.display_name.len > 0) break :blk model.display_name;
-        }
-        break :blk choice;
-    } else if (self.model) |reported| reported else "Default";
-    const effort = agent.effort_choice orelse return name;
-    return std.fmt.bufPrint(buffer, "{s} · {s}", .{ name, chat_model_picker.effortLabel(effort) }) catch name;
+    var name_buffer: [model_names.max_len]u8 = undefined;
+    var writer: std.Io.Writer = .fixed(buffer);
+    if (self.planFirstOn()) writer.writeAll(plan_first_label ++ " · ") catch {};
+    writer.writeAll(agent.modelName(&name_buffer) orelse "Default model") catch {};
+    if (agent.effort_choice) |level| writer.print(" · {s}", .{chat_model_picker.effortLabel(level)}) catch {};
+    return writer.buffered();
+}
+
+/// What the pill, the picker's switch and the chat's lines call a plan turn.
+pub const plan_first_label = "Plan first";
+
+/// **The pill on hover**: what it opens, what is on, and the exact model (the
+/// slug the CLI runs), which the pill itself names for people.
+pub fn modelPillTooltip(self: *ChatPane, buffer: []u8) []const u8 {
+    if (self.mode != .live) return "";
+    const agent = self.mode.live;
+    var writer: std.Io.Writer = .fixed(buffer);
+    if (permissions_skipped.shown(self)) writer.writeAll(permissions_skipped.pill_text ++ "\n") catch {};
+    if (self.planFirstOn()) writer.writeAll("Plan first is on: nothing changes until you approve the agent's plan.\n") catch {};
+    writer.print("{s}", .{agent.capabilities().display_name}) catch {};
+    if (agent.titleModel()) |slug| writer.print(" · {s}", .{slug}) catch {};
+    if (agent.effort_choice) |level| writer.print(" · {s} reasoning", .{chat_model_picker.effortLabel(level)}) catch {};
+    var key_buffer: [32]u8 = undefined;
+    writer.print("\nAgent, model, reasoning and permissions ({s})", .{shortcuts.chordText(&key_buffer, .agent_picker)}) catch {};
+    return writer.buffered();
 }
 
 /// The next-step chips, by tag: `suggestion_tags[n]` is the n-th drawn.
@@ -288,7 +330,7 @@ pub fn submit(self: *ChatPane) void {
             script.reply(&self.convo) catch |err| log.err("could not reply: {s}", .{@errorName(err)});
         },
         // "Plan first" makes what the person typed a plan turn.
-        .live => |agent| self.sendTurnAs(text, text, if (self.plan_first and agent.capabilities().plan_turns) .plan else .normal),
+        .live => self.sendTurnAs(text, text, if (self.planFirstOn()) .plan else .normal),
     }
     @memset(&self.composer_buffer, 0);
     self.stick_to_bottom = true;

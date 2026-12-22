@@ -20,6 +20,7 @@ const codex_hook = @import("codex_hook.zig");
 const stdin_writer = @import("stdin_writer.zig");
 
 const Allocator = std.mem.Allocator;
+const child_run = @import("../util/child_run.zig");
 const log = @import("../util/log.zig").scoped(.agent);
 
 /// How long the lookup may take before the session goes on without the hook
@@ -45,7 +46,7 @@ pub fn lookup(allocator: Allocator, io: std.Io, argv: []const []const u8, cwd: [
     // working directory first unless told not to (util/program_path.zig).
     var child_environ = program_path.childEnviron(allocator) catch null;
     defer if (child_environ) |*map| map.deinit();
-    var child = std.process.spawn(io, .{
+    var started = child_run.spawn(io, .{
         .argv = argv,
         .environ_map = if (child_environ) |*map| map else null,
         .cwd = .{ .path = cwd },
@@ -57,13 +58,14 @@ pub fn lookup(allocator: Allocator, io: std.Io, argv: []const []const u8, cwd: [
         log.info("codex app-server did not start for the hook's trust lookup: {s}", .{@errorName(err)});
         return .{ .problem = "codex app-server did not start" };
     };
+    const child = &started.child;
     // The read end is ours from here on, so that a kill cannot close it under
     // the reader (see the file comment).
     const stdout = child.stdout.?;
     child.stdout = null;
     var state: ReaderState = .{ .allocator = allocator, .io = io };
     const reader = std.Thread.spawn(.{}, readAnswer, .{ &state, stdout }) catch {
-        child.kill(io);
+        started.kill(io);
         stdout.close(io);
         return .{ .problem = "the trust lookup's reader thread did not start" };
     };
@@ -85,9 +87,9 @@ pub fn lookup(allocator: Allocator, io: std.Io, argv: []const []const u8, cwd: [
         child.stdin = null;
     }
     if (state.waitFor(.eof, reader_exit_budget_ms)) {
-        if (child.wait(io)) |_| {} else |err| log.debug("waiting for codex app-server failed: {s}", .{@errorName(err)});
+        if (started.wait(io)) |_| {} else |err| log.debug("waiting for codex app-server failed: {s}", .{@errorName(err)});
     } else {
-        child.kill(io);
+        started.kill(io);
         if (!state.waitFor(.eof, reader_exit_budget_ms)) {
             log.warn("the trust lookup's reader did not end within {d} ms of the kill; closing its pipe under it", .{reader_exit_budget_ms});
         }

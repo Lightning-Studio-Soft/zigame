@@ -56,6 +56,7 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .mcp,
         .schema,
         .how_to,
+        .checkpoint,
         .undo,
         .redo,
         .@"test",

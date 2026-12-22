@@ -122,3 +122,89 @@ test "an entity is named by a string or a number, and a call that names none cou
     try expect(chat_runs.entityKey("{\"name\": \"Gem\"}") == null);
     try expect(chat_runs.entityKey("{\"entity\": \"unterminated") == null);
 }
+
+const shot: conversation.Entry = .{ .screenshot = .{ .caption = "a.png", .image = undefined } };
+
+test "a turn that steps and looks fifteen times is one card and one strip" {
+    var entries: std.ArrayListUnmanaged(conversation.Entry) = .empty;
+    defer entries.deinit(allocator);
+    var runs: chat_runs.Runs = .{};
+    defer runs.deinit(allocator);
+    var rows_before: usize = 0;
+    for (0..15) |turn| {
+        for ([_][]const u8{ "step", "screenshot" }) |name| {
+            try entries.append(allocator, call(name, "{}", .ok));
+            try runs.sync(allocator, entries.items, AllFold{});
+        }
+        try entries.append(allocator, shot);
+        try runs.sync(allocator, entries.items, AllFold{});
+        // As it grows: the card, then the strip under it, and no row after that.
+        var rows: usize = 0;
+        for (0..entries.items.len) |index| rows += @intFromBool(!runs.hidden(index));
+        try expectEqual(@as(usize, 2), rows);
+        try expect(rows >= rows_before);
+        rows_before = rows;
+        try expectEqual(@as(usize, turn), runs.changed(2).?);
+        try expect(runs.changed(2) == null);
+    }
+    const card = runs.runAt(0).?;
+    try expectEqual(@as(usize, 30), card.count);
+    const strip = runs.stripAt(2).?;
+    try expectEqual(@as(usize, 15), strip.count);
+    try expect(runs.stripAt(0) == null and runs.runAt(2) == null);
+    var pictures: usize = 0;
+    var member: ?usize = strip.first;
+    while (member) |index| : (member = runs.next(strip, index)) {
+        try expect(entries.items[index] == .screenshot);
+        pictures += 1;
+    }
+    try expectEqual(@as(usize, 15), pictures);
+
+    const tally = runs.tally(allocator, entries.items, card);
+    try expect(tally.mixed);
+    try expectEqual(conversation.ToolStatus.ok, tally.status);
+    var buffer: [128]u8 = undefined;
+    try expectEqualStrings("step \u{d7}15, screenshot \u{d7}15", runs.parts(entries.items, card, &buffer));
+
+    // Opened, every call has its row and its own picture under it.
+    try runs.toggle(allocator, 0);
+    try runs.sync(allocator, entries.items, AllFold{});
+    for (0..entries.items.len) |index| try expect(!runs.hidden(index));
+    try expect(runs.stripAt(2) == null);
+    try runs.toggle(allocator, 0);
+    try runs.sync(allocator, entries.items, AllFold{});
+    try expectEqual(@as(usize, 15), runs.stripAt(2).?.count);
+}
+
+test "calls sent together and their pictures after them are a card and a strip, and the next reply's go on with both" {
+    const entries = [_]conversation.Entry{
+        call("play", "{}", .ok),              call("screenshot", "{}", .ok), call("step", "{}", .ok), call("screenshot", "{}", .failed), call("get_perf", "{}", .ok),
+        shot,                                 shot,                          call("step", "{}", .ok), call("screenshot", "{}", .ok),     shot,
+        // Words of the agent's end both.
+        .{ .system = .{ .text = "a line" } }, shot,                          call("step", "{}", .ok), shot,
+    };
+    var runs: chat_runs.Runs = .{};
+    defer runs.deinit(allocator);
+    try runs.sync(allocator, &entries, AllFold{});
+    try expectEqual(@as(usize, 7), runs.runAt(0).?.count);
+    try expectEqual(@as(usize, 1), runs.tally(allocator, &entries, runs.runAt(0).?).failed);
+    try expectEqual(@as(usize, 3), runs.stripAt(5).?.count);
+    try expect(runs.hidden(9));
+    // A picture, a call with a row of its own, a picture: apart.
+    try expect(!runs.hidden(11) and !runs.hidden(12) and !runs.hidden(13));
+    try expect(runs.stripAt(11) == null);
+}
+
+test "pictures from several calls to one other tool are a strip too, and a call that changes the project never joins a playtest" {
+    const entries = [_]conversation.Entry{
+        call("Read", "{}", .ok), shot,                             call("Read", "{}", .ok), shot,
+        call("step", "{}", .ok), call("set_component", "{}", .ok), call("step", "{}", .ok),
+    };
+    var runs: chat_runs.Runs = .{};
+    defer runs.deinit(allocator);
+    try runs.sync(allocator, &entries, AllFold{});
+    try expectEqual(@as(usize, 2), runs.runAt(0).?.count);
+    try expect(!runs.tally(allocator, &entries, runs.runAt(0).?).mixed);
+    try expectEqual(@as(usize, 2), runs.stripAt(1).?.count);
+    for (4..7) |index| try expect(!runs.hidden(index) and runs.runAt(index) == null);
+}

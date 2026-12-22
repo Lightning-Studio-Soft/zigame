@@ -11,7 +11,7 @@
 //!    after `set_snap_settings {"grid":2}` the handles were still on the grid
 //!    they read at the first frame. The drag that follows is the proof in the
 //!    person's terms — a Cube Ctrl-dragged 1.3 m along X lands on 2.
-//! 2. **Settings → General → Snapping… is a draft with an Apply**, like every
+//! 2. **Settings → Snapping… is a draft with an Apply**, like every
 //!    other project-settings page: an invalid step is explained in place and
 //!    writes nothing, a valid one is one direct edit, Reset puts the defaults
 //!    back (written as nulls, so the file lists only what the project changed),
@@ -288,7 +288,7 @@ const SheetFixture = struct {
     }
 };
 
-test "Settings > General > Snapping drafts, explains, applies and resets the steps at 1.0 and 1.75" {
+test "Settings > Snapping drafts, explains, applies and resets the steps at 1.0 and 1.75" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(1280 * scale), @intFromFloat(900 * scale));
         defer harness.deinit();
@@ -300,7 +300,6 @@ test "Settings > General > Snapping drafts, explains, applies and resets the ste
         fixture.preview.openSettings();
         try fixture.settle(6);
 
-        // General says what a Ctrl-drag snaps to now, and opens the page.
         try expect(fixture.tagged(snap_page.open_tag) != null);
         try fixture.click(snap_page.open_tag);
         try expect(fixture.tagged(snap_page.apply_tag) != null);
@@ -338,14 +337,14 @@ test "Settings > General > Snapping drafts, explains, applies and resets the ste
         defer lint.findings.deinit();
         var ours: usize = 0;
         for (lint.findings.items) |finding| {
-            if (!std.mem.endsWith(u8, finding.src_file, "snap_settings_page.zig")) continue;
+            if (!settings_sheet.isOwnSource(finding.src_file)) continue;
             std.debug.print("snap page lint @{d}: {s}:{d}: {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
             ours += 1;
         }
         try expectEqual(@as(usize, 0), ours);
         if (scale == 1.75) {
             try fixture.settle(24);
-            try fixtures.blessTagged(&harness, &fixture, "settings_snap@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "snap_settings_page.zig" }, 0);
+            try fixtures.blessTagged(&harness, &fixture, "settings_snap@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
         }
 
         // Reset puts the defaults in the draft; Apply writes them as nulls.
@@ -355,15 +354,10 @@ test "Settings > General > Snapping drafts, explains, applies and resets the ste
         const reset = try fixture.file();
         defer allocator.free(reset);
         try expect(std.mem.indexOf(u8, reset, "\"grid\"") == null);
-
-        // Back returns to General, where the summary reads the live steps.
-        try fixture.click(snap_page.back_tag);
-        try expect(fixture.tagged(snap_page.open_tag) != null);
-        try expect(fixture.tagged(snap_page.apply_tag) == null);
     }
 }
 
-test "the General tab's Snapping row passes the layout lint at 1.0 and 1.75" {
+test "the Snapping page's rows pass the layout lint at 1.0 and 1.75" {
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(1100 * scale), @intFromFloat(900 * scale));
         defer harness.deinit();
@@ -374,14 +368,17 @@ test "the General tab's Snapping row passes the layout lint at 1.0 and 1.75" {
         try fixture.session.ops().setSnapSettings("{\"grid\":0.25,\"angle_degrees\":45}");
         try fixture.settle(6);
         fixture.preview.openSettings();
-        try fixture.settle(12);
+        try fixture.settle(6);
+        try fixture.click(snap_page.open_tag);
+        try fixture.settle(6);
+        try expect(fixture.tagged(snap_page.apply_tag) != null);
         var lint = try harness.lintUi(&fixture, allocator);
         defer lint.dump.deinit();
         defer lint.findings.deinit();
         var ours: usize = 0;
         for (lint.findings.items) |finding| {
-            if (!std.mem.endsWith(u8, finding.src_file, "settings_sheet.zig")) continue;
-            std.debug.print("general tab lint @{d}: {s}:{d}: {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
+            if (!settings_sheet.isOwnSource(finding.src_file)) continue;
+            std.debug.print("snapping page lint @{d}: {s}:{d}: {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
             ours += 1;
         }
         try expectEqual(@as(usize, 0), ours);

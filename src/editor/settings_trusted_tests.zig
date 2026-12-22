@@ -1,4 +1,4 @@
-//! **Settings → General → Privacy → Trusted projects** (docs/PRIVACY.md → "Trusting a project"): every folder
+//! **Settings → Privacy → Trusted projects** (docs/PRIVACY.md → "Trusting a project"): every folder
 //! this person trusted is listed with Remove, a removed one is unknown again
 //! (so the card asks the next time it opens), and the section lints clean at
 //! 1.0 and 1.75. The list is a file of the test's own, never the person's.
@@ -80,7 +80,7 @@ const Fixture = struct {
         }
     }
 
-    /// Wheel the sheet down until `tag` is on screen (Privacy is General's last section).
+    /// Wheel the sheet down until `tag` is on screen.
     fn reveal(self: *Fixture, tag: []const u8) !void {
         for (0..60) |_| {
             if (self.harness.window().tags.get(tag)) |found| {
@@ -121,9 +121,10 @@ test "Settings lists the trusted projects, and Remove makes the trust card ask a
         defer fixture.deinit();
         try expect(trusted_projects.remember(allocator, io, fixture.store_file, "D:\\games\\First Game", digest));
         try expect(trusted_projects.remember(allocator, io, fixture.store_file, "D:\\games\\Second Game", digest));
-        fixture.preview.settings_sheet.trusted_file_override = fixture.store_file;
+        fixture.preview.settings_sheet.privacy_page.file_override = fixture.store_file;
         try fixture.settle(4);
         fixture.preview.openSettings();
+        fixture.preview.settings_sheet.go(.privacy, fixture.session, allocator);
         try fixture.settle(6);
         try fixture.reveal(settings_sheet.trusted_remove_tags[1]);
         try fixture.settle(4);
@@ -133,7 +134,7 @@ test "Settings lists the trusted projects, and Remove makes the trust card ask a
         defer lint.dump.deinit();
         var ours: usize = 0;
         for (lint.findings.items) |finding| {
-            if (!std.mem.endsWith(u8, finding.src_file, "settings_sheet.zig")) continue;
+            if (!settings_sheet.isOwnSource(finding.src_file)) continue;
             std.debug.print("trusted projects @{d}: {s}:{d} {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
             ours += 1;
         }
@@ -159,9 +160,10 @@ test "a newcomer's trusted projects in deep folders keep their names and their R
         defer fixture.deinit();
         try expect(trusted_projects.remember(allocator, io, fixture.store_file, deep ++ "/Fox Game", digest));
         try expect(trusted_projects.remember(allocator, io, fixture.store_file, deep ++ "/Mushroom Forest", digest));
-        fixture.preview.settings_sheet.trusted_file_override = fixture.store_file;
+        fixture.preview.settings_sheet.privacy_page.file_override = fixture.store_file;
         try fixture.settle(4);
         fixture.preview.openSettings();
+        fixture.preview.settings_sheet.go(.privacy, fixture.session, allocator);
         try fixture.settle(6);
         try fixture.reveal(settings_sheet.trusted_remove_tags[1]);
         try fixture.settle(4);

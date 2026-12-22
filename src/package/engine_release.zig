@@ -2,7 +2,7 @@
 //! (docs/PRIVACY.md, docs/EDITOR.md → "A newer zigame").
 //!
 //! One GET, and only when a person said yes: the first launch asks once on a
-//! card in the chat, `/settings` → General → Privacy turns the daily check on
+//! card in the chat, `/settings` → Updates turns the daily check on
 //! or off, and **Check for updates** there (or `zigame update check`) asks now.
 //! What is fetched is the `runtimes.json` every release carries,
 //! `<release_repository>/releases/latest/download/runtimes.json` (GitHub's
@@ -105,7 +105,7 @@ pub const Choice = enum {
     off,
 };
 
-/// **Which releases are offered** (Settings → General → Privacy, `zigame
+/// **Which releases are offered** (Settings → Updates, `zigame
 /// update channel`): the version check, Update and restart and the automatic
 /// download all read the channel's lists. Whatever the channel, only a
 /// version newer than the running one is offered, so going back to `stable`
@@ -197,7 +197,7 @@ pub const State = struct {
     page: Page = .{},
     /// The version whose line the person dismissed: that one stays hidden.
     dismissed: Version = .{},
-    /// **Install updates automatically** (Settings → General → Privacy; off
+    /// **Install updates automatically** (Settings → Updates; off
     /// unless the person turns it on): with the daily check on, a newer
     /// version downloads in the background and goes in at the next start
     /// (`package/update_engine.zig`). Off, nothing downloads before the
@@ -492,7 +492,7 @@ fn writeReport(json: *std.json.Stringify, state: *const State, done: Refresh, cu
     }
     if (done.fetched == null and state.choice != .on) {
         try json.objectField("note");
-        try json.write("the daily check is off: only the person turns it on (Settings > General > Privacy) or checks now (Check for updates, `zigame update check`)");
+        try json.write("the daily check is off: only the person turns it on (Settings > Updates) or checks now (Check for updates, `zigame update check`)");
     }
     try json.endObject();
 }

@@ -192,6 +192,8 @@ pub fn run(init: std.process.Init, folder: []const u8, out: *Writer) !u8 {
     };
     defer if (renderer) |*live| live.deinit();
     if (renderer) |*live| session.setRenderer(live.renderer());
+    // The History list is the main project's: a merge is pictured there.
+    session.pictures.enabled = false;
     // A long suite's files run beside each other (`ops/test_children.zig`).
     session.play_tests.allowHelpers(io);
 

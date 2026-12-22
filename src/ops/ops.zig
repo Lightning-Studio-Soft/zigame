@@ -51,6 +51,8 @@ const run_lua_ops = @import("run_lua_ops.zig");
 const blender_ops = @import("blender_ops.zig");
 const blender_background = @import("blender_background.zig");
 const lane_background = @import("lane_background.zig");
+const checkpoint_pictures = @import("checkpoint_pictures.zig");
+const replay_watch = @import("replay_watch.zig");
 const tests_background = @import("tests_background.zig");
 const merge_background = @import("merge_background.zig");
 const asset_ops = @import("asset_ops.zig");
@@ -483,6 +485,9 @@ pub const Session = struct {
     play_tests: run_tests_ops.State = .{},
     /// Set only on the editor's copy of a lane's world (`Mirror`).
     mirror: ?Mirror = null,
+    /// The pictures of the checkpoints (`checkpoint_pictures.State`): who waits
+    /// for one, and what the last one showed.
+    pictures: checkpoint_pictures.State = .{},
     /// Tripo's network steps as background jobs (`tripo_background.Jobs`):
     /// the editor's chat pane steps them once a frame and draws their card;
     /// closed on `deinit`, a send under way recorded first.
@@ -812,6 +817,13 @@ pub const Session = struct {
     /// by the editor's preview: what `play_from_here` starts from when it is
     /// given no view. Null in a host with no editor camera.
     host_view: ?api.CameraPose = null,
+    /// **Which camera the host's picture shows**, reported with `host_view`: a
+    /// checkpoint made while the game plays is pictured from it. Null in a
+    /// host with no window: the game's.
+    host_camera: ?api.CameraChoice = null,
+    /// **A recording being watched** (`replay_watch.start`): this play is
+    /// stepped with its input. Null for every other play.
+    watching: ?replay_watch.Watch = null,
 
     // ─── Networking (docs/NETWORKING.md) ────────────────────────────────
 
@@ -1211,21 +1223,28 @@ pub const Session = struct {
         mailbox.wake();
     }
 
+    /// Write what the person changed since the last write of the trail's
+    /// file, the watcher's changes still waiting judged now.
+    pub fn keepEditTrail(self: *Session) void {
+        self.edit_trail.settle(std.math.maxInt(i64));
+        edit_trail_ops.save(self);
+    }
+
     /// Release the watcher (joining its thread), the world, registry, project
     /// and the session itself.
     pub fn deinit(self: *Session) void {
         const allocator = self.allocator;
-        // What the person changed since the last write of the trail's file,
-        // the watcher's changes still waiting judged now.
-        self.edit_trail.settle(std.math.maxInt(i64));
-        edit_trail_ops.save(self);
+        self.keepEditTrail();
         // A Blender call still waiting is failed (a host that never closed
-        // the mailbox), its Blender left to finish on its own.
+        // the mailbox), its Blender left to finish on its own (the editor
+        // has ended it: `util/child_run.zig`).
         // A lane being made: its call fails, git finishes on its own.
         // A merge being written is waited for; one waiting fails.
         self.merges.deinit(self);
         self.play_tests.jobs.deinit(self);
         self.lanes.jobs.deinit(self);
+        self.pictures.deinit(allocator);
+        replay_watch.end(self);
         self.blender_jobs.deinit(self);
         // An export still running finishes first: it reads the project root.
         self.art_exporter.deinit();
@@ -1328,6 +1347,8 @@ pub const Session = struct {
         edit_trail_ops.saveIfDue(self);
         // The procedural worlds stream within their budget, every play state.
         procgen_ops.update(self);
+        // A picture for a checkpoint made above, or one another process made.
+        checkpoint_pictures.step(self);
         return ran;
     }
 
@@ -1342,6 +1363,7 @@ pub const Session = struct {
         self.applyFileChanges();
         edit_trail_ops.saveIfDue(self);
         procgen_ops.update(self);
+        checkpoint_pictures.step(self);
         return ran;
     }
 
@@ -2468,4 +2490,7 @@ test {
     _ = @import("tests_background.zig");
     _ = @import("test_children.zig");
     _ = @import("merge_background.zig");
+    // A picture on every checkpoint, whoever made it.
+    _ = @import("checkpoint_pictures.zig");
+    _ = @import("replay_watch.zig");
 }

@@ -116,6 +116,23 @@ test "the same button inside a subwindow gets the mouse" {
     try expectEqual(@as(usize, 0), body.text_presses);
 }
 
+test "a frame that is only measured lays out and answers a click as a drawn one does, and draws nothing" {
+    for ([_]bool{ true, false }) |drawn| {
+        var harness = try harness_mod.openShared(std.testing.allocator, 400, 300);
+        defer harness.deinit();
+        harness.drawn = drawn;
+        var body: Overlapping = .{ .floating = true };
+        try harness.settle(&body, 3);
+        const button = try tagRectOf(&harness, &body, "probe_button");
+        try expectEqual(dvui.Rect.Physical{ .x = 40, .y = 40, .w = 180, .h = 40 }, button);
+        try harness.clickAt(&body, button.x + 20, button.y + 20);
+        try expectEqual(@as(usize, 1), body.clicks);
+        const pixels = try headless.readback(std.testing.allocator, harness.device.instance, harness.device.device, harness.device.queue, &harness.target);
+        defer std.testing.allocator.free(pixels);
+        try expectEqual(drawn, !std.mem.allEqual(u8, pixels, 0));
+    }
+}
+
 // ─── The gestures, and the tape ─────────────────────────────────────────────
 
 /// Where a tagged widget is. ⚠ `dvui.tagGet` only answers between

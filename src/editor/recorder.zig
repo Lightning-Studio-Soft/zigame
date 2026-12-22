@@ -87,6 +87,11 @@ pub const Recorder = struct {
         return self.replay != null;
     }
 
+    /// Frames recorded so far.
+    pub fn length(self: *const Recorder, session: *const Session) u64 {
+        return @max(self.frames, session.frame -| self.start_frame);
+    }
+
     /// Begin recording the session's play. The header is the same one
     /// `zigame run --record` writes, including `hashProject` over
     /// `project.json` plus the scene, so a replay of a changed project says so.
@@ -155,7 +160,9 @@ pub const Recorder = struct {
         // closing digest would describe the world one frame later than the row
         // claims — which a replay reports as a divergence on the last frame of
         // an otherwise perfect run (seen live).
-        const frames = session.frame -| self.start_frame;
+        // Stopped from elsewhere, the session's frame is back at 0: the last
+        // frame `note` saw is what there is.
+        const frames = self.length(session);
         self.frames = frames;
         if (session.play_state == .playing) recording.addDigest(frames, session.stateDigest()) catch {};
         const rows = recording.entries.items.len;

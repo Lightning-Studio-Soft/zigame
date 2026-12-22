@@ -7,6 +7,7 @@ const Session = @import("../ops/ops.zig").Session;
 const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
 const drawer = @import("inspect_drawer.zig");
+const rows = @import("settings_rows.zig");
 
 pub const gravity_tags = [_][]const u8{ "physics.gravity.x", "physics.gravity.y", "physics.gravity.z" };
 pub const layer_tags: [model.max_layers][]const u8 = blk: {
@@ -35,6 +36,7 @@ pub const Page = struct {
     count: usize = 1,
     collides: [model.max_layers][model.max_layers]bool = @splat(@splat(true)),
     collision_open: bool = false,
+    scroll: dvui.ScrollInfo = .{},
     problem: []const u8 = "",
 
     pub fn show(self: *Page, session: *Session, allocator: std.mem.Allocator) void {
@@ -108,6 +110,10 @@ pub const Page = struct {
             row[j] = row[j + 1];
         };
         self.count -= 1;
+        // Nothing left behind, or a layer added and removed reads as a change.
+        self.names[self.count] = @splat(0);
+        self.collides[self.count] = @splat(true);
+        for (&self.collides) |*row| row[self.count] = true;
     }
 
     pub fn apply(self: *Page, session: *Session, allocator: std.mem.Allocator) bool {
@@ -150,54 +156,48 @@ pub const Page = struct {
     }
 
     /// True only after Apply successfully saves and replaces the simulation.
-    pub fn draw(self: *Page, session: *Session, allocator: std.mem.Allocator, rect: dvui.Rect) bool {
+    pub fn draw(self: *Page, session: *Session, allocator: std.mem.Allocator, height: f32) bool {
         const theme = ds.tokens.current;
-        {
-            const height = layout.snapDown(@max(40, rect.h - 2 * layout.snap(theme.space_lg) - 2 * layout.snap(layout.control_height) - layout.snap(68)));
-            var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .min_size_content = .{ .h = height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = height }, .tag = "physics.viewport" });
+        const body_height = height - rows.footerHeight();
+        if (self.collision_open) {
+            const tall = layout.snapDown(@max(40, body_height));
+            var viewport = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal, .min_size_content = .{ .h = tall }, .max_size_content = .{ .w = dvui.max_float_safe, .h = tall }, .tag = "physics.viewport" });
             defer viewport.deinit();
-            if (self.collision_open) {
-                self.drawCollision();
-            } else {
-                var scroll = ds.scrollArea(@src()).expand(.both).draw();
-                defer scroll.deinit();
-                {
-                    var group = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-                    defer group.deinit();
-                    var row = rowBox(@src(), 0, layout.control_height);
-                    defer row.deinit();
-                    rowLabel(@src(), "Mode", layout.snap(64));
-                    if (ds.button(@src(), "3D").tag("physics.mode.3d").variant(if (self.mode == .@"3d") .outlined else .ghost).size(.sm).draw()) self.mode = .@"3d";
-                    if (ds.button(@src(), "2D").tag("physics.mode.2d").variant(if (self.mode == .@"2d") .outlined else .ghost).size(.sm).draw()) self.mode = .@"2d";
+            self.drawCollision();
+        } else {
+            const body = rows.body(@src(), &self.scroll, body_height, "physics.viewport");
+            defer body.end();
+            var card = rows.card(@src(), 0, null);
+            defer card.end();
+            {
+                var line = card.row(@src(), .physics_mode, .{});
+                defer line.end();
+                if (ds.button(@src(), "3D").tag("physics.mode.3d").variant(if (self.mode == .@"3d") .filled else .outlined).size(.sm).draw()) self.mode = .@"3d";
+                if (ds.button(@src(), "2D").tag("physics.mode.2d").variant(if (self.mode == .@"2d") .filled else .outlined).size(.sm).draw()) self.mode = .@"2d";
+            }
+            {
+                var line = card.row(@src(), .gravity, .{ .control = .wide });
+                defer line.end();
+                inline for (.{ "X", "Y", "Z" }, 0..) |axis, index| {
+                    dvui.labelNoFmt(@src(), axis, .{}, .{ .id_extra = index, .padding = .{}, .gravity_y = 0.5, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) } });
+                    _ = rows.fieldCell(@src(), 0x500 + index, gravity_tags[index], &self.gravity[index], .{ .placeholder = axis, .width = 72, .fill = line.stacked });
                 }
-                {
-                    var heading = rowBox(@src(), 0, layout.control_height);
-                    defer heading.deinit();
-                    rowLabel(@src(), "Gravity (m/s²)", 0);
-                }
-                {
-                    const gap = layout.snap(theme.space_sm);
-                    var row = dvui.box(@src(), .{ .dir = .horizontal, .gap = gap }, .{ .expand = .horizontal, .min_size_content = .{ .h = layout.snap(40) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(40) } });
-                    defer row.deinit();
-                    const width = layout.snapDown(@max(48, (row.data().contentRect().w - 2 * gap) / 3));
-                    inline for (.{ "X", "Y", "Z" }, 0..) |axis, i| {
-                        var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .min_size_content = .{ .w = width, .h = layout.snap(40) }, .max_size_content = .{ .w = width, .h = layout.snap(40) }, .tag = gravity_tags[i] });
-                        rowLabel(@src(), axis, layout.snap(16));
-                        var field = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = layout.snap(40) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(40) } });
-                        _ = drawer.textFieldEx(@src(), 0x500 + i, &self.gravity[i], .{ .fill_cell = true, .placeholder = axis });
-                        field.deinit();
-                        cell.deinit();
-                    }
-                }
-                if (ds.button(@src(), "Collision layers…").tag("physics.layers").size(.sm).draw()) self.collision_open = true;
+            }
+            {
+                var ignored: usize = 0;
+                for (0..self.count) |i| for (i..self.count) |j| {
+                    if (!self.collides[i][j]) ignored += 1;
+                };
+                var buffer: [96]u8 = undefined;
+                const help = std.fmt.bufPrint(&buffer, "Which layers hit each other. {d} layer{s}, {d} pair{s} that pass{s} through.", .{ self.count, plural(self.count), ignored, plural(ignored), if (ignored == 1) "es" else "" }) catch "Which layers hit each other.";
+                var line = card.row(@src(), .collision_layers, .{ .help = help });
+                defer line.end();
+                if (ds.button(@src(), "Collision layers…").tag("physics.layers").variant(.outlined).size(.sm).draw()) self.collision_open = true;
             }
         }
-        {
-            var status = rowBox(@src(), 0, 28);
-            defer status.deinit();
-            dvui.labelNoFmt(@src(), if (self.problem.len > 0) self.problem else if (self.mode == .@"2d") "2D uses X and Y gravity." else "Applies to the stopped preview.", .{}, .{ .gravity_y = 0.5, .tag = if (self.problem.len > 0) "physics.problem" else null, .font = ds.font(theme.font_size_md), .color_text = .{ .color = if (self.problem.len > 0) theme.destructive else chrome.onGlass(.weak) } });
-        }
-        return ds.button(@src(), "Apply physics settings").tag("physics.apply").variant(.filled).size(.sm).draw() and self.apply(session, allocator);
+        const footer = rows.footer(@src(), self.problem, "physics.problem");
+        defer footer.end();
+        return rows.applyButton(@src(), "Apply", "physics.apply", true) and self.apply(session, allocator);
     }
 
     fn drawCollision(self: *Page) void {
@@ -205,10 +205,18 @@ pub const Page = struct {
         {
             var navigation = rowBox(@src(), 0, layout.control_height);
             defer navigation.deinit();
-            if (ds.button(@src(), "Back").tag("physics.back").size(.sm).draw()) self.collision_open = false;
+            if (ds.button(@src(), "Back to physics").tag("physics.back").size(.sm).draw()) self.collision_open = false;
             ds.spacer(@src());
             if (ds.button(@src(), "Add layer").tag("physics.layer.add").disabled(self.count == model.max_layers).size(.sm).draw()) self.add();
         }
+        const surface = dvui.box(@src(), .{ .dir = .vertical }, .{
+            .expand = .both,
+            .background = true,
+            .color_fill = .{ .color = rows.cardFill() },
+            .corners = dvui.CornerRect.round(layout.snap(theme.radius_md)),
+            .padding = .{ .x = rows.textColumn(), .y = layout.snap(theme.space_sm), .w = layout.snap(theme.space_sm), .h = layout.snap(theme.space_sm) },
+        });
+        defer surface.deinit();
         var scroll = dvui.scrollArea(@src(), .{ .horizontal = .auto, .horizontal_bar = .auto_overlay, .vertical_bar = .auto_overlay }, .{ .expand = .both, .background = false, .color_text = .{ .color = chrome.onGlass(.weak) } });
         defer scroll.deinit();
         const cell_width = layout.snap(layout.control_height);
@@ -217,62 +225,61 @@ pub const Page = struct {
         var grid = dvui.box(@src(), .{ .dir = .vertical }, .{ .min_size_content = .{ .w = grid_width }, .max_size_content = .{ .w = grid_width, .h = dvui.max_float_safe } });
         defer grid.deinit();
         {
-            var row = rowBox(@src(), 0, 40);
+            var row = rowBox(@src(), 0, layer_height);
             defer row.deinit();
             label(@src(), "Checked = collide", name_width);
             for (0..self.count) |i| {
                 var buffer: [4]u8 = undefined;
-                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .min_size_content = .{ .w = cell_width, .h = layout.snap(40) }, .max_size_content = .{ .w = cell_width, .h = layout.snap(40) } });
+                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = i, .min_size_content = .{ .w = cell_width, .h = layout.snap(layer_height) }, .max_size_content = .{ .w = cell_width, .h = layout.snap(layer_height) } });
                 dvui.labelNoFmt(@src(), std.fmt.bufPrint(&buffer, "{d}", .{i + 1}) catch "", .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.weak) }, .gravity_x = 0.5, .gravity_y = 0.5 });
                 cell.deinit();
             }
         }
         var removed: ?usize = null;
         for (0..self.count) |i| {
-            var row = rowBox(@src(), i, 40);
+            var row = rowBox(@src(), i, layer_height);
             defer row.deinit();
             {
-                var name_cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .min_size_content = .{ .w = name_width, .h = layout.snap(40) }, .max_size_content = .{ .w = name_width, .h = layout.snap(40) } });
+                var name_cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .min_size_content = .{ .w = name_width, .h = layout.snap(layer_height) }, .max_size_content = .{ .w = name_width, .h = layout.snap(layer_height) } });
                 defer name_cell.deinit();
                 var buffer: [4]u8 = undefined;
                 label(@src(), std.fmt.bufPrint(&buffer, "{d}", .{i + 1}) catch "", cell_width);
                 if (i == 0) {
                     label(@src(), "default", name_width - cell_width);
                 } else {
-                    var field = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = layout.snap(40) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(40) }, .tag = layer_tags[i] });
-                    _ = drawer.textFieldEx(@src(), 0x600 + i, &self.names[i], .{ .fill_cell = true });
+                    var field = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .h = layout.snap(layer_height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(layer_height) }, .tag = layer_tags[i] });
+                    _ = drawer.textFieldEx(@src(), 0x600 + i, &self.names[i], .{ .fill_cell = true, .flush_cell = true });
                     field.deinit();
                 }
             }
             for (0..self.count) |j| {
-                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = j, .min_size_content = .{ .w = cell_width, .h = layout.snap(40) }, .max_size_content = .{ .w = cell_width, .h = layout.snap(40) }, .tag = pair_tags[i][j] });
+                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .id_extra = j, .min_size_content = .{ .w = cell_width, .h = layout.snap(layer_height) }, .max_size_content = .{ .w = cell_width, .h = layout.snap(layer_height) }, .tag = pair_tags[i][j] });
                 const checkbox_size = 16 + 2 * theme.space_3xs;
-                var inset = dvui.box(@src(), .{ .dir = .horizontal }, .{ .padding = .{ .x = layout.snapDown((layout.control_height - checkbox_size) / 2), .y = layout.snapDown((40 - checkbox_size) / 2) } });
+                var inset = dvui.box(@src(), .{ .dir = .horizontal }, .{ .padding = .{ .x = layout.snapDown((layout.control_height - checkbox_size) / 2), .y = layout.snapDown((layer_height - checkbox_size) / 2) } });
                 if (ds.checkbox(@src(), &self.collides[i][j]).size(.sm).draw()) self.collides[j][i] = self.collides[i][j];
                 inset.deinit();
                 cell.deinit();
             }
-            if (i > 0 and ds.iconButton(@src(), "remove_layer", ds.icons.x).idExtra(i).tag(remove_tags[i]).size(.lg).variant(.ghost).draw()) removed = i;
+            if (i > 0 and ds.iconButton(@src(), "remove_layer", ds.icons.x).idExtra(i).tag(remove_tags[i]).size(.sm).variant(.ghost).gravityY(0.5).draw()) removed = i;
         }
         if (removed) |index| self.remove(index);
     }
 };
 
+/// A row of the table is a field's height, so the field, its number and its boxes
+/// share one centre line.
+const layer_height: f32 = layout.control_height + 8;
+
 fn rowBox(src: std.builtin.SourceLocation, index: usize, height: f32) *dvui.BoxWidget {
     return dvui.box(src, .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal, .min_size_content = .{ .h = layout.snap(height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(height) } });
 }
 
-// A table cell: no inset, so the grid's columns start at its own edge. A row label or a
-// heading of the page is `rowLabel`.
+// A table cell: no inset, so the grid's columns start at its own edge.
 fn label(src: std.builtin.SourceLocation, text: []const u8, width: f32) void {
     const theme = ds.tokens.current;
     dvui.labelNoFmt(src, text, .{}, .{ .padding = .{}, .margin = .{}, .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .min_size_content = .{ .w = width }, .max_size_content = .{ .w = if (width == 0) dvui.max_float_safe else width, .h = dvui.max_float_safe }, .gravity_y = 0.5 });
 }
 
-// A row label or heading of the page: dvui's own label inset, so its text starts on the sheet
-// title's column like every other page's ("every settings page's labels start on the sheet's
-// text column").
-fn rowLabel(src: std.builtin.SourceLocation, text: []const u8, width: f32) void {
-    const theme = ds.tokens.current;
-    dvui.labelNoFmt(src, text, .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .min_size_content = .{ .w = width }, .max_size_content = .{ .w = if (width == 0) dvui.max_float_safe else width, .h = dvui.max_float_safe }, .gravity_y = 0.5 });
+fn plural(count: usize) []const u8 {
+    return if (count == 1) "" else "s";
 }

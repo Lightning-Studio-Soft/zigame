@@ -35,7 +35,7 @@ pub const Settings = struct {
     /// `theme_dvui.applyPreference` is what reads it; `ZIGAME_GLASS=0`/`1` in
     /// the environment wins over it, which is how a measuring run pins an arm.
     reduced_transparency: bool = false,
-    /// **Still every animation** (Settings → General → Appearance): a sheet,
+    /// **Still every animation** (Settings → Appearance): a sheet,
     /// a menu, a page or a notice shows its last state on the frame it is
     /// asked for (docs/EDITOR.md → "Motion"). `appearance.apply` hands it to
     /// the design system between frames, where dvui's own widgets read it too.
@@ -65,14 +65,13 @@ pub const Settings = struct {
     /// (`theme_dvui.high_contrast_tokens`).
     theme: appearance.Theme = .standard,
     /// **Opt-in crash reports** (docs/PRIVACY.md). Off unless the person turns
-    /// it on in Settings → General → Privacy; when on, a crash writes ONE local
+    /// it on in Settings → Privacy; when on, a crash writes ONE local
     /// file — the panic message, the stack, the engine version and the OS,
     /// nothing from the project — into a folder the person can open and send
     /// themselves (`crash_report.zig`). Nothing is ever uploaded.
     crash_reports: bool = false,
     /// **When the agent's CLI compacts its conversation**, in tokens:
-    /// Settings → General →
-    /// Agent. Passed at every spawn — Claude Code's
+    /// Settings → Agent. Passed at every spawn — Claude Code's
     /// `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, Codex's
     /// `model_auto_compact_token_limit` — unless the person set their own;
     /// null is Auto, the CLI's own window. A file from before the setting has
@@ -82,8 +81,8 @@ pub const Settings = struct {
     /// **Is a newer zigame out?** (`package/engine_release.zig`, docs/EDITOR.md
     /// → "A newer zigame"): whether the first launch asked (it asks once, and
     /// a card left unanswered is "off"), whether the daily check is on (off
-    /// unless the person said yes; Settings → General → Privacy), and what
-    /// the last check read: when, the newest version, its page, and the
+    /// unless the person said yes; Settings → Updates), and what the last
+    /// check read: when, the newest version, its page, and the
     /// version whose line was dismissed, and **Install updates automatically**
     /// (off unless the person turns it on). A test
     /// build's editor starts with it answered "off", so an editor a test opens
@@ -102,7 +101,7 @@ pub const Settings = struct {
 /// context; a model whose own window is smaller caps it there (Claude Code
 /// "capped to … by model", Codex clamps to the model's limit).
 pub const default_agent_compact_tokens: u32 = 300_000;
-/// The windows Settings → General → Agent offers, in its order; null is Auto.
+/// The windows Settings → Agent offers, in its order; null is Auto.
 pub const agent_compact_choices = [_]?u32{ 200_000, default_agent_compact_tokens, 400_000, null };
 /// The range a hand-edited window is clamped into: what Claude Code accepts
 /// ("100k–1M tokens", 2.1.301).

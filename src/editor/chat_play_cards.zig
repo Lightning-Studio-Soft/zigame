@@ -14,7 +14,8 @@ const Session = @import("../ops/ops.zig").Session;
 const log = @import("../util/log.zig").scoped(.chat);
 const chat_pane = @import("chat_pane.zig");
 const ChatPane = chat_pane.ChatPane;
-const recording_replay_tag = chat_pane.recording_replay_tag;
+const recording_card = @import("recording_card.zig");
+const recordings = @import("recordings.zig");
 const AssetsRequest = chat_pane.AssetsRequest;
 const SheetRequest = chat_pane.SheetRequest;
 const Followup = chat_pane.Followup;
@@ -312,12 +313,13 @@ pub fn isNewestRecording(self: *const ChatPane, index: usize) bool {
     return true;
 }
 
-/// What the overlay bar's Record button left behind: how much was captured,
-/// where it went, and the two things worth doing with it — attach the path
-/// to a message, or replay it headless and see whether it reproduces.
+/// **A finished recording**, as the notice over the picture shows it
+/// (`recording_card.zig`): its picture, how long it is, its video, and Watch,
+/// Show in folder and Attach to chat. The button at the end of its title runs
+/// it again without a window and says whether it still plays out the same.
 pub fn drawRecordingCard(self: *ChatPane, card: *conversation.Recording, index: usize) void {
     const theme = ds.tokens.current;
-    var box = dvui.box(@src(), .{ .dir = .vertical, .gap = theme.space_2xs }, .{
+    var box = dvui.box(@src(), .{ .dir = .vertical }, .{
         .id_extra = index,
         .expand = .horizontal,
         .background = true,
@@ -328,54 +330,42 @@ pub fn drawRecordingCard(self: *ChatPane, card: *conversation.Recording, index: 
         .padding = ds.padding(theme.space_sm),
     });
     defer box.deinit();
-
-    {
-        // The header in a box of its own, so the footer below — a row of
-        // buttons with no column to share — is not measured against it
-        // (`ui_lint.column` compares every stacked row of one container;
-        // the error card is built the same way). Found by the Phase 13
-        // gate, the first test to lint a recording card.
-        var body = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-        defer body.deinit();
-        var header = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
-        defer header.deinit();
-        ds.icon(@src(), ds.Source.namedIcon("circle-dot", ds.icons.circle_dot)).style(.accent).size(.md).gravityY(0.5).draw();
-        var caption_buffer: [160]u8 = undefined;
-        const caption = std.fmt.bufPrint(&caption_buffer, "Recorded {d} frames → {s}", .{ card.frames, card.path }) catch card.path;
-        dvui.labelNoFmt(@src(), caption, .{ .ellipsize = true }, .{
-            .color_text = .{ .color = theme.text_primary },
-            .font = ds.fontMono(theme.font_size_sm),
-            .gravity_y = 0.5,
-            .expand = .horizontal,
-        });
-    }
-
-    var footer = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
-    defer footer.deinit();
-    var rows_buffer: [40]u8 = undefined;
-    // A card `/replays` listed read the header only: no row count to say.
-    const rows = if (card.rows == 0) "" else std.fmt.bufPrint(&rows_buffer, "{d} rows", .{card.rows}) catch "";
-    if (rows.len > 0) dvui.labelNoFmt(@src(), rows, .{}, .{
-        .color_text = .{ .color = theme.text_muted },
-        .font = ds.font(theme.font_size_md),
-        .gravity_y = 0.5,
-    });
-    ds.spacer(@src());
-    if (ds.button(@src(), "Attach to chat").variant(.ghost).size(.sm).draw()) {
-        self.queue(.{ .recording_attach = index });
-    }
-    var replay = ds.button(@src(), if (card.replay_started) "Replaying…" else "Replay")
-        .variant(.outlined)
-        .size(.sm)
-        .disabled(card.replay_started);
-    // By name, for the test that presses it (`time_controls_tests.zig`):
-    // the NEWEST card only, because a tag is unique in a frame.
-    if (self.isNewestRecording(index)) replay = replay.tag(recording_replay_tag);
-    if (replay.draw()) {
-        card.replay_started = true;
-        self.queue(.{ .recording_replay = index });
+    // A pane with no preview beside it (a test) has the recording's own words.
+    const alone: recordings.Item = .{ .path = card.path, .frames = card.frames };
+    const known = if (self.recordings) |shelf| shelf.open(self.session, card.path, card.frames) else null;
+    // By name, for the test that presses it: the NEWEST card only, because a
+    // tag is unique in a frame.
+    const newest = self.isNewestRecording(index);
+    const pressed = recording_card.draw(@src(), known orelse &alone, .{
+        .width = box.data().contentRect().w,
+        .still_width = recording_still_width,
+        .corner = .{
+            .icon = ds.icons.repeat,
+            .tip = if (card.replay_started) "Checking…" else "Check that it still plays out the same",
+            .disabled = card.replay_started,
+        },
+        .tags = if (newest) chat_pane.recording_tags else .{},
+    }, index) orelse return;
+    switch (pressed) {
+        .attach => self.queue(.{ .recording_attach = index }),
+        .corner => {
+            card.replay_started = true;
+            self.queue(.{ .recording_replay = index });
+        },
+        .watch, .show, .make => {
+            const shelf = self.recordings orelse return;
+            const item = known orelse return;
+            switch (pressed) {
+                .watch => shelf.watch = item,
+                .show => shelf.show(self.session, item),
+                else => shelf.make(item),
+            }
+        },
     }
 }
+
+/// The width of the picture on a recording's card.
+const recording_still_width: f32 = 112;
 
 /// A console card: header (command, spinner + elapsed / exit state, Stop),
 /// then a fixed-height scrolling mono block of its output lines
@@ -520,7 +510,6 @@ pub fn applyPlayChanges(self: *ChatPane, index: usize, keep: bool) !void {
         self.convo.replaceWithSystem(index, try self.convo.ownFmt("{s} (checkpoint failed: {s})", .{ result.summary, @errorName(err) }));
         return;
     }
-    self.captureThumbnail(result.commit);
     // Keep is a thing the PERSON did, so it belongs in the ring the agent
     // answers "what did I just do" from — beside the drags, the field
     // edits and the undos.

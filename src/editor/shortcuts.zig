@@ -129,6 +129,8 @@ pub const Action = enum {
     slower,
     /// The next faster speed (`.window` scope).
     faster,
+    /// Settings opened or closed (`.window` scope; the title bar's gear).
+    toggle_settings,
     /// Play with the game's camera starting at the editor's view (`.window`).
     play_from_here,
     /// Stop, load the open scene as the last checkpoint has it, Play
@@ -373,7 +375,7 @@ pub const table = [_]Entry{
     // rows, like save and F1: no text field uses them, so they work wherever
     // the pointer is. (The add palette's Ctrl+Shift+A stays the picture's:
     // dvui reads it as a text field's select-all.)
-    .{ .action = .toggle_record, .binding = .{ .chord = .{ .key = .r, .ctrl = true, .shift = true } }, .description = "Record a .replay of the play session", .group = .testing, .scope = .window },
+    .{ .action = .toggle_record, .binding = .{ .chord = .{ .key = .r, .ctrl = true, .shift = true } }, .description = "Record a video of play, or stop it", .group = .testing, .scope = .window },
     .{ .action = .snapshot, .binding = .{ .chord = .{ .key = .s, .ctrl = true, .shift = true } }, .description = "Snapshot the live world", .group = .testing, .scope = .window },
     .{ .action = .toggle_perf_overlay, .binding = .{ .chord = .{ .key = .f3 } }, .description = "Frame time by system, against the budget", .group = .testing, .scope = .window },
 
@@ -392,7 +394,8 @@ pub const table = [_]Entry{
     .{ .action = null, .binding = .{ .gesture = "Tab / Shift+Tab" }, .description = "Next / previous control in the panel; Enter or Space presses it", .group = .panes },
     .{ .action = null, .binding = .{ .gesture = "/assets" }, .description = "Every file in the project, with where-used counts", .group = .panes },
     .{ .action = null, .binding = .{ .gesture = "/input" }, .description = "Every action, what pushes it, and what it reads right now", .group = .panes },
-    .{ .action = null, .binding = .{ .gesture = "/settings" }, .description = "Editor preferences and the project's audio buses", .group = .panes },
+    .{ .action = .toggle_settings, .binding = .{ .chord = .{ .key = .comma, .ctrl = true } }, .description = "Settings: this computer's and this project's (from anywhere)", .group = .panes, .scope = .window },
+    .{ .action = null, .binding = .{ .gesture = "/settings" }, .description = "The same, from the chat", .group = .panes },
     .{ .action = .show_shortcuts, .binding = .{ .chord = .{ .key = .f1 } }, .description = "Show this list", .group = .panes, .scope = .window },
     .{ .action = .show_shortcuts, .binding = .{ .chord = .{ .key = .slash, .shift = true } }, .description = "Show this list", .group = .panes },
     .{ .action = null, .binding = .{ .gesture = "/screens" }, .description = "Edit a menu or HUD; return to the game", .group = .screens },
@@ -563,6 +566,7 @@ fn keyName(key: dvui.enums.Key) []const u8 {
         .f => "F",
         .i => "I",
         .k => "K",
+        .m => "M",
         .p => "P",
         .q => "Q",
         .r => "R",

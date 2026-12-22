@@ -87,7 +87,7 @@ pub const Step = enum(u8) {
             .preview => "Click a thing to select it and drag its handles to move it. Right-drag looks around; F frames what you picked.",
             .checkpoints => "Every turn and every edit is saved here. Undo takes the last one back; click an older one to go back to it.",
             .play => host_look.text("Play runs the game right here. Stop puts everything back the way it was. {primary}+P does the same from anywhere."),
-            .agent => host_look.text("Choose your agent and model here: Claude Code, Codex or Gemini CLI, the model it uses and how hard it thinks. {primary}+Shift+M opens it from anywhere."),
+            .agent => host_look.text("Choose your agent and model here: Claude Code, Codex or Gemini CLI, the model it uses and how hard it thinks. {primary}+Shift+M opens it from anywhere. The gear beside it opens Settings."),
         };
     }
 

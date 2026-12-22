@@ -316,3 +316,27 @@ test "the log drawer's console runs a / command the same way" {
     try expect(std.mem.startsWith(u8, runner.run(runner.ctx, "/bogus"), "Unknown command: /bogus"));
     try fixture.expectNoTurn();
 }
+
+test "/agent_model answers with the model's name; the file it saves keeps the exact one" {
+    if (!hasGit()) return error.SkipZigTest;
+    var harness = try harness_mod.openShared(allocator, 560, 720);
+    defer harness.deinit();
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+
+    try focusComposer(&harness, &fixture);
+    try typeAndEnter(&harness, &fixture, "/agent_model claude-opus-5-6 high");
+    // The tool is never automatic: its card first, as the agent's call has.
+    try clickLabel(&harness, &fixture, "Allow once");
+    try expect(fixture.note("Claude Code starts with Opus 5.6, reasoning high.") != null);
+    const saved = try fixture.session.project.readFile(allocator, ".zigame/agent-claude.json", 1 << 16);
+    defer allocator.free(saved);
+    try expect(std.mem.indexOf(u8, saved, "claude-opus-5-6") != null);
+
+    // The click on the card took the keyboard from the composer.
+    try focusComposer(&harness, &fixture);
+    try typeAndEnter(&harness, &fixture, "/agent_model default default");
+    try clickLabel(&harness, &fixture, "Allow once");
+    try expect(fixture.note("Claude Code starts with its own default model, reasoning as the CLI sets it.") != null);
+    try fixture.expectNoTurn();
+}

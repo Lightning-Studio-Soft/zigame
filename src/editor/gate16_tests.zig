@@ -47,6 +47,7 @@ const ui_lint = @import("ui_lint.zig");
 const ui_dump = @import("ui_dump.zig");
 const tour = @import("tour.zig");
 const chat_pane = @import("chat_pane.zig");
+const agent_picker = @import("chat_model_picker.zig");
 const preview_pane = @import("preview_pane.zig");
 const prompt_chips = @import("prompt_chips.zig");
 const turn_summary = @import("turn_summary.zig");
@@ -1189,9 +1190,11 @@ fn runJourney(scale: f32) !void {
     const gate = opened.gate;
     const chat = &gate.scene.chat;
 
-    // "Plan first", then the person's one line.
-    try gate.clickTag(chat_pane.plan_first_tag);
+    // "Plan first" in the agent picker, then the person's one line.
+    try gate.clickTag(chat_pane.model_pill_tag);
+    try gate.clickTag(agent_picker.plan_first_tag);
     try expect(chat.plan_first);
+    chat.toggleAgentPicker(null);
     const before = chat.turn;
     try gate.send("Make me a small platformer");
     try gate.startTurn(&turn_journey);

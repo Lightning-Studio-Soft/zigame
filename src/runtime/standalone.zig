@@ -695,17 +695,8 @@ pub fn startWatching(session: *Session, recording: *const harness.Replay) !void 
     if (recording.header.local_players != 0) session.controllers.setPlayers(recording.header.local_players);
 }
 
-/// Inject a recording's rows for `frame` into `session`, in file order —
-/// what the `replay` op does before it steps that frame. A row that cannot be
-/// injected is logged and skipped, as there.
-pub fn injectRecorded(session: *Session, recording: *const harness.Replay, frame: u64) void {
-    for (recording.entries.items) |row| {
-        if (row.frame != frame or !row.has_input) continue;
-        session.submitInjection(row.request()) catch |err| {
-            log.warn("watch: frame {d}: \"{s}\" could not be injected ({s})", .{ frame, row.name(), @errorName(err) });
-        };
-    }
-}
+/// A recording's rows for one frame, as the editor's Watch hands them.
+pub const injectRecorded = @import("../ops/replay_watch.zig").inject;
 
 /// Average HUD CPU cost per rendered frame, in milliseconds.
 fn hudMsPerFrame(summary: Summary) f64 {

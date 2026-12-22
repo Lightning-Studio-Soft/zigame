@@ -1693,10 +1693,40 @@ pub const CodexHost = struct {
     pub fn stop(self: *CodexHost) void {
         if (!self.session_open) return;
         if (self.child != null) self.endTurn(false);
+        self.endSession();
+    }
+
+    fn endSession(self: *CodexHost) void {
         self.session_open = false;
         self.exit_queued = true;
         self.pending.cancelAll();
         self.push(.{ .exited = 0 }) catch {};
+    }
+
+    /// **The editor is closing**: a running turn's stdin closes, which ends
+    /// an app-server, and what waits for an answer is refused. Never waits;
+    /// `stopBy` does.
+    pub fn askToStop(self: *CodexHost, turn_running: bool) void {
+        // The CLI has no interrupt: its process is the turn.
+        _ = turn_running;
+        if (!self.session_open) return;
+        self.closeStdin();
+        self.pending.cancelAll();
+    }
+
+    /// Waits for the turn `askToStop` asked, until `grace` is over; then it
+    /// is killed. What is left in its tree is killed either way: nothing it
+    /// started outlives the editor.
+    pub fn stopBy(self: *CodexHost, grace: process_tree.Grace) void {
+        if (!self.session_open) return;
+        self.askToStop(false);
+        if (self.child != null) {
+            if (!self.waitForPipesUntil(grace.ask)) if (self.child) |*child| self.tree.ask(child);
+            if (!self.waitForPipesUntil(grace.kill)) log.warn("a codex turn still ran when the editor closed; killing it with what it started", .{});
+            self.killTree();
+            self.collectKilled();
+        }
+        self.endSession();
     }
 
     /// Ends the running turn and forgets its process.
@@ -1724,9 +1754,15 @@ pub const CodexHost = struct {
         if (!force) _ = self.waitForPipes(self.options.stop_grace_ms);
         if (!self.pipesClosed()) {
             self.killTree();
-            _ = self.waitForPipes(kill_drain_ms);
+            return self.collectKilled();
         }
-        if (self.pipesClosed()) {
+        _ = self.reapTurn();
+    }
+
+    /// The turn's process was killed: reaped when its pipes close within
+    /// `kill_drain_ms`, else left to a thread of its own.
+    fn collectKilled(self: *CodexHost) void {
+        if (self.waitForPipes(kill_drain_ms)) {
             _ = self.reapTurn();
             return;
         }
@@ -1742,7 +1778,11 @@ pub const CodexHost = struct {
     /// Waits at most `limit_ms` for both pipes to reach their end; true when
     /// they have.
     fn waitForPipes(self: *CodexHost, limit_ms: i64) bool {
-        const deadline = (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(limit_ms), .clock = .awake } }).toDeadline(self.io);
+        return self.waitForPipesUntil((std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(limit_ms), .clock = .awake } }).toDeadline(self.io));
+    }
+
+    /// `waitForPipes`, until a moment several hosts may share.
+    fn waitForPipesUntil(self: *CodexHost, deadline: std.Io.Timeout) bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         while (!(self.stdout_eof and self.stderr_eof)) {

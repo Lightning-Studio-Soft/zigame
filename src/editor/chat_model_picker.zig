@@ -2,8 +2,9 @@
 //! model"): a popover under the title bar's agent caption, opened by a click
 //! on it, by the composer's model pill or by `Ctrl+Shift+M`. A rail of the
 //! CLIs the editor offers; the chosen CLI's models, searchable, with "Show
-//! more" for the ones it hides; the reasoning efforts the model takes; and
-//! the permission mode the editor already has.
+//! more" for the ones it hides; the reasoning efforts the model takes; the
+//! permission mode the editor already has, with what skipping means and the
+//! way out while it is on; and "Plan first", where the CLI has a plan step.
 //!
 //! What it lists is what the CLI itself says it offers (`agent.models`):
 //! Claude Code's `initialize` answer, Codex's catalog, Gemini's session. A
@@ -23,6 +24,10 @@ const discover = @import("../agent/discover.zig");
 const agent_session = @import("agent_session.zig");
 const title_bar = @import("title_bar.zig");
 const chat_setup = @import("chat_setup.zig");
+const chat_commands = @import("chat_commands.zig");
+const chat_composer = @import("chat_composer.zig");
+const model_names = @import("../agent/model_names.zig");
+const permissions_skipped = @import("permissions_skipped.zig");
 const chat_pane = @import("chat_pane.zig");
 const ChatPane = chat_pane.ChatPane;
 const AgentSession = agent_session.AgentSession;
@@ -45,10 +50,19 @@ pub const more_tag = "agent-picker.more";
 pub const effort_tags = [_][]const u8{ "agent-picker.effort.0", "agent-picker.effort.1", "agent-picker.effort.2", "agent-picker.effort.3", "agent-picker.effort.4", "agent-picker.effort.5" };
 pub const mode_tags = [_][]const u8{ "agent-picker.mode.0", "agent-picker.mode.1" };
 pub const search_tag = "agent-picker.search";
+/// "Plan first", the switch under the permission modes, and the line beside
+/// the modes while every prompt is skipped.
+pub const plan_first_tag = "agent-picker.option";
+pub const skipped_tag = "agent-picker.alert";
 
 /// The popover's size, in logical pixels.
 pub const width: f32 = 560;
 pub const max_height: f32 = 460;
+
+/// What "Plan first" does, beside its switch.
+pub const plan_first_text = "Nothing changes until you approve the agent's plan";
+/// The same while Turbo mode runs: nobody is there to approve one.
+pub const plan_first_turbo_text = "Waits while Turbo mode is on: nobody is there to approve a plan";
 
 /// How many rows the list holds: the CLI's default, its models, and a saved
 /// choice it no longer lists.
@@ -114,9 +128,13 @@ pub const Row = struct {
     hidden: bool = false,
 };
 
+/// Where `rows` writes the names it makes: they live as long as this does.
+pub const Names = [max_rows][model_names.max_len]u8;
+
 /// **The list's rows**: the CLI's default first, then every model it
-/// offers, then a saved choice it no longer lists (shown, never swapped).
-pub fn rows(out: *[max_rows]Row, list: models_mod.ModelList, choice: ?[]const u8) []Row {
+/// offers by its name ("Opus 5.6", `ModelList.nameOf`), then a saved choice it
+/// no longer lists (shown, never swapped).
+pub fn rows(out: *[max_rows]Row, names: *Names, list: models_mod.ModelList, choice: ?[]const u8) []Row {
     var count: usize = 0;
     // What "Default" chooses: the CLI's words for it, else its model's name;
     // a default called just "Default" (Claude Code's before a session) says
@@ -138,9 +156,10 @@ pub fn rows(out: *[max_rows]Row, list: models_mod.ModelList, choice: ?[]const u8
         if (count == out.len) break;
         const checked = if (choice) |picked| std.mem.eql(u8, picked, model.value) else false;
         found = found or checked;
+        const label = models_mod.nameOfModel(&names[count], model);
         out[count] = .{
-            .label = if (model.display_name.len > 0) model.display_name else model.value,
-            .detail = model.description,
+            .label = label,
+            .detail = withoutName(model.description, label),
             .value = model.value,
             .checked = checked,
             .hidden = model.hidden,
@@ -148,10 +167,19 @@ pub fn rows(out: *[max_rows]Row, list: models_mod.ModelList, choice: ?[]const u8
         count += 1;
     }
     if (!found and count < out.len) {
-        out[count] = .{ .label = choice.?, .detail = "Saved choice, not in the CLI's list", .value = choice, .checked = true };
+        out[count] = .{ .label = model_names.format(&names[count], choice.?), .detail = "Saved choice, not in the CLI's list", .value = choice, .checked = true };
         count += 1;
     }
     return out[0..count];
+}
+
+/// A model's line without the name its row already shows: "Opus 5.6 · For
+/// complex work" is "For complex work" under "Opus 5.6".
+fn withoutName(description: []const u8, name: []const u8) []const u8 {
+    if (!std.mem.startsWith(u8, description, name)) return description;
+    const rest = description[name.len..];
+    const separator = " · ";
+    return if (std.mem.startsWith(u8, rest, separator)) rest[separator.len..] else description;
 }
 
 /// **The effort a model pick keeps**: the chosen one when the new model
@@ -213,9 +241,18 @@ pub fn drawAgentPicker(self: *ChatPane) void {
 
     // The models.
     var row_storage: [max_rows]Row = undefined;
-    const listed = if (active) rows(&row_storage, list, agent.model_choice) else row_storage[0..0];
+    var name_storage: Names = undefined;
+    const listed = if (active) rows(&row_storage, &name_storage, list, agent.model_choice) else row_storage[0..0];
     var models: [max_rows]ds.chat.AgentPicker.Model = undefined;
-    for (listed, 0..) |row, index| models[index] = .{ .label = row.label, .detail = row.detail, .checked = row.checked, .hidden = row.hidden };
+    const frame_arena = dvui.currentWindow().arena();
+    for (listed, 0..) |row, index| models[index] = .{
+        .label = row.label,
+        .detail = row.detail,
+        .checked = row.checked,
+        .hidden = row.hidden,
+        // On hover, exactly what `--model` is given.
+        .tooltip = if (row.value) |slug| std.fmt.allocPrint(frame_arena, "{s}{s}{s}", .{ slug, if (row.detail.len > 0) "\n" else "", row.detail }) catch row.detail else row.detail,
+    };
 
     // The efforts the chosen model takes, after "Default".
     var effort_storage: [models_mod.max_efforts][]const u8 = undefined;
@@ -252,6 +289,12 @@ pub fn drawAgentPicker(self: *ChatPane) void {
         .models(models[0..listed.len], &self.picker.show_more)
         .efforts(efforts[0..effort_count], effort_caption)
         .modes(&modes, "Applies from the next turn")
+        .alert(if (bypass) permissions_skipped.picker_text else "")
+        .option(if (active and agent.capabilities().plan_turns) .{
+            .label = chat_composer.plan_first_label,
+            .detail = if (agent.turboMode() != null) plan_first_turbo_text else plan_first_text,
+            .on = self.plan_first,
+        } else null)
         .draw();
 
     switch (action) {
@@ -262,7 +305,7 @@ pub fn drawAgentPicker(self: *ChatPane) void {
         .effort => |index| if (index < effort_count) pickEffort(self, agent, if (index == 0) null else levels[index - 1]),
         .mode => |index| {
             if (index == 0) {
-                if (bypass) agent.turnOffBypass();
+                if (bypass) chat_commands.turnOffBypass(self);
             } else if (!bypass) {
                 // Skipping every prompt is confirmed where it always is,
                 // with its warning (docs/PRIVACY.md).
@@ -270,6 +313,7 @@ pub fn drawAgentPicker(self: *ChatPane) void {
                 self.picker.open = false;
             }
         },
+        .option => self.queue(.toggle_plan_first),
     }
 }
 

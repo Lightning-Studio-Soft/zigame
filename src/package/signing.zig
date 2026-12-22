@@ -30,7 +30,7 @@
 //! hashes trailing data; `single_file.locate` finds the trailer before the
 //! signature). A signing failure fails the build with the tool's own words;
 //! unconfigured is a line in the report, not an error. The person sets it
-//! (`zigame signing set`, Settings → General → Code signing…); the agent reads
+//! (`zigame signing set`, Settings → Code signing); the agent reads
 //! whether it is set up (`get_signing`) and may WRITE it only through the
 //! `set_signing` tool, which asks the person for every write and never names
 //! a tool to run (`agentProblem`) — the rule on D27, 2026-09-27.
@@ -254,7 +254,7 @@ pub fn agentProblem(allocator: Allocator, patch: []const u8) error{OutOfMemory}!
                 inline for (tool_fields) |tool| {
                     if (fields.object.get(tool) != null) return .{
                         .field = platform ++ "." ++ tool,
-                        .message = "the agent never names the program signing runs (it is handed a .pfx password); the person sets tool paths with `zigame signing set` or Settings > General > Code signing",
+                        .message = "the agent never names the program signing runs (it is handed a .pfx password); the person sets tool paths with `zigame signing set` or Settings > Code signing",
                     };
                 }
             }

@@ -1461,11 +1461,8 @@ pub const GeminiHost = struct {
     /// Cancels the turn, closes stdin, waits up to `stop_grace_ms` for the
     /// child to exit, then kills it; queues the `exited` event.
     pub fn stop(self: *GeminiHost) void {
-        self.refuseEverything();
+        self.askToStop(true);
         if (self.live) {
-            if (self.turn != null and self.phase == .open) self.interrupt() catch |err| log.debug("gemini was not told to stop its turn: {s}", .{@errorName(err)});
-            self.closeStdin();
-            if (self.child == null) self.hangUp();
             var code: i32 = -1;
             if (self.waitForPipes(self.options.stop_grace_ms)) {
                 code = self.reap();
@@ -1475,6 +1472,37 @@ pub const GeminiHost = struct {
             }
             self.pushExited(code, "") catch |err| log.warn("the end of the gemini session was not queued: {s}", .{@errorName(err)});
         }
+        self.endSession();
+    }
+
+    /// Asks the child to end: every question is refused, a running turn is
+    /// cancelled and stdin closes. Never waits; `stop` and `stopBy` do.
+    pub fn askToStop(self: *GeminiHost, turn_running: bool) void {
+        // The host knows its own turn.
+        _ = turn_running;
+        self.refuseEverything();
+        if (!self.live) return;
+        if (self.turn != null and self.phase == .open) self.interrupt() catch |err| log.debug("gemini was not told to stop its turn: {s}", .{@errorName(err)});
+        self.closeStdin();
+        if (self.child == null) self.hangUp();
+    }
+
+    /// **The editor is closing**: waits for the child `askToStop` asked,
+    /// until `grace` is over; then it is killed. What is left in its tree is
+    /// killed either way: nothing it started outlives the editor.
+    pub fn stopBy(self: *GeminiHost, grace: process_tree.Grace) void {
+        self.askToStop(true);
+        if (self.live) {
+            if (!self.waitForPipesUntil(grace.ask)) if (self.child) |*child| self.tree.ask(child);
+            if (!self.waitForPipesUntil(grace.kill)) log.warn("gemini still ran when the editor closed; killing it with what it started", .{});
+            const code = self.killTree();
+            self.pushExited(code, "") catch |err| log.warn("the end of the gemini session was not queued: {s}", .{@errorName(err)});
+        }
+        self.endSession();
+    }
+
+    /// What `stop` and `stopBy` leave once the child is gone.
+    fn endSession(self: *GeminiHost) void {
         self.phase = .closed;
         self.forgetTurn();
         if (self.mailbox) |mailbox| {
@@ -1511,7 +1539,11 @@ pub const GeminiHost = struct {
     /// Waits at most `limit_ms` for both pipes to reach their end; true when
     /// they have.
     fn waitForPipes(self: *GeminiHost, limit_ms: i64) bool {
-        const deadline = (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(limit_ms), .clock = .awake } }).toDeadline(self.io);
+        return self.waitForPipesUntil((std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(limit_ms), .clock = .awake } }).toDeadline(self.io));
+    }
+
+    /// `waitForPipes`, until a moment several hosts may share.
+    fn waitForPipesUntil(self: *GeminiHost, deadline: std.Io.Timeout) bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         while (!(self.stdout_eof and self.stderr_eof)) {

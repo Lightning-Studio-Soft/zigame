@@ -27,6 +27,8 @@
 //!   copy (the file, or the shell's folder) is marked as its lane's, with no
 //!   decision, so an Explain or plan turn's approve bridge answers it as any
 //!   turn would and its card names the lane; any other call is no lane's.
+//!   While the CLI runs in its no-ask mode a plan or Explain turn refuses every
+//!   other one here (`TurnGate`): that mode asks the approve bridge nothing.
 //! - **`SubagentStop`**: a checkpoint of that lane's copy, which the checkpoint op names `agent: <its task>`.
 //! - **`PostToolUseFailure`** on `Agent`: a copy zigame made for a call Claude
 //!   Code then failed (its answer came too late, say) is taken away, unless
@@ -154,6 +156,25 @@ const AgentCall = struct {
     }
 };
 
+/// **What the running turn says to the CLI's own tools that change something**
+/// (`own_tools`: files and shells). Asked for every one that is no lane's; the
+/// answer is why it is refused, or null to let the CLI go on. Safe from any
+/// thread.
+pub const TurnGate = struct {
+    ctx: *anyopaque,
+    refuses: *const fn (ctx: *anyopaque) ?[]const u8,
+};
+
+/// **Claude Code's plan file**: plan mode has the agent write its plan to
+/// `plans/<name>.md` (in the CLI's own folder, or where `plansDirectory`
+/// says) before it asks to leave the mode, so that write is part of planning.
+pub fn isPlanFile(path: []const u8) bool {
+    if (!std.mem.endsWith(u8, path, ".md")) return false;
+    var parts = std.mem.splitBackwardsAny(u8, path, "/\\");
+    _ = parts.next();
+    return std.mem.eql(u8, parts.next() orelse return false, "plans");
+}
+
 pub const Hooks = struct {
     allocator: Allocator,
     io: std.Io,
@@ -171,6 +192,8 @@ pub const Hooks = struct {
     agent_calls: [remembered_agent_calls]?AgentCall = @splat(null),
     agent_call_next: usize = 0,
     agent_call_seq: u64 = 0,
+    /// What this turn refuses of the CLI's own tools (`AgentSession`), or null.
+    turn_gate: ?TurnGate = null,
 
     pub fn create(allocator: Allocator, io: std.Io, options: Options) !*Hooks {
         const self = try allocator.create(Hooks);
@@ -326,6 +349,7 @@ pub const Hooks = struct {
         // The main agent's own calls carry no agent id: the main copy's.
         const agent_id = stringIn(fields, "agent_id") orelse {
             if (isAgentTool(tool_name)) return self.agentCall(arena, fields);
+            if (ownTool(tool_name)) |tool| return self.mainCopyCall(arena, fields, tool);
             return nothing;
         };
         if (ownTool(tool_name)) |tool| return self.ownCall(arena, fields, agent_id, tool);
@@ -364,6 +388,26 @@ pub const Hooks = struct {
         } }) };
     }
 
+    /// **The CLI's own tool on the main copy**: no decision, unless this turn
+    /// refuses it (`TurnGate`). The web is not refused: it changes nothing.
+    fn mainCopyCall(self: *Hooks, arena: Allocator, fields: std.json.ObjectMap, tool: OwnTool) error{OutOfMemory}!server.HookReply {
+        const gate = self.turn_gate orelse return nothing;
+        switch (tool.reach) {
+            .none => return nothing,
+            .shell => {},
+            .file => |member| if (fields.get("tool_input")) |given| if (given == .object) {
+                if (isPlanFile(stringIn(given.object, member) orelse "")) return nothing;
+            },
+        }
+        const reason = gate.refuses(gate.ctx) orelse return nothing;
+        log.info("{s} refused: {s}", .{ tool.name, reason });
+        return .{ .body = try stringifyAlloc(arena, .{ .hookSpecificOutput = .{
+            .hookEventName = "PreToolUse",
+            .permissionDecision = "deny",
+            .permissionDecisionReason = reason,
+        } }) };
+    }
+
     /// **A subagent's own tool** (`Edit`, `Bash`…): one that stays inside its
     /// lane's folder is marked as its lane's (`laneOfToolUse`), which the
     /// approve bridge lets through an Explain or plan turn as any turn would,
@@ -373,7 +417,7 @@ pub const Hooks = struct {
     /// subagent with no copy is refused here.
     fn ownCall(self: *Hooks, arena: Allocator, fields: std.json.ObjectMap, agent_id: []const u8, tool: OwnTool) error{OutOfMemory}!server.HookReply {
         const lane_name = (try self.laneFor(arena, agent_id)) orelse {
-            if (!std.mem.eql(u8, stringIn(fields, "agent_type") orelse "", lane_agent_type)) return nothing;
+            if (!std.mem.eql(u8, stringIn(fields, "agent_type") orelse "", lane_agent_type)) return self.mainCopyCall(arena, fields, tool);
             return noCopy(arena);
         };
         const cwd = stringIn(fields, "cwd") orelse "";
@@ -388,7 +432,7 @@ pub const Hooks = struct {
         };
         if (!inside) {
             log.info("subagent {s}'s {s} acts outside lane {s}'s folder (from {s}): not the lane's", .{ agent_id, tool.name, lane_name, cwd });
-            return nothing;
+            return self.mainCopyCall(arena, fields, tool);
         }
         if (stringIn(fields, "tool_use_id")) |id| try self.rememberToolUse(id, lane_name);
         self.markWorked(agent_id);

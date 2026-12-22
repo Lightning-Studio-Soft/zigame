@@ -367,7 +367,8 @@ pub fn processInput(self: *PreviewPane, ctx: *Context, area: *dvui.WidgetData, r
     // the player crouch, and Ctrl+Shift+R must not put itself into the
     // recording it just started (it did — three junk rows at frame 0).
     // Shift alone is deliberately not a chord: games sprint with it.
-    self.feedScriptInput(game_keys and !flying and !chordHeld());
+    // A recording that is watched has its own input, and nobody else's.
+    self.feedScriptInput(game_keys and !flying and !chordHeld() and self.scene.session.watching == null);
     // The recording is written from the keys the scene was just fed, and
     // BEFORE `game.runEditor` ticks the session — the same place in the
     // frame `zigame run --record` writes them, so a row lands on the frame
@@ -547,6 +548,10 @@ pub fn escapeStack(self: *PreviewPane, event_num: u16) bool {
         self.show_snapshots = false;
     } else if (self.show_debug_menu) {
         self.show_debug_menu = false;
+    } else if (self.scene.session.watching != null) {
+        self.stopPlay();
+    } else if (self.recording_notice.open) {
+        self.recording_notice.open = false;
     } else if (!self.drawer.state.escape()) {
         // Last: a lane view's open menu, then the grid back.
         const views = self.lane_views orelse return false;
@@ -989,11 +994,12 @@ pub fn runShortcut(self: *PreviewPane, ctx: *Context, action: shortcuts.Action) 
         .save_scene => self.saveScene(),
         .undo => self.undo(),
         .redo => self.redo(),
-        .show_shortcuts => self.show_shortcuts = !self.show_shortcuts,
+        .show_shortcuts => self.toggleShortcuts(),
         .toggle_record => self.toggleRecord(),
         .toggle_perf_overlay => self.perf_overlay.toggle(),
         .snapshot => self.openSnapshotField(),
         .toggle_photo_mode => self.togglePhotoMode(),
+        .toggle_settings => self.toggleSettings(),
         .photo_capture => self.photoCapture(),
         // `.window` rows: `window_keys.claim` runs these before any widget
         // draws; they are here too so the switch stays the one list.

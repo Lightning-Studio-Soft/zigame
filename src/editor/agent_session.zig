@@ -183,6 +183,8 @@ pub const AgentSession = struct {
     live_models: bool = false,
     /// That ask, on its own thread (`LiveModels`); null when none ran yet.
     live: ?*LiveModels = null,
+    /// The editor is closing: nothing is started again.
+    closing: bool = false,
     /// Turns the provider's running cost total into each turn's cost
     /// (`turn_usage.Meter`): fresh for a new conversation, seeded with the
     /// saved total for a resumed one.
@@ -212,7 +214,7 @@ pub const AgentSession = struct {
     /// (`ChatPane.checkSignInAtStart`).
     spawns: u32 = 0,
     /// **When the CLI compacts its conversation**, in tokens: the
-    /// person's Settings → General → Agent (`settings.agent_compact_tokens`),
+    /// person's Settings → Agent (`settings.agent_compact_tokens`),
     /// handed to the adapter at every spawn; null is Auto, the CLI's own.
     /// `create` reads it from `editor.json`; `followAutoCompact` keeps it in
     /// step with the sheet.
@@ -266,9 +268,14 @@ pub const AgentSession = struct {
     session_bypass: std.atomic.Value(bool) = .init(false),
     /// **Whether every permission prompt is skipped right now**: a
     /// trusted project with the person's switch on, or this run's flag — as
-    /// `refreshPolicy` last read it. The chat's danger line and
+    /// `refreshPolicy` last read it. The composer's agent pill and
     /// `editor_status` show it.
     bypass_shown: std.atomic.Value(bool) = .init(false),
+    /// **The running CLI was started in its no-ask mode**, so it asks the
+    /// approve bridge nothing: what a plan or Explain turn refuses is refused
+    /// by the hooks (`refusesOwnTool`). Kept apart from `bypass_shown`, which
+    /// a Turn off clears while that CLI still runs its turn.
+    cli_asks_nothing: std.atomic.Value(bool) = .init(false),
     /// The store's answer for this project as last read (`refreshPolicy`):
     /// the switch and every tool the person always denies, for the engine's
     /// door (`toolGate`) and the next spawn. Guarded by `approvals_mutex`.
@@ -546,12 +553,12 @@ pub const AgentSession = struct {
     }
 
     /// **Whether every permission prompt is skipped in this project now**
-    ///  — what the chat's danger line and `editor_status` say.
+    ///  — what the composer's agent pill and `editor_status` say.
     pub fn bypassOn(self: *const AgentSession) bool {
         return self.bypass_shown.load(.acquire);
     }
 
-    /// **Turn off** (the chat's danger line): this run's flag and the
+    /// **Turn off** (the agent picker's Ask first): this run's flag and the
     /// project's switch both. The next prompt asks; a running CLI started in
     /// its no-ask mode is restarted on its conversation once its turn ends
     /// (`followPermissions`).
@@ -942,7 +949,18 @@ pub const AgentSession = struct {
         }
     };
 
-    /// What the title bar names: the model the CLI reported, or — between a
+    /// **The model as the editor names it** ("Opus 5.6"): `titleModel` through
+    /// the CLI's own list (`ModelList.nameOf`); with neither a report nor a
+    /// pick, what the list says its default runs. Null when none is known. In
+    /// `buffer`, or borrowed until the list or the model changes: use it
+    /// within the frame.
+    pub fn modelName(self: *const AgentSession, buffer: []u8) ?[]const u8 {
+        const list = self.modelList();
+        const slug = self.titleModel() orelse return list.defaultName(buffer);
+        return list.nameOf(buffer, slug);
+    }
+
+    /// The slug behind `modelName`: the model the CLI reported, or — between a
     /// pick and the `init` that confirms it — the model that was picked.
     /// Null when neither is known (the CLI's default, before its first `init`).
     pub fn titleModel(self: *const AgentSession) ?[]const u8 {
@@ -1091,7 +1109,7 @@ pub const AgentSession = struct {
         try self.spawn();
     }
 
-    /// **Follow the person's compaction window** (Settings → General → Agent):
+    /// **Follow the person's compaction window** (Settings → Agent):
     /// the next spawn uses `tokens`, and a running CLI that is not in
     /// a turn (`busy`) is restarted on its own conversation at once, the way
     /// the model picker restarts it. The shell calls this every frame with
@@ -1185,6 +1203,7 @@ pub const AgentSession = struct {
             .project_settings = config.project_settings,
             .auto_compact_tokens = self.auto_compact_tokens,
         } else null);
+        self.cli_asks_nothing.store(skip, .release);
         try self.agentHost().spawn(config);
         self.spawned_auto_compact = self.auto_compact_tokens;
         self.spawned_policy = self.policySignature();
@@ -1271,7 +1290,7 @@ pub const AgentSession = struct {
             },
             else => {},
         };
-        if (self.status == .exited and self.resumed and !self.init_seen and !self.resume_retried and !said_why) {
+        if (self.status == .exited and self.resumed and !self.init_seen and !self.resume_retried and !said_why and !self.closing) {
             log.warn("saved agent session could not be resumed (exit {d}); starting a fresh one", .{self.exit_code orelse -1});
             self.resume_retried = true;
             self.forgetSessionId();
@@ -1510,6 +1529,20 @@ pub const AgentSession = struct {
     /// The child is alive.
     pub fn isRunning(self: *AgentSession) bool {
         return self.agentHost().isRunning();
+    }
+
+    /// **The editor is closing**: the CLI is asked to end, its turn with it.
+    /// Never waits; `stopBy` does.
+    pub fn askToStop(self: *AgentSession, turn_running: bool) void {
+        self.closing = true;
+        self.host.askToStop(turn_running);
+    }
+
+    /// Collect the CLI `askToStop` asked, killing it once `grace` is over.
+    pub fn stopBy(self: *AgentSession, grace: agent.process_tree.Grace) void {
+        self.closing = true;
+        self.host.stopBy(grace);
+        if (self.status != .no_cli) self.status = .stopped;
     }
 
     /// End the session (the state file keeps the id for the next open).
@@ -1910,8 +1943,25 @@ pub const AgentSession = struct {
     /// **Serve Claude Code's subagents as lanes** through `hooks` (null: no
     /// more). Takes effect at the next spawn (`claudeLanes`).
     pub fn useLaneHooks(self: *AgentSession, hooks: ?*lane_hooks.Hooks) void {
+        if (self.lane_hooks) |old| old.turn_gate = null;
         self.lane_hooks = hooks;
+        if (hooks) |now| now.turn_gate = .{ .ctx = self, .refuses = refusesOwnTool };
     }
+
+    /// Why the running turn refuses the CLI's own `Edit`, `Write`, `Bash`… on
+    /// the main copy, or null. Only for a CLI in its no-ask mode: any other
+    /// asks the approve bridge, which refuses them there (`answerApproval`)
+    /// and lets the shell commands the CLI knows only read run. Any thread.
+    fn refusesOwnTool(ctx: *anyopaque) ?[]const u8 {
+        const self: *AgentSession = @ptrCast(@alignCast(ctx));
+        if (!self.cli_asks_nothing.load(.acquire) or !self.read_only_turn.load(.acquire)) return null;
+        return if (self.plan_turn.load(.acquire)) plan_turn_refusal else explain_turn_refusal;
+    }
+
+    /// What the agent reads when a plan turn refuses one of its own tools.
+    pub const plan_turn_refusal = "this is a plan turn: nothing may change in the main copy until the person approves your plan. Read with Read, Glob, Grep and zigame's own tools (no shell now), then finish the plan and call ExitPlanMode with it";
+    /// The same in an Explain turn.
+    pub const explain_turn_refusal = "this is a read-only turn (Explain): nothing may be changed in the main copy. Read with Read, Glob, Grep and zigame's own tools (no shell now) and answer from that";
 
     /// The hooks' address on the MCP server `mcp_url` names: its origin, then
     /// `/hooks/` (`mcp/server.zig`).
@@ -2183,8 +2233,8 @@ pub fn renderSystemPrompt(allocator: Allocator, project_name: []const u8) Alloca
         \\- After a visual change, look before you describe it: a `screenshot`, or one `play_look`
         \\  to press, play and picture many moments.
         \\- Before saying you are done, call `check` and fix what it reports.
-        \\- End substantive work with `checkpoint` (a one-line summary): it saves and commits the
-        \\  scene, which the editor's Undo reverts; nothing is on disk until then.
+        \\- End real work with `checkpoint`: a one-line summary, your best screenshot as `picture`.
+        \\  It saves and commits the scene (Undo reverts it); nothing is on disk before.
         \\- Keep replies short, leading with what changed; the chat pane is narrow.
         \\
         \\## A first idea for a game: a first look in minutes, then ask

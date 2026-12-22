@@ -38,6 +38,7 @@ it is never "latest"), or from a community mirror.
 2. Write it to `.zigversion`, and the SHA-256 of its Linux, Windows and macOS archives to
    `tools/zig_sums.txt`: CI and `tools/zig_bump.sh` take them from any mirror by that. Update
    `minimum_zig_version` in every `build.zig.zon` in the tree only if it names a specific dev build.
+   dvui-ds keeps the same version and sums in its own `.zigversion` and `.github/zig_sums.txt`.
 3. **Refresh dependency hashes.** A Zig bump changes package hashes. Run the build; on
    `error: hash mismatch: manifest declares X but the fetched package has Y`, write Y into
    the named `build.zig.zon`, rerun, repeat until clean. Loop that does it (Git Bash):

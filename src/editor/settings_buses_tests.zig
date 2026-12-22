@@ -7,6 +7,8 @@ const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const settings_sheet = @import("settings_sheet.zig");
+const reachPage = @import("settings_pages_tests.zig").reachPage;
+const catalog = @import("settings_catalog.zig");
 const input_sheet = @import("input_sheet.zig");
 const harness_mod = @import("pane_test_harness.zig");
 const preview_pane_mod = @import("preview_pane.zig");
@@ -167,8 +169,9 @@ test "the sheet lists every bus the mixer has, master first" {
     fixture.preview.openSettings();
     try fixture.settle(6);
     try expect(fixture.tagged(settings_sheet.sheet_tag) != null);
-    try expect(fixture.tagged(settings_sheet.first_bus_tag) != null);
     try expect(fixture.tagged(settings_sheet.transparency_tag) != null);
+    try clickSettings(&harness, &fixture, "settings.audio-tab");
+    try expect(fixture.tagged(settings_sheet.first_bus_tag) != null);
 
     const list = fixture.preview.settings_sheet.slice();
     try expect(list.len >= 4);
@@ -223,8 +226,8 @@ test "dragging a bus slider writes through set_bus_volume" {
     try fixture.settle(6);
     fixture.preview.openSettings();
     try fixture.settle(6);
-    // The mix sits under Appearance, Snapping and signing: wheel it into view.
-    try harness.wheelIntoView(&fixture, settings_sheet.sheet_tag, settings_sheet.first_bus_tag, 64);
+    try clickSettings(&harness, &fixture, "settings.audio-tab");
+    try harness.wheelIntoView(&fixture, "audio.viewport", settings_sheet.first_bus_tag, 0);
 
     const before = try fixture.busVolume("master");
     const found = fixture.tagged(settings_sheet.first_bus_tag) orelse return error.NoSlider;
@@ -395,10 +398,10 @@ test "project metadata editor validates saves resets and preserves the window dr
         try expectEqualStrings("Moon Studio", saved.author);
         try expectEqualStrings("assets/icon.png", saved.icon);
         try fixture.settle(24);
-        if (index > 0) try fixtures.blessTagged(&harness, &fixture, if (index == 1) "settings_metadata@1.75" else "settings_metadata_compact@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "metadata_settings_page.zig" }, 0);
-        try clickSettings(&harness, &fixture, "metadata.back");
+        if (index > 0) try fixtures.blessTagged(&harness, &fixture, if (index == 1) "settings_metadata@1.75" else "settings_metadata_compact@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
+        try clickSettings(&harness, &fixture, "settings.window-tab");
         try expect(fixture.tagged("settings.window.title") != null);
-        try expectEqualStrings("Unsaved window title", std.mem.sliceTo(&fixture.preview.settings_sheet.window_title, 0));
+        try expectEqualStrings("Unsaved window title", std.mem.sliceTo(&fixture.preview.settings_sheet.window_page.title, 0));
         try clickSettings(&harness, &fixture, "settings.metadata.open");
         try clickSettings(&harness, &fixture, "metadata.reset");
         try expectEqualStrings("Moon Studio", fixture.session.project.manifest().author.?);
@@ -444,7 +447,7 @@ test "project rendering settings editor applies valid drafts and resets through 
         try expectEqualStrings("reinhard", @tagName(post.tonemap));
         try expectEqual(@as(usize, 1), fixture.preview.direct_edits.count());
         try fixture.settle(24);
-        if (scale == 1.75) try fixtures.blessTagged(&harness, &fixture, "settings_rendering@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "rendering_settings_page.zig" }, 0);
+        if (scale == 1.75) try fixtures.blessTagged(&harness, &fixture, "settings_rendering@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
         try clickSettings(&harness, &fixture, "rendering.enabled");
         try clickSettings(&harness, &fixture, "rendering.apply");
         const disabled = fixture.session.project.manifest().rendering.?.post_process.?;
@@ -490,7 +493,7 @@ test "project rendering settings editor reaches the last controls at compact 175
     try expect(saved.fxaa);
     try expect(fixture.tagged("rendering.apply").?.visible);
     try fixture.settle(24);
-    try fixtures.blessTagged(&harness, &fixture, "settings_rendering_compact@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "rendering_settings_page.zig" }, 0);
+    try fixtures.blessTagged(&harness, &fixture, "settings_rendering_compact@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
 }
 
 test "project rendering settings editor keeps the saved effects it has no row for" {
@@ -592,7 +595,7 @@ test "project audio settings reach the ninth bus in a compact editor at 175 perc
     try expectEqual(@as(?f32, 0.5), fixture.session.audio.?.busVolume("d"));
     try expect(fixture.tagged("audio.apply").?.visible);
     try fixture.settle(24);
-    try fixtures.blessTagged(&harness, &fixture, "settings_audio_compact@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "audio_settings_page.zig" }, 0);
+    try fixtures.blessTagged(&harness, &fixture, "settings_audio_compact@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
 }
 
 test "project audio settings fixture shows saved starting gains at 175 percent" {
@@ -608,7 +611,7 @@ test "project audio settings fixture shows saved starting gains at 175 percent" 
     try fixture.settle(6);
     try clickSettings(&harness, &fixture, "settings.audio-tab");
     try fixture.settle(24);
-    try fixtures.blessTagged(&harness, &fixture, "settings_audio@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "audio_settings_page.zig" }, 0);
+    try fixtures.blessTagged(&harness, &fixture, "settings_audio@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
 }
 
 test "project physics settings can be authored through the sheet and collision matrix" {
@@ -679,7 +682,7 @@ test "project physics settings fit a compact editor at 175 percent" {
     try fixture.settle(12);
     try clickSettings(&harness, &fixture, "settings.physics-tab");
     try fixture.settle(24);
-    try fixtures.blessTagged(&harness, &fixture, "settings_physics_compact@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "physics_settings_page.zig" }, 0);
+    try fixtures.blessTagged(&harness, &fixture, "settings_physics_compact@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
 }
 
 test "project physics settings reach the last row and column of a sixteen-layer matrix" {
@@ -751,7 +754,7 @@ test "project physics settings collision matrix fixture at 175 percent" {
     try clickSettings(&harness, &fixture, "settings.physics-tab");
     try clickSettings(&harness, &fixture, "physics.layers");
     try fixture.settle(24);
-    try fixtures.blessTagged(&harness, &fixture, "settings_collision@1.75", settings_sheet.sheet_tag, 8, &.{ "settings_sheet.zig", "physics_settings_page.zig" }, 0);
+    try fixtures.blessTagged(&harness, &fixture, "settings_collision@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
 }
 
 test "window settings can be edited by pointer and keyboard without saving invalid drafts" {
@@ -798,7 +801,31 @@ test "window settings can be edited by pointer and keyboard without saving inval
     }
 }
 
+/// Wheels the open page to `tag`, from its top, as a person looks for a control
+/// that is not on screen.
+fn reveal(harness: *Harness, fixture: *Fixture, tag: []const u8) !void {
+    for ([_][]const u8{ "window.viewport", "metadata.viewport", "rendering.viewport", "physics.viewport", "audio.viewport" }) |viewport| {
+        const outer = fixture.tagged(viewport) orelse continue;
+        const found = fixture.tagged(tag) orelse return;
+        const middle = found.rect.center().y;
+        // Under the page: its footer.
+        if (found.rect.y >= outer.rect.y + outer.rect.h and found.visible) return;
+        if (found.visible and middle > outer.rect.y and middle < outer.rect.y + outer.rect.h) return;
+        for (0..12) |_| {
+            try harness.open();
+            errdefer if (harness.encoder != null) harness.close() catch {};
+            try harness.moveTo(outer.rect.center().x, outer.rect.center().y);
+            try harness.wheel(160);
+            fixture.draw();
+            try harness.close();
+        }
+        return harness.wheelIntoView(fixture, viewport, tag, 0);
+    }
+}
+
 fn clickSettings(harness: *Harness, fixture: *Fixture, tag: []const u8) !void {
+    try reachPage(harness, fixture, tag);
+    try reveal(harness, fixture, tag);
     try harness.open();
     errdefer if (harness.encoder != null) harness.close() catch {};
     try harness.moveToTag(tag);
@@ -824,7 +851,7 @@ test "window settings fit a compact editor at 175 percent" {
     try fixture.settle(12);
     try clickSettings(&harness, &fixture, "settings.window-tab");
     try fixture.settle(24);
-    try fixtures.blessTagged(&harness, &fixture, "settings_window_compact@1.75", settings_sheet.sheet_tag, 8, &.{"settings_sheet.zig"}, 0);
+    try fixtures.blessTagged(&harness, &fixture, "settings_window_compact@1.75", settings_sheet.sheet_tag, 8, &settings_sheet.source_files, 0);
     try clickSettings(&harness, &fixture, "settings.window.fullscreen");
     try clickSettings(&harness, &fixture, "settings.window.vsync");
     try clickSettings(&harness, &fixture, "settings.window.apply");
@@ -854,21 +881,9 @@ fn textStart(dump: anytype, text: []const u8) ?f32 {
     return null;
 }
 
-test "every settings page's labels start on the sheet's text column, at 1.0 and 1.75" {
-    // Found by the Phase 12 live drive (2026-09-25): switching from Game to
-    // Physics moved the text column 11 px left at 175 %, because the Physics,
-    // Audio, Rendering and Snap pages drew their labels with dvui's label
-    // inset zeroed while the Game page and every page's own status line kept
-    // it. Each label here must start where the sheet's title does.
-    const Page = struct { tab: []const u8, labels: []const []const u8 };
-    const pages = [_]Page{
-        .{ .tab = "settings.window-tab", .labels = &.{ "Title", "Size" } },
-        .{ .tab = "settings.physics-tab", .labels = &.{ "Mode", "Gravity (m/s²)" } },
-        .{ .tab = "settings.audio-tab", .labels = &.{"Starting volumes"} },
-        .{ .tab = "settings.rendering-tab", .labels = &.{ "Tone mapping", "Exposure (EV)" } },
-        // Not General: it is sections (a heading, its rows indented under
-        // it), not a form of labelled rows.
-    };
+test "every setting's name starts on one text column, on every page, at 1.0 and 1.75" {
+    // Switching from one page to another must not move the column the eye reads
+    // down: each page had drawn its labels with an inset of its own.
     for ([_]f32{ 1, 1.75 }) |scale| {
         var harness = try harness_mod.openShared(allocator, 2560, 1440);
         defer harness.deinit();
@@ -878,39 +893,37 @@ test "every settings page's labels start on the sheet's text column, at 1.0 and 
         try fixture.settle(12);
         fixture.preview.openSettings();
         try fixture.settle(12);
+        var column: ?f32 = null;
         var misplaced: usize = 0;
-        for (pages) |page| {
-            try clickSettings(&harness, &fixture, page.tab);
+        for (std.enums.values(settings_sheet.Page)) |page| {
+            // The binding editor is a table of its own.
+            if (page == .input) continue;
+            try clickSettings(&harness, &fixture, page.tag());
             try fixture.settle(6);
-            misplaced += try expectOnTitleColumn(&harness, &fixture, scale, page.tab, page.labels);
+            var lint = try harness.lintUi(&fixture, allocator);
+            defer lint.findings.deinit();
+            defer lint.dump.deinit();
+            var found: usize = 0;
+            for (std.enums.values(catalog.Setting)) |setting| {
+                // Its row is named by the version, and its name is on the button.
+                if (setting == .check_now) continue;
+                const info = setting.info();
+                if (info.page != page) continue;
+                const start = textStart(&lint.dump, info.name) orelse continue;
+                found += 1;
+                const wanted = column orelse start;
+                column = wanted;
+                if (@abs(start - wanted) <= 0.5) continue;
+                std.debug.print("@{d} {s}: \"{s}\" starts at {d:.2}, the others at {d:.2}\n", .{ scale, @tagName(page), info.name, start, wanted });
+                misplaced += 1;
+            }
+            if (found == 0) {
+                std.debug.print("@{d} {s}: none of its settings' names is on the page\n", .{ scale, @tagName(page) });
+                misplaced += 1;
+            }
         }
-        // General → Snapping…, a sub-page with its own labels.
-        try clickSettings(&harness, &fixture, "settings.general-tab");
-        try clickSettings(&harness, &fixture, @import("snap_settings_page.zig").open_tag);
-        try fixture.settle(6);
-        misplaced += try expectOnTitleColumn(&harness, &fixture, scale, "snap page", &.{ "Grid (m)", "Scale step" });
         try expectEqual(@as(usize, 0), misplaced);
     }
-}
-
-/// How many of `labels` do not start on the sheet title's text column.
-fn expectOnTitleColumn(harness: *Harness, fixture: *Fixture, scale: f32, page: []const u8, labels: []const []const u8) !usize {
-    var lint = try harness.lintUi(fixture, allocator);
-    defer lint.findings.deinit();
-    defer lint.dump.deinit();
-    const column = textStart(&lint.dump, "Settings") orelse return error.NoTitle;
-    var misplaced: usize = 0;
-    for (labels) |text| {
-        const start = textStart(&lint.dump, text) orelse {
-            std.debug.print("@{d} {s}: no label \"{s}\"\n", .{ scale, page, text });
-            return error.NoLabel;
-        };
-        if (@abs(start - column) > 0.5) {
-            std.debug.print("@{d} {s}: \"{s}\" starts at {d:.2}, the title's text at {d:.2}\n", .{ scale, page, text, start, column });
-            misplaced += 1;
-        }
-    }
-    return misplaced;
 }
 
 test "the /settings sheet, at 175 %" {
@@ -929,7 +942,7 @@ test "the /settings sheet, at 175 %" {
         "settings_sheet@1.75",
         settings_sheet.sheet_tag,
         8,
-        &.{"settings_sheet.zig"},
+        &settings_sheet.source_files,
         0,
     );
 }

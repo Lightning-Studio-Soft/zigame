@@ -10,7 +10,7 @@
 //!   * **Targets** — Windows (the single `.exe`), Installer, Linux, macOS; a
 //!     toggle writes `publish.targets` (one direct edit), and a target this
 //!     machine cannot build says why;
-//!   * **Icon** — the project's icon (from `/settings` → Game → Project
+//!   * **Icon** — the project's icon (from Settings → Project
 //!     details) as the `.exe` and the window will carry it;
 //!   * **itch.io** — the page, `user/game`, saved with its own button;
 //!   * **Changes** — the changelog this release will carry: the checkpoint
@@ -52,6 +52,7 @@ const builtin = @import("builtin");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
 const layout = @import("layout.zig");
+const reveal_mod = @import("reveal.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const drawer = @import("inspect_drawer.zig");
 const api = @import("../ops/api.zig");
@@ -59,8 +60,6 @@ const Session = @import("../ops/ops.zig").Session;
 const publish_settings = @import("../project/publish_settings.zig");
 const icon_mod = @import("../project/icon.zig");
 const icon_formats = @import("../package/icon_formats.zig");
-const blocking_io = @import("../util/blocking_io.zig");
-const program_path = @import("../util/program_path.zig");
 const signing = @import("../package/signing.zig");
 const publish_ops = @import("../ops/publish_ops.zig");
 const thumbnail = @import("thumbnail.zig");
@@ -734,28 +733,7 @@ pub const PublishSheet = struct {
             Recorder.keep(&recorder.revealed_buffer, &recorder.revealed_len, path);
             return;
         }
-        const argv: []const []const u8 = switch (builtin.os.tag) {
-            .windows => &.{ "explorer.exe", "/select,", path },
-            .macos => &.{ "open", "-R", path },
-            else => &.{ "xdg-open", std.fs.path.dirname(path) orelse "." },
-        };
-        // The file manager from PATH, never from the working directory (which
-        // may be the project: util/program_path.zig).
-        const program = (program_path.find(std.heap.page_allocator, blocking_io.io(), argv[0]) catch null) orelse {
-            log.warn("reveal {s}: {s} is not on PATH", .{ path, argv[0] });
-            return;
-        };
-        defer std.heap.page_allocator.free(program);
-        var resolved_buffer: [3][]const u8 = undefined;
-        const resolved = resolved_buffer[0..argv.len];
-        @memcpy(resolved, argv);
-        resolved[0] = program;
-        const finished = std.process.run(std.heap.page_allocator, blocking_io.io(), .{ .argv = resolved }) catch |err| {
-            log.warn("reveal {s}: {s}", .{ path, @errorName(err) });
-            return;
-        };
-        std.heap.page_allocator.free(finished.stdout);
-        std.heap.page_allocator.free(finished.stderr);
+        reveal_mod.show(path, null);
     }
 
     fn copyPath(self: *PublishSheet, path: []const u8) void {
@@ -983,7 +961,7 @@ pub const PublishSheet = struct {
             else if (plan.icon.len > 0)
                 plan.icon
             else
-                "The engine's own. Set yours in /settings → Game → Project details.";
+                "The engine's own. Set yours in Settings → Project details.";
             wrapped(@src(), 0, icon_text, if (plan.icon_problem.len > 0) theme.destructive else theme_dvui.onGlass(.muted), null);
         }
 

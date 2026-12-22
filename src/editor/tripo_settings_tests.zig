@@ -1,10 +1,10 @@
-//! **Settings → General → Tripo account…** (D44 → 1, Proposed: the key is
+//! **Settings → Art tools** (D44 → 1, Proposed: the key is
 //! "set from Settings or the CLI, never read or set by the agent";
 //! docs/ASSETS.md → "Tripo"), through the real preview pane with a real
 //! synthetic mouse and keyboard. Every key file is in the test's sandbox
 //! (`Session.tripo_host.key_file`), never the person's own `tripo.json`:
 //!
-//! 1. General says whether the account is linked; the page links it through
+//! 1. Art tools says whether the account is linked; the page links it through
 //!    a field that draws a dot per character, refuses what is not one key in
 //!    `tripo.key.clean`'s words, forgets it, and wipes what was typed after a
 //!    save, a refusal, leaving the page and closing the sheet. The key is in
@@ -44,7 +44,7 @@ const expectEqualStrings = std.testing.expectEqualStrings;
 const secret = "tsk_Zq7UnseenKeyValue42";
 const secret_piece = "Zq7Unseen";
 
-test "Settings > General > Tripo links the person's key through a hidden field, refuses what is not one, forgets it, and wipes what was typed, at 1.0, 1.5, 1.75 and 2.0" {
+test "Settings > Art tools > Tripo links the person's key through a hidden field, refuses what is not one, forgets it, and wipes what was typed, at 1.0, 1.5, 1.75 and 2.0" {
     for ([_]f32{ 1, 1.5, 1.75, 2 }) |scale| {
         var harness = try harness_mod.openShared(allocator, @intFromFloat(1280 * scale), @intFromFloat(900 * scale));
         defer harness.deinit();
@@ -56,14 +56,10 @@ test "Settings > General > Tripo links the person's key through a hidden field, 
         fixture.preview.openSettings();
         try fixture.settle(6);
 
-        // General says it is not linked; its row lints clean.
-        try expectEqualStrings("Not linked", page_mod.summary(fixture.page()));
-        try fixture.reveal(page_mod.open_tag);
-        try fixture.settle(4);
-        try fixture.expectCleanLint(scale, "settings_sheet.zig");
-
         // The page: not set, kept in the sandbox's file, no field yet.
+        try expectEqualStrings("Not linked", page_mod.summary(fixture.page()));
         try fixture.click(page_mod.open_tag);
+        try fixture.expectCleanLint(scale);
         try expect(fixture.tagged(page_mod.status_tag) != null);
         try expectEqual(page_mod.State.not_set, fixture.page().state);
         try expectEqualStrings(fixture.key_file, fixture.page().path.?);
@@ -87,7 +83,7 @@ test "Settings > General > Tripo links the person's key through a hidden field, 
         try fixture.type_(page_mod.field_tag, secret);
         try expect(fixture.page().holdsTyped());
         try fixture.expectNoKeyInDump(true);
-        try fixture.expectCleanLint(scale, "tripo_settings_page.zig");
+        try fixture.expectCleanLint(scale);
 
         // Enter keeps it: the person's file, nothing in the project, no
         // checkpoint, and the typed bytes wiped.
@@ -104,21 +100,14 @@ test "Settings > General > Tripo links the person's key through a hidden field, 
         try expect(!fixture.session.project.exists("tripo.json"));
         try expectEqual(@as(usize, 0), fixture.preview.direct_edits.count());
         try fixture.expectNoKeyInDump(false);
-        try fixture.expectCleanLint(scale, "tripo_settings_page.zig");
-
-        // Back: General says it is linked.
-        try fixture.click(page_mod.back_tag);
+        try fixture.expectCleanLint(scale);
         try expectEqualStrings("Linked on this computer", page_mod.summary(fixture.page()));
-        try fixture.reveal(page_mod.open_tag);
-        try fixture.settle(4);
-        try fixture.expectCleanLint(scale, "settings_sheet.zig");
 
-        // Typed, then the page left by General's tab or the sheet closed by
-        // Esc: what was typed goes at once, and nothing was saved.
-        try fixture.click(page_mod.open_tag);
+        // Typed, then the page left for another or the sheet closed by Esc:
+        // what was typed goes at once, and nothing was saved.
         try fixture.click(page_mod.link_tag);
         try fixture.type_(page_mod.field_tag, "tsk_left_behind");
-        try fixture.click("settings.general-tab");
+        try fixture.click("settings.appearance-tab");
         try expect(!fixture.page().holdsTyped());
         try fixture.click(page_mod.open_tag);
         try fixture.click(page_mod.link_tag);
@@ -133,7 +122,7 @@ test "Settings > General > Tripo links the person's key through a hidden field, 
         }
 
         // The sheet opens again where it was, the field closed. Forget the
-        // key: the file goes, and General says so.
+        // key: the file goes, and the page says so.
         fixture.preview.openSettings();
         try fixture.settle(6);
         try expect(fixture.tagged(page_mod.forget_tag) != null);
@@ -141,12 +130,11 @@ test "Settings > General > Tripo links the person's key through a hidden field, 
         try fixture.click(page_mod.forget_tag);
         try expect(!fixture.keyFileExists());
         try expectEqual(page_mod.State.not_set, fixture.page().state);
-        try fixture.click(page_mod.back_tag);
         try expectEqualStrings("Not linked", page_mod.summary(fixture.page()));
     }
 }
 
-test "Settings > General > Tripo in a test build that names no key file reads nothing of the person's, and says what a file zigame did not write is" {
+test "Settings > Art tools > Tripo in a test build that names no key file reads nothing of the person's, and says what a file zigame did not write is" {
     {
         var harness = try harness_mod.openShared(allocator, 1280, 900);
         defer harness.deinit();
@@ -184,7 +172,7 @@ test "Settings > General > Tripo in a test build that names no key file reads no
     }
 }
 
-test "Settings > General > Tripo: no tool, / command or person-only op reaches the key" {
+test "Settings > Art tools > Tripo: no tool, / command or person-only op reaches the key" {
     // The page calls `tripo.key` as the CLI does; there is no op behind it,
     // because a person-only op must have a `/` door (`slash_commands_tests`)
     // and a `/` command would put the key in the chat.
@@ -295,8 +283,7 @@ const Fixture = struct {
         return self.harness.window().tags.get(name);
     }
 
-    /// Wheel General down until `tag` is on screen (Tripo is its last
-    /// section).
+    /// Wheel the page down until `tag` is on screen.
     fn reveal(self: *Fixture, tag: []const u8) !void {
         for (0..60) |_| {
             if (self.tagged(tag)) |found| if (found.visible) return;
@@ -379,19 +366,19 @@ const Fixture = struct {
     /// No layout finding in `file` in this frame, and no sentence or button
     /// caption it draws on screen cut short (`ui_lint.wordsCut`, the rule every
     /// blessed surface is held to).
-    fn expectCleanLint(self: *Fixture, scale: f32, file: []const u8) !void {
+    fn expectCleanLint(self: *Fixture, scale: f32) !void {
         var lint = try self.harness.lintUi(self, allocator);
         defer lint.dump.deinit();
         defer lint.findings.deinit();
         var ours: usize = 0;
         for (lint.findings.items) |finding| {
-            if (!std.mem.endsWith(u8, finding.src_file, file)) continue;
+            if (!settings_sheet.isOwnSource(finding.src_file)) continue;
             std.debug.print("tripo settings lint @{d}: {s}:{d}: {s}: {s}\n", .{ scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
             ours += 1;
         }
         const widgets = lint.dump.frame.widgets;
         for (widgets) |*widget| {
-            if (!widget.visible or !std.mem.endsWith(u8, widget.src_file, file)) continue;
+            if (!widget.visible or !settings_sheet.isOwnSource(widget.src_file)) continue;
             const cut = ui_lint.wordsCut(widgets, widget);
             if (cut == 0) continue;
             std.debug.print("tripo settings @{d}: \"{s}\" at {s}:{d} is cut by {d:.2} px\n", .{ scale, widget.text[0..@min(widget.text.len, 60)], widget.src_file, widget.src_line, cut });

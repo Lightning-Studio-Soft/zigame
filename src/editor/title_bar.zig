@@ -17,6 +17,7 @@ const ds = @import("dvui_ds");
 const Context = @import("context.zig").Context;
 const layout = @import("layout.zig");
 const platform = @import("../platform/window_sdl3.zig");
+const shortcuts = @import("shortcuts.zig");
 const host_look = @import("host_look.zig");
 const window_corners = @import("../gpu/window_corners.zig");
 
@@ -179,6 +180,18 @@ pub fn draw(ctx: *Context, subject: []const u8, captions: []const Caption) void 
         wrap.deinit();
     }
 
+    // **Settings**: beside the window's own buttons, on every screen that has
+    // this bar. What a press does is the screen's (`takeSettingsPress`).
+    {
+        const wrap = dvui.box(@src(), .{ .dir = .horizontal }, .{ .gravity_y = 0.5 });
+        defer wrap.deinit();
+        if (ds.iconButton(@src(), "settings", ds.icons.settings).tag(settings_tag).draw()) settings_pressed = true;
+        var chord_buffer: [32]u8 = undefined;
+        var tip_buffer: [64]u8 = undefined;
+        const chord = shortcuts.chordText(&chord_buffer, .toggle_settings);
+        ds.tooltip(@src(), wrap.data().borderRectScale().r).text(std.fmt.bufPrint(&tip_buffer, "Settings ({s})", .{chord}) catch "Settings").draw();
+    }
+
     // `space_2xs`, not `space_3xs`: 2 px is off the 4 px grid the lint measures
     // sibling gaps against, and a 28 px control in a 63-physical row centres
     // exactly (63 − 49 = 14), so gravity is right here.
@@ -229,6 +242,7 @@ pub fn draw(ctx: *Context, subject: []const u8, captions: []const Caption) void 
         },
     };
     declared.caption = pressable_caption;
+    declared.settings = taggedRect(settings_tag);
     if (ctx.settle_pass) ds.windowChrome.declare(declared.regions());
 }
 
@@ -242,6 +256,17 @@ pub const resize_margin: f32 = 6;
 pub const minimise_tag = "chrome.minimise";
 pub const maximise_tag = "chrome.maximise";
 pub const close_tag = "chrome.close";
+/// The settings button's.
+pub const settings_tag = "chrome.settings";
+
+/// Whether the settings button was pressed since this was last asked: the
+/// screen under the bar opens its Settings.
+pub fn takeSettingsPress() bool {
+    defer settings_pressed = false;
+    return settings_pressed;
+}
+
+var settings_pressed: bool = false;
 
 /// The tag on the room the bar leaves for the OS's window buttons (macOS).
 pub const native_buttons_tag = "chrome.native-buttons";
@@ -265,15 +290,18 @@ pub const Declared = struct {
     resize_margin: f32 = resize_margin,
     /// The pressable caption's rect (`Caption.tag`): one more hole.
     caption: ?dvui.Rect = null,
-    /// `buttons` and `caption` together, as `regions` hands them over.
-    holes: [4]dvui.Rect = @splat(.{}),
+    /// The settings button's rect: a hole on every system.
+    settings: ?dvui.Rect = null,
+    /// `buttons`, `caption` and `settings` together, as `regions` hands them
+    /// over.
+    holes: [5]dvui.Rect = @splat(.{}),
 
     /// The regions as `ds.windowChrome` wants them.
     pub fn regions(self: *Declared) ds.windowChrome.Regions {
         @memcpy(self.holes[0..self.button_count], self.buttons[0..self.button_count]);
         var count = self.button_count;
-        if (self.caption) |rect| {
-            self.holes[count] = rect;
+        for ([_]?dvui.Rect{ self.caption, self.settings }) |hole| {
+            self.holes[count] = hole orelse continue;
             count += 1;
         }
         return .{ .drag = self.drag, .buttons = self.holes[0..count], .resize_margin = self.resize_margin };
@@ -444,5 +472,6 @@ fn taggedRect(name: []const u8) dvui.Rect {
 }
 
 test {
+    _ = @import("settings_button_tests.zig");
     _ = @import("window_corners_tests.zig");
 }

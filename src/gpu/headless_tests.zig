@@ -1,6 +1,7 @@
 const std = @import("std");
 const wgpu = @import("wgpu");
 const headless = @import("headless.zig");
+const device_mod = @import("device.zig");
 const world_renderer = @import("world_renderer.zig");
 const World = @import("../ecs/world.zig").World;
 const components = @import("../components/mod.zig");
@@ -181,6 +182,32 @@ test "ZIGAME_ADAPTER=software puts the shared device on the software adapter, ev
     defer wgpu.wgpuAdapterInfoFreeMembers(info);
     try std.testing.expectEqual(@as(u32, wgpu.WGPUAdapterType_CPU), @as(u32, @intCast(info.adapterType)));
     try std.testing.expect(device.software);
+}
+
+test "a headless device asks for the drivers the window asks for, Vulkan by name first" {
+    // Asked for "any", wgpu takes a graphics card's OpenGL before Mesa's software Vulkan, and OpenGL
+    // cannot run the 3D shaders: on a PC whose card has no Vulkan driver a screenshot or a
+    // recording's video had the texts and a black world, while the editor's own window was right.
+    const vulkan: wgpu.WGPUBackendType = wgpu.WGPUBackendType_Vulkan;
+    const any: wgpu.WGPUBackendType = wgpu.WGPUBackendType_Undefined;
+    var buffer: [4]headless.Ask = undefined;
+    try std.testing.expectEqualSlices(headless.Ask, &.{
+        .{ .backend = vulkan, .fallback = false },
+        .{ .backend = any, .fallback = false },
+        .{ .backend = vulkan, .fallback = true },
+        .{ .backend = any, .fallback = true },
+    }, headless.asks(.any, device_mod.adapterPreference(.linux, null), &buffer));
+    try std.testing.expectEqualSlices(headless.Ask, &.{
+        .{ .backend = vulkan, .fallback = true },
+    }, headless.asks(.software, device_mod.adapterPreference(.linux, "vulkan"), &buffer));
+}
+
+test "drawing with OpenGL is said, because it cannot draw a 3D scene" {
+    try std.testing.expect(device_mod.backendWarning(wgpu.WGPUBackendType_OpenGL) != null);
+    try std.testing.expect(device_mod.backendWarning(wgpu.WGPUBackendType_OpenGLES) != null);
+    for ([_]wgpu.WGPUBackendType{ wgpu.WGPUBackendType_Vulkan, wgpu.WGPUBackendType_D3D12, wgpu.WGPUBackendType_Metal }) |backend| {
+        try std.testing.expectEqual(@as(?[]const u8, null), device_mod.backendWarning(backend));
+    }
 }
 
 test "ZIGAME_ADAPTER: unset is any adapter, a GPU first; software is the fallback alone; anything else is refused" {

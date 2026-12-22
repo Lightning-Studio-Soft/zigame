@@ -222,11 +222,11 @@ pub fn applyLive(self: *ChatPane, agent: *AgentSession, followup: Followup) !voi
             try self.checkAgain(agent);
         } else try self.runSuggestion(action),
         .agent_choice => |choice| try chat_model_picker.apply(self, agent, choice),
+        // During a turn too: it is about the messages sent from now on.
         .toggle_plan_first => {
-            if (self.isBusy()) return;
             self.plan_first = !self.plan_first and agent.capabilities().plan_turns;
             try self.convo.appendSystem(if (self.plan_first)
-                "Plan first: the next message is planned first — nothing changes until you approve the plan."
+                "Plan first is on: the agent plans each message you send, and nothing changes until you approve the plan."
             else
                 "Plan first is off: the next message is done straight away.");
         },

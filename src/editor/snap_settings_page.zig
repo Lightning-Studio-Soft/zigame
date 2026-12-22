@@ -1,12 +1,10 @@
-//! **Settings → General → Snapping…** — the gizmo's snapping steps
+//! **Settings → Snapping** — the gizmo's snapping steps
 //! (`project.json` → `editor.snap`, docs/PROJECT_FORMAT.md → "`editor`"),
 //! drafted and applied through the same `set_snap_settings` op `zigame snap`
 //! and the agent use.
 //!
-//! A sub-page like Game → Project details: it keeps the sheet at six tabs,
-//! holds an independent draft (nothing is written until Apply), explains an
-//! invalid field in place and leaves the file alone, and Back returns to
-//! General with the draft intact. Apply writes only what differs from the
+//! It holds an independent draft (nothing is written until Apply), explains an
+//! invalid field in place and leaves the file alone. Apply writes only what differs from the
 //! engine's defaults — a field put back to its default is written as `null`,
 //! which removes it — so the file lists exactly what the project changed.
 const std = @import("std");
@@ -15,28 +13,27 @@ const std = @import("std");
 const host_look = @import("host_look.zig");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
-const layout = @import("layout.zig");
 const chrome = @import("theme_dvui.zig");
-const drawer = @import("inspect_drawer.zig");
+const rows = @import("settings_rows.zig");
+const Setting = @import("settings_catalog.zig").Setting;
 const model = @import("../project/editor_settings.zig");
 const Session = @import("../ops/ops.zig").Session;
 
-pub const Outcome = enum { none, back, saved };
+pub const Outcome = enum { none, saved };
 
 /// The tags a test clicks and types into.
 pub const open_tag = "settings.snap.open";
 pub const apply_tag = "snap.apply";
 pub const reset_tag = "snap.reset";
-pub const back_tag = "snap.back";
 pub const problem_tag = "snap.problem";
 
 /// One field of the page: which `Snap` field it drafts, what it is called on
 /// screen and the upper bound its explanation quotes.
-const Field = struct { name: []const u8, label: []const u8, tag: []const u8, unit: []const u8, maximum: f32 };
+const Field = struct { name: []const u8, setting: Setting, label: []const u8, tag: []const u8, unit: []const u8, maximum: f32 };
 pub const fields = [_]Field{
-    .{ .name = "grid", .label = "Grid (m)", .tag = "snap.grid", .unit = " m", .maximum = model.Snap.max_grid },
-    .{ .name = "angle_degrees", .label = "Angle (°)", .tag = "snap.angle_degrees", .unit = "°", .maximum = model.Snap.max_angle_degrees },
-    .{ .name = "scale_step", .label = "Scale step", .tag = "snap.scale_step", .unit = "", .maximum = model.Snap.max_scale_step },
+    .{ .name = "grid", .setting = .snap_grid, .label = "Grid (m)", .tag = "snap.grid", .unit = " m", .maximum = model.Snap.max_grid },
+    .{ .name = "angle_degrees", .setting = .snap_angle, .label = "Angle (°)", .tag = "snap.angle_degrees", .unit = "°", .maximum = model.Snap.max_angle_degrees },
+    .{ .name = "scale_step", .setting = .snap_scale, .label = "Scale step", .tag = "snap.scale_step", .unit = "", .maximum = model.Snap.max_scale_step },
 };
 
 pub const Page = struct {
@@ -44,6 +41,7 @@ pub const Page = struct {
     problem: []const u8 = "",
     problem_buffer: [120]u8 = @splat(0),
     read_ok: bool = false,
+    scroll: dvui.ScrollInfo = .{},
 
     /// Read the saved steps into an independent draft.
     pub fn show(self: *Page, session: *Session, allocator: std.mem.Allocator) void {
@@ -109,72 +107,26 @@ pub const Page = struct {
         return true;
     }
 
-    pub fn draw(self: *Page, session: *Session, rect: dvui.Rect) Outcome {
-        const theme = ds.tokens.current;
+    pub fn draw(self: *Page, session: *Session, height: f32) Outcome {
         {
-            const height = layout.snapDown(@max(40, rect.h - 2 * layout.snap(theme.space_lg) - 2 * layout.snap(layout.control_height) - layout.snap(68)));
-            var viewport = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal, .min_size_content = .{ .h = height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = height }, .tag = "snap.viewport" });
-            defer viewport.deinit();
-            {
-                // A row of a whole-pixel height, so every field row under it
-                // starts on the physical grid at 175 % (`ui_lint` → snapped).
-                var intro = row(@src(), fields.len, 28);
-                defer intro.deinit();
-                // dvui's own label inset, as every label on the sheet: the
-                // text starts on the title's column.
-                dvui.labelNoFmt(@src(), host_look.text("Hold {primary} while dragging a handle to snap to these steps."), .{}, .{
-                    .gravity_y = 0.5,
-                    .font = ds.font(theme.font_size_md),
-                    .color_text = .{ .color = chrome.onGlass(.weak) },
-                });
-            }
+            const body = rows.body(@src(), &self.scroll, height - rows.footerHeight(), "snap.viewport");
+            defer body.end();
+            var card = rows.card(@src(), 0, null);
+            defer card.end();
+            card.note(@src(), 0, host_look.text("Hold {primary} while dragging a handle to snap to these steps."), chrome.onGlass(.weak), null);
             inline for (fields, 0..) |spec, index| {
-                var line = row(@src(), index, 40);
-                defer line.deinit();
-                label(@src(), spec.label);
-                var cell = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .both, .tag = spec.tag });
-                defer cell.deinit();
-                _ = drawer.textFieldEx(@src(), 0xf00 + index, &self.values[index], .{ .fill_cell = true });
+                var line = card.row(@src(), spec.setting, .{});
+                defer line.end();
+                _ = rows.fieldCell(@src(), 0xf00 + index, spec.tag, &self.values[index], .{ .width = rows.number_width });
             }
         }
-        {
-            var status = row(@src(), 0, 28);
-            defer status.deinit();
-            dvui.labelNoFmt(@src(), if (self.problem.len > 0) self.problem else "Saved in project.json; the handles use it at once.", .{}, .{
-                .gravity_y = 0.5,
-                .font = ds.font(theme.font_size_md),
-                .color_text = .{ .color = if (self.problem.len > 0) theme.destructive else chrome.onGlass(.weak) },
-                .tag = if (self.problem.len > 0) problem_tag else null,
-            });
-        }
-        var footer = dvui.box(@src(), .{ .dir = .vertical }, .{ .expand = .horizontal });
-        defer footer.deinit();
-        var buttons = dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .expand = .horizontal, .min_size_content = .{ .h = layout.snap(layout.control_height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(layout.control_height) } });
-        defer buttons.deinit();
-        if (ds.button(@src(), "Apply snapping").tag(apply_tag).disabled(!self.read_ok).variant(.filled).size(.sm).draw() and self.apply(session)) return .saved;
-        ds.spacer(@src());
-        if (ds.button(@src(), "Reset").tag(reset_tag).size(.sm).draw()) self.read(.{});
-        if (ds.button(@src(), "Back").tag(back_tag).size(.sm).draw()) return .back;
+        const footer = rows.footer(@src(), self.problem, problem_tag);
+        defer footer.end();
+        if (ds.button(@src(), "Reset").tag(reset_tag).variant(.ghost).size(.sm).draw()) self.read(.{});
+        if (rows.applyButton(@src(), "Apply", apply_tag, self.read_ok) and self.apply(session)) return .saved;
         return .none;
     }
 };
-
-/// The one-line summary General shows beside the button: what a Ctrl-drag
-/// snaps to right now, from the live manifest.
-pub fn summary(buffer: []u8, snap: model.Snap) []const u8 {
-    return std.fmt.bufPrint(buffer, "{d} m · {d}° · ×{d}", .{ snap.grid, snap.angle_degrees, snap.scale_step }) catch "";
-}
-
-fn row(src: std.builtin.SourceLocation, index: usize, height: f32) *dvui.BoxWidget {
-    return dvui.box(src, .{ .dir = .horizontal }, .{ .id_extra = index, .expand = .horizontal, .min_size_content = .{ .h = layout.snap(height) }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.snap(height) } });
-}
-
-// With dvui's label inset, so the text starts on the sheet title's column like every
-// other page's ("every settings page's labels start on the sheet's text column").
-fn label(src: std.builtin.SourceLocation, text: []const u8) void {
-    const theme = ds.tokens.current;
-    dvui.labelNoFmt(src, text, .{}, .{ .font = ds.font(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .min_size_content = .{ .w = layout.snap(96) }, .max_size_content = .{ .w = layout.snap(96), .h = dvui.max_float_safe }, .gravity_y = 0.5 });
-}
 
 test {
     _ = @import("snap_settings_tests.zig");

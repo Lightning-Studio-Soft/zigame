@@ -22,11 +22,13 @@
 //! (`agent/stdin_writer.zig`), so a line to a child that is not reading yet
 //! never holds the frame.
 const std = @import("std");
+const builtin = @import("builtin");
 const discover = @import("../agent/discover.zig");
 const agent_api = @import("../agent/api.zig");
 const program_path = @import("../util/program_path.zig");
 const blocking_io = @import("../util/blocking_io.zig");
 const StdinWriter = @import("../agent/stdin_writer.zig").StdinWriter;
+const process_tree = @import("../agent/process_tree.zig");
 const log = @import("../util/log.zig").scoped(.chat);
 
 const Allocator = std.mem.Allocator;
@@ -39,12 +41,15 @@ pub const max_lines = 400;
 /// costs a fixed 512 bytes instead of growing the heap for as long as it runs.
 pub const max_line_len = 512;
 
+const is_windows = builtin.os.tag == .windows;
+
 /// How long `stop` waits for the reader threads to see EOF after the child was
 /// killed, before it closes the pipes under them anyway. The child is dead by
 /// then, so this only expires when a **grandchild** inherited the write end
-/// (`npm` on Windows is `npm.cmd` → `cmd.exe` → `node.exe`): closing the read
-/// end is then the only thing that can unblock the reader, and it is what this
-/// code used to do unconditionally, race and all.
+/// (`npm` on Windows is `npm.cmd` → `cmd.exe` → `node.exe`) and the card did
+/// not end it (`StartOptions.whole_tree`). On Windows closing the read end
+/// then unblocks the reader; elsewhere nothing does, and the readers are left
+/// to end alone (`ConsoleProcess.leaveReaders`).
 pub const reader_exit_budget_ms: i64 = 2_000;
 
 /// Longest link a console card keeps (the first `https://…` its output
@@ -65,6 +70,10 @@ pub const StdinMode = enum {
 /// How `ConsoleProcess.startWith` runs its child.
 pub const StartOptions = struct {
     stdin: StdinMode = .ignore,
+    /// Stopping it ends everything it started too (an installer's own
+    /// children). Off for a sign-in, which may have started the person's
+    /// browser.
+    whole_tree: bool = false,
 };
 
 /// Where a console process is in its life.
@@ -119,6 +128,11 @@ pub const ConsoleProcess = struct {
     status: Status = .running,
     exit_code: ?i32 = null,
     child: ?std.process.Child = null,
+    /// What `child` started, when it leads a tree (`StartOptions.whole_tree`).
+    tree: ?process_tree.ProcessTree = null,
+    /// Its readers never saw the end of the pipes: they still use this
+    /// struct, so it is never freed (`leaveReaders`).
+    left_alone: bool = false,
     /// The pipe read ends, moved out of `child` by `terminate` so that
     /// `Child.kill`'s cleanup cannot close them while a reader thread is
     /// blocked inside one; `closePipes` releases them after the join.
@@ -197,11 +211,14 @@ pub const ConsoleProcess = struct {
             .stdout = .pipe,
             .stderr = .pipe,
             .create_no_window = true,
+            .pgid = if (options.whole_tree) process_tree.spawn_pgid else null,
+            .start_suspended = options.whole_tree and process_tree.start_suspended,
         }) catch |err| {
             if (err == error.OutOfMemory) return error.OutOfMemory;
             self.failStart("could not start: {s}", .{@errorName(err)});
             return self;
         };
+        if (options.whole_tree) self.tree = process_tree.ProcessTree.adopt(&child, "a console card's command");
         if (options.stdin == .pipe) if (child.stdin) |stdin| {
             self.stdin_writer = StdinWriter.start(allocator, stdin, "a console card's command") catch {
                 // No reader thread exists yet, so `kill` closing the pipes is safe.
@@ -228,8 +245,7 @@ pub const ConsoleProcess = struct {
             self.stderr_eof = true; // nobody will ever report it
             self.mutex.unlock(self.io);
             self.terminate(&child);
-            self.awaitReaderEof();
-            self.joinReaders();
+            if (self.awaitReaderEof()) self.joinReaders() else self.leaveReaders();
             self.closePipes();
             self.finishWriter();
             self.failStart("could not start a reader thread", .{});
@@ -251,6 +267,7 @@ pub const ConsoleProcess = struct {
     /// reader threads. Safe to call on a process that already exited.
     pub fn destroy(self: *ConsoleProcess) void {
         self.stop();
+        if (self.left_alone) return;
         self.allocator.free(self.command);
         self.allocator.destroy(self);
     }
@@ -271,7 +288,7 @@ pub const ConsoleProcess = struct {
         self.mutex.unlock(self.io);
         if (was_running) {
             if (self.child) |*child| self.terminate(child);
-            self.awaitReaderEof();
+            if (!self.awaitReaderEof()) self.leaveReaders();
         }
         self.joinReaders();
         self.closePipes();
@@ -298,24 +315,40 @@ pub const ConsoleProcess = struct {
         self.pipes = .{ .stdout = child.stdout, .stderr = child.stderr };
         child.stdout = null;
         child.stderr = null;
+        if (self.tree) |*tree| tree.kill(child, true);
         child.kill(self.io);
+        if (self.tree) |*tree| tree.release();
+    }
+
+    /// **The readers did not see the end of the pipes**: something the
+    /// command started holds them. Closing a pipe ends a read on Windows and
+    /// nowhere else, where joining would wait for that program to end; there
+    /// the threads are left alone, with the pipes and this struct.
+    fn leaveReaders(self: *ConsoleProcess) void {
+        if (is_windows) return self.closePipes();
+        self.left_alone = true;
+        if (self.stdout_thread) |thread| thread.detach();
+        if (self.stderr_thread) |thread| thread.detach();
+        self.stdout_thread = null;
+        self.stderr_thread = null;
+        self.pipes = .{};
     }
 
     /// Wait (bounded by `reader_exit_budget_ms`) for both readers to report
-    /// EOF, so `joinReaders` cannot block behind a read that will never end.
-    fn awaitReaderEof(self: *ConsoleProcess) void {
+    /// EOF, so `joinReaders` cannot block behind a read that will never end;
+    /// false when they did not.
+    fn awaitReaderEof(self: *ConsoleProcess) bool {
         const deadline = nowMs(self.io) + reader_exit_budget_ms;
         while (true) {
             self.mutex.lockUncancelable(self.io);
             const done = self.stdout_eof and self.stderr_eof;
             self.mutex.unlock(self.io);
-            if (done) return;
+            if (done) return true;
             if (nowMs(self.io) >= deadline) {
-                log.warn("a console reader did not end within {d} ms of the kill; closing its pipe under it", .{reader_exit_budget_ms});
-                self.closePipes();
-                return;
+                log.warn("a console reader did not end within {d} ms of the kill: something the command started holds its pipe", .{reader_exit_budget_ms});
+                return false;
             }
-            std.Io.sleep(self.io, .fromMilliseconds(2), .awake) catch return;
+            std.Io.sleep(self.io, .fromMilliseconds(2), .awake) catch return false;
         }
     }
 
@@ -604,6 +637,7 @@ pub const ConsoleProcess = struct {
                     else => -1,
                 };
                 got_code = true;
+                if (self.tree) |*tree| tree.release();
             }
         }
         // Nobody reads its stdin any more: the writer closes it (never waits).
@@ -701,8 +735,9 @@ pub const Probe = struct {
     }
 
     /// Join the thread and free everything. Called on an unanswered probe (a
-    /// pane closing mid-question) this waits for it — the same bounded teardown
-    /// cost as `ConsoleProcess.stop`, at most one `checkSignedIn` timeout.
+    /// pane closing mid-question) this waits for it, at most one
+    /// `checkSignedIn` timeout; an editor that closes has ended the CLI it asks
+    /// by then (`util/child_run.zig`), so the answer is there at once.
     pub fn destroy(self: *Probe) void {
         if (self.thread) |thread| {
             thread.join();

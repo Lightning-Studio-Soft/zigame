@@ -129,6 +129,14 @@ pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
         try json.objectField("debug");
         try json.write(drawn.format(&layer_buffer));
     }
+    // The moment it shows while the game is played, so one picture of a play is
+    // told from the next.
+    if (ctx.ops.getState(ctx.arena, .{})) |state| {
+        if (state.play_state != .stopped) {
+            try json.objectField("frame");
+            try json.write(state.frame);
+        }
+    } else |_| {}
     try json.endObject();
 
     try out.beginObject();

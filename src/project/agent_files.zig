@@ -662,8 +662,8 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\   validates the project, its scenes and assets, script errors from the last play, **and
         \\   runs the play tests in `tests/`**). Anything that moves or reacts is verified first by
         \\   playing it: `play_look` (see "Verify your work").
-        \\5. **Commit with `checkpoint`** and a one-line summary once a step works; the user's
-        \\   Undo reverts checkpoints, so keep them small and frequent.
+        \\5. **Commit with `checkpoint`** when a step works: one-line summary, its best
+        \\   screenshot as `picture`. Do it often: the user's Undo reverts it.
         \\
         \\## How changes persist
         \\

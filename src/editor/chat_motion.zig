@@ -63,6 +63,14 @@ pub const Glide = struct {
 
     pub const duration = seconds(ds.motion.normal);
 
+    /// The whole layout moved by `by` (a row above the view changed): so do
+    /// the two ends of a glide under way, which goes on as it was.
+    pub fn shift(self: *Glide, by: f32) void {
+        if (!self.running) return;
+        self.from += by;
+        self.to += by;
+    }
+
     /// The offset to lay the transcript out at, `now`: `current` is where it
     /// rests, `target` the end it follows, `before` the previous frame's clock.
     pub fn step(self: *Glide, current: f32, target: f32, now: f64, before: f64, reduced: bool) f32 {
@@ -71,7 +79,7 @@ pub const Glide = struct {
             self.to = target;
             return target;
         }
-        if (!self.running or target != self.to) {
+        if (!self.running or @abs(target - self.to) > 0.01) {
             self.from = current;
             self.to = target;
             // From the frame before: the first frame of a glide already
@@ -426,6 +434,8 @@ pub const Motion = struct {
     /// box sizes its children from their last pass), so its end rises by
     /// it as the pill leaves.
     pill_laid: f32 = 0,
+    /// The same of the activity line and the gap over it (`chat_activity.lineHeight`).
+    line_laid: f32 = 0,
     /// Entries the person has seen at the live end: more than this while
     /// they read above them shows the pill.
     seen: usize = 0,
