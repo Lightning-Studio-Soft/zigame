@@ -55,8 +55,7 @@ test "the guide has a recipe for each feature the roadmap names, in order" {
     // the engine's own pieces, then one question.
     // `real_game` next: the full pass, the process every other recipe is a
     // step of (docs/GAME_QUALITY.md, the 2026-10-10 baseline's shortfall 9).
-    // `finished_game` third: what a game played through is made of (the
-    // owner after run 4, 2026-10-14).
+    // `finished_game` third: what a game played through is made of.
     // `art_style` last: the look a person picks by name.
     const keys = [_][]const u8{ "first_look", "real_game", "finished_game", "behaviours", "screens", "prefabs", "animation", "procgen", "landscape", "crowds", "native", "publish", "upgrade", "art", "tripo", "sound", "stylized", "netcode", "fighting", "art_style" };
     // Lengths first: a missing recipe fails here at run time, not as a compile error.

@@ -1,9 +1,6 @@
-//! **Turbo mode: an agent run with no one at the keyboard** (D54 (6) with the
-//! the rule). The
-//! owner: "a game design would already have answers and the agent will decide
-//! the remaining itself, no questions asked on this", and for a bot that builds
-//! games on a stream: "we'd have no approval card in the stream since it's just
-//! the bot, no human".
+//! **Turbo mode: an agent run with no one at the keyboard** (D54 (6)): a game
+//! design already holds the answers and the agent decides the rest itself, or a
+//! bot builds games on a stream, where nobody is there to answer a card.
 //!
 //! This file is the rules, with no editor in it (core tier, no C):
 //!

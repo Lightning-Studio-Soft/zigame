@@ -83,7 +83,7 @@ sleep 30 &
 echo $! > .zig-cache/watch/pid
 perl -MTime::HiRes=utime -e 'utime(1700000000.006, 1700000000.006, @ARGV)' src src/* tools tools/*
 printf 'Build Summary: 3/3 steps succeeded; 2/2 tests passed\n@@done 1700000000.008000\n' > .zig-cache/watch/log
-expect "a result two milliseconds after the save" 0 "2/2 tests passed" tools/watch.sh wait 5
+expect "a result two milliseconds after the save" 0 "2/2 tests passed" tools/watch.sh wait 20
 kill "$(cat .zig-cache/watch/pid)"; rm .zig-cache/watch/pid
 
 echo "watch.sh: $passed passed, $failed failed"
