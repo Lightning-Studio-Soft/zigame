@@ -516,9 +516,55 @@ test "sheet_blur: a change nobody counts is in the blur within a quarter of a se
     try late.expectInBlur(&harness);
 }
 
+test "sheet_blur: what a change brings into view a frame late is in the blur once the view has settled" {
+    // A widget is laid out by the size it had the frame before, so a new one
+    // is there a frame or two after the change the witness told of.
+    theme_dvui.setBackdropCapture(true);
+    defer theme_dvui.setBackdropCapture(null);
+    ds.motion.setReduced(true);
+    defer ds.motion.setReduced(false);
+    var harness = try harness_mod.openShared(allocator, 480, 240);
+    defer harness.deinit();
+    harness.fixed_clock = true;
+    var late: Late = .{};
+    try late.frames(&harness, 40);
+    late.witness += 1;
+    try late.frames(&harness, 1);
+    late.bar = true;
+    // Before that capture has come of age.
+    try late.frames(&harness, of_age - 2);
+    try late.expectInBlur(&harness);
+}
+
+test "sheet_blur: a game playing on a fast screen is blurred once for each change" {
+    // The witness of a playing preview moves with every fourth step of 1/60 s:
+    // nine or ten frames of a 144 Hz screen.
+    theme_dvui.setBackdropCapture(true);
+    defer theme_dvui.setBackdropCapture(null);
+    ds.motion.setReduced(true);
+    defer ds.motion.setReduced(false);
+    var harness = try harness_mod.openShared(allocator, 480, 240);
+    defer harness.deinit();
+    harness.fixed_clock = true;
+    harness.step_ns = std.time.ns_per_s / (2 * 144);
+    var late: Late = .{};
+    try late.frames(&harness, 80);
+    const changes = 8;
+    var captures: usize = 0;
+    for (0..changes) |_| {
+        late.witness += 1;
+        for (0..10) |_| {
+            try late.frames(&harness, 1);
+            captures += @intFromBool(harness.overlay.renderer.uniform_slots_used > 1);
+        }
+    }
+    try std.testing.expectEqual(changes, captures);
+}
+
 /// A white bar on black that is not there at first, behind a scrim.
 const Late = struct {
     bar: bool = false,
+    witness: u64 = 1,
 
     fn frames(self: *Late, harness: *harness_mod.Harness, count: usize) !void {
         for (0..count) |_| {
@@ -543,7 +589,7 @@ const Late = struct {
 
     fn draw(self: *Late) void {
         const area: dvui.Rect = .{ .w = 480, .h = 240 };
-        const scene = glass_capture.begin(ds.glassScene(@src()).witness(1).rect(area));
+        const scene = glass_capture.begin(ds.glassScene(@src()).witness(self.witness).rect(area));
         {
             var page = dvui.box(@src(), .{}, .{ .rect = area, .background = true, .color_fill = .{ .color = .black } });
             defer page.deinit();

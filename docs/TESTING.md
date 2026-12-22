@@ -1742,10 +1742,10 @@ without an open scene, stopped and playing, beside the drawer, over the lanes, a
 leaves almost none; a dim alone leaves more than half. Two scans keep a new sheet from missing it: every
 sheet the pane draws is a `Sheet`, and every glass scene is opened by `glass_capture.zig`.
 
-A blur is drawn again when the scene says it changed, and four times a second besides, for what nobody
-counts (an agent's edit before its checkpoint, a texture that arrives late). The tests count how often a
-still view is, and compare each frame with the one before it: a frame that draws the blur must look like
-one that doesn't, or the window flickers.
+A blur is drawn again when the scene says it changed, once more when the view has settled, and four times
+a second besides, for what nobody counts (an agent's edit before its checkpoint, a texture that arrives
+late). The tests count how often a still view is, and compare each frame with the one before it: a frame
+that draws the blur must look like one that doesn't, or the window flickers.
 
 ### Pictures
 

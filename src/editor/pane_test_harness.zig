@@ -64,6 +64,9 @@ pub const Harness = struct {
     /// `start + N x 1/60 s`. Off by default so an existing test keeps the
     /// timing it was written against; `ui_dump.Run` turns it on.
     fixed_clock: bool = false,
+    /// What that clock moves by from one pass to the next: another screen's
+    /// frame time, set before the first frame.
+    step_ns: i128 = frame_step_ns,
     /// The fixed clock's origin, taken from the platform on the first frame
     /// (dvui promises its frame time never goes backwards).
     clock_start: i128 = 0,
@@ -307,7 +310,7 @@ pub const Harness = struct {
     fn frameTime(self: *Harness) i128 {
         if (!self.fixed_clock) return self.overlay.platform.nanoTime();
         if (self.clock_start == 0) self.clock_start = self.overlay.platform.nanoTime();
-        return self.clock_start + @as(i128, @intCast(self.frame_number)) * frame_step_ns;
+        return self.clock_start + @as(i128, @intCast(self.frame_number)) * self.step_ns;
     }
 
     /// Finish the frame: dvui renders, the pass ends, the queue takes it.

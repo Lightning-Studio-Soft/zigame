@@ -1299,7 +1299,7 @@ pub const PreviewPane = struct {
             // ⚠ **Never under the picture.** The capture taken on the frame the
             // picture arrives can come back without the picture in it; with
             // this fill under it, that capture is a flat wash and every glass
-            // panel hides the scene until something else moves
+            // panel hides the scene until it is taken again
             // (`chrome_tests`: the inspect drawer blurs the picture).
             if (self.texture == null) rect.fill(.{}, .{ .color = .{ .color = theme.surface_0 } });
             if (self.texture) |texture| {
