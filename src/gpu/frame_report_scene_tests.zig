@@ -30,6 +30,13 @@ fn ask(scene: *Scene, frames: u32, width: u32, height: u32) !api.PerfReport {
     return answer;
 }
 
+/// How wide a test's picture is. The processor fills a software adapter's
+/// pixels as well, and a large picture costs more there than what is slow on
+/// purpose. How large it is changes nothing of a script or a shadow.
+fn pictureWidth(scene: *const Scene) u32 {
+    return if (scene.device.software) 320 else 1280;
+}
+
 /// What costs the graphics card the most. In a Debug build the processor
 /// takes longer than any card, and comes first.
 fn dearestOnTheCard(found: *const harness.frame_report.Report) !*const harness.frame_report.Finding {
@@ -49,8 +56,11 @@ test "a real run names a slow script, its entity and its line first" {
         \\  end
         \\end
     );
+    // Its shadow is a picture of its own, however small the other one is.
+    try scene.session.ops().destroy(bindings.findByName(&scene.session.world, "Sun").?);
     const tower = try scene.spawn("Tower", "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cylinder\",\"material\":\"red\"},\"Script\":{\"path\":\"scripts/tower.lua\"}}");
-    const answer = try ask(&scene, 12, 1280, 720);
+    const width = pictureWidth(&scene);
+    const answer = try ask(&scene, 12, width, width / 16 * 9);
     defer answer.deinit();
     const first = answer.report.culprit().?;
     try testing.expectEqual(harness.frame_report.Kind.script, first.kind);
@@ -101,7 +111,8 @@ test "a real run names a light that redraws every shadow first" {
     _ = try scene.spawn("Square", "{\"Transform\":{\"scale\":[20,1,20]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"white\"}}");
     const lamp = try scene.spawn("Street 12", "{\"Transform\":{\"position\":[0,3,16]},\"Light\":{\"kind\":\"point\",\"intensity\":20,\"range\":40,\"cast_shadows\":true},\"Script\":{\"path\":\"scripts/swing.lua\"}}");
     _ = try scene.spawn("Candle", "{\"Transform\":{\"position\":[2,1,0]},\"Light\":{\"kind\":\"point\",\"intensity\":1,\"range\":2,\"cast_shadows\":false}}");
-    const answer = try ask(&scene, 6, 1280, 720);
+    const width = pictureWidth(&scene);
+    const answer = try ask(&scene, 6, width, width / 16 * 9);
     defer answer.deinit();
     const first = try dearestOnTheCard(&answer.report);
     try testing.expectEqual(harness.frame_report.Kind.light, first.kind);
