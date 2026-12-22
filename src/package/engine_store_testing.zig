@@ -7,6 +7,7 @@ const builtin = @import("builtin");
 const runtimes = @import("runtimes.zig");
 const store_mod = @import("engine_store.zig");
 const list_mod = @import("engine_store_list.zig");
+const pins_mod = @import("engine_store_pins.zig");
 const testing = @import("update_engine_testing.zig");
 
 const allocator = std.testing.allocator;
@@ -137,12 +138,22 @@ pub const FakeNet = struct {
     }
 };
 
+/// 1.0.1 runs 1.0.0's projects on `for_target`, but on a CPU with "fast_math".
+pub fn standInOn(comptime for_target: runtimes.Target) []const pins_mod.StandIn {
+    return &.{.{ .version = "1.0.0", .target = for_target, .by = "1.0.1", .needs = &.{ "fast_math", "wide" } }};
+}
+/// What a CPU says of itself, with what `standInOn`'s 1.0.0 needs and without.
+pub const new_cpu = "fpu fast_math sse wide";
+pub const old_cpu = "fpu sse wider fast_math2 wide";
+
 /// A store in a temp folder that knows 1.0.0 by its pin, and what it fetches from.
 pub const Fixture = struct {
     sandbox: Sandbox,
     arena: std.heap.ArenaAllocator,
     public: @import("manifest_sign.zig").PublicText = undefined,
     pins: [1][]const u8 = undefined,
+    /// After `standIn`: 1.0.0's pin and 1.0.1's.
+    both: ?[2][]const u8 = null,
     dir: []const u8 = undefined,
     net: FakeNet = .{},
 
@@ -163,8 +174,25 @@ pub const Fixture = struct {
         self.sandbox.deinit();
     }
 
+    /// From here on 1.0.1 is released too, and runs 1.0.0's projects.
+    pub fn standIn(self: *Fixture) !void {
+        const program = try programOf("1.0.1", target);
+        defer allocator.free(program);
+        self.both = .{ self.pins[0], try pinFor(self.arena.allocator(), "1.0.1", target, program) };
+    }
+
+    /// On a CPU 1.0.0 does not start on, once 1.0.1 stands in for it.
     pub fn store(self: *Fixture) store_mod.Store {
-        return .{ .allocator = allocator, .io = io, .dir = self.dir, .public_key = &self.public, .pins = &self.pins, .target = target };
+        return .{
+            .allocator = allocator,
+            .io = io,
+            .dir = self.dir,
+            .public_key = &self.public,
+            .pins = if (self.both) |*both| both else &self.pins,
+            .stand_ins = if (self.both == null) &.{} else comptime standInOn(target),
+            .target = target,
+            .cpu = old_cpu,
+        };
     }
 
     pub fn fetch(self: *Fixture, version: []const u8) !store_mod.Fetched {

@@ -335,6 +335,19 @@ pub fn scriptScenePathAt(ctx: *anyopaque, index: usize, buffer: []u8) []const u8
     return buffer[0..length];
 }
 
+/// The trace's row for a variable a script or an op wrote (`EventLog.recordWritten`). A word is
+/// told as the word: the event carries only a number.
+fn noteWrittenVariable(self: *Session, event: *const components.GameEvent, name: []const u8) void {
+    var buffer: [96]u8 = undefined;
+    const variable = if (components.variables_mod.tableConst(&self.world)) |table| table.get(event.name()) else null;
+    const word = if (variable) |held| held.kind == .text else false;
+    const value = (if (word)
+        std.fmt.bufPrint(&buffer, "{f}", .{std.json.fmt(variable.?.getText(), .{})})
+    else
+        std.fmt.bufPrint(&buffer, "{d}", .{event.number})) catch "null";
+    self.event_log.recordWritten(event.source, name, event.name(), value);
+}
+
 /// Every event the reactions saw, in the order they saw it: one trace row
 /// (so `zigame events` and `t.events{}` show it) and one delivery to the
 /// Lua bus (so `zigame.on("collect", …)` runs next frame). A `variable`
@@ -349,7 +362,7 @@ fn noteGameEvent(ctx: *anyopaque, event: *const components.GameEvent) void {
     switch (event.kind) {
         .enter => self.event_log.recordFmt(.trigger_enter, event.source, name, "{{\"other\":{d},\"other_name\":{f}}}", .{ event.other, std.json.fmt(self.world.getName(event.other) orelse "", .{}) }),
         .exit => self.event_log.recordFmt(.trigger_exit, event.source, name, "{{\"other\":{d},\"other_name\":{f}}}", .{ event.other, std.json.fmt(self.world.getName(event.other) orelse "", .{}) }),
-        .variable => self.event_log.recordFmt(.variable_changed, event.source, name, "{{\"name\":{f},\"value\":{d}}}", .{ std.json.fmt(event.name(), .{}), event.number }),
+        .variable => if (event.written) noteWrittenVariable(self, event, name) else self.event_log.recordFmt(.variable_changed, event.source, name, "{{\"name\":{f},\"value\":{d}}}", .{ std.json.fmt(event.name(), .{}), event.number }),
         .stay => {},
         else => self.event_log.recordFmt(.script_event, event.source, name, "{{\"event\":{f},\"other\":{d},\"value\":{d}}}", .{ std.json.fmt(event.topic(), .{}), event.other, event.number }),
     }

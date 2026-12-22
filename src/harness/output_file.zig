@@ -42,7 +42,7 @@ pub fn resolvePath(allocator: std.mem.Allocator, project_root: []const u8, path:
 }
 
 /// A `.jsonl` sink for the session's event log (`zigame run --trace`).
-/// Buffered; flushed on `close`.
+/// Buffered; written out as each frame that said something ends.
 pub const TraceFile = struct {
     file: std.Io.File,
     io: std.Io,
@@ -68,7 +68,16 @@ pub const TraceFile = struct {
 
     /// The sink to hand to `EventLog.sink`. Valid until `close`.
     pub fn sink(self: *TraceFile) @import("events.zig").Sink {
-        return .{ .ctx = self, .write = writeLine };
+        return .{ .ctx = self, .write = writeLine, .flush = writeOut };
+    }
+
+    fn writeOut(ctx: *anyopaque) void {
+        const self: *TraceFile = @ptrCast(@alignCast(ctx));
+        // A frame that said nothing asks nothing of the system.
+        if (self.writer.interface.buffered().len == 0) return;
+        self.writer.interface.flush() catch {
+            self.dropped += 1;
+        };
     }
 
     fn writeLine(ctx: *anyopaque, line: []const u8) void {
@@ -85,6 +94,75 @@ pub const TraceFile = struct {
         allocator.destroy(self);
     }
 };
+
+// ─── Reading a trace back (`zigame events`) ─────────────────────────
+
+/// Which of the trace's rows `traceRows` keeps.
+pub const TraceFilter = struct {
+    since: ?u64 = null,
+    kind: ?[]const u8 = null,
+    entity: ?u32 = null,
+};
+
+/// The lines of a trace file that pass `filter`, in order. A variable that went on changing
+/// has two lines, one as its row starts and one as it ends (`EventLog.recordWritten`): the
+/// second takes the first one's place.
+pub fn traceRows(arena: std.mem.Allocator, text: []const u8, filter: TraceFilter) error{OutOfMemory}![]const []const u8 {
+    var kept: std.ArrayList([]const u8) = .empty;
+    // Each kept line up to its detail: frame, number, kind and entity, the same in both.
+    var heads: std.ArrayList([]const u8) = .empty;
+    var lines = std.mem.tokenizeScalar(u8, text, '\n');
+    while (lines.next()) |line| {
+        const trimmed = std.mem.trim(u8, line, " \t\r");
+        if (trimmed.len == 0) continue;
+        var parsed = std.json.parseFromSlice(std.json.Value, arena, trimmed, .{}) catch continue;
+        defer parsed.deinit();
+        if (parsed.value != .object) continue;
+        const object = parsed.value.object;
+        const until = lastFrame(object);
+        if (filter.since) |since| if (@max(jsonFrame(object), until orelse 0) < since) continue;
+        if (filter.kind) |kind| {
+            const found = if (object.get("kind")) |value| (if (value == .string) value.string else "") else "";
+            if (!std.mem.eql(u8, found, kind)) continue;
+        }
+        if (filter.entity) |entity| {
+            const found = object.get("entity") orelse continue;
+            if (found != .integer or found.integer != entity) continue;
+        }
+        const head = trimmed[0 .. std.mem.indexOf(u8, trimmed, "\"detail\":") orelse trimmed.len];
+        if (until != null) {
+            var index = heads.items.len;
+            const first = while (index > 0) {
+                index -= 1;
+                if (std.mem.eql(u8, heads.items[index], head)) break index;
+            } else null;
+            if (first) |at| {
+                kept.items[at] = trimmed;
+                continue;
+            }
+        }
+        try kept.append(arena, trimmed);
+        try heads.append(arena, head);
+    }
+    return kept.items;
+}
+
+/// The last frame of a row that grew; null for every other.
+fn lastFrame(object: std.json.ObjectMap) ?u64 {
+    const detail = object.get("detail") orelse return null;
+    if (detail != .object or detail.object.get("changes") == null) return null;
+    const until = detail.object.get("until") orelse return null;
+    return if (until == .integer and until.integer >= 0) @intCast(until.integer) else null;
+}
+
+/// A trace row's frame number as an unsigned value. `std.json` gives back an
+/// `i64`, and on this Zig master `{d}` prints an explicit `+` in front of a
+/// non-negative SIGNED integer — so "frame 30" would read "+30".
+pub fn jsonFrame(object: std.json.ObjectMap) u64 {
+    const value = object.get("frame") orelse return 0;
+    if (value != .integer or value.integer < 0) return 0;
+    return @intCast(value.integer);
+}
 
 test {
     _ = @import("output_file_tests.zig");

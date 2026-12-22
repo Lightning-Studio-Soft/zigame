@@ -576,8 +576,9 @@ A development build (one built without `-Drelease=true`) opens every project its
 - **This one time:** `--this-engine` on any command, or `ZIGAME_THIS_ENGINE=1`, opens the project
   in the zigame you started. Nothing is remembered: the next command follows `project.json` again.
 - **Never by itself:** nothing changes `"engine"` for you, no version is downloaded without your
-  word, and a fix on the same line (1.0.1 for 1.0.0) is named and not taken. To use one, write its
-  version in `project.json`.
+  word, and a fix on the same line (1.0.3 for 1.0.2) is named and not taken. To use one, write its
+  version in `project.json`. The one exception is 1.0.0 on Linux, whose program doesn't start on
+  every PC: its projects run on 1.0.1 there (docs/PACKAGING.md → "Engines kept side by side").
 - **Moving to a newer version:** `zigame upgrade <dir>` (the editor's `/upgrade`) tries it on a copy
   first, on both versions, and sets `"engine"` only when you take it, as one checkpoint that Undo
   reverts (docs/PACKAGING.md → "Upgrading a project").
@@ -1013,8 +1014,9 @@ on an entity called `Game`. Each row is a name, a kind (`number`, `text` or
 - **The doors:** `zigame.vars.get/set/add` in Lua, the `set_variable` /
   `get_variables` ops (their MCP tools, and `zigame vars <dir> ls|set|add`, which
   writes the value back into the scene file), `t.var(name)` in a play test, and
-  the `add_to_variable` / `set_variable` reaction rows. Every write emits a
-  `variable` event and a `variable_changed` row in the event trace.
+  the `add_to_variable` / `set_variable` reaction rows. Every change emits a
+  `variable` event and a `variable_changed` row in the event trace (one a script
+  writes on every frame has few: docs/TESTING.md → "Event trace").
 - A name the scene does not declare is refused rather than created; `set_variable`
   takes `declare: true` to add one on purpose.
 

@@ -16,6 +16,8 @@
 //!   from what happened last.
 //! - **`seq` is monotonic across drops**, so a reader can tell "the ring wrapped
 //!   and I lost 300 events" from "nothing happened".
+//! - **What goes on changing is one row that grows** (`recordWritten`): a script may
+//!   write a clock on every frame, and a row a frame would drop everything else.
 const std = @import("std");
 const sparse_set = @import("../ecs/sparse_set.zig");
 
@@ -104,6 +106,14 @@ pub const max_name_len: usize = 48;
 pub const max_detail_len: usize = 176;
 /// Events kept before the oldest are dropped.
 pub const default_capacity: usize = 1024;
+/// How many variables `recordWritten` follows at once: as many as a scene holds.
+const max_runs: usize = 16;
+/// A variable that rested longer than this starts a new run. More than a second, so a
+/// countdown that shows whole seconds is one.
+const run_rest_frames: u64 = 90;
+/// A run's first changes have a row each, with its frame; from the last of these on, the
+/// newest row grows.
+const run_rows: u32 = 8;
 
 /// One recorded event. Fixed size on purpose (see the header).
 pub const Record = struct {
@@ -118,6 +128,16 @@ pub const Record = struct {
     name_len: u8 = 0,
     detail_buffer: [max_detail_len]u8 = @splat(0),
     detail_len: u8 = 0,
+    /// The last frame of a row that grew (`recordWritten`); 0 for every other.
+    until: u64 = 0,
+
+    /// Keep `json` as the detail. A cut one would be invalid JSON, so one that does not
+    /// fit is left out instead.
+    fn setDetail(self: *Record, json: []const u8) void {
+        const fits = json.len <= max_detail_len;
+        if (fits) @memcpy(self.detail_buffer[0..json.len], json);
+        self.detail_len = if (fits) @intCast(json.len) else 0;
+    }
 
     /// The entity's name as it was when the event happened ("" when none).
     pub fn entityName(self: *const Record) []const u8 {
@@ -155,6 +175,21 @@ pub const Filter = struct {
 pub const Sink = struct {
     ctx: *anyopaque,
     write: *const fn (ctx: *anyopaque, line: []const u8) void,
+    /// Called as each frame ends: a run that is stopped (Ctrl+C) or crashes keeps
+    /// what every frame before that said.
+    flush: ?*const fn (ctx: *anyopaque) void = null,
+};
+
+/// A variable that a script or an op goes on writing.
+const Run = struct {
+    name_buffer: [max_name_len]u8 = @splat(0),
+    name_len: u8 = 0,
+    /// The last frame it changed on.
+    until: u64 = 0,
+    /// Rows it has (0: no run), the newest one's number, and how many changes that stands for.
+    rows: u32 = 0,
+    seq: u64 = 0,
+    changes: u32 = 0,
 };
 
 /// The ring. Heap-allocated by its owner (`ops.Session`), one per session.
@@ -170,6 +205,8 @@ pub const EventLog = struct {
     frame: u64 = 0,
     /// Optional JSONL sink (`--trace`).
     sink: ?Sink = null,
+    /// The variables being written, for `recordWritten`.
+    runs: [max_runs]Run = @splat(.{}),
 
     pub fn init(allocator: std.mem.Allocator, capacity: usize) error{OutOfMemory}!EventLog {
         const records = try allocator.alloc(Record, @max(capacity, 1));
@@ -177,20 +214,24 @@ pub const EventLog = struct {
     }
 
     pub fn deinit(self: *EventLog, allocator: std.mem.Allocator) void {
+        self.finishRuns();
         allocator.free(self.records);
         self.* = undefined;
     }
 
     /// Forget every event and restart the frame counter (Stop, scene load).
     pub fn reset(self: *EventLog) void {
+        self.finishRuns();
         self.head = 0;
         self.len = 0;
         self.frame = 0;
+        self.runs = @splat(.{});
     }
 
     /// Advance the frame the next events are stamped with.
     pub fn nextFrame(self: *EventLog) void {
         self.frame += 1;
+        if (self.sink) |sink| if (sink.flush) |flush| flush(sink.ctx);
     }
 
     /// Record an event. `entity_name` and `detail_json` are copied (and cut to
@@ -203,6 +244,9 @@ pub const EventLog = struct {
         detail_json: []const u8,
     ) void {
         const slot = &self.records[self.head];
+        if (self.len == self.records.len) for (&self.runs) |*run| {
+            if (run.rows > 0 and run.seq == slot.seq) self.endRun(run);
+        };
         slot.* = .{
             .frame = self.frame,
             .seq = self.total,
@@ -212,10 +256,7 @@ pub const EventLog = struct {
         const name_len = @min(entity_name.len, max_name_len);
         @memcpy(slot.name_buffer[0..name_len], entity_name[0..name_len]);
         slot.name_len = @intCast(name_len);
-        const detail_len = @min(detail_json.len, max_detail_len);
-        @memcpy(slot.detail_buffer[0..detail_len], detail_json[0..detail_len]);
-        // A cut detail would be invalid JSON; say so instead of emitting junk.
-        slot.detail_len = if (detail_len < detail_json.len) 0 else @intCast(detail_len);
+        slot.setDetail(detail_json);
 
         self.head = (self.head + 1) % self.records.len;
         if (self.len < self.records.len) self.len += 1;
@@ -238,13 +279,67 @@ pub const EventLog = struct {
         self.record(kind, entity, entity_name, text);
     }
 
+    /// **A script or an op wrote the variable `name`**; `value` is its JSON. Its first few
+    /// changes have a row each. One that goes on changing, a clock or a speed, then keeps its
+    /// newest row, which grows: the newest value, how many `changes` it stands for, and the last
+    /// frame it changed on, `until`. The sink gets such a row as it starts and as it ends.
+    pub fn recordWritten(self: *EventLog, entity: ?Entity, entity_name: []const u8, name: []const u8, value: []const u8) void {
+        const run = self.runNamed(name);
+        if (run.rows > 0 and self.frame > run.until + run_rest_frames) self.endRun(run);
+        // A rollback plays a frame again: the last one stays the last one.
+        run.until = if (run.rows == 0) self.frame else @max(run.until, self.frame);
+        if (run.rows == run_rows) if (self.indexOf(run.seq)) |index| {
+            const slot = &self.records[index];
+            run.changes += 1;
+            slot.until = run.until;
+            var buffer: [max_detail_len]u8 = undefined;
+            slot.setDetail(std.fmt.bufPrint(&buffer, "{{\"name\":{f},\"value\":{s},\"changes\":{d},\"until\":{d}}}", .{
+                std.json.fmt(name, .{}), value, run.changes, run.until,
+            }) catch "");
+            return;
+        };
+        self.recordFmt(.variable_changed, entity, entity_name, "{{\"name\":{f},\"value\":{s}}}", .{ std.json.fmt(name, .{}), value });
+        run.rows = @min(run.rows + 1, run_rows);
+        run.seq = self.total - 1;
+        run.changes = 1;
+    }
+
+    /// Say in the sink how every row that is still growing ended. Whoever owns the sink calls it
+    /// before closing it; Stop, a scene load and `deinit` do it themselves.
+    pub fn finishRuns(self: *EventLog) void {
+        for (&self.runs) |*run| self.endRun(run);
+    }
+
+    fn endRun(self: *EventLog, run: *Run) void {
+        if (run.rows > 0 and run.changes > 1) if (self.indexOf(run.seq)) |index| self.emitToSink(&self.records[index]);
+        run.rows = 0;
+    }
+
+    /// The run of the variable `name`, or the one that rested longest, ended for it.
+    fn runNamed(self: *EventLog, name: []const u8) *Run {
+        const short = name[0..@min(name.len, max_name_len)];
+        var oldest = &self.runs[0];
+        for (&self.runs) |*run| {
+            if (run.rows > 0 and std.mem.eql(u8, run.name_buffer[0..run.name_len], short)) return run;
+            if (oldest.rows > 0 and (run.rows == 0 or run.until < oldest.until)) oldest = run;
+        }
+        self.endRun(oldest);
+        oldest.* = .{ .name_len = @intCast(short.len) };
+        @memcpy(oldest.name_buffer[0..short.len], short);
+        return oldest;
+    }
+
     /// The record numbered `seq`, or null when it is not recorded yet or the ring
     /// dropped it. Valid until the next `record`.
     pub fn bySeq(self: *const EventLog, seq: u64) ?*const Record {
+        return &self.records[self.indexOf(seq) orelse return null];
+    }
+
+    fn indexOf(self: *const EventLog, seq: u64) ?usize {
         if (seq >= self.total) return null;
         const back = self.total - seq;
         if (back > self.len) return null;
-        return &self.records[(self.head + self.records.len - @as(usize, @intCast(back))) % self.records.len];
+        return (self.head + self.records.len - @as(usize, @intCast(back))) % self.records.len;
     }
 
     /// Events matching `filter`, oldest first, at most `filter.max`. The records
@@ -278,7 +373,7 @@ pub const EventLog = struct {
 
     fn matches(slot: Record, filter: Filter) bool {
         if (filter.since_frame) |since| {
-            if (slot.frame < since) return false;
+            if (@max(slot.frame, slot.until) < since) return false;
         }
         if (filter.kind) |kind| {
             if (slot.kind != kind) return false;

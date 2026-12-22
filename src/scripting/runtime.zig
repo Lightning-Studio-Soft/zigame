@@ -1319,12 +1319,17 @@ pub const ScriptRuntime = struct {
 
     // ─── Events ─────────────────────────────────────────────────────────
 
-    /// Queue an event for delivery at the start of the next frame.
+    /// Queue an event for delivery at the start of the next frame, and say so in the trace.
     pub fn queueEvent(self: *ScriptRuntime, name: []const u8, payload_ref: i32) !void {
+        try self.queueUntraced(name, payload_ref);
+        if (self.emit_hook) |hook| hook.call(hook.ctx, name);
+    }
+
+    /// `queueEvent` for what the trace has a row of its own about.
+    fn queueUntraced(self: *ScriptRuntime, name: []const u8, payload_ref: i32) !void {
         const name_copy = try self.allocator.dupe(u8, name);
         errdefer self.allocator.free(name_copy);
         try self.pending.append(self.allocator, .{ .name = name_copy, .payload_ref = payload_ref });
-        if (self.emit_hook) |hook| hook.call(hook.ctx, name);
     }
 
     /// Queue one physics contact as a `"collision"` event, so a script that did
@@ -1421,17 +1426,32 @@ pub const ScriptRuntime = struct {
     ///
     /// The payload is `{ source, other, value, event }`: entity handles for the
     /// two parties, the event's number, and its name.
+    ///
+    /// A game variable is heard as `variable`, whoever wrote it, with its name in `event`. One
+    /// a pickup or a reaction row wrote is also heard under its own name, as it always was; one a
+    /// script wrote is not, because a script may well emit an event of its own called `wave`
+    /// beside writing the variable `wave`, and its listener must run once.
     pub fn queueGameEvent(self: *ScriptRuntime, event: *const game_events.Event) void {
+        if (event.kind == .variable) {
+            const kind_name = event.kind.eventName();
+            // Untraced: the change has a `variable_changed` row.
+            self.queueGameEventAs(kind_name, event, queueUntraced);
+            if (event.written or std.mem.eql(u8, event.name(), kind_name)) return;
+        }
+        self.queueGameEventAs(event.topic(), event, queueEvent);
+    }
+
+    fn queueGameEventAs(self: *ScriptRuntime, topic: []const u8, event: *const game_events.Event, comptime queue: anytype) void {
         // Nobody listening, nothing to build. A `Trigger` with something inside
         // it emits `stay` every frame, and a payload table per frame for an
         // event no script asked for is a waste the common case should not pay.
-        if (!self.hasListener(event.topic())) return;
+        if (!self.hasListener(topic)) return;
         // Engine-side, outside any script's pcall: it spends the reserve above
         // the script memory cap, exactly like `queueCollision`.
         const base = self.lua.getTop();
         bindings.pushGameEventPayload(self, self.lua, event);
         const payload_ref = self.takeRef();
-        self.queueEvent(event.topic(), payload_ref) catch {
+        queue(self, topic, payload_ref) catch {
             self.dropRef(payload_ref);
             self.lua.setTop(base);
         };
