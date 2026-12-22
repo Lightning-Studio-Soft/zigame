@@ -52,10 +52,10 @@ gpu() { # <conclusion of part 3> [conclusion of the Windows set]: a run's jobs
     printf 'changes\tsuccess\nubuntu-latest\tsuccess\n'
     for part in 1 2 4 5 6; do printf 'gpu ubuntu %s/6\tsuccess\n' "$part"; done
     [ "$1" = missing ] || printf 'gpu ubuntu 3/6\t%s\n' "$1"
-    printf 'gpu windows queue\t%s\n' "${2:-success}"
+    printf 'gpu windows own\t%s\n' "${2:-success}"
 }
-queue() { # the jobs of a merge-queue run: the GPU tests nearest the change, and the skipped tier
-    printf 'changes\tsuccess\ngpu affected 1/2\tsuccess\ngpu ubuntu ${{ matrix.part }}\tskipped\ngpu windows ${{ matrix.part }}\tskipped\n'
+near() { # the jobs of main's run after a merge: the tests nearest the change, and the skipped tier
+    printf 'changes\tsuccess\ntests near the change\tsuccess\ngpu ubuntu ${{ matrix.part }}\tskipped\ngpu windows ${{ matrix.part }}\tskipped\n'
 }
 clear_all() { rm -f "$scratch"/runs-* "$scratch"/jobs-* "$scratch/next" "$scratch/down"; }
 gate() { # <commit>
@@ -75,8 +75,8 @@ check() { # <name> <wanted exit code> <words the output has>
 url=https://github.com/example/zigame/actions/runs
 
 clear_all
-printf '1 merge_group completed %s/1\n2 push completed %s/2\n' $url $url > "$scratch/runs-$mid"
-queue > "$scratch/jobs-1"
+printf '1 push completed %s/1\n2 schedule completed %s/2\n' $url $url > "$scratch/runs-$mid"
+near > "$scratch/jobs-1"
 gpu success > "$scratch/jobs-2"
 gate "$mid"
 check "every part of the tier passed: the release goes on" 0 "the whole GPU tier passed on $mid: $url/2"
@@ -85,15 +85,15 @@ gate "$tip"
 check "a commit no test of the engine reads is answered for by the one before it" 0 "the whole GPU tier passed on $mid"
 
 rm "$scratch/runs-$mid"
-printf '1 merge_group completed %s/1\n' $url > "$scratch/runs-$mid"
+printf '1 push completed %s/1\n' $url > "$scratch/runs-$mid"
 gate "$mid"
-check "the merge queue's few GPU tests are not the tier" 1 "the GPU tier never ran on $mid"
+check "the few tests nearest a change are not the tier" 1 "the GPU tier never ran on $mid"
 check "a refusal says how to run it" 1 "gh workflow run ci.yml --repo example/zigame --ref <the tag> -f gpu_only=true"
 gate "$tip"
 check "and a commit after it is refused too" 1 "the GPU tier never ran on $mid"
 
 clear_all
-printf '2 push completed %s/2\n' $url > "$scratch/runs-$mid"
+printf '2 schedule completed %s/2\n' $url > "$scratch/runs-$mid"
 gpu failure > "$scratch/jobs-2"
 gate "$mid"
 check "a part that failed" 1 "the GPU tier failed on $mid: $url/2"
@@ -102,22 +102,22 @@ gate "$mid"
 check "the Windows set that failed" 1 "the GPU tier failed on $mid"
 gpu cancelled > "$scratch/jobs-2"
 gate "$mid"
-check "a part a newer merge replaced did not pass" 1 "no release from $mid"
+check "a part GitHub had no machine for did not pass" 1 "no release from $mid"
 gpu missing > "$scratch/jobs-2"
 gate "$mid"
 check "a part that is not there did not pass" 1 "no release from $mid"
 
 gpu failure > "$scratch/jobs-2"
-printf '2 push completed %s/2\n3 workflow_dispatch completed %s/3\n' $url $url > "$scratch/runs-$mid"
+printf '2 schedule completed %s/2\n3 workflow_dispatch completed %s/3\n' $url $url > "$scratch/runs-$mid"
 gpu success > "$scratch/jobs-3"
 gate "$mid"
 check "a later run by hand that passed answers for a failed one" 0 "$url/3"
 
-# A tag pushed right after the merge: the run has begun and lists no GPU job yet.
+# A tag pushed right after the run by hand: it has begun and lists no GPU job yet.
 clear_all
-printf '2 push in_progress %s/2\n' $url > "$scratch/runs-$mid"
+printf '2 workflow_dispatch in_progress %s/2\n' $url > "$scratch/runs-$mid"
 printf 'changes\tgoing\n' > "$scratch/jobs-2"
-{ declare -f gpu; echo "printf '2 push completed $url/2\n' > '$scratch/runs-$mid'; gpu success > '$scratch/jobs-2'"; } > "$scratch/next"
+{ declare -f gpu; echo "printf '2 workflow_dispatch completed $url/2\n' > '$scratch/runs-$mid'; gpu success > '$scratch/jobs-2'"; } > "$scratch/next"
 gate "$mid"
 check "it waits for a run that has only begun" 0 "the GPU tier is still running on $mid"
 gpu going > "$scratch/jobs-2"

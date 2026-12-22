@@ -1082,11 +1082,11 @@ is not `v` plus `src/version.zig`'s version, makes the GitHub Release, builds an
 runtime for each platform, and attaches the runtimes, the editor's downloads (below) and
 `runtimes.json`, which `zigame runtimes pin <tag>` turns into `src/package/runtimes/<engine>.json`.
 
-It also refuses a commit whose whole GPU tier did not pass: the merge queue runs only the GPU tests
-nearest a change, and `main` all of them after the merge (docs/TESTING.md → "CI").
-`tools/ci/release_gate.sh` finds that run and waits for one still going, so a tag pushed right after
-a merge starts building about half an hour later. For a commit that has none, it prints the command
-that runs the tier (`bash tools/ci/release_gate_test.sh` tests it).
+It also refuses a commit whose whole GPU tier did not pass: a pull request runs only the tests nearest
+its change, and the nightly run all of them (docs/TESTING.md → "CI"). So before a tag, run the tier on
+the commit it will name, `gh workflow run ci.yml --ref main -f gpu_only=true`, about 45 minutes.
+`tools/ci/release_gate.sh` finds that run, or the night's, and waits for one still going. For a commit
+that has none, it prints the command (`bash tools/ci/release_gate_test.sh` tests it).
 
 A **pre-release** tag (`v1.1.0-rc.1`, a SemVer pre-release after the `-`) makes a GitHub
 pre-release that is never the latest (`tools/ci/release_flags.sh`, tested by `bash

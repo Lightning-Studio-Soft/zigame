@@ -88,7 +88,7 @@ echo "::group::the single file"
 if run "zigame build --single-file" "$zigame" build "$project" --out "$out" --single-file; then
     run "the single file did not play" "$out/Packcheck-single/Packcheck" --headless --seconds 2 &&
         echo "the single file plays"
-    ls "$home/.local/share/zigame/games/" 2> /dev/null | grep -q . ||
+    [ -n "$(ls "$home/.local/share/zigame/games/" 2> /dev/null)" ] ||
         fail "the single file left nothing in its data folder ($home/.local/share/zigame/games)"
 fi
 echo "::endgroup::"

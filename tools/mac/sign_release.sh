@@ -105,7 +105,7 @@ if [ -f "$work/runtimes.json" ]; then
     pinned_sha="$(jq -r --arg t "$target" '.targets[$t].sha256 // empty' "$work/runtimes.json")"
     [ -n "$pinned_sha" ] || die "runtimes.json pins no $target runtime: the workflow's macOS job did not attach one"
     if [ "$pinned_sha" != "$unsigned_sha" ]; then
-        if codesign -dv "$work/$asset" 2>&1 | grep -q "^TeamIdentifier=$team$"; then
+        if grep -q "^TeamIdentifier=$team$" <<< "$(codesign -dv "$work/$asset" 2>&1)"; then
             die "$asset is already signed by $team (its sha256 is not the one runtimes.json pins): nothing to do, or start from the workflow's file"
         fi
         die "$asset (sha256 $unsigned_sha) is not the file runtimes.json pins ($pinned_sha)"
@@ -172,12 +172,12 @@ check_signature() { # <path> <what: code|disk-image>
     local details
     details="$(codesign -dvv "$1" 2>&1)"
     printf '%s\n' "$details" | grep -E '^(Identifier|Authority|TeamIdentifier|Timestamp|CodeDirectory)' || true
-    printf '%s\n' "$details" | grep -q "^TeamIdentifier=$team$" || die "$(basename "$1")'s signature's team is not $team"
-    printf '%s\n' "$details" | grep -q "^Timestamp=" || die "$(basename "$1")'s signature has no secure timestamp"
+    grep -q "^TeamIdentifier=$team$" <<< "$details" || die "$(basename "$1")'s signature's team is not $team"
+    grep -q "^Timestamp=" <<< "$details" || die "$(basename "$1")'s signature has no secure timestamp"
     [ "$2" = code ] || return 0
-    printf '%s\n' "$details" | grep -q "^Identifier=$identifier$" || die "$(basename "$1")'s signature's identifier is not $identifier"
-    printf '%s\n' "$details" | grep -q "flags=0x10000(runtime)" || die "$(basename "$1")'s signature has no hardened runtime"
-    codesign -d --entitlements - "$1" 2>/dev/null | grep -q "disable-library-validation" \
+    grep -q "^Identifier=$identifier$" <<< "$details" || die "$(basename "$1")'s signature's identifier is not $identifier"
+    grep -q "flags=0x10000(runtime)" <<< "$details" || die "$(basename "$1")'s signature has no hardened runtime"
+    grep -q "disable-library-validation" <<< "$(codesign -d --entitlements - "$1" 2>/dev/null)" \
         || die "$(basename "$1")'s signature does not carry zigame.entitlements"
 }
 
@@ -204,8 +204,8 @@ gatekeeper() { # <what> <spctl arguments...>
         echo "== NOTARIZE=0: Gatekeeper's answer for $what above is not checked (it refuses what is not notarized)"
         return 0
     fi
-    printf '%s\n' "$assessment" | grep -q ": accepted" || die "Gatekeeper does not accept $what (spctl $*)"
-    printf '%s\n' "$assessment" | grep -q "source=Notarized Developer ID" || die "Gatekeeper does not see $what as notarized (spctl $*)"
+    grep -q ": accepted" <<< "$assessment" || die "Gatekeeper does not accept $what (spctl $*)"
+    grep -q "source=Notarized Developer ID" <<< "$assessment" || die "Gatekeeper does not see $what as notarized (spctl $*)"
 }
 
 # ── 1. The bare runtime ──────────────────────────────────────────────────────────────────
@@ -253,7 +253,7 @@ if [ "$NOTARIZE" != 0 ]; then
         || die "codesign does not find Apple's notarization ticket for $asset"
     assessment="$(spctl -a -vv -t install "$signed" 2>&1 || true)"
     printf '%s\n' "$assessment"
-    printf '%s\n' "$assessment" | grep -q "source=Notarized Developer ID" \
+    grep -q "source=Notarized Developer ID" <<< "$assessment" \
         || echo "sign_release: warning: spctl did not say \"Notarized Developer ID\" for $asset (above); codesign found the ticket" >&2
 else
     echo "== NOTARIZE=0: nothing sent to Apple, nothing stapled"
@@ -279,7 +279,7 @@ gatekeeper "$dmg" -t open --context context:primary-signature "$work/out/$dmg"
 # checking it the way the step above did. No AppleDouble files: macOS's tar leaves its
 # metadata out; another tar has none to write.
 tar_flags=()
-if tar --version 2>/dev/null | grep -q bsdtar; then tar_flags=(--no-mac-metadata); fi
+if grep -q bsdtar <<< "$(tar --version 2>/dev/null)"; then tar_flags=(--no-mac-metadata); fi
 COPYFILE_DISABLE=1 tar ${tar_flags[@]+"${tar_flags[@]}"} -czf "$work/out/$app_tar" -C "$(dirname "$app")" zigame.app
 mkdir -p "$work/unpacked"
 tar -xzf "$work/out/$app_tar" -C "$work/unpacked"

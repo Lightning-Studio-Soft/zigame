@@ -6,9 +6,9 @@
 //! (`Harness.openSettle`). The blur was lost between the two, so a test that
 //! draws the visible pass alone cannot see it.
 //!
-//! A new sheet over the picture is a member of `preview_sheets.Sheet`, or the
-//! test that reads `PreviewPane.drawPanels` fails; a member that the switch in
-//! `openSheet` does not open does not compile.
+//! A new sheet over the picture is a member of `preview_sheets.Sheet`, or
+//! `sheet_blur_scan_tests.zig` fails; a member that the switch in `openSheet`
+//! does not open does not compile.
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
@@ -663,65 +663,6 @@ fn expectSame(what: []const u8, width: u32, one: []const u8, other: []const u8) 
     if (different == 0) return;
     std.debug.print("with {s} up, a still frame differs from the one before it in {d} values, by up to {d} at {d},{d}\n", .{ what, different, most, where % width, where / width });
     return error.Flickers;
-}
-
-test "sheet_blur: every sheet the pane draws is one the scrim is under" {
-    const source = @embedFile("preview_pane.zig");
-    var drawn: usize = 0;
-    var lines = std.mem.splitScalar(u8, source, '\n');
-    while (lines.next()) |line| {
-        const at = std.mem.indexOf(u8, line, "motion.present(\"") orelse continue;
-        if (std.mem.indexOf(u8, line, ", .sheet)") == null) continue;
-        const rest = line[at + "motion.present(\"".len ..];
-        const name = rest[0..std.mem.indexOfScalar(u8, rest, '"').?];
-        // Over the lane grid, on a scrim of its own.
-        if (std.mem.eql(u8, name, "merge")) continue;
-        if (std.meta.stringToEnum(Sheet, name) == null) {
-            std.debug.print("\"{s}\" is not in preview_sheets.Sheet, so it has no scrim\n", .{name});
-            return error.SheetWithoutScrim;
-        }
-        drawn += 1;
-    }
-    try std.testing.expectEqual(std.enums.values(Sheet).len, drawn);
-}
-
-test "sheet_blur: every glass scene of the editor is opened by glass_capture" {
-    var folder = try std.Io.Dir.cwd().openDir(io, "src/editor", .{ .iterate = true });
-    defer folder.close(io);
-    var entries = folder.iterate();
-    var scenes: usize = 0;
-    while (try entries.next(io)) |entry| {
-        if (entry.kind != .file or !std.mem.endsWith(u8, entry.name, ".zig")) continue;
-        if (std.mem.endsWith(u8, entry.name, "_tests.zig")) continue;
-        const source = try folder.readFileAlloc(io, entry.name, allocator, .limited(4 << 20));
-        defer allocator.free(source);
-        scenes += std.mem.count(u8, source, "glass_capture.begin(");
-        // `ds.glassScene(…)` is a plan; only the helper begins one.
-        var from: usize = 0;
-        while (std.mem.indexOfPos(u8, source, from, "ds.glassScene(")) |at| {
-            from = at + 1;
-            const line_start = if (std.mem.lastIndexOfScalar(u8, source[0..at], '\n')) |found| found + 1 else 0;
-            const statement_end = std.mem.indexOfScalarPos(u8, source, at, ';') orelse source.len;
-            const line = std.mem.trim(u8, source[line_start..statement_end], " ");
-            if (std.mem.startsWith(u8, line, "//")) continue;
-            if (std.mem.indexOf(u8, line, ".begin()") == null and !try begunLater(source, line)) continue;
-            std.debug.print("{s}: open this glass scene with glass_capture.begin: {s}\n", .{ entry.name, line });
-            return error.GlassOutsideTheHelper;
-        }
-    }
-    try expect(scenes >= 5);
-}
-
-/// Whether the plan `statement` keeps in a variable is begun by itself somewhere
-/// in its file.
-fn begunLater(source: []const u8, statement: []const u8) !bool {
-    var words = std.mem.tokenizeScalar(u8, statement, ' ');
-    const keyword = words.next() orelse return false;
-    if (!std.mem.eql(u8, keyword, "var") and !std.mem.eql(u8, keyword, "const")) return false;
-    const name = std.mem.trimEnd(u8, words.next() orelse return false, ":");
-    const opening = try std.fmt.allocPrint(allocator, "{s}.begin()", .{name});
-    defer allocator.free(opening);
-    return std.mem.indexOf(u8, source, opening) != null;
 }
 
 test {

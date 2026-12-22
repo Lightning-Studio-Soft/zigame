@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests for tools/ci/caches.sh, which says whose caches main is missing. A fake `gh` answers here.
-# CI runs it before it trusts the script; run it locally after you change the script:
+# Tests for tools/ci/caches.sh, which says whether main lacks the cache pull requests use. A fake
+# `gh` answers here. CI runs it before it trusts the script; run it locally after you change it:
 #
 #   bash tools/ci/caches_test.sh
 set -uo pipefail
@@ -22,13 +22,9 @@ chmod +x "$scratch/gh"
 zig="$(printf 'a%.0s' {1..64})"
 pins="$(printf 'b%.0s' {1..64})"
 old="$(printf 'c%.0s' {1..64})"
-keys() { # <pins hash>: every key a push with these pins saves
-    local os kind
-    for os in Linux Windows macOS; do
-        echo "zig-pkg-$os-$1"
-        for kind in core rest checks; do echo "zig-cache-$os-$kind-$zig-$1-0123abc"; done
-    done
-    echo "zig-cache-Linux-fuzz-$zig-$1-0123abc"
+keys() { # <pins hash>: every key a night with these pins saves
+    local os
+    for os in Linux Windows macOS; do printf '%s\n' "zig-pkg-$os-$1" "zig-cache-$os-checks-$zig-$1-0123abc"; done
 }
 run() { # <exit code> <args ...>, the keys on stdin
     cat > "$scratch/keys"
@@ -49,21 +45,23 @@ check() { # <name> <wanted output> [words stderr has]
 }
 
 run 0 "$zig" "$pins" <<< "$(keys "$pins")"
-check "every cache there: none is saved" "fill_linux=false fill_windows=false fill_macos=false"
+check "it is there: not saved" "fill_linux=false"
 if grep -qF 'ref=refs/heads/main&key=zig-' "$scratch/args"; then passed=$((passed + 1)); else echo "FAIL it asks for main's caches"; failed=$((failed + 1)); fi
 
 run 0 "$zig" "$pins" <<< "$(keys "$old")"
-check "new packages: every runner's are saved" "fill_linux=true fill_windows=true fill_macos=true"
-run 0 "$zig" "$pins" <<< "$(keys "$pins" | grep -v "Linux-fuzz")"
-check "one kind pushed out: that runner's are saved" "fill_linux=true fill_windows=false fill_macos=false" "Linux: no cache on main for these packages: fuzz"
-run 0 "$zig" "$pins" <<< "$(keys "$pins" | grep -v "pkg-macOS"; echo "zig-pkg-macOS-$pins-more")"
-check "the packages' key is matched whole" "fill_linux=false fill_windows=false fill_macos=true" "macOS: no cache on main for these packages: packages"
+check "new packages: saved" "fill_linux=true" "no cache on main for these packages: packages, checks"
+run 0 "$zig" "$pins" <<< "$(keys "$pins" | grep -v "Linux-checks")"
+check "pushed out by others: saved" "fill_linux=true" "no cache on main for these packages: checks"
+run 0 "$zig" "$pins" <<< "$(keys "$pins" | grep -v "pkg-Linux"; echo "zig-pkg-Linux-$pins-more")"
+check "the packages' key is matched whole" "fill_linux=true" "no cache on main for these packages: packages"
+run 0 "$zig" "$pins" <<< "$(keys "$pins" | grep -v "Windows\|macOS")"
+check "the ones only the nightly run uses are its own to save" "fill_linux=false"
 run 0 "$zig" "$pins" <<< ""
-check "no cache at all" "fill_linux=true fill_windows=true fill_macos=true"
+check "no cache at all" "fill_linux=true"
 run 1 "$zig" "$pins" <<< "$(keys "$pins")"
-check "a failed call saves them all" "fill_linux=true fill_windows=true fill_macos=true" "the call failed"
+check "a failed call saves it" "fill_linux=true" "the call failed"
 run 0 "$zig" "" <<< "$(keys "$pins")"
-check "an empty hash saves them all" "fill_linux=true fill_windows=true fill_macos=true" "are not two hashes"
+check "an empty hash saves it" "fill_linux=true" "are not two hashes"
 
 echo "tools/ci/caches_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

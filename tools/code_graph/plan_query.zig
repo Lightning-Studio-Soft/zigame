@@ -1,4 +1,4 @@
-//! `plan [--tier core|engine] [--shards N] [--shard-tests M] [--weights f]
+//! `plan [--tier core|engine|all] [--shards N] [--shard-tests M] [--weights f]
 //! [--budget S] [--procs P] [changed file …]`: what CI runs of a test tier, as
 //! `-Dtest-filter` words split into shards of about the same number of tests,
 //! or with a weights file of about the same time: as many as hold M tests each,
@@ -8,12 +8,15 @@
 //! follow (not Zig under src/, or not in the tree) asks for everything.
 //!
 //! `--tier engine` plans the test files that only the engine's binary holds
-//! (`test:all`, which needs a GPU), not the core tier's. They take hours on a
-//! software GPU, so a check that must answer in minutes gives a `--budget`: the
-//! seconds each of a shard's P processes may run by the weights file. The test
-//! files nearest the change, by the imports between them, go in first, the
-//! cheapest first among equals, until no more fit; the rest are named as left
-//! out, for the run that has the time.
+//! (`test:all`, which needs a GPU), not the core tier's, and `--tier all` every
+//! file that binary holds. They take hours on a software GPU, so a check that
+//! must answer in minutes gives a `--budget`: the seconds each of a shard's P
+//! processes may run. The test files nearest the change go in first, the
+//! cheapest first among equals, until no more fit: by the imports between them,
+//! and one named like a changed file beside it (`chat_scroll_tests` for
+//! `chat_pane`) is as near as one that imports it. The rest are named as left
+//! out, for the run that has the time. One of the nearest goes in even where it
+//! takes longer than there is time, and `-Dtest-seconds` ends it.
 //!
 //! A test file that a filtered build cannot find ("A test file a filter cannot
 //! find") would be left out of every shard without a word said, so the plan
@@ -37,9 +40,13 @@ const unweighed_test_ns = 20 * std.time.ns_per_ms;
 
 /// Not reached by the change.
 const unreached = std.math.maxInt(u32);
-/// Reached by reading the source tree when it runs, not by an import: the
-/// farthest a test file can be.
-const by_reading = unreached - 1;
+/// Reached by no import that the graph sees: it names a path of the source tree
+/// it may read when it runs, or the change can reach anything. The farthest a
+/// test file can be.
+const farthest = unreached - 1;
+/// How far the nearest test files are: the ones that import a changed file, read
+/// it, or are of its family. (A changed test file is 0 away.)
+const nearest = 1;
 
 const TestFile = struct {
     file: u32,
@@ -56,8 +63,12 @@ const Shard = struct {
     ns: u64 = 0,
 };
 
+/// Which test files: the core tier's own, the ones only the engine's binary
+/// holds, or all that binary holds.
+const TierName = enum { core, engine, all };
+
 const Options = struct {
-    engine: bool = false,
+    tier: TierName = .core,
     shards: usize = 4,
     shard_tests: usize = 1,
     weights: ?[]const u8 = null,
@@ -79,9 +90,11 @@ const Options = struct {
             i += 1;
             const value = if (i < args.len) args[i] else "";
             if (std.mem.eql(u8, flag, "--tier")) {
-                options.engine = std.mem.eql(u8, value, "engine");
-                if (options.engine or std.mem.eql(u8, value, "core")) continue;
-                try ctx.out.writeAll("graph: --tier needs core or engine\n");
+                if (std.meta.stringToEnum(TierName, value)) |name| {
+                    options.tier = name;
+                    continue;
+                }
+                try ctx.out.writeAll("graph: --tier needs core, engine or all\n");
                 return null;
             }
             if (std.mem.eql(u8, flag, "--weights")) {
@@ -119,7 +132,7 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
     if (options.weights) |path| weights = try readWeights(ctx, path) orelse return 2;
 
     const all_tiers = try reach_mod.tiers(ctx);
-    const root_path = if (options.engine) "src/engine.zig" else "src/core.zig";
+    const root_path = if (options.tier == .core) "src/core.zig" else "src/engine.zig";
     const tier = for (all_tiers) |t| {
         if (std.mem.eql(u8, ctx.index.files[t.root].path, root_path)) break t;
     } else {
@@ -129,7 +142,7 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
     const reach = try reach_mod.from(ctx.arena, ctx.index, tier.root, .all);
     const strong = try reach_mod.from(ctx.arena, ctx.index, tier.root, .strong);
     // The engine's binary holds the core tier's test files too, which `core` plans.
-    const core: ?reach_mod.Reach = if (!options.engine) null else for (all_tiers) |t| {
+    const core: ?reach_mod.Reach = if (options.tier != .engine) null else for (all_tiers) |t| {
         if (std.mem.eql(u8, ctx.index.files[t.root].path, "src/core.zig")) break try reach_mod.from(ctx.arena, ctx.index, t.root, .all);
     } else null;
 
@@ -168,8 +181,13 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
     var everything_reason: ?[]const u8 = if (changed.len == 0) "no changed file was given" else null;
     const distance = try ctx.arena.alloc(u32, ctx.index.files.len);
     @memset(distance, unreached);
+    // The files whose importers are still to follow, nearest first. A file only the
+    // importer's tests use reaches those tests, and no farther: `spread` tells which
+    // files are in here.
+    var queue: std.ArrayList(struct { file: u32, away: u32 }) = .empty;
+    const spread = try ctx.arena.alloc(bool, ctx.index.files.len);
+    @memset(spread, false);
     if (everything_reason == null) {
-        var queue: std.ArrayList(u32) = .empty;
         for (changed) |path| {
             // The core module's own Zig is followed through its imports. A file under
             // src/ that is not Zig is followed through the Zig files that embed it; one
@@ -184,34 +202,38 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
                 try embeddersOf(ctx, tier.dir, path);
             if (seeds.len == 0) {
                 const embeddable = under and !std.mem.endsWith(u8, path, ".zig");
-                everything_reason = try std.fmt.allocPrint(ctx.arena, "{s} is not Zig source under {s}/ that the graph follows{s}", .{ path, tier.dir, if (embeddable) ", nor a file one embeds" else "" });
-                break;
+                if (everything_reason == null) everything_reason = try std.fmt.allocPrint(ctx.arena, "{s} is not Zig source under {s}/ that the graph follows{s}", .{ path, tier.dir, if (embeddable) ", nor a file one embeds" else "" });
+                continue;
             }
-            for (seeds) |fi| if (distance[fi] == unreached) {
+            for (seeds) |fi| if (!spread[fi]) {
+                spread[fi] = true;
                 distance[fi] = 0;
-                try queue.append(ctx.arena, fi);
+                try queue.append(ctx.arena, .{ .file = fi, .away = 0 });
             };
         }
-        if (everything_reason == null) {
-            const importers = try reverseEdges(ctx);
-            var head: usize = 0;
-            while (head < queue.items.len) : (head += 1) {
-                const at = queue.items[head];
-                for (importers[at].items) |from| {
-                    if (distance[from] != unreached) continue;
-                    distance[from] = distance[at] + 1;
-                    try queue.append(ctx.arena, from);
-                }
+        const importers = try reverseEdges(ctx);
+        var head: usize = 0;
+        while (head < queue.items.len) : (head += 1) {
+            const at = queue.items[head];
+            for (importers[at.file].items) |edge| {
+                distance[edge.from] = @min(distance[edge.from], at.away + 1);
+                if (edge.by_tests or spread[edge.from]) continue;
+                spread[edge.from] = true;
+                try queue.append(ctx.arena, .{ .file = edge.from, .away = at.away + 1 });
             }
-            // A test that reads the source tree when it runs (a scan of every file
-            // under src/) can fail on any change, imported or not.
-            for (test_files.items) |tf| if (distance[tf.file] == unreached and readsTree(ctx, tier.dir, ctx.index.files[tf.file].path)) {
-                distance[tf.file] = by_reading;
-            };
+        }
+        // A test that reads the source tree when it runs (a scan of every file
+        // under src/) can fail on any change, imported or not.
+        for (test_files.items) |tf| {
+            const near = readsTree(ctx, tier.dir, ctx.index.files[tf.file].path, changed) orelse continue;
+            distance[tf.file] = @min(distance[tf.file], near);
         }
     }
     const everything = everything_reason != null;
-    if (everything) @memset(distance, 0);
+    // What the graph follows of such a change is still the nearest.
+    if (everything) for (distance) |*away| {
+        away.* = @min(away.*, farthest);
+    };
 
     var selected: std.ArrayList(TestFile) = .empty;
     var selected_tests: usize = 0;
@@ -226,6 +248,13 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
     for (selected.items) |tf| if (!strong.has(tf.file)) try unfindable.append(ctx.arena, tf.file);
 
     var left_out: std.ArrayList(TestFile) = .empty;
+    // One of a changed file's family that the change reaches tests what it changes.
+    if (options.budget_ns != null) for (selected.items) |tf| {
+        if (distance[tf.file] <= nearest or distance[tf.file] == farthest) continue;
+        for (changed) |path| if (std.mem.eql(u8, familyOf(path), familyOf(ctx.index.files[tf.file].path))) {
+            distance[tf.file] = nearest;
+        };
+    };
     const shards = if (options.budget_ns) |budget|
         try fitBudget(ctx, options, selected.items, distance, budget, &left_out)
     else
@@ -235,7 +264,7 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
     var fuzz: std.ArrayList([]const u8) = .empty;
     var fuzz_total: usize = 0;
     for (ctx.index.files, 0..) |file, fi| {
-        if (options.engine) break;
+        if (options.tier != .core) break;
         if (!std.mem.startsWith(u8, file.path, fuzz_targets_dir)) continue;
         if (std.mem.eql(u8, file.path, fuzz_targets_dir ++ "common.zig")) continue;
         fuzz_total += 1;
@@ -304,7 +333,11 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
         try ctx.out.writeByte('\n');
     } else {
         const tests_text = try cli.thousands(ctx.arena, named_total);
-        const where = if (options.engine) "only `test:all` holds" else "in core `test`";
+        const where = switch (options.tier) {
+            .core => "in core `test`",
+            .engine => "only `test:all` holds",
+            .all => "in `test:all`",
+        };
         if (everything) {
             try ctx.out.print("plan: everything ({s}): {d} test files, {s} named tests {s}\n", .{ everything_reason.?, test_files.items.len, tests_text, where });
         } else {
@@ -335,7 +368,7 @@ pub fn plan(ctx: cli.Context, args: []const []const u8) !u8 {
             }
             try ctx.out.writeAll(if (left_out.items.len > 8) " …\n" else "\n");
         }
-        if (!options.engine) {
+        if (options.tier == .core) {
             try ctx.out.print("  fuzz: {d} of {d} targets", .{ fuzz.items.len, fuzz_total });
             for (fuzz.items[0..@min(fuzz.items.len, 8)]) |path| try ctx.out.print(" {s}", .{std.fs.path.basenamePosix(path)});
             try ctx.out.writeByte('\n');
@@ -391,7 +424,9 @@ fn deal(ctx: cli.Context, options: Options, selected: []const TestFile, selected
 /// The test files nearest the change that `--shards` shards of `--procs`
 /// processes can run in `budget` nanoseconds each, in as few shards as hold as
 /// much; the others go to `left_out`, the heaviest first. A file is one
-/// process's, so one heavier than the budget is always left out.
+/// process's. One of the nearest goes in wherever there is time left, and one
+/// of short tests into a process with nothing else: it runs as far as there is
+/// time for (`-Dtest-seconds`), and a test that has started is not stopped.
 fn fitBudget(ctx: cli.Context, options: Options, selected: []const TestFile, distance: []const u32, budget: u64, left_out: *std.ArrayList(TestFile)) ![]Shard {
     const order = try ctx.arena.dupe(TestFile, selected);
     const Nearest = struct {
@@ -405,8 +440,6 @@ fn fitBudget(ctx: cli.Context, options: Options, selected: []const TestFile, dis
     };
     std.mem.sort(TestFile, order, Nearest{ .ctx = ctx, .distance = distance }, Nearest.lessThan);
 
-    var too_heavy: usize = 0;
-    for (order) |tf| too_heavy += @intFromBool(tf.ns > budget);
     var count: usize = 1;
     const shards = while (true) : (count += 1) {
         const shards = try ctx.arena.alloc(Shard, count);
@@ -416,17 +449,20 @@ fn fitBudget(ctx: cli.Context, options: Options, selected: []const TestFile, dis
         left_out.clearRetainingCapacity();
         for (order) |tf| {
             const lightest = std.mem.findMin(u64, loads);
-            if (loads[lightest] + tf.ns > budget) {
+            const left = budget - loads[lightest];
+            const short = tf.ns / @max(tf.tests, 1) <= budget / 8;
+            const cut = (left == budget and short) or (left > 0 and distance[tf.file] <= nearest);
+            if (tf.ns > left and !cut) {
                 try left_out.append(ctx.arena, tf);
                 continue;
             }
-            loads[lightest] += tf.ns;
+            loads[lightest] += @min(tf.ns, left);
             const shard = &shards[lightest / options.procs];
             shard.tests += tf.tests;
             shard.ns = @max(shard.ns, loads[lightest]);
             try shard.files.append(ctx.arena, tf.file);
         }
-        if (left_out.items.len == too_heavy or count == options.shards) break shards;
+        if (left_out.items.len == 0 or count == options.shards) break shards;
     };
     std.mem.sort(TestFile, left_out.items, {}, struct {
         fn lessThan(_: void, a: TestFile, b: TestFile) bool {
@@ -506,22 +542,36 @@ fn wordsFor(ctx: cli.Context, tier: reach_mod.Tier, file: u32, n: usize, tier_na
     return words.items;
 }
 
+/// A file that imports another.
+const Importer = struct {
+    from: u32,
+    /// Only its named tests use what it imports, so a change there reaches them
+    /// and none of the files that import this one.
+    by_tests: bool,
+};
+
 /// Per file, the files that import it: each `@import` of a path, and of a
-/// module build.zig makes from one of our files.
-fn reverseEdges(ctx: cli.Context) ![]std.ArrayList(u32) {
-    const edges = try ctx.arena.alloc(std.ArrayList(u32), ctx.index.files.len);
+/// module build.zig makes from one of our files. The import that names a test
+/// file in a `test {}` block is none: it only puts that file in the binary.
+fn reverseEdges(ctx: cli.Context) ![]std.ArrayList(Importer) {
+    const edges = try ctx.arena.alloc(std.ArrayList(Importer), ctx.index.files.len);
     for (edges) |*e| e.* = .empty;
     const mods = try build_modules.list(ctx);
     for (ctx.index.files, 0..) |file, fi| {
         for (file.outline.imports, file.targets) |import, target| {
+            if (import.context == .unnamed_test) continue;
+            const edge: Importer = .{
+                .from = @intCast(fi),
+                .by_tests = import.context == .named_test or (import.context == .decl and !import.used),
+            };
             if (target != none) {
-                try edges[target].append(ctx.arena, @intCast(fi));
+                try edges[target].append(ctx.arena, edge);
                 continue;
             }
             for (mods) |m| {
                 if (!std.mem.eql(u8, import.path, m.name)) continue;
                 const to = ctx.index.find(m.path) orelse continue;
-                try edges[to].append(ctx.arena, @intCast(fi));
+                try edges[to].append(ctx.arena, edge);
             }
         }
     }
@@ -551,19 +601,31 @@ fn embeddersOf(ctx: cli.Context, dir: []const u8, path: []const u8) ![]const u32
     return found.items;
 }
 
-/// Whether the file names `dir` or a path under it in a string: a test that
-/// opens the source tree when it runs (`openDir(io, "src", …)`), which an
-/// import graph cannot see.
-fn readsTree(ctx: cli.Context, dir: []const u8, path: []const u8) bool {
-    const text = ctx.source(path) orelse return false;
+/// How far from the change a test file is that names `dir` or a path under it in
+/// a string, so opens the source tree when it runs (`openDir(io, "src", …)`),
+/// which an import graph cannot see: as near as an importer when it names a
+/// changed file or a folder one is in, as it reads that file itself, else the
+/// farthest. Null when it names none.
+fn readsTree(ctx: cli.Context, dir: []const u8, path: []const u8, changed: []const []const u8) ?u32 {
+    const text = ctx.source(path) orelse return null;
+    var found: ?u32 = null;
     var rest: []const u8 = text;
     while (std.mem.indexOfScalar(u8, rest, '"')) |at| {
         rest = rest[at + 1 ..];
         if (!std.mem.startsWith(u8, rest, dir)) continue;
-        const after = rest[dir.len..];
-        if (after.len > 0 and (after[0] == '"' or after[0] == '/')) return true;
+        const named = std.mem.trimEnd(u8, rest[0 .. std.mem.indexOfAny(u8, rest, "\"\n") orelse rest.len], "/");
+        if (named.len > dir.len and named[dir.len] != '/') continue;
+        for (changed) |file| if (std.mem.eql(u8, file, named) or isUnder(file, named)) return nearest;
+        found = farthest;
     }
-    return false;
+    return found;
+}
+
+/// A file's folder and the first word of its name: `src/editor/chat` for
+/// src/editor/chat_pane.zig and src/editor/chat_scroll_tests.zig.
+fn familyOf(path: []const u8) []const u8 {
+    const name = if (std.mem.lastIndexOfScalar(u8, path, '/')) |slash| slash + 1 else 0;
+    return path[0 .. std.mem.indexOfAnyPos(u8, path, name, "_.") orelse path.len];
 }
 
 fn isUnder(path: []const u8, dir: []const u8) bool {

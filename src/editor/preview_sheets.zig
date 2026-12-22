@@ -91,8 +91,9 @@ pub const scrim_tag = "sheet-scrim";
 
 /// **Every sheet over the picture**, by the name `PreviewPane.drawPanels` shows
 /// it under (`motion.present`). A sheet that is not here has no scrim:
-/// `sheet_blur_tests.zig` reads that function for one, and opens each of these
-/// to see that what it covers is blurred.
+/// `sheet_blur_scan_tests.zig` reads that function for one, and
+/// `sheet_blur_tests.zig` opens each of these to see that what it covers is
+/// blurred.
 pub const Sheet = enum {
     shortcuts,
     snapshots,

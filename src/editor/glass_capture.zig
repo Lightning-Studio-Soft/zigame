@@ -20,7 +20,7 @@
 //! late, a reply that streams in under a sheet are in nobody's witness.
 //!
 //! ⚠ **Every glass scene of the editor is opened here**, never with
-//! `ds.glassScene(…).begin()`: `sheet_blur_tests.zig` scans for it.
+//! `ds.glassScene(…).begin()`: `sheet_blur_scan_tests.zig` looks for one.
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");

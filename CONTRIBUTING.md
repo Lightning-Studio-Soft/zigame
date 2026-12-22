@@ -88,14 +88,11 @@ with a coding agent, it reads [AGENTS.md](AGENTS.md) by itself.
 - Fill in the template briefly: the problem, the fix, how you tested it and how to try it. It becomes
   the merged commit's message, so keep it to about 100 words for a small change and 250 at most, and
   leave out how you found the problem and what the diff already shows.
-- CI answers in minutes with what your change can affect: from a fork, the core tests that import what
-  it changed, on Linux, Windows and a Mac, and the templates' play tests; for a docs change, the docs
-  checks ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)). Running `test:all` yourself is optional and
-  finds a failure sooner.
-- An approved pull request goes into the merge queue, which runs the core tests and the GPU tests
-  nearest the change on what the main branch will be. It lands when they pass; when one fails, it leaves
-  the queue and the run says why. The whole GPU tier runs right after the merge, on a software GPU: a
-  change that fails there is fixed or taken back first thing.
+- CI answers in a few minutes, on Linux, with what your change asks for: the tests nearest it, zigame's
+  build with the templates' play tests, and the compile for Windows and macOS; for a docs change, the
+  docs checks ([docs/TESTING.md → "CI"](docs/TESTING.md#ci)). Everything runs every night, on Linux,
+  Windows and a Mac: a change that fails there is fixed or taken back first thing. Running `test:all`
+  yourself is optional and finds such a failure sooner.
 - **A change to what a person sees shows it**: screenshots, before and after, taken from a scratch
   home with the example projects (`zigame screenshot`, or the pictures the UI tests write). Look at
   each one and blur or crop anything personal: a name, email, account, home folder, machine name, a

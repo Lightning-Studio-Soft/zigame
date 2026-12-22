@@ -115,7 +115,7 @@ run_x11() {
     done
     if [ -z "$wid" ]; then report x11 0 "no editor window ($dir/editor.log)"; unset DISPLAY; return; fi
     sleep 3
-    local maximized="xprop -id $wid _NET_WM_STATE | grep -q _NET_WM_STATE_MAXIMIZED_VERT"
+    local maximized="case \"\$(xprop -id $wid _NET_WM_STATE)\" in *_NET_WM_STATE_MAXIMIZED_VERT*) ;; *) exit 1 ;; esac"
     xdotool mousemove --window "$wid" "$click_x" "$click_y" click --repeat 2 --delay 120 1
     if wait_for 5 sh -c "$maximized"; then
         report x11 1 "a double-click on the title bar maximizes the window"
