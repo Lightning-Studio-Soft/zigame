@@ -27,6 +27,9 @@ pub const done_tag = "upgrade.done";
 pub const close_tag = "upgrade.close";
 /// The rows a report shows; the rest are counted under them.
 pub const max_rows = 30;
+/// As tall as what is in it (`fittedSheetRect`); past this the list scrolls.
+pub const max_height: f32 = 600;
+pub const width: f32 = 520;
 
 /// What the pane does after a frame of the card.
 pub const Outcome = enum { none, close, taken };
@@ -94,22 +97,36 @@ pub const UpgradeCard = struct {
         var sheet = ds.glass(@src()).rect(rect).scene(scene).tag(card_tag).padding(layout.snap(theme.space_lg)).gap(layout.snap(theme.space_sm)).radius(theme.radius_lg).draw();
         defer sheet.deinit();
         chrome.focusGlassOnPress(sheet);
+        var outcome = self.drawContent(session);
+
+        for (dvui.events()) |*event| {
+            if (event.handled or event.evt != .key) continue;
+            if (event.evt.key.action == .down and event.evt.key.code == .escape) {
+                event.handled = true;
+                outcome = .close;
+            }
+        }
+        return outcome;
+    }
+
+    fn drawContent(self: *UpgradeCard, session: *Session) Outcome {
+        const theme = ds.tokens.current;
         var outcome: Outcome = .none;
         {
             var header = dvui.box(@src(), .{ .dir = .horizontal }, .{ .expand = .horizontal, .min_size_content = .{ .w = 0, .h = layout.control_height }, .max_size_content = .{ .w = dvui.max_float_safe, .h = layout.control_height } });
             defer header.deinit();
-            dvui.labelNoFmt(@src(), "Upgrade", .{}, .{ .font = ds.fontMedium(theme.font_size_lg), .gravity_y = 0.5, .color_text = .{ .color = chrome.onGlass(.primary) } });
+            dvui.labelNoFmt(@src(), "Upgrade", .{}, .{ .font = ds.fontMedium(theme.font_size_lg), .gravity_y = 0.5, .padding = dvui.Rect.all(0), .color_text = .{ .color = chrome.onGlass(.primary) } });
             ds.spacer(@src());
             if (ds.iconButton(@src(), close_tag, ds.icons.x).variant(.ghost).tag(close_tag).draw()) outcome = .close;
         }
+        var body = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .both });
+        defer body.deinit();
         const answer = self.answer orelse upgrade_ops.Answer{ .state = "none", .note = "" };
         const arena = self.arena.?.allocator();
         const from = if (answer.from.len > 0) answer.from else session.project.manifest().engine;
         const to = if (answer.to.len > 0) answer.to else session.engine_versions_host.ours;
         const versions = if (std.mem.eql(u8, from, to)) fmt(arena, "zigame {s}", .{to}) else fmt(arena, "zigame {s} → {s}", .{ from, to });
         if (from.len > 0) dvui.labelNoFmt(@src(), versions, .{}, .{ .font = ds.fontMedium(theme.font_size_md), .color_text = .{ .color = chrome.onGlass(.primary) }, .padding = dvui.Rect.all(0) });
-        var body = dvui.box(@src(), .{ .dir = .vertical, .gap = layout.snap(theme.space_sm) }, .{ .expand = .both });
-        defer body.deinit();
         if (self.problem) |why| banner(@src(), why, theme.destructive);
 
         const next: Outcome = if (runs(answer))
@@ -122,16 +139,7 @@ pub const UpgradeCard = struct {
             self.drawFailed(session, answer)
         else
             self.drawStart(session, from, to);
-        if (next != .none) outcome = next;
-
-        for (dvui.events()) |*event| {
-            if (event.handled or event.evt != .key) continue;
-            if (event.evt.key.action == .down and event.evt.key.code == .escape) {
-                event.handled = true;
-                outcome = .close;
-            }
-        }
-        return outcome;
+        return if (next != .none) next else outcome;
     }
 
     /// No try yet: what one does, and the button that starts it.
@@ -142,15 +150,15 @@ pub const UpgradeCard = struct {
             return closeRow();
         }
         const played = if (std.mem.eql(u8, from, to))
-            "Some of this project is still written the way an older zigame wrote it. A copy is played, written anew and played again."
+            "Some of this project is still written the way an older zigame wrote it. A copy is played, written anew and played again,"
         else
-            fmt(arena, "A copy of the project is played on zigame {s}, brought forward to {s} and played again.", .{ from, to });
-        paragraph(@src(), fmt(arena, "{s} Each scene's picture, the screens, the play tests, the replays and a short bench are put side by side, and every difference is listed here, the worst first.", .{played}), .secondary);
+            fmt(arena, "A copy of the project is played on zigame {s}, brought forward to {s} and played again,", .{ from, to });
+        paragraph(@src(), fmt(arena, "{s} and every difference is listed here, the worst first: how scenes and screens look, tests, replays and speed.", .{played}), .secondary);
         paragraph(@src(), "The project is not touched until you take it, and Undo brings it back. Nothing is downloaded.", .muted);
         var row = buttonRow();
         defer row.deinit();
-        if (ds.button(@src(), "Try it on a copy").variant(.filled).size(.sm).tag(try_tag).draw()) self.click(session, .{ .action = .start });
         if (ds.button(@src(), "Close").variant(.ghost).size(.sm).tag(done_tag).draw()) return .close;
+        if (ds.button(@src(), "Try it on a copy").variant(.filled).size(.sm).tag(try_tag).draw()) self.click(session, .{ .action = .start });
         return .none;
     }
 
@@ -177,6 +185,14 @@ pub const UpgradeCard = struct {
             fmt(arena, "No differences: it plays the same on zigame {s}.", .{found.to});
         paragraph(@src(), summary, .primary);
         if (found.one_sided) banner(@src(), sentence(arena, fmt(arena, "only zigame {s} played it, so nothing is compared with {s}. {s}", .{ found.to, found.from, found.one_sided_reason })), ds.tokens.current.warning);
+        var clicked: enum { none, leave, again, take } = .none;
+        {
+            var row = buttonRow();
+            defer row.deinit();
+            if (ds.button(@src(), "Leave it").variant(.ghost).size(.sm).tag(leave_tag).draw()) clicked = .leave;
+            if (ds.button(@src(), "Play it again").variant(.outlined).size(.sm).tag(again_tag).draw()) clicked = .again;
+            if (ds.button(@src(), "Take it").variant(.filled).size(.sm).tag(take_tag).draw()) clicked = .take;
+        }
         {
             var scroll = ds.scrollArea(@src()).expand(.both).draw();
             defer scroll.deinit();
@@ -202,18 +218,20 @@ pub const UpgradeCard = struct {
             }
             paragraph(@src(), "Fix what is named in the copy, then play it again: only the copy changes.", .muted);
             // A path, as long as the computer makes it: cut in a narrow card.
-            chrome.oneLine(@src(), answer.copy, .{}, .{ .font = ds.fontMono(ds.tokens.current.font_size_sm), .color_text = .{ .color = chrome.onGlass(.muted) }, .padding = dvui.Rect.all(0), .expand = .horizontal });
+            if (answer.copy.len > 0) chrome.oneLine(@src(), answer.copy, .{}, .{ .font = ds.fontMono(ds.tokens.current.font_size_sm), .color_text = .{ .color = chrome.onGlass(.muted) }, .padding = dvui.Rect.all(0), .expand = .horizontal });
         }
-        var row = buttonRow();
-        defer row.deinit();
-        if (ds.button(@src(), "Take it").variant(.filled).size(.sm).tag(take_tag).draw()) {
-            self.click(session, .{ .action = .take });
-            if (self.answer) |now| if (std.mem.eql(u8, now.state, "taken")) return .taken;
-        }
-        if (ds.button(@src(), "Play it again").variant(.outlined).size(.sm).tag(again_tag).draw()) self.click(session, .{ .action = .again });
-        if (ds.button(@src(), "Leave it").variant(.ghost).size(.sm).tag(leave_tag).draw()) {
-            self.click(session, .{ .action = .leave });
-            return .close;
+        // Only now: a click resets the memory the list is drawn from.
+        switch (clicked) {
+            .none => {},
+            .again => self.click(session, .{ .action = .again }),
+            .leave => {
+                self.click(session, .{ .action = .leave });
+                return .close;
+            },
+            .take => {
+                self.click(session, .{ .action = .take });
+                if (self.answer) |now| if (std.mem.eql(u8, now.state, "taken")) return .taken;
+            },
         }
         return .none;
     }
@@ -223,8 +241,8 @@ pub const UpgradeCard = struct {
         paragraph(@src(), "Leave it to delete the copy, then try again.", .muted);
         var row = buttonRow();
         defer row.deinit();
-        if (ds.button(@src(), "Leave it").variant(.outlined).size(.sm).tag(leave_tag).draw()) self.click(session, .{ .action = .leave });
         if (ds.button(@src(), "Close").variant(.ghost).size(.sm).tag(done_tag).draw()) return .close;
+        if (ds.button(@src(), "Leave it").variant(.outlined).size(.sm).tag(leave_tag).draw()) self.click(session, .{ .action = .leave });
         return .none;
     }
 };
@@ -287,8 +305,12 @@ pub fn severityWord(severity: upgrade.Severity) []const u8 {
     };
 }
 
+/// The buttons, at the right and the bottom of the card: what goes on comes
+/// last. Their place is taken from the bottom, so a list drawn after them
+/// gets the room that is left, however much it asks for.
 fn buttonRow() *dvui.BoxWidget {
-    return dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(ds.tokens.current.space_sm) }, .{ .expand = .horizontal });
+    const theme = ds.tokens.current;
+    return dvui.box(@src(), .{ .dir = .horizontal, .gap = layout.snap(theme.space_sm) }, .{ .gravity_x = 1, .gravity_y = 1, .margin = .{ .y = layout.snap(theme.space_sm) } });
 }
 
 fn paragraph(src: std.builtin.SourceLocation, text: []const u8, style: ds.LabelStyle) void {

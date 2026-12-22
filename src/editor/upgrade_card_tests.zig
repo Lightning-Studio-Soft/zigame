@@ -9,10 +9,13 @@
 //! the pictures go to `.zig-cache/ui-review/upgrade-card-*.png`.
 const std = @import("std");
 const dvui = @import("dvui");
+const ds = @import("dvui_ds");
 const harness_mod = @import("pane_test_harness.zig");
 const window_keys_tests = @import("window_keys_tests.zig");
 const ui_dump = @import("ui_dump.zig");
+const ui_lint = @import("ui_lint.zig");
 const upgrade_card = @import("upgrade_card.zig");
+const upgrade = @import("../project/upgrade.zig");
 const upgrade_ops = @import("../ops/upgrade_ops.zig");
 const ops_tests = @import("../ops/upgrade_ops_tests.zig");
 const store_testing = @import("../package/engine_store_testing.zig");
@@ -111,8 +114,35 @@ const Bench = struct {
             std.debug.print("upgrade card lint {s} @{d}: {s}:{d}: {s}: {s}\n", .{ name, self.harness.scale, finding.src_file, finding.src_line, @tagName(finding.rule), finding.message });
             ours += 1;
         }
-        try expectEqual(@as(usize, 0), ours);
         try writePicture(&self.harness, name);
+        try expectEqual(@as(usize, 0), ours);
+        const spare = try self.spareRoom(lint.dump.frame.widgets);
+        if (@abs(spare.under) > 1 or spare.over > 1) {
+            std.debug.print("upgrade card {s} @{d}: {d:.1} px too many under its buttons, {d:.1} over them\n", .{ name, self.harness.scale, spare.under, spare.over });
+            return error.NotItsContentsSize;
+        }
+    }
+
+    /// The room, in logical px, that neither the card's words, its gaps nor
+    /// its padding account for: under the buttons, which come last, and
+    /// between them and the words over them.
+    fn spareRoom(self: *Bench, widgets: []const ui_lint.Widget) !struct { under: f32, over: f32 } {
+        const theme = ds.tokens.current;
+        const tags = &self.harness.window().tags;
+        const sheet = (tags.get(upgrade_card.card_tag) orelse return error.NoCard).rect;
+        const button = for ([_][]const u8{ upgrade_card.done_tag, upgrade_card.take_tag, upgrade_card.stop_tag }) |tag| {
+            if (tags.get(tag)) |found| break found.rect;
+        } else return error.NoButtons;
+        var words: f32 = 0;
+        for (widgets) |widget| {
+            if (!std.mem.endsWith(u8, widget.src_file, "upgrade_card.zig")) continue;
+            if (!std.mem.eql(u8, widget.name, "TextLayout") and !std.mem.eql(u8, widget.name, "Label")) continue;
+            words = @max(words, widget.border.y + widget.border.h);
+        }
+        return .{
+            .under = ((sheet.y + sheet.h) - (button.y + button.h)) / self.harness.scale - theme.space_lg - 1,
+            .over = button.y / self.harness.scale - words - 2 * theme.space_sm,
+        };
     }
 
     /// Tab, a few times: which of `tags` took the keyboard.
@@ -213,6 +243,33 @@ test "/upgrade: on this version already, the card offers the try when something 
         const did = steps[steps.len - 1].did;
         try expectEqualStrings("the component Clasp is called Grip since zigame 1.2.0: 1 place in 1 file", did[0]);
         try expectEqualStrings("Grip.range is called Grip.reach since zigame 1.2.0: 1 place in 1 file", did[1]);
+    }
+}
+
+test "/upgrade: the card is as tall as what is in it, and a long list scrolls over buttons that stay" {
+    for ([_]f32{ 1, 1.75 }) |scale| {
+        var bench: Bench = undefined;
+        try bench.init(scale, .{});
+        defer bench.deinit();
+        try bench.openCard();
+        const tags = &bench.harness.window().tags;
+        const short = tags.get(upgrade_card.card_tag).?.rect.h / scale;
+        try expect(short < 260);
+
+        // More differences than a card shows at once, set as the report is.
+        var many: [24]upgrade.Difference = undefined;
+        for (&many) |*difference| difference.* = .{ .severity = .looks, .kind = .picture, .name = "scenes/main.json", .what = "3.0% of the pixels differ, the most by 20% at 0,0" };
+        bench.card().answer = .{ .state = "reported", .note = "", .from = "1.0.0", .to = "1.2.0", .report = .{ .from = "1.0.0", .to = "1.2.0", .differences = &many } };
+        try bench.fixture.settle(4);
+        const long = tags.get(upgrade_card.card_tag).?.rect.h / scale;
+        try expect(long > 500 and long <= 600.5);
+        try bench.look("long");
+
+        // Back to a few: it lets go of the height again.
+        bench.card().answer.?.report.?.differences = many[0..2];
+        try bench.fixture.settle(4);
+        try expect(tags.get(upgrade_card.card_tag).?.rect.h / scale < 420);
+        try bench.look("few");
     }
 }
 
