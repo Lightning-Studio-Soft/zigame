@@ -22,7 +22,8 @@ const expectEqual = std.testing.expectEqual;
 
 /// Each player walks by `Horizontal`, jumps on a tap of Space, which their
 /// controller feels, and hits on a hold of it; E gets in, and from then on
-/// Space is the horn and nothing else.
+/// Space is the horn and nothing else. A script that is told larger words
+/// moves them, which no game should do.
 const script =
     \\function on_start(self)
     \\  self.state.slot = self:get("PlayerSlot").slot
@@ -33,6 +34,7 @@ const script =
     \\  at.x = at.x + input.axis("Horizontal") * 3 * dt
     \\  if input.pressed("jump") then at.y = at.y + 1; input.rumble("tap") end
     \\  if input.action("fire") then at.z = at.z + 0.01 end
+    \\  at.z = at.z + zigame.player.option("text.size", nil, self.state.slot) - 1
     \\  if input.pressed("horn") then at.y = at.y + 100 end
     \\  if input.pressed("use") then input.enter_context("driving") end
     \\  self:set("Transform", { position = at })
@@ -313,4 +315,28 @@ test "rollback: a rumble comes once and its beats keep their distance, however m
     const told = try session.net_live.?.status(allocator);
     defer Session.freeNetStatus(allocator, told);
     try expect(told.resimulated > 100);
+}
+
+test "a script is told nobody's own options where every machine works out the match, and its player's where one does" {
+    for ([_]live_mod.Model{ .lockstep, .rollback, .state_sync }) |model| {
+        errdefer std.debug.print("{s}\n", .{@tagName(model)});
+        var match = try Match.init(model, .{ .latency_ms = 40 });
+        defer match.deinit();
+        for (match.sessions, [_][]const u8{ "1.5", "2" }) |session, size| {
+            const settings = try session.ops().playerSettings(allocator, .{ .option = "text.size", .value = size });
+            settings.deinit();
+        }
+        match.frames(150);
+        const last = try match.sessions[1].net_live.?.status(allocator);
+        defer Session.freeNetStatus(allocator, last);
+        try expect(match.sessions[1].net_live.?.isRunning() and last.desync_tick == null);
+        if (model == .state_sync) {
+            // The host's script knows what the person at that machine chose,
+            // and nothing of anybody else.
+            try expect(match.at(0, "One")[2] > 1);
+            try expectEqual(@as(f32, 0), match.at(0, "Two")[2]);
+        } else for (0..2) |on| for ([_][]const u8{ "One", "Two" }) |name| {
+            try expectEqual(@as(f32, 0), match.at(on, name)[2]);
+        };
+    }
 }
