@@ -68,6 +68,8 @@ pub const Report = struct {
     running: []const u8,
     /// The version the project names; null with no project.
     project: ?[]const u8 = null,
+    /// The version it runs on, when that one stands in for the one it names.
+    stand_in: ?[]const u8 = null,
     /// The newest fix on the project's line, when one is known.
     patch: ?[]const u8 = null,
     engines: []const Row,
@@ -96,6 +98,8 @@ pub const Project = struct {
 pub fn report(arena: Allocator, store: *const Store, ours: []const u8, project: ?Project) Allocator.Error!Report {
     var rows: std.ArrayList(Row) = .empty;
     for (try store.releases(arena)) |release| {
+        // One another release stands in for is never fetched.
+        if (!std.mem.eql(u8, (try store.release(arena, release.version)).?.version, release.version)) continue;
         try rows.append(arena, .{
             .version = release.version,
             .state = if (release.entry == null) .no_build else .not_here,
@@ -114,10 +118,12 @@ pub fn report(arena: Allocator, store: *const Store, ours: []const u8, project: 
             return engine_store.versionOrder(left.version, right.version) == .lt;
         }
     }.older);
-    const patch = if (project) |open| try store.patchFor(arena, open.engine) else null;
+    const runs_on = if (project) |open| (if (try store.release(arena, open.engine)) |release| release.version else open.engine) else "";
+    const patch = if (project != null) try store.patchFor(arena, runs_on) else null;
     return .{
         .running = ours,
         .project = if (project) |open| open.engine else null,
+        .stand_in = if (project) |open| (if (std.mem.eql(u8, open.engine, runs_on)) null else runs_on) else null,
         .patch = if (patch) |found| found.version else null,
         .engines = rows.items,
         .folder = store.dir,
@@ -132,7 +138,12 @@ fn rowOf(arena: Allocator, rows: *std.ArrayList(Row), name: []const u8) Allocato
 
 /// The words `zigame engine ls` prints.
 pub fn writeReport(out: *std.Io.Writer, found: Report) std.Io.Writer.Error!void {
-    if (found.project) |named| try out.print("this project runs on zigame {s}\n", .{named});
+    if (found.project) |named| {
+        if (found.stand_in) |other|
+            try out.print("this project names zigame {s} and runs on {s} here: the same version, built to start on every PC\n", .{ named, other })
+        else
+            try out.print("this project runs on zigame {s}\n", .{named});
+    }
     for (found.engines) |row| {
         try out.print("  {s}  ", .{row.version});
         switch (row.state) {

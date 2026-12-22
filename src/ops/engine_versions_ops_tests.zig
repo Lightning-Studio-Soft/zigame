@@ -159,6 +159,28 @@ test "engine versions: the words say the size, the command and the fix, and what
     try expectEqual(219, engine_versions_ops.megabytes(219_324_992));
 }
 
+test "engine versions: a project another version runs says so, and is not offered the one that does not start" {
+    var fixture: testing.Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const arena = fixture.arena.allocator();
+    const program = try testing.programOf("1.0.1", testing.target);
+    defer allocator.free(program);
+    var store = fixture.store();
+    store.stand_ins = &.{.{ .version = "1.0.0", .target = testing.target, .by = "1.0.1" }};
+    store.pins = &.{ fixture.pins[0], try testing.pinFor(arena, "1.0.1", testing.target, program) };
+    const found = try engine_versions_ops.report(arena, &store, "1.2.0", .{ .root = fixture.sandbox.path(), .engine = "1.0.0" });
+    try expectEqualStrings("1.0.0", found.project.?);
+    try expectEqualStrings("1.0.1", found.stand_in.?);
+    try expect(found.patch == null);
+    var out = std.Io.Writer.Allocating.init(allocator);
+    defer out.deinit();
+    try engine_versions_ops.writeReport(&out.writer, found);
+    try expectSays(out.written(), "this project names zigame 1.0.0 and runs on 1.0.1 here");
+    try expectSays(out.written(), "1.0.1  not here (zigame engine fetch 1.0.1: 1 MB)");
+    try expect(std.mem.indexOf(u8, out.written(), "engine fetch 1.0.0") == null);
+}
+
 test "engine versions: the editor says why an older project opened here" {
     var bench: Bench = .{};
     try bench.init();

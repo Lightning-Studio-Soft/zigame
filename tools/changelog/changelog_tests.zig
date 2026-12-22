@@ -502,3 +502,43 @@ test "a file in the wrong shape is refused with the line that is wrong" {
         }
     }
 }
+
+test "a fix of an older line may come out after the newer line's releases above it; nothing else is dated after a release above it" {
+    var arena = arenaAllocator();
+    defer arena.deinit();
+    const allocator = arena.allocator();
+    const Release = struct { []const u8, []const u8 };
+    const cases = [_]struct { releases: []const Release, wrong: ?[]const u8 }{
+        // 1.0.1 and 1.0.2 came out while 1.1.0 was being made.
+        .{ .releases = &.{ .{ "1.1.0", "2026-12-30" }, .{ "1.1.0-rc.1", "2026-12-21" }, .{ "1.0.2", "2026-12-29" }, .{ "1.0.1", "2026-12-22" }, .{ "1.0.0", "2026-12-15" } }, .wrong = null },
+        // Among one line's releases the newest is still the latest.
+        .{ .releases = &.{ .{ "1.1.0", "2026-12-30" }, .{ "1.0.2", "2026-12-22" }, .{ "1.0.1", "2026-12-29" }, .{ "1.0.0", "2026-12-15" } }, .wrong = "1.0.1" },
+        .{ .releases = &.{ .{ "1.1.0-rc.2", "2026-12-21" }, .{ "1.1.0-rc.1", "2026-12-22" } }, .wrong = "1.1.0-rc.1" },
+        // A line begins before the next one, whatever its fixes do.
+        .{ .releases = &.{ .{ "1.1.0", "2026-12-21" }, .{ "1.0.0", "2026-12-22" } }, .wrong = "1.0.0" },
+        .{ .releases = &.{ .{ "1.1.0", "2026-12-21" }, .{ "1.0.1", "2026-12-29" }, .{ "1.0.0", "2026-12-22" } }, .wrong = "1.0.0" },
+    };
+    for (cases, 0..) |case, index| {
+        var text: std.ArrayList(u8) = .empty;
+        var wrong_line: ?usize = null;
+        try text.appendSlice(allocator, "# Changelog\n\n## [Unreleased]\n");
+        for (case.releases, 0..) |release, n| {
+            try text.print(allocator, "\n## [{s}] - {s}\n", .{ release[0], release[1] });
+            if (case.wrong) |label| if (std.mem.eql(u8, label, release[0])) {
+                wrong_line = 5 + 2 * n;
+            };
+        }
+        try text.appendSlice(allocator, "\n[Unreleased]: https://x.test/\n");
+        for (case.releases) |release| try text.print(allocator, "[{s}]: https://x.test/\n", .{release[0]});
+        const report = try changelog.validate(allocator, text.items);
+        errdefer {
+            std.debug.print("case {d}:\n{s}\n", .{ index, text.items });
+            for (report.problems) |problem| std.debug.print("  {d}: {s}\n", .{ problem.line, problem.message });
+        }
+        try expectEqual(@as(usize, if (wrong_line == null) 0 else 1), report.problems.len);
+        if (wrong_line) |line| {
+            try expectEqual(line, report.problems[0].line);
+            try expect(std.mem.indexOf(u8, report.problems[0].message, "dated after") != null);
+        }
+    }
+}

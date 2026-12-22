@@ -154,7 +154,7 @@ pub const Fixture = struct {
     }
 
     pub fn store(self: *Fixture) store_mod.Store {
-        return .{ .allocator = allocator, .io = io, .dir = self.dir, .public_key = &self.public, .pins = &self.pins, .target = target };
+        return .{ .allocator = allocator, .io = io, .dir = self.dir, .public_key = &self.public, .pins = &self.pins, .stand_ins = &.{}, .target = target };
     }
 
     pub fn fetch(self: *Fixture, version: []const u8) !store_mod.Fetched {

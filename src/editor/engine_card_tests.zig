@@ -187,11 +187,32 @@ test "the engine card: a download that fails says why and can be tried again, an
     try expectEqual(null, bench.scene.sheet.takeOpened());
 }
 
+test "the engine card: where another version runs the project's own, it is the one offered and the card says why" {
+    var bench: Bench = undefined;
+    try bench.init(1);
+    defer bench.deinit();
+    const arena = bench.releases.arena.allocator();
+    const program = try store_testing.programOf("1.0.1", store_testing.target);
+    defer allocator.free(program);
+    bench.versions.store.stand_ins = &.{.{ .version = "1.0.0", .target = store_testing.target, .by = "1.0.1" }};
+    bench.versions.store.pins = &.{ bench.releases.pins[0], try store_testing.pinFor(arena, "1.0.1", store_testing.target, program) };
+    try bench.pick();
+    try expect(try bench.drawn(engine_card.card_tag));
+    const card = &bench.scene.sheet.engine.?;
+    try expectEqualStrings("1.0.1", card.question.version);
+    try expect(std.mem.startsWith(u8, card.get_caption, "Get zigame 1.0.1 ("));
+    try expect(std.mem.indexOf(u8, card.patch_note.?, "1.0.1 is the same version") != null);
+    // project.json goes on naming 1.0.0.
+    try expect(std.mem.indexOf(u8, card.patch_note.?, "This project names zigame 1.0.0") != null);
+    try expect(std.mem.indexOf(u8, card.here_note, "still names 1.0.0") != null);
+}
+
 test "the engine card: its buttons are keyboard stops, and it lints clean at 1.0 and 1.75" {
     for (ui_dump.scales) |scale| {
-        for ([_]struct { name: []const u8, damaged: bool = false, patch: ?[]const u8 = null, failure: ?[]const u8 = null, fetching: bool = false }{
+        for ([_]struct { name: []const u8, version: []const u8 = "1.0.0", named: ?[]const u8 = null, damaged: bool = false, patch: ?[]const u8 = null, failure: ?[]const u8 = null, fetching: bool = false }{
             .{ .name = "missing" },
             .{ .name = "patch", .patch = "1.0.1" },
+            .{ .name = "stand-in", .version = "1.0.1", .named = "1.0.0" },
             .{ .name = "damaged", .damaged = true },
             .{ .name = "failed", .failure = "The download failed; check the network and try again." },
             .{ .name = "fetching", .fetching = true },
@@ -204,8 +225,9 @@ test "the engine card: its buttons are keyboard stops, and it lints clean at 1.0
             // A path of no real machine, and the real 1.0.0's size.
             bench.scene.sheet.askEngine(&bench.versions, .{
                 .project = "/home/player/games/Sky-Climb",
-                .version = "1.0.0",
+                .version = state.version,
                 .bytes = 219_324_992,
+                .named = state.named,
                 .patch = state.patch,
                 .damaged = state.damaged,
             });

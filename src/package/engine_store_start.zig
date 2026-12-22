@@ -69,6 +69,9 @@ pub const Here = struct {
 
 /// The project's version is not on this machine.
 pub const Missing = struct {
+    /// What the project names; another release than `release` where that one
+    /// stands in for it.
+    named: []const u8,
     release: store_mod.Release,
     /// The newest fix on its line, offered beside it.
     patch: ?store_mod.Release = null,
@@ -115,7 +118,7 @@ pub fn decide(arena: Allocator, store: *const store_mod.Store, request: Request)
     if (!request.released) return .{ .here = .{ .reason = .development, .named = named } };
     return switch (try store.locate(arena, try absolute(arena, store.io, request.dir), named)) {
         .ready => |engine| .{ .start = engine },
-        .missing => |release| .{ .missing = .{ .release = release, .patch = try store.patchFor(arena, named) } },
+        .missing => |release| .{ .missing = .{ .named = named, .release = release, .patch = try store.patchFor(arena, release.version) } },
         .damaged => |found| .{ .damaged = .{ .release = found.release, .path = found.path } },
         .no_build => .{ .here = .{ .reason = .no_build, .named = named } },
         .unknown => .{ .here = .{ .reason = .never_released, .named = named } },
@@ -143,6 +146,13 @@ pub fn note(here: Here, ours: []const u8, buffer: []u8) ?[]const u8 {
 }
 
 // ─── Starting it ─────────────────────────────────────────────────────────────
+
+/// Why a project that names `named` runs on `runs_on`; null when they are the
+/// same version.
+pub fn standInNote(arena: Allocator, named: []const u8, runs_on: []const u8) Allocator.Error!?[]const u8 {
+    if (std.mem.eql(u8, named, runs_on)) return null;
+    return try std.fmt.allocPrint(arena, "This project names zigame {s}, whose program for this system does not start on every PC. {s} is the same version, built for all of them.", .{ named, runs_on });
+}
 
 /// Whether another zigame started this process to open a project: the mark
 /// names this process (it was replaced) or its parent (it was spawned).

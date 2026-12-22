@@ -75,6 +75,8 @@ pub const Versions = struct {
         bytes: u64,
         /// The newest fix on its line, when one is known.
         patch: ?[]const u8 = null,
+        /// The version the project names, when `version` stands in for it.
+        named: ?[]const u8 = null,
         /// A copy is here and is not the one that was released.
         damaged: bool = false,
     };
@@ -110,6 +112,7 @@ pub const Versions = struct {
                 .version = missing.release.version,
                 .bytes = missing.bytes(),
                 .patch = if (missing.patch) |patch| patch.version else null,
+                .named = if (std.mem.eql(u8, missing.named, missing.release.version)) null else missing.named,
             } },
             .damaged => |damaged| return .{ .ask = .{
                 .project = project,
@@ -157,8 +160,8 @@ pub const Card = struct {
                 try std.fmt.allocPrint(arena, "The copy of zigame {s} on this computer is not the one that was released, so it was not started. Get it again to open the project in it.", .{named})
             else
                 try std.fmt.allocPrint(arena, "This is zigame {s}, and {s} is not on this computer yet. It is kept beside this one and checked each time before it starts, so the project goes on working as it was made.", .{ ours, named }),
-            .here_note = try std.fmt.allocPrint(arena, "You can also open it in zigame {s} this time. The project still names {s} afterwards, and the next open asks again.", .{ ours, named }),
-            .patch_note = if (question.patch) |patch| try std.fmt.allocPrint(arena, "zigame {s} fixes {s}. To use it, set \"engine\" to \"{s}\" in project.json.", .{ patch, named, patch }) else null,
+            .here_note = try std.fmt.allocPrint(arena, "You can also open it in zigame {s} this time. The project still names {s} afterwards, and the next open asks again.", .{ ours, question.named orelse named }),
+            .patch_note = if (question.named) |before| try engine_start.standInNote(arena, before, named) else if (question.patch) |patch| try std.fmt.allocPrint(arena, "zigame {s} fixes {s}. To use it, set \"engine\" to \"{s}\" in project.json.", .{ patch, named, patch }) else null,
             .get_caption = try std.fmt.allocPrint(arena, "Get zigame {s} ({d} MB)", .{ named, megabytes(question.bytes) }),
             .here_caption = try std.fmt.allocPrint(arena, "Open in zigame {s} this time", .{ours}),
         };

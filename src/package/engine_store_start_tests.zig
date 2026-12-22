@@ -114,6 +114,33 @@ test "engine start: the version asked for is the project's, never a newer fix by
     try expectEqualStrings("1.0.1", (try bench.decide(try bench.project("1.0.1"), .{})).start.version);
 }
 
+test "engine start: a project whose version does not start on every PC says why another runs it" {
+    var bench: Bench = .{};
+    try bench.fixture.init();
+    defer bench.fixture.deinit();
+    const arena = bench.fixture.arena.allocator();
+    const program = try testing.programOf("1.0.1", testing.target);
+    defer allocator.free(program);
+    var store = bench.fixture.store();
+    store.stand_ins = &.{.{ .version = "1.0.0", .target = testing.target, .by = "1.0.1" }};
+    store.pins = &.{ bench.fixture.pins[0], try testing.pinFor(arena, "1.0.1", testing.target, program) };
+    const root = try bench.project("1.0.0");
+    const before = try testing.treeDigest(root);
+    const request: start_mod.Request = .{ .dir = root, .ours = "1.2.0", .released = true };
+    const missing = (try start_mod.decide(arena, &store, request)).missing;
+    try expectEqualStrings("1.0.0", missing.named);
+    try expectEqualStrings("1.0.1", missing.release.version);
+    // It is what runs, so it is not offered as a fix too.
+    try expect(missing.patch == null);
+    const said = (try start_mod.standInNote(arena, missing.named, missing.release.version)).?;
+    try expect(std.mem.indexOf(u8, said, "names zigame 1.0.0") != null and std.mem.indexOf(u8, said, "1.0.1 is the same version") != null);
+    try expect(try start_mod.standInNote(arena, "1.0.1", "1.0.1") == null);
+
+    try expectEqual(store_mod.Outcome.fetched, (try store.fetch(arena, .{ .fetcher = bench.fixture.net.fetcher(), .version = "1.0.0", .now_seconds = testing.now })).outcome);
+    try expectEqualStrings("1.0.1", (try start_mod.decide(arena, &store, request)).start.version);
+    try expectEqualStrings(&before, &try testing.treeDigest(root));
+}
+
 test "engine start: the mark means the process it was made for, so a started engine never starts another" {
     var environ: std.process.Environ.Map = .init(allocator);
     defer environ.deinit();

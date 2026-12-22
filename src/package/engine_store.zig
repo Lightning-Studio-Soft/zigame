@@ -119,6 +119,8 @@ pub const Store = struct {
     public_key: []const u8 = update_engine.public_key,
     /// The pins this zigame carries, as text.
     pins: []const []const u8 = &pins_mod.all,
+    /// The releases another one runs the projects of, on one platform.
+    stand_ins: []const pins_mod.StandIn = &pins_mod.stand_ins,
     /// The platform engines are kept for; null on one nothing is released for.
     target: ?runtimes.Target = runtimes.Target.host(),
 
@@ -147,9 +149,15 @@ pub const Store = struct {
         return found.items;
     }
 
-    /// The release called `version`, or null.
+    /// The release a project that names `version` runs on, or null: the one
+    /// called that, except where another stands in for it (`stand_ins`).
     pub fn release(self: *const Store, arena: Allocator, version: []const u8) Allocator.Error!?Release {
         const all = try self.releases(arena);
+        for (self.stand_ins) |stand_in| {
+            if (self.target != stand_in.target or !std.mem.eql(u8, stand_in.version, version)) continue;
+            const index = indexOf(all, stand_in.by) orelse continue;
+            if (all[index].entry != null) return all[index];
+        }
         return if (indexOf(all, version)) |index| all[index] else null;
     }
 
@@ -189,7 +197,7 @@ pub const Store = struct {
         };
     }
 
-    /// Where `version` is: the person's store, then the project's at
+    /// Where the release `version` runs on is: the person's store, then the project's at
     /// `project_root`. Every engine found is hashed here, and the first that
     /// is what its release published is the answer.
     pub fn locate(self: *const Store, arena: Allocator, project_root: ?[]const u8, version: []const u8) Allocator.Error!Located {
@@ -201,11 +209,11 @@ pub const Store = struct {
             const root = try self.rootOf(arena, where, project_root) orelse continue;
             const wanted = known orelse try self.vouchedFor(arena, root, version) orelse continue;
             const entry = wanted.entry orelse return .{ .no_build = wanted };
-            const path = try programPath(arena, root, version, entry, self.target.?);
+            const path = try programPath(arena, root, wanted.version, entry, self.target.?);
             switch (check(arena, self.io, path, entry)) {
                 .absent => {},
                 .damaged => {
-                    log.warn("{s} is not the zigame {s} its release published: it is not started", .{ path, version });
+                    log.warn("{s} is not the zigame {s} its release published: it is not started", .{ path, wanted.version });
                     if (damaged == null) damaged = .{ .damaged = .{ .release = wanted, .path = path } };
                 },
                 .good => return .{ .ready = .{ .version = wanted.version, .path = path, .bytes = entry.size, .where = where } },

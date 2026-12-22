@@ -54,6 +54,47 @@ test "engine store: 1.0.0 is known with no list at all, by the digest this zigam
     try expect(try nowhere.locate(arena, null, "1.0.0") == .no_build);
 }
 
+test "engine store: where 1.0.0 does not start on every PC, 1.0.1 runs its projects, and nowhere else" {
+    var fixture: Fixture = undefined;
+    try fixture.init();
+    defer fixture.deinit();
+    const arena = fixture.arena.allocator();
+    const program = try testing.programOf("1.0.1", testing.target);
+    defer allocator.free(program);
+    var store = fixture.store();
+    store.stand_ins = &pins_mod.stand_ins;
+    // Not until 1.0.1's program is known.
+    try expectEqualStrings("1.0.0", (try store.release(arena, "1.0.0")).?.version);
+    store.pins = &.{ fixture.pins[0], try testing.pinFor(arena, "1.0.1", testing.target, program) };
+    try expectEqualStrings("1.0.1", (try store.release(arena, "1.0.0")).?.version);
+    try expectEqualStrings("1.0.1", (try store.locate(arena, null, "1.0.0")).missing.version);
+
+    const done = try store.fetch(arena, .{ .fetcher = fixture.net.fetcher(), .version = "1.0.0", .now_seconds = testing.now });
+    try expectEqual(store_mod.Outcome.fetched, done.outcome);
+    try expectEqual(1, fixture.net.asked.items.len);
+    try expectEqualStrings("https://example.invalid/v1.0.1/zigame", fixture.net.asked.items[0]);
+    // The project names 1.0.0 as before, and 1.0.1 is what starts.
+    const engine = (try store.locate(arena, null, "1.0.0")).ready;
+    try expectEqualStrings("1.0.1", engine.version);
+    try expectEqualStrings(done.path, engine.path);
+
+    // Another version, and another platform, take no fix by themselves.
+    try expect(try store.release(arena, "1.0.2") == null);
+    store.target = .windows_x86_64;
+    try expectEqualStrings("1.0.0", (try store.release(arena, "1.0.0")).?.version);
+}
+
+test "engine store: a release that stands in for another is one this zigame carries" {
+    for (pins_mod.stand_ins) |stand_in| {
+        for ([_][]const u8{ stand_in.version, stand_in.by }) |version| {
+            for (pins_mod.versions) |listed| {
+                if (std.mem.eql(u8, listed, version)) break;
+            } else return error.PinNotCarried;
+        }
+        try expectEqual(std.math.Order.gt, store_mod.versionOrder(stand_in.by, stand_in.version));
+    }
+}
+
 test "engine store: nothing is fetched until asked, then 1.0.0 comes by its digest and is found again" {
     var fixture: Fixture = undefined;
     try fixture.init();

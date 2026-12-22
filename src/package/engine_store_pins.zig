@@ -10,6 +10,7 @@
 /// The versions, oldest first; each is a file in `runtimes/`.
 pub const versions = [_][]const u8{
     "1.0.0",
+    "1.0.1",
     "1.1.0-rc.1",
     "1.1.0-rc.2",
     "1.1.0-rc.3",
@@ -21,4 +22,19 @@ pub const all = blk: {
     for (versions, &contents) |version, *content| content.* = @embedFile("runtimes/" ++ version ++ ".json");
     const list = contents;
     break :blk list;
+};
+
+/// A release whose program for one platform does not start on every PC, and
+/// the fix release its projects run on there instead: the same version, built
+/// again. Nothing else ever takes a fix by itself.
+pub const StandIn = struct {
+    version: []const u8,
+    target: @import("runtimes.zig").Target,
+    by: []const u8,
+};
+
+pub const stand_ins = [_]StandIn{
+    // 1.0.0's Linux program was built for a CPU with AVX-512, and stops at
+    // once on one without it.
+    .{ .version = "1.0.0", .target = .linux_x86_64, .by = "1.0.1" },
 };
