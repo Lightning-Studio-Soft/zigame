@@ -1690,6 +1690,7 @@ test {
     _ = @import("caster_changes.zig");
     _ = @import("kept_growth.zig");
     _ = @import("kept_draws_render_tests.zig");
+    _ = @import("kept_draws_random_tests.zig");
     _ = @import("shadow_render_tests.zig");
     _ = @import("skinned_render_tests.zig");
     _ = @import("material_render_tests.zig");

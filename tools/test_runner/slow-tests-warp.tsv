@@ -59,6 +59,7 @@
 322529027700	editor.settings_compact_tests
 311799084200	editor.drawer_sections_tests
 293143127100	editor.lane_views_tests
+293000000000	gpu.kept_draws_random_tests
 287293596200	editor.ui_shots_tests
 287274624400	editor.photo_mode_tests
 276650061000	editor.settings_follow_tests
@@ -180,6 +181,7 @@
 20125923400	editor.agent_parity_tests
 20091151800	mcp.lean_answers_tests
 19730919000	editor.permissions_slash_tests
+19700000000	assets.async_render_tests
 19579152000	lanes.keep_tests
 19315024600	cli.lanes_commands_tests
 19081144200	editor.driver_tests
@@ -300,7 +302,6 @@
 6133012800	editor.field_edit_tests
 6039726800	ops.audiophys_tests
 5976589700	gpu.decal_render_tests
-5971772600	assets.async_render_tests
 5891167800	agent.codex_tests
 5875845700	ops.play_changes_tests
 5824373000	assets.compressed.draco_tests

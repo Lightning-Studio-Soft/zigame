@@ -101,6 +101,7 @@
 46941312021	net.bandwidth_tests
 46899945846	editor.model_pick_tests
 46318238683	assets.mesh_simplify_tests
+46000000000	gpu.kept_draws_random_tests
 45234075780	crowd.render_tests
 44884310271	net.rollback_bandwidth_tests
 44188997477	editor.welcome_fit_tests
@@ -146,6 +147,7 @@
 21776837136	editor.tripo_card_tests
 21212759369	editor.prompt_chips_tests
 21148654943	net.gate21_tests
+20800000000	assets.async_render_tests
 20431103210	ops.many_actions_tests
 19457872157	editor.save_slots_editor_tests
 17933904968	editor.blender_card_tests
@@ -252,7 +254,6 @@
 6391602367	package.package_tests
 6391299152	editor.ui_dump_tests
 6359987994	gpu.post_reflections_render_tests
-6295704403	assets.async_render_tests
 6207419009	knowhow.knowhow_lua_tests
 6136065108	editor.field_edit_tests
 6011163172	editor.console_card_tests

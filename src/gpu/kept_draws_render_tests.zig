@@ -123,14 +123,14 @@ pub const Pair = struct {
         try self.tmp.dir.writeFile(std.testing.io, .{ .sub_path = path, .data = bytes });
     }
 
-    fn checker(self: *Pair, path: []const u8, first: [4]u8, second: [4]u8) !void {
+    pub fn checker(self: *Pair, path: []const u8, first: [4]u8, second: [4]u8) !void {
         const bytes = try fixtures.checkerPng(allocator, 4, 8, first, second);
         defer allocator.free(bytes);
         try self.write(path, bytes);
     }
 
     /// A file changed on disk, as the project watcher tells it.
-    fn edited(self: *Pair, path: []const u8) void {
+    pub fn edited(self: *Pair, path: []const u8) void {
         for (&self.renderers) |*renderer| renderer.invalidateAsset(path);
     }
 

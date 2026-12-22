@@ -145,6 +145,7 @@
 10108567400	editor.provider_picker_tests
 10005158100	net.sim_harness_tests
 10004332600	editor.drawer_window_tests
+10000000000	gpu.kept_draws_random_tests
 9935329100	package.native_package_tests
 9901632600	ops.procgen_ops_tests
 9813618100	ops.join_ops_tests
@@ -218,6 +219,7 @@
 5455959600	editor.settings_compact_tests
 5452046300	ops.follow_camera_pull_in_tests
 5417207800	editor.gate20_native_tests
+5400000000	assets.async_render_tests
 5351964500	gpu.environment_async_render_tests
 5317568800	editor.transcript_window_tests
 5317546700	editor.selection_sync_tests
@@ -384,7 +386,6 @@
 1501221600	gpu.reference_picture_tests
 1482645000	cli.package_commands_tests
 1467945700	util.blocking_io_tests
-1450409700	assets.async_render_tests
 1436457200	editor.console_card_tests
 1422981300	gpu.shared_device_scan_tests
 1413623200	procgen.chunk_world_tests

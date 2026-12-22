@@ -736,6 +736,7 @@ one and 0.13 for the other on a Radeon 8060S.
 `kept_draws_render_tests.zig` changes every input in turn, flies through a field that changes, with motion
 vectors, TAA and reflections, and holds the pictures, the lists of draws and `frameStats` to a
 renderer that keeps nothing; a frame before which nothing changed makes no row again.
+`kept_draws_random_tests.zig` holds them to it after whatever a fixed seed picks, in any order.
 
 **Left:** the shadow maps are drawn anew every frame, every kept caster into every cascade.
 
