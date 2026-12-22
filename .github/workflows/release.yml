@@ -450,7 +450,7 @@ jobs:
       - name: Have Microsoft Defender look at the Windows files
         if: matrix.target == 'windows-x86_64'
         shell: pwsh
-        timeout-minutes: 10
+        timeout-minutes: 25
         env:
           DEFENDER: ${{ github.event.inputs.defender || 'check' }}
           TAG: ${{ needs.release.outputs.tag }}

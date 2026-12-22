@@ -1171,10 +1171,11 @@ half in `src/package/update_release_key.zig`.
 **Microsoft Defender** looks at the Windows runtime and the zip in every run, trials too, before either is
 attached (`tools/ci/defender.ps1`). GitHub's machines come with its live protection off, so the job
 turns it on, with today's definitions, while zigame makes, packages and plays a game; then Defender's
-scanner reads every file. When it takes one for malware, the job stops and names the file, what it was
-taken for and the definitions. Those change every day and can be wrong, so the log also says how to try
-again, and how to publish without the check (`-f defender=skip`). The MSI is made from that zip
-afterwards and is not looked at.
+scanner reads every file. Where the live protection stays off, a warning says so and the scanner decides
+alone, once it has found a harmless test file. When Defender takes a file for malware, the job stops and
+names it, what it was taken for and the definitions. Those change every day and can be wrong, so the log
+also says how to try again, and how to publish without the check (`-f defender=skip`). The MSI is made
+afterwards from that very zip (its SHA-256 is compared), and is not looked at.
 
 `bash tools/ci/release_workflow_test.sh` holds the workflow to all this: it reads which job sees what,
 and runs the steps as they are written over a fake `gh`. The scripts have tests of their own, with
