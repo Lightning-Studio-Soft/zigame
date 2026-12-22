@@ -2,12 +2,12 @@
 //! prints it (`cli/test_commands.zig`, `cli/play_commands.zig`,
 //! `cli/game_commands.zig`). No engine is started here.
 const std = @import("std");
-const builtin = @import("builtin");
 const play = @import("upgrade_ops_play.zig");
 const sample_save_ops = @import("sample_save_ops.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const sample = @import("../save/sample.zig");
 const upgrade = @import("../project/upgrade.zig");
+const stand_in = @import("../util/stand_in_testing.zig");
 
 const Allocator = std.mem.Allocator;
 const allocator = std.testing.allocator;
@@ -203,7 +203,6 @@ test "upgrade play: a bench's frame time, and the screens and a layout" {
 }
 
 test "upgrade play: the saved games it counts are the project's own, not those the game made while it was played" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -211,8 +210,6 @@ test "upgrade play: the saved games it counts are the project's own, not those t
     defer tmp.cleanup();
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const root = buffer[0..try tmp.dir.realPath(io, &buffer)];
-    // An engine that saves a game whatever it is asked.
-    try tmp.dir.writeFile(io, .{ .sub_path = "engine", .data = "#!/bin/sh\nmkdir -p \"$2/saves\" && echo '{}' > \"$2/saves/new.json\"\n", .flags = .{ .permissions = .executable_file } });
     try tmp.dir.createDirPath(io, "copy/scenes");
     try tmp.dir.createDirPath(io, "copy/saves");
     try tmp.dir.writeFile(io, .{ .sub_path = "copy/project.json", .data = "{ \"name\": \"Game\", \"default_scene\": \"scenes/main.json\" }" });
@@ -221,7 +218,8 @@ test "upgrade play: the saved games it counts are the project's own, not those t
     var program: play.ProgramPlayer = .{};
     var cancelled: std.atomic.Value(bool) = .init(false);
     const record = try program.player().record(arena, io, .{
-        .program = try std.fs.path.join(arena, &.{ root, "engine" }),
+        // It saves a game whatever it is asked.
+        .program = try stand_in.path(arena, io),
         .version = "1.2.0",
         .dir = try std.fs.path.join(arena, &.{ root, "copy" }),
         .out = try std.fs.path.join(arena, &.{ root, "out" }),
@@ -233,19 +231,17 @@ test "upgrade play: the saved games it counts are the project's own, not those t
 }
 
 test "upgrade play: of what a program prints the end is kept, however much it is" {
-    // The same code everywhere, and a shell to print this much is on these.
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
     var environ = try play.environFor(arena, false);
+    var tmp = std.testing.tmpDir(.{});
+    defer tmp.cleanup();
+    var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
+    const root = buffer[0..try tmp.dir.realPath(io, &buffer)];
     const line: [1023]u8 = @splat('x');
-    // 48 MB to one and 8 MB to the other.
-    const ran = try play.runProgram(arena, io, &.{
-        "/bin/sh",                                                                                                                                       "-c",
-        "n=0; while [ $n -lt 48000 ]; do echo $1; [ $((n % 6)) -eq 0 ] && echo $1 >&2; n=$((n + 1)); done; echo the answer; echo it failed >&2; exit 3", "sh",
-        &line,
-    }, "/", &environ, 60, null);
+    // 48 MB to one and 8 MB to the other, then a last line to each, and exit 3.
+    const ran = try play.runProgram(arena, io, &.{ try stand_in.path(arena, io), "print", "48000", &line }, root, &environ, 60, null);
     try expect(!ran.ok);
     try expectEqualStrings("it failed (exited 3)", ran.problem);
     try expect(std.mem.endsWith(u8, ran.stdout, "\nthe answer\n"));
@@ -255,7 +251,6 @@ test "upgrade play: of what a program prints the end is kept, however much it is
 }
 
 test "upgrade play: a program that is told to stop ends at once, and so does one whose time is up" {
-    if (builtin.os.tag == .windows) return error.SkipZigTest;
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();
     const arena = arena_state.allocator();
@@ -265,7 +260,7 @@ test "upgrade play: a program that is told to stop ends at once, and so does one
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;
     const root = buffer[0..try tmp.dir.realPath(io, &buffer)];
     // It says when it runs, and would go on for longer than the test may take.
-    const forever = [_][]const u8{ "/bin/sh", "-c", ": > runs; while :; do sleep 1; done" };
+    const forever = [_][]const u8{ try stand_in.path(arena, io), "forever" };
     var stop: std.atomic.Value(bool) = .init(false);
     const Stopper = struct {
         fn run(dir: std.Io.Dir, flag: *std.atomic.Value(bool)) void {

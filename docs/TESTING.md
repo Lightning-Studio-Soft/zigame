@@ -46,6 +46,10 @@ the settings and the first commits, the template keeps every file in memory, and
 gets the same bytes in its own scratch folder with no `git` started. `project/test_project.zig`'s
 `createWithGit` does that for a project `Project.create` makes with git. A test that holds a path
 to a number of `git` processes counts them with `git_process.spawnCount()`.
+A test that starts a program in the place of one that isn't zigame's own, such as an older zigame,
+starts the stand-in, `tests/stand_in/main.zig` (`util/stand_in_testing.zig` says where it is). It is
+built with the tests and does what its first argument says, the same on every system. A shell script
+there would leave the test out on Windows.
 Never set an environment variable on the build's test Run step instead: that freezes the
 WHOLE environment at configure time, and a cached configuration then runs the suite with
 another shell's `LD_LIBRARY_PATH` — the GPU tier skipped ~800 tests that way ("no headless
