@@ -1015,7 +1015,7 @@ pub fn pushDrawWithin(
             .instance = instance,
             .order = @intCast(self.opaque_pending.items.len),
             .depth = depthStep(farDepth(self, mesh_bounds, model)),
-            .bounds = mesh_bounds,
+            .bounds = within,
         });
         if (self.velocity_frame) try self.pending_previous.append(self.allocator, velocity_pass_mod.PreviousModel.of(previous_model));
         return visibility;

@@ -885,8 +885,9 @@ different places: the best whole frame there is the same with it and without, 10
 average that falls, by a sixth to a fifth.)
 
 **What is drawn all the same.** A hidden mesh still goes into the shadow maps, for its shadow may fall
-where the camera looks, and that is most of what is left of the street's frame. Blended, skinned and
-morphed meshes, sprites and particles are not tested, and a reflection probe's capture hides nothing.
+where the camera looks, and that is most of what is left of the street's frame. Blended and skinned
+meshes, sprites and particles are not tested, and a reflection probe's capture hides nothing. A morphed
+mesh is hidden only when the box around the shape it has now is.
 
 **Crowds** are tested against the same pyramid (docs/SCALE.md → "Occlusion"). With TAA the motion vectors
 are drawn through a matrix that does not shake, so the occluders are drawn once more through that one, and

@@ -240,6 +240,32 @@ fn expectSameDraws(kept: *const WorldRenderer, plain: *const WorldRenderer) !voi
     }
 }
 
+/// A file of each kind a draw is made from.
+pub fn writeFiles(pair: *Pair) !void {
+    try pair.checker("assets/tiles.png", red, white);
+    try pair.checker("assets/leaf.png", clear, .{ 40, 200, 60, 255 });
+    try pair.write("assets/materials/clay.json", "{\"base_color\":[0.8,0.35,0.2,1],\"roughness\":0.8}");
+    try pair.write("assets/shaders/stripes.wgsl", toon_fixtures.stripes_wgsl);
+    inline for (.{ .{ "assets/two.gltf", fixtures.twoNodeGltf }, .{ "assets/walker.glb", anim_fixtures.walkerGlb }, .{ "assets/morph.glb", anim_fixtures.morphGlb } }) |file| {
+        const bytes = try file[1](allocator);
+        defer allocator.free(bytes);
+        try pair.write(file[0], bytes);
+    }
+    const looks = try material_fixture.glb(allocator, .{
+        .materials = "{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0.2,0.1,1]}},{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.1,0.3,1,1]}}",
+        .head = "\"extensions\":{\"KHR_materials_variants\":{\"variants\":[{\"name\":\"Day\"},{\"name\":\"Night\"}]}},",
+        .primitive = ",\"extensions\":{\"KHR_materials_variants\":{\"mappings\":[{\"material\":1,\"variants\":[1]}]}}",
+    });
+    defer allocator.free(looks);
+    try pair.write("assets/looks.glb", looks);
+    // With detail levels.
+    for (dense_models.models) |entry| if (entry.family == .statue) {
+        const bytes = try dense_models.glb(allocator, entry, 16);
+        defer allocator.free(bytes);
+        return pair.write("assets/statue.glb", bytes);
+    };
+}
+
 /// Something of everything a draw can be, close enough together to be seen.
 const Stage = struct {
     sun: Entity,
@@ -264,28 +290,7 @@ const Stage = struct {
     behind: Entity,
 
     fn build(pair: *Pair) !Stage {
-        try pair.checker("assets/tiles.png", red, white);
-        try pair.checker("assets/leaf.png", clear, .{ 40, 200, 60, 255 });
-        try pair.write("assets/materials/clay.json", "{\"base_color\":[0.8,0.35,0.2,1],\"roughness\":0.8}");
-        try pair.write("assets/shaders/stripes.wgsl", toon_fixtures.stripes_wgsl);
-        inline for (.{ .{ "assets/two.gltf", fixtures.twoNodeGltf }, .{ "assets/walker.glb", anim_fixtures.walkerGlb }, .{ "assets/morph.glb", anim_fixtures.morphGlb } }) |file| {
-            const bytes = try file[1](allocator);
-            defer allocator.free(bytes);
-            try pair.write(file[0], bytes);
-        }
-        const looks = try material_fixture.glb(allocator, .{
-            .materials = "{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,0.2,0.1,1]}},{\"pbrMetallicRoughness\":{\"baseColorFactor\":[0.1,0.3,1,1]}}",
-            .head = "\"extensions\":{\"KHR_materials_variants\":{\"variants\":[{\"name\":\"Day\"},{\"name\":\"Night\"}]}},",
-            .primitive = ",\"extensions\":{\"KHR_materials_variants\":{\"mappings\":[{\"material\":1,\"variants\":[1]}]}}",
-        });
-        defer allocator.free(looks);
-        try pair.write("assets/looks.glb", looks);
-        for (dense_models.models) |entry| if (entry.family == .statue) {
-            const bytes = try dense_models.glb(allocator, entry, 16);
-            defer allocator.free(bytes);
-            try pair.write("assets/statue.glb", bytes);
-            break;
-        };
+        try writeFiles(pair);
         const world = &pair.world;
         var stage: Stage = undefined;
         stage.sun = try world.createNamedEntity("Sun");
@@ -799,6 +804,20 @@ const view_changes = [_]Change{
 
 test "kept draws: probes, culling and occluders say where a draw goes, kept or not" {
     for (Way.all) |way| try expectEach(&view_changes, way);
+}
+
+test "kept draws: a shape that morphs out from behind a wall is not hidden by it" {
+    const pair = try Pair.create(.hiding);
+    defer pair.destroy();
+    try writeFiles(pair);
+    pair.view = .lookingAt(.{ 0, 0.6, 6, 1 }, .{ 0, 0.6, 0, 1 });
+    _ = try pair.mesh("cube", "white", .{ .scale = .{ 6, 2.1, 0.2, 0 } });
+    const quad = try pair.mesh("assets/morph.glb", "", Transform.ident.translate(.{ 0, 0, -2, 0 }));
+    _ = try pair.frame("behind the wall");
+    try expectEqual(1, pair.hidden().instances);
+    try pair.world.setComponent(quad, components.Morph, .{ .weights = .{ 1, 0, 0, 0 } });
+    try expect(try pair.frame("grown over it"));
+    try expectEqual(0, pair.hidden().instances);
 }
 
 test "kept draws: another world through the same renderer, and the first again" {
