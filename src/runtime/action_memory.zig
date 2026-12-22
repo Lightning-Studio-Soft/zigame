@@ -196,11 +196,11 @@ pub const Memory = struct {
         var place: usize = 0;
         for (map.slice(), self.rows) |*action, *row| {
             if (action.kind == .digital and action.trigger == .combo and row.on) continue;
-            applyOne(map, action, row, snapshot, &place, chords);
+            applyOne(map, action, row, snapshot, &place, chords, menu_up and !reachesMenus(map, action));
         }
         for (map.slice(), self.rows) |*action, *row| {
             if (action.kind != .digital or action.trigger != .combo or !row.on) continue;
-            const down = kept(action, row, self.combo(map, action, row));
+            const down = kept(action, row, self.combo(map, action, row), menu_up and !reachesMenus(map, action));
             note(row, down, false);
             snapshot.setNextAction(&place, action.getName(), down) catch {};
         }
@@ -385,9 +385,17 @@ pub const Memory = struct {
     }
 };
 
+/// Whether an action is still read while a screen has the input: a menu's own,
+/// and those of a `menus` context.
+fn reachesMenus(map: *const ActionMap, action: *const Action) bool {
+    return action_map.isMenuAction(action.getName()) or map.contexts.isForMenus(action.contexts);
+}
+
 /// One action that is no combo: its buttons, its trigger, its value. `place` is
-/// where the last one's was (`InputSnapshot.setNextAction`).
-fn applyOne(map: *const ActionMap, action: *const Action, row: *Row, snapshot: *InputSnapshot, place: *usize, held: []const Held) void {
+/// where the last one's was (`InputSnapshot.setNextAction`), and `behind`
+/// whether a menu has it now: what one press keeps down is up there, is not
+/// turned by a press, and is down again when the menu goes.
+fn applyOne(map: *const ActionMap, action: *const Action, row: *Row, snapshot: *InputSnapshot, place: *usize, held: []const Held, behind: bool) void {
     const name = action.getName();
     if (name.len == 0) return;
     if (!row.on) {
@@ -415,7 +423,7 @@ fn applyOne(map: *const ActionMap, action: *const Action, row: *Row, snapshot: *
         snapshot.setAxis(name, value) catch {};
         return;
     }
-    const down = kept(action, row, fires(map, action, row, value != 0));
+    const down = kept(action, row, fires(map, action, row, value != 0, behind), behind);
     note(row, down, false);
     snapshot.setNextAction(place, name, down) catch {};
 }
@@ -430,7 +438,7 @@ fn longer(held: []const Held, binding: *const Binding) bool {
 }
 
 /// Whether the action is down, now that a button behind it is or is not.
-fn fires(map: *const ActionMap, action: *const Action, row: *Row, pressed: bool) bool {
+fn fires(map: *const ActionMap, action: *const Action, row: *Row, pressed: bool, behind: bool) bool {
     const was = row.pressed;
     row.pressed = pressed;
     const begins = pressed and !was;
@@ -438,8 +446,8 @@ fn fires(map: *const ActionMap, action: *const Action, row: *Row, pressed: bool)
     switch (action.trigger) {
         .press, .combo => return pressed,
         .toggle => {
-            if (begins) row.lit = !row.lit;
-            return row.lit;
+            if (begins and !behind) row.lit = !row.lit;
+            return row.lit and !behind;
         },
         // The two are each other's opposite: the same button with the same
         // time is a tap or a hold, never both and never neither.
@@ -474,11 +482,11 @@ fn fires(map: *const ActionMap, action: *const Action, row: *Row, pressed: bool)
 }
 
 /// The player's own "press once, then again to let go" on top of the trigger.
-fn kept(action: *const Action, row: *Row, down: bool) bool {
+fn kept(action: *const Action, row: *Row, down: bool, behind: bool) bool {
     if (!action.toggled) return down;
-    if (down and !row.kept_from) row.kept = !row.kept;
+    if (down and !row.kept_from and !behind) row.kept = !row.kept;
     row.kept_from = down;
-    return row.kept;
+    return row.kept and !behind;
 }
 
 fn note(row: *Row, down: bool, other: bool) void {

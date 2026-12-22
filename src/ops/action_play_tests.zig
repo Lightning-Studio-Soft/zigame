@@ -238,6 +238,68 @@ test "a menu's own context is on while a screen has the input, and its action st
     try expect(!input_ops.actionIsDownSlot(session, 1, "jump"));
 }
 
+test "aim that one press keeps on is there again after a menu, and its recording is the same game" {
+    const maps = [_][]const u8{
+        "{ \"aim\": { \"keys\": [\"F\"], \"trigger\": \"toggle\" }, \"pause\": { \"keys\": [\"Escape\"] } }",
+        "{ \"aim\": { \"keys\": [\"F\"] }, \"pause\": { \"keys\": [\"Escape\"] } }",
+    };
+    // The project's own toggle and the player's "press once instead of
+    // holding", behind a menu that stops the world and one that does not.
+    for (maps, [_]bool{ false, true }) |map, once| for ([_]bool{ true, false }) |stops| {
+        errdefer std.debug.print("{s}, {s}\n", .{ if (once) "pressed once" else "a toggle", if (stops) "the world waits" else "the world goes on" });
+        var game = try Game.init(map);
+        defer game.deinit();
+        const session = game.session;
+        const ops = session.ops();
+        try ops.setPlayState(.stopped);
+        try session.project.writeFile("ui/shop.json", if (stops)
+            "{\"zigame_scene\":1,\"entities\":[{\"id\":0,\"name\":\"Screen\",\"parent\":null,\"components\":{\"Screen\":{\"name\":\"shop\",\"pauses_world\":true,\"captures_input\":true}}}]}"
+        else
+            "{\"zigame_scene\":1,\"entities\":[{\"id\":0,\"name\":\"Screen\",\"parent\":null,\"components\":{\"Screen\":{\"name\":\"shop\",\"pauses_world\":false,\"captures_input\":true}}}]}");
+        try ops.setComponent(.{ .entity = session.findEntityByName("Counts").?, .component = "Screens", .fields_json = "{\"pause_screen\":\"shop\",\"screens\":[{\"name\":\"shop\",\"path\":\"ui/shop.json\"}]}" });
+        try ops.saveScene("scenes/main.json");
+        try ops.setPlayState(.playing);
+        if (once) (try ops.playerSettings(allocator, .{ .control = "aim", .once = true })).deinit();
+        var recording = try harness.Replay.init(allocator, .{ .project = "Buttons", .scene = "scenes/main.json", .seed = session.seed, .actions = true });
+        defer recording.deinit();
+        session.recorder = &recording;
+        defer session.recorder = null;
+        var keys: HostKeys = .{ .session = session };
+        var at: [160]f64 = undefined;
+        for (&at, 0..) |*held, frame| {
+            keys.held.clear();
+            // On, the menu, a press in it, back to the game, off, on.
+            for ([_]usize{ 10, 50, 100, 120 }) |down| if (frame >= down and frame < down + 4) keys.held.add("F");
+            for ([_]usize{ 40, 70 }) |down| if (frame >= down and frame < down + 4) keys.held.add("Escape");
+            try keys.feed(&recording);
+            try recording.addDigest(session.frame, session.stateDigest());
+            try ops.step(1);
+            held.* = game.count("held_aim");
+            try expectEqual(frame >= 40 and frame < 70, session.screens.isShown("shop"));
+        }
+        errdefer std.debug.print("aim was down for {d} frames before the menu, {d} in it, {d} after it, {d} once off, {d} once on again\n", .{ at[39], at[69] - at[39], at[99] - at[69], at[119] - at[99], at[159] - at[119] });
+        try expectEqual(@as(f64, 30), at[39]);
+        // A menu takes the input once it is up, so what goes on while it opens
+        // reads one more tick, as of every action.
+        try expectEqual(at[39] + @as(f64, if (stops) 0 else 1), at[70]);
+        try expectEqual(@as(f64, 29), at[99] - at[70]);
+        try expectEqual(at[99], at[119]);
+        try expectEqual(@as(f64, 40), at[159] - at[119]);
+
+        try recording.addDigest(session.frame, session.stateDigest());
+        session.recorder = null;
+        const text = try recording.toOwnedText(allocator);
+        defer allocator.free(text);
+        try session.project.writeFile("replays/menu.replay", text);
+        const again = try ops.replay(allocator, .{ .path = "replays/menu.replay" });
+        defer Session.freeReplayResult(allocator, again);
+        try expectEqual(@as(?u64, null), again.diverged_frame);
+        try ops.setPlayState(.stopped);
+        try ops.loadScene("scenes/main.json");
+        try expectSameSeen(session, "replays/menu.replay", again.final_digest);
+    };
+}
+
 test "a map of plain actions remembers nothing and lends nothing" {
     var game = try Game.init("{ \"jump\": { \"keys\": [\"Space\"] }, \"Horizontal\": { \"kind\": \"axis\", \"axes\": [\"leftx\"] } }");
     defer game.deinit();

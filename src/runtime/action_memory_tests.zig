@@ -161,6 +161,42 @@ test "a toggle is turned on by one press and off by the next, and so is a player
     try expectRun(&player, &.{"Mouse2"}, "aim", "DD..");
 }
 
+test "what one press keeps down is up behind a menu, whatever is pressed there, and down again when it goes" {
+    var player = try Player.init(
+        \\"contexts":[{"name":"menu","priority":9,"menus":true}],
+        \\"crouch":{"keys":["C"],"trigger":"toggle"},"aim":{"mouse":["right"]},
+        \\"legend":{"keys":["L"],"trigger":"toggle","contexts":["menu"]}
+    );
+    defer player.deinit();
+    @constCast(player.map.find("aim").?).toggled = true;
+    for ([_][2][]const u8{ .{ "C", "crouch" }, .{ "Mouse2", "aim" } }) |row| {
+        const key = [_][]const u8{row[0]};
+        const action = row[1];
+        errdefer std.debug.print("{s}\n", .{action});
+        try expectRun(&player, &key, action, "DD");
+        try expectRun(&player, &.{}, action, "DD");
+        player.menu = true;
+        try expectRun(&player, &.{}, action, "..");
+        try expectRun(&player, &key, action, "..");
+        // Still held as the menu goes: that press was the menu's.
+        player.menu = false;
+        try expectRun(&player, &key, action, "DD");
+        try expectRun(&player, &.{}, action, "DD");
+        // One press turns it off, and it stays off behind a menu too.
+        try expectRun(&player, &key, action, "..");
+        try expectRun(&player, &.{}, action, "..");
+        player.menu = true;
+        try expectRun(&player, &key, action, "..");
+        player.menu = false;
+        try expectRun(&player, &.{}, action, "..");
+    }
+    // A menu's own answers in it.
+    player.menu = true;
+    try expectRun(&player, &.{"L"}, "legend", "DD");
+    try expectRun(&player, &.{}, "legend", "DD");
+    try expectRun(&player, &.{"L"}, "legend", "..");
+}
+
 test "a chord is its last key pressed while the others are held, and that key alone is then nothing else" {
     var player = try Player.init(
         \\"back":{"keys":["S"]},"save":{"keys":["Left Ctrl+S"]},"save_as":{"keys":["Left Ctrl+Left Shift+S"]},"crouch":{"keys":["Left Ctrl"]}

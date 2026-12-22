@@ -275,7 +275,9 @@ rules make that safe (`src/ops/screen_input_tests.zig` holds every press for fiv
   it stays up, for scripts and behaviours alike, until the key or button behind it is
   released. South is both `ui_accept` and `jump`, so without this the A that pressed
   Resume was a jump on the frame the menu went away. Axis actions just read 0 while
-  captured and follow the stick again afterwards;
+  captured and follow the stick again afterwards. What one press keeps down (a `toggle`, the
+  player's own *Press once*) is up behind the menu, no press there turns it, and it is down
+  again on the frame after the menu went;
 - **a scene load spends every edge.** What is held when a scene loads — the click or the
   Enter that asked for it, a movement key — stays held across it but is not new on the
   next scene's first frame (`InputSnapshot.carryHeld`); a held menu direction waits for
