@@ -264,6 +264,7 @@ fn drawerCycle(body: *Body) !void {
     defer harness.deinit();
     harness.drawn = true;
     try harness.settle(body, 3);
+    try std.testing.expect(harness.picture == .whole);
 }
 
 test "the tree's frames give the shared device back" {

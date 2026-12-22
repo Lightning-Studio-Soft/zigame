@@ -106,6 +106,10 @@ pub const Harness = struct {
     /// one frame and shown from the next (`glass_capture.zig`). `readback` fails
     /// on any other.
     drawn: bool = false,
+    /// This test asks for pixels it must not get: `readback` refuses in silence.
+    /// What is printed shows up under the next test that fails, and would send
+    /// its reader to the wrong one.
+    refusal_expected: bool = false,
     /// What the last frame closed left in the target (`readback`).
     picture: enum {
         /// No frame yet.
@@ -335,18 +339,13 @@ pub const Harness = struct {
     /// was not drawn left an older picture there, or none, so asking for it
     /// fails, and so does asking for the first one drawn after it (`drawn`).
     pub fn readback(self: *const Harness, allocator: std.mem.Allocator) (headless.ReadbackError || error{FrameNotDrawn})![]u8 {
-        switch (self.picture) {
-            .whole => {},
-            .nothing, .measured => {
-                std.debug.print("the last frame was not drawn; this test looks at pixels: set harness.drawn = true\n", .{});
-                return error.FrameNotDrawn;
-            },
-            .first => {
-                std.debug.print("only the last frame was drawn, and a blur shows from the second on; this test looks at pixels: set harness.drawn = true a frame earlier\n", .{});
-                return error.FrameNotDrawn;
-            },
-        }
-        return headless.readback(allocator, self.device.instance, self.device.device, self.device.queue, &self.target);
+        const refusal = switch (self.picture) {
+            .whole => return headless.readback(allocator, self.device.instance, self.device.device, self.device.queue, &self.target),
+            .nothing, .measured => "the last frame was not drawn; this test looks at pixels: set harness.drawn = true",
+            .first => "only the last frame was drawn, and a blur shows from the second on; this test looks at pixels: set harness.drawn = true a frame earlier",
+        };
+        if (!self.refusal_expected) std.debug.print("{s}\n", .{refusal});
+        return error.FrameNotDrawn;
     }
 
     /// The timestamp this frame is drawn at: the platform's clock, or the

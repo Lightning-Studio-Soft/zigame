@@ -146,6 +146,7 @@ fn targetPixels(harness: *const harness_mod.Harness) ![]u8 {
 test "the pixels of a frame that was not drawn are never handed over, not even an older frame's" {
     var harness = try harness_mod.openShared(std.testing.allocator, 400, 300);
     defer harness.deinit();
+    harness.refusal_expected = true;
     // Nothing was drawn yet at all.
     try std.testing.expectError(error.FrameNotDrawn, harness.readback(std.testing.allocator));
     var body: Overlapping = .{ .floating = true };
@@ -195,6 +196,7 @@ test "the second drawn frame after measured ones is whole, its blur and its text
         defer harness.deinit();
         harness.fixed_clock = true;
         harness.drawn = always_drawn;
+        harness.refusal_expected = !always_drawn;
         var body: Frosted = .{};
         try harness.settle(&body, 13);
         harness.drawn = true;

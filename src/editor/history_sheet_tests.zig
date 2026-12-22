@@ -752,6 +752,7 @@ fn sheetCycle(fixture: *Fixture) !void {
     defer harness.deinit();
     harness.drawn = true;
     try harness.settle(fixture, 3);
+    try expect(harness.picture == .whole);
 }
 
 test "the sheet's frames give the shared device back" {

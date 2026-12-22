@@ -666,6 +666,7 @@ fn drawerCycle(body: *Body) !void {
     defer harness.deinit();
     harness.drawn = true;
     try harness.settle(body, 3);
+    try expect(harness.picture == .whole);
 }
 
 test "the drawer's frames give the shared device back" {

@@ -829,11 +829,13 @@ const clock_slop_ms: f64 = 0.5;
 ///  * **the ring is never run dry.** `uniform_slot_count` is 256 in the wgpu
 ///    backend and a frame that asks for more silently reuses a slot the GPU is
 ///    still reading, which is a flicker nobody can reproduce.
+///  * **a moving witness takes more than one.** The renderer counts from one,
+///    so one slot is a frame that was never drawn, and its clock says nothing.
 ///  * **a frozen witness never costs MORE than a moving one.** Re-blurring is
 ///    the expensive arm by construction, and if freezing it ever cost more,
 ///    `PreviewPane.glassWitness` — the whole throttle — would be backwards.
 fn glassSlotsOk(cached: u32, capturing: u32) bool {
-    return cached > 0 and capturing > 0 and cached < 256 and capturing < 256 and cached <= capturing;
+    return cached > 0 and capturing > 1 and cached < 256 and capturing < 256 and cached <= capturing;
 }
 
 /// **A budget breached once may be a scheduling stall; breached twice, it is a
@@ -884,8 +886,9 @@ test "the glass budget is gated on the clock; the slot counts never are" {
     // A frame that filled the ring would reuse a slot the GPU is still reading.
     try std.testing.expect(!glassSlotsOk(12, 256));
     try std.testing.expect(!glassSlotsOk(256, 300));
-    // …and a frame that used none of it did not draw.
+    // …and frames that were only measured take none, and none counts as one.
     try std.testing.expect(!glassSlotsOk(0, 12));
+    try std.testing.expect(!glassSlotsOk(1, 1));
 }
 
 /// The editor's three floating surfaces — a tool bar, a status row and a

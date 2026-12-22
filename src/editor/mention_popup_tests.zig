@@ -157,4 +157,5 @@ fn popupCycle(font_size: u16) !void {
     harness.drawn = true;
     var body: Popup = .{ .derived = true, .font_size = font_size };
     try harness.settle(&body, 3);
+    try std.testing.expect(harness.picture == .whole);
 }

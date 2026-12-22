@@ -211,8 +211,9 @@ const Gate = struct {
     /// or beside Submit (the plan card never came). 5 of 50 runs, 2026-10-18.
     holding: bool = false,
     /// Tool cards the stand-in prints between the NEXT click's aim and its
-    /// press (`Model.interject`), then zero: how a test makes the transcript
-    /// move under a click on purpose.
+    /// press, or two frames before the NEXT layout check measures
+    /// (`Model.interject`), then zero: how a test makes the transcript
+    /// move at the worst moment on purpose.
     cards_after_aim: usize = 0,
 
     fn init(harness: *Harness) !*Gate {
@@ -572,6 +573,12 @@ const Gate = struct {
     }
 
     fn expectLintClean(self: *Gate, label: []const u8) !void {
+        // The agent is held off the panes meanwhile, as for a click: a layout
+        // is measured at rest. Two frames after a card made the transcript
+        // longer than its pane its scroll bar has its first frame, a pixel
+        // narrower than the bar asks: a finding nobody could ever see.
+        self.holding = true;
+        defer self.holding = false;
         // The pointer off every control first: a tooltip left up under the
         // last click is the design system's transient, not this layout.
         try self.harness.open();
@@ -579,6 +586,8 @@ const Gate = struct {
         self.draw();
         try self.harness.close();
         try self.settle(3);
+        try self.afterAim();
+        try self.settle(2);
         var lint = try self.harness.lintUi(self, allocator);
         defer lint.findings.deinit();
         defer lint.dump.deinit();
@@ -1078,6 +1087,7 @@ fn deviceCycle() !void {
     try gate.settle(30);
     _ = try gate.probe();
     try gate.clickTag(preview_pane.Tool.stop.tagName().?);
+    try expect(opened.harness.picture == .whole);
 }
 
 test "the gate's editor gives the shared device back" {
@@ -1405,6 +1415,24 @@ test "the journey's clicks: a question card pushed up the transcript between a c
         const kept = gate.model.keptReplies();
         try expectContains(kept, "1. [Scope] How long should the game be? -> One level\n");
         try expectContains(kept, "2. [Art style] Which look? -> Toon, with outlines\n");
+    }
+}
+
+test "the journey's layout checks: tool cards that arrive just before a layout is measured are not in it" {
+    for ([_]f32{ 1.75, 1 }) |scale| {
+        const opened = try open(scale);
+        defer close(opened);
+        const gate = opened.gate;
+        const before = gate.scene.chat.turn;
+        try gate.send("Make me a small platformer");
+        try gate.startTurn(&turn_question);
+        try gate.waitFor("the question card", questionPending);
+        gate.cards_after_aim = 2;
+        try gate.expectLintClean("two cards, two frames before the measure");
+        try gate.clickText("One level");
+        try gate.clickText("Toon, with outlines");
+        try gate.clickText("Submit");
+        try gate.finishTurn(before);
     }
 }
 

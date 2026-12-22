@@ -2780,7 +2780,7 @@ fails instead of passing on skips; an unknown value is refused (`gpu/headless.zi
   frame's capture targets alive until the runner ran out of memory.
 - A pane test's frames are only measured unless it asks (`Harness.drawn`, false by default): laid
   out, answering input, every draw call a no-op. A test that looks at pixels, or counts what drawing
-  makes, sets `harness.drawn = true` two frames before the one it needs (a blur shows a frame late);
+  makes, sets `harness.drawn = true` a frame before the one it needs (a blur shows a frame late);
   `Harness.readback`, the one way to the pixels, fails on a frame that was not drawn.
 - `SDL_VIDEO_DRIVER=offscreen` gives the HUD and the editor's panes the hidden window they draw
   through on every job that runs them: with no display and no such driver, the pane tests skip.
