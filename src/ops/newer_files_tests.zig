@@ -57,6 +57,7 @@ const places = [_]Place{
     .{ .which = .progress, .path = "saves/progress.json", .tell = playOn, .write = chooseFullscreen },
     .{ .which = .replay, .path = "replays/kept.replay", .tell = playReplay, .also = listReplay },
     .{ .which = .baseline, .path = "bench/baseline.json", .tell = compare, .write = writeABaseline },
+    .{ .which = .baseline, .path = "bench/baseline.json", .tell = compare, .write = writeABaselineByCommand },
     .{ .which = .strings, .path = "strings.json", .tell = openAgain, .also = refuseALine, .write = setALine },
     .{ .which = .prompts, .path = "prompts.json", .tell = diagnosePrompts },
     .{ .which = .credits, .path = "credits.json", .tell = parsed(credits.Diag, credits.parse), .write = creditSomebody },
@@ -105,6 +106,14 @@ fn chooseFullscreen(session: *Session, path: []const u8) !void {
 fn writeABaseline(session: *Session, path: []const u8) !void {
     _ = path;
     const result = try session.ops().bench(allocator, .{ .frames = 2, .write_baseline = true });
+    defer Session.freeBenchResult(allocator, result);
+}
+
+/// `zigame bench <dir> --write-baseline`, which takes a path outside the
+/// project too.
+fn writeABaselineByCommand(session: *Session, path: []const u8) !void {
+    _ = path;
+    const result = try session.ops().bench(allocator, .{ .frames = 2, .write_baseline = true, .allow_outside_project = true });
     defer Session.freeBenchResult(allocator, result);
 }
 

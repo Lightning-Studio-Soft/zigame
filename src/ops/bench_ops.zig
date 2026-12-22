@@ -86,23 +86,26 @@ pub fn identity(session: *const Session) machine.Identity {
 /// For the tool it is a `.json` inside the project by the rule a screenshot's
 /// path follows (`Project.resolve`: no `..` anywhere, absolute only under the
 /// root), and a write never replaces a file that is not already a baseline.
+/// Neither writes over one that a newer zigame wrote.
 pub fn resolve(session: *const Session, allocator: Allocator, request: api.BenchRequest) api.Error![]u8 {
     const named = if (request.baseline.len == 0) bench.baseline_path else request.baseline;
-    if (request.allow_outside_project) {
-        return harness.output_file.resolvePath(allocator, session.project.root, named) catch |err| switch (err) {
+    const absolute = if (request.allow_outside_project)
+        harness.output_file.resolvePath(allocator, session.project.root, named) catch |err| switch (err) {
             error.OutOfMemory => return error.OutOfMemory,
             error.PathEscapesProject => return fail("bench: baseline climbs out of the project (give an absolute path)", named, error.InvalidField),
+        }
+    else inside: {
+        if (!std.ascii.endsWithIgnoreCase(named, ".json")) return fail("bench: baseline must end in .json", named, error.InvalidField);
+        break :inside session.project.resolveForWrite(allocator, named) catch |err| switch (err) {
+            error.OutOfMemory => return error.OutOfMemory,
+            error.PathEscapesProject => return fail("bench: baseline is outside the project", named, error.InvalidField),
         };
-    }
-    if (!std.ascii.endsWithIgnoreCase(named, ".json")) return fail("bench: baseline must end in .json", named, error.InvalidField);
-    const absolute = session.project.resolveForWrite(allocator, named) catch |err| switch (err) {
-        error.OutOfMemory => return error.OutOfMemory,
-        error.PathEscapesProject => return fail("bench: baseline is outside the project", named, error.InvalidField),
     };
     errdefer allocator.free(absolute);
     if (request.write_baseline) {
+        // Before the frames are measured; `write` asks again.
         if (newer_file.leaves(allocator, session.io, "bench", .baseline, absolute, named)) return error.NewerFile;
-        if (!isBaselineOrMissing(session.io, allocator, absolute)) return fail("bench: baseline names a file that is not a bench baseline", named, error.InvalidField);
+        if (!request.allow_outside_project and !isBaselineOrMissing(session.io, allocator, absolute)) return fail("bench: baseline names a file that is not a bench baseline", named, error.InvalidField);
     }
     return absolute;
 }
@@ -133,8 +136,10 @@ pub fn read(session: *const Session, allocator: Allocator, absolute: []const u8,
     };
 }
 
-/// Write `baseline` (header included) to `absolute`, making its folder.
+/// Write `baseline` (header included) to `absolute`, making its folder. One
+/// that a newer zigame wrote is left as it is.
 pub fn write(session: *const Session, allocator: Allocator, absolute: []const u8, shown: []const u8, baseline: bench.Baseline) api.Error!void {
+    if (newer_file.leaves(allocator, session.io, "bench", .baseline, absolute, shown)) return error.NewerFile;
     const encoded = try bench.encodeBaseline(allocator, baseline);
     defer allocator.free(encoded);
     const cwd = std.Io.Dir.cwd();
