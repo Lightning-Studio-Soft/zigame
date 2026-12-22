@@ -43,7 +43,7 @@ expect "no tag is a usage error" 2 ""
 # release is still the latest.
 workflow=.github/workflows/release.yml
 if grep -q 'tools/ci/release_flags.sh "$TAG"' "$workflow" \
-    && grep -A3 'gh release create "$TAG"' "$workflow" | grep -q '"${FLAGS\[@\]}"'; then
+    && grep -q '"${FLAGS\[@\]}"' <<< "$(grep -A3 'gh release create "$TAG"' "$workflow")"; then
     passed=$((passed + 1))
 else
     echo "FAIL $workflow makes the release with the flags tools/ci/release_flags.sh gives"

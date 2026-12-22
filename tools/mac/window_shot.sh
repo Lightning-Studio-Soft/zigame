@@ -18,7 +18,7 @@ set -euo pipefail
 pid="${1:?the zigame process id}"; out="${2:?an output .png}"; bar="${3:-}"
 here="$(cd "$(dirname "$0")" && pwd)"
 
-if ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked | grep -q '<true/>'; then
+if grep -q '<true/>' <<< "$(ioreg -n Root -d1 -a | grep -A1 CGSSessionScreenIsLocked)"; then
     echo "window_shot: the screen is locked" >&2; exit 2
 fi
 caffeinate -u -t 2 &

@@ -112,7 +112,7 @@ check "an unknown mode is a usage error" "$([ "$code" = 2 ] && echo 0 || echo 1)
 while read -r file; do
     check "$file, which tools/ci/plan.sh names, exists" "$([ -f "$file" ]; echo $?)"
 done < <(bash tools/ci/plan.sh --readers | tr ' ' '\n' | grep '^src/' | sort -u)
-check "the table names some" "$(bash tools/ci/plan.sh --readers | grep -q 'src/'; echo $?)"
+check "the table names some" "$(grep -q 'src/' <<< "$(bash tools/ci/plan.sh --readers)"; echo $?)"
 
 echo "tools/ci/plan_test.sh: $passed passed, $failed failed"
 [ "$failed" = 0 ]

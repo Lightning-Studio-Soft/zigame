@@ -76,7 +76,7 @@ wait_for_result() {
     result="$(tail -n +"$from" "$log" | sed $'s/\x1b\\[[0-9;]*m//g')"
     grep -aE 'error:|panic|leaked|^ +(expected|found|got) ' <<< "$result" | grep -v 'failed command' | cut -c1-400 | head -60
     grep -a 'Build Summary' <<< "$result" | tail -1
-    ! grep -a 'Build Summary' <<< "$result" | tail -1 | grep -q 'failed'
+    ! grep -q 'failed' <<< "$(grep -a 'Build Summary' <<< "$result" | tail -1)"
 }
 
 case "${1:-}" in

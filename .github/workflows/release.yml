@@ -128,7 +128,8 @@ jobs:
           # (tools/mac/sign_release.sh). Everything here uploads with --clobber, so a
           # release that has it is finished: building again would swap the signed runtime
           # and its digest for unsigned ones.
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null | grep -qx zigame-macos-aarch64.dmg; then
+          assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null || true)"
+          if grep -qx zigame-macos-aarch64.dmg <<< "$assets"; then
             echo "::error::$TAG already has its signed Mac download: this release is finished"; exit 1
           fi
           # Never the latest from here, so every releases/latest/download/<asset> link keeps naming
