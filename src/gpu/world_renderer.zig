@@ -1506,7 +1506,7 @@ pub const WorldRenderer = struct {
             }
         }
         const count: u32 = @intCast(self.instance_previous.items.len);
-        if (count == 0) return;
+        // One for no instance as well: where every draw is kept, each brings its own.
         if (self.previous_buffer == null or count > self.previous_capacity) {
             var capacity = @max(self.previous_capacity, initial_instance_capacity);
             while (capacity < count) capacity *= 2;
@@ -1520,6 +1520,7 @@ pub const WorldRenderer = struct {
             });
             self.previous_capacity = capacity;
         }
+        if (count == 0) return;
         const bytes = std.mem.sliceAsBytes(self.instance_previous.items);
         wgpu.wgpuQueueWriteBuffer(self.queue, self.previous_buffer.?, 0, bytes.ptr, bytes.len);
     }

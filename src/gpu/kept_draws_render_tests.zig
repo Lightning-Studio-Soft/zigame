@@ -1000,6 +1000,25 @@ test "kept draws: and so when what is hidden is left out" {
     try fly(.hiding, .{ .motion_blur = 1, .taa = true, .ssr = 1 }, 24, 0xb1a7);
 }
 
+test "kept draws: motion vectors asked for where only the camera moves" {
+    for ([_]Way{ .gpu, .hiding }) |way| {
+        const pair = try Pair.create(way);
+        defer pair.destroy();
+        const eye = try pair.world.createNamedEntity("Camera");
+        try pair.world.setComponent(eye, components.CameraComponent, .{ .active = true });
+        _ = try pair.mesh("plane", "ground", Transform.ident.withScale(3));
+        for (0..12) |index| _ = try pair.mesh("cube", "red", Transform.ident.translate(.{ @as(f32, @floatFromInt(index)) - 6, 0.6, 0, 0 }));
+        try pair.settle();
+        try pair.world.setComponent(eye, components.PostProcess, .{ .motion_blur = 1, .taa = true });
+        for (0..4) |step| {
+            pair.time += 1.0 / 60.0;
+            const along = @as(f32, @floatFromInt(step)) * 0.15;
+            pair.view = .lookingAt(.{ along * 6, 5, 14, 1 }, .{ along, 1, 0, 1 });
+            _ = try pair.frame("the camera on its way");
+        }
+    }
+}
+
 test "kept draws: a picture a GPU error drops is dropped whole, and what is kept is right in the next" {
     gpu_errors.resetForTest();
     defer gpu_errors.resetForTest();
