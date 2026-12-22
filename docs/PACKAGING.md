@@ -1150,8 +1150,8 @@ unsigned runtime over with the `zigame.app` it made of itself. The `mac` job che
 together, and puts the certificate and the notary's key in a keychain of that run alone
 (`tools/mac/ci_keychain.sh`), which it deletes whatever happened, before it attaches anything. The update
 list is the one exception, because zigame writes and signs it: the release's own Linux zigame sees that
-one key, and never Apple's, once its SHA-256 was found to be the one in `runtimes.json`. It checks the
-list with the public half built into it before the list leaves the job.
+one key, and never Apple's, once its SHA-256 was found to be the one in `runtimes.json`. It signs only
+with the key whose public half is built into it.
 
 **The release never promises what it lacks.** `runtimes.json` names the signed Mac runtime from the start,
 and only files that are on the release as this run made them. When signing or notarizing fails, the run
@@ -1430,6 +1430,12 @@ release download`; `tools/mac/sign_release.sh` makes the signed `.dmg` and `.app
 whose download is not in the folder is left out of the list, and those installs keep the
 Download link. The list is good for 180 days (its signed `expires`): a release still the newest
 after that is signed again by hand and its list replaced, or installs stop updating to it.
+
+**A new release key.** Installed copies know only the public half they were built with, so the first
+release with a new one in it is signed by hand: **with the old key, by the zigame of the release
+before**. That release's own zigame refuses the old key, and no installed copy takes what the new key
+signed. So leave the old key in the environment `release` until the list is attached, and put the new one
+there for the release after. A copy that skips that release no longer updates itself.
 
 Then, for every release, full ones too, the pre-release channel is pointed at it. The workflow does
 that for a pre-release; for a full one a person does, once its downloads were tried:

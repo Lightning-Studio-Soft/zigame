@@ -101,10 +101,10 @@ sign() {
     # shellcheck disable=SC2064 # the path as it is now
     trap "rm -f '$key'" EXIT
     (umask 077 && printf '%s' "$text" > "$key")
-    # zigame checks what it signed with the public half built into it, and writes no list that an
-    # installed copy would refuse.
+    # zigame checks what it signed with the public half built into it, and writes nothing when the key
+    # is another.
     env -i HOME="$work" "$work/$runtime" update sign "$files" "$version" "$key" \
-        || die "zigame did not sign it (above: why). ZIGAME_UPDATE_KEY has to be the key whose public half is in src/package/update_release_key.zig"
+        || die "zigame did not sign it (above: why). ZIGAME_UPDATE_KEY has to be the key whose public half is in src/package/update_release_key.zig. The first release with a new key in it is signed by hand, with the old key, by the zigame of the release before (docs/PACKAGING.md -> Signing a release's list)"
     rm -f "$key"
 
     # It names every file that was fetched, by the address people get it from, and nothing else.

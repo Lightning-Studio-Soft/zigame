@@ -221,6 +221,7 @@ touch "$notes/refuses"
 the_job true
 check "the step fails" [ "$status" = 1 ]
 check "it says which secret to look at" has "$log" "ZIGAME_UPDATE_KEY has to be the key whose public half is in src/package/update_release_key.zig"
+check "and who signs the first release with a new key" has "$log" "is signed by hand, with the old key, by the zigame of the release before (docs/PACKAGING.md"
 check "the key's file is gone" [ ! -e "$temp/update/key" ]
 check "the key is not in the log" lacks "$log" "ed25519"
 no_list

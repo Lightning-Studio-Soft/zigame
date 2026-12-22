@@ -83,7 +83,7 @@ pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
                 .key_path = rest[2],
             }) catch |err| {
                 switch (err) {
-                    error.NotTheReleaseKey => try out.print("zigame: zigame-update.json was not written: the public half of {s} is not the one built into this zigame (src/package/update_release_key.zig), so no installed copy would take the list\n", .{rest[2]}),
+                    error.NotTheReleaseKey => try out.print("zigame: zigame-update.json was not written: " ++ publish.not_the_release_key ++ "\n", .{rest[2]}),
                     else => try out.print("zigame: zigame-update.json was not written: {s}\n", .{@errorName(err)}),
                 }
                 return exit_failure;
