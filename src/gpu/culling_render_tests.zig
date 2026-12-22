@@ -446,11 +446,8 @@ test "whatever casts and in whatever light, the picture is the one with nothing 
             for (&renderers, &pictures) |*renderer, *picture| picture.* = try headless.renderToPixels(allocator, renderer, device.instance, &world, view.camera(), 160, 90, 0, null);
             defer for (pictures) |picture| allocator.free(picture);
             for (pictures[0..2], [_][]const u8{ "kept", "collected" }) |picture, how| {
-                var apart: usize = 0;
-                for (0..160 * 90) |index| apart += @intFromBool(!std.mem.eql(u8, picture[index * 4 ..][0..4], pictures[2][index * 4 ..][0..4]));
-                if (apart == 0) continue;
-                std.debug.print("\n[culling] round {d}, look {d}, {s}: {d} pixels differ\n", .{ round, look, how, apart });
-                return error.AnotherPicture;
+                errdefer std.debug.print("\n[culling] round {d}, look {d}, {s}, 160 pixels wide\n", .{ round, look, how });
+                try reference_picture.expectExact(device.repeats, picture, pictures[2]);
             }
         }
         try std.testing.expectEqual(renderers[1].frameStats().culled.shadow_only, renderers[0].frameStats().culled.shadow_only);

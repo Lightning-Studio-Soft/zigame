@@ -8,6 +8,7 @@
 const std = @import("std");
 const headless = @import("headless.zig");
 const gpu_errors = @import("gpu_errors.zig");
+const reference_picture = @import("reference_picture.zig");
 const world_renderer = @import("world_renderer.zig");
 const kept_gather = @import("kept_gather.zig");
 const kept_hide = @import("kept_hide.zig");
@@ -163,16 +164,7 @@ pub const Pair = struct {
         // All but what the GPU left out of it.
         counted.hidden = .{};
         try std.testing.expectEqualDeep(self.renderers[1].frameStats(), counted);
-        if (!std.mem.eql(u8, pictures[0], pictures[1])) {
-            var pixels: usize = 0;
-            var worst: u8 = 0;
-            for (pictures[0], pictures[1]) |left, right| {
-                pixels += @intFromBool(left != right);
-                worst = @max(worst, @max(left, right) - @min(left, right));
-            }
-            std.debug.print("\n[kept draws] {d} bytes of the picture differ, by up to {d}\n", .{ pixels, worst });
-            return error.AnotherPicture;
-        }
+        try reference_picture.expectExact(self.device.repeats, pictures[0], pictures[1]);
         return changed;
     }
 

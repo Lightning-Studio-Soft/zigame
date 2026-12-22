@@ -9,6 +9,7 @@
 //! `kept_draws_render_tests.zig` runs its changes and its flights this way too.
 const std = @import("std");
 const headless = @import("headless.zig");
+const reference_picture = @import("reference_picture.zig");
 const world_renderer = @import("world_renderer.zig");
 const world_hiding = @import("world_hiding.zig");
 const kept_hide = @import("kept_hide.zig");
@@ -96,20 +97,9 @@ const Rig = struct {
         }
         defer allocator.free(pictures[1]);
         errdefer allocator.free(pictures[0]);
-        if (std.mem.eql(u8, pictures[0], pictures[1])) return pictures[0];
-        var pixels: usize = 0;
-        var worst: u8 = 0;
-        var first: ?usize = null;
-        for (0..pictures[0].len / 4) |index| {
-            const left = pictures[0][index * 4 ..][0..4];
-            const right = pictures[1][index * 4 ..][0..4];
-            if (std.mem.eql(u8, left, right)) continue;
-            if (first == null) first = index;
-            pixels += 1;
-            for (left, right) |one, other| worst = @max(worst, @max(one, other) - @min(one, other));
-        }
-        std.debug.print("\n[hiding] {s}: {d} pixels differ, by up to {d}, the first at {d}, {d}\n", .{ what, pixels, worst, first.? % self.targets[0].width, first.? / self.targets[0].width });
-        return error.AnotherPicture;
+        errdefer std.debug.print("\n[hiding] {s}, {d} pixels wide\n", .{ what, self.targets[0].width });
+        try reference_picture.expectExact(self.device.repeats, pictures[0], pictures[1]);
+        return pictures[0];
     }
 
     fn same(self: *Rig, what: []const u8) !void {

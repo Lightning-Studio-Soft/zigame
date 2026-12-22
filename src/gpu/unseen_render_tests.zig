@@ -5,6 +5,7 @@
 //! frame is not lost. Needs a GPU (a headless adapter).
 const std = @import("std");
 const headless = @import("headless.zig");
+const reference_picture = @import("reference_picture.zig");
 const smooth_motion = @import("../scene/smooth_motion.zig");
 const world_renderer = @import("world_renderer.zig");
 const World = @import("../ecs/world.zig").World;
@@ -200,17 +201,8 @@ const Rig = struct {
         }
         defer for (pictures) |picture| allocator.free(picture);
         if (self.backdrop) |backdrop| self.shown = differing(pictures[1], backdrop);
-        var differ: usize = 0;
-        var first: usize = 0;
-        for (0..pictures[0].len / 4) |index| {
-            if (std.mem.eql(u8, pictures[0][index * 4 ..][0..4], pictures[1][index * 4 ..][0..4])) continue;
-            if (differ == 0) first = index;
-            differ += 1;
-        }
-        if (differ == 0) return;
-        const across = self.targets[0].width;
-        std.debug.print("\n[unseen] {s}: {d} pixels differ, the first at {d}, {d}\n", .{ what, differ, first % across, first / across });
-        return error.AnotherPicture;
+        errdefer std.debug.print("\n[unseen] {s}, {d} pixels wide\n", .{ what, self.targets[0].width });
+        try reference_picture.expectExact(self.device.repeats, pictures[0], pictures[1]);
     }
 };
 

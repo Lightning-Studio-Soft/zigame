@@ -94,6 +94,9 @@ pub const HeadlessDevice = struct {
     /// Whether the adapter is a software one (wgpu's CPU type: lavapipe, WARP,
     /// llvmpipe), as CI's runners have.
     software: bool = false,
+    /// Whether it draws the same draws to the same bytes every time. An Apple
+    /// GPU doesn't (`reference_picture.expectExact`).
+    repeats: bool = true,
 
     /// Pick an adapter (honouring `ZIGAME_BACKEND=vulkan|d3d12` like the windowed
     /// device, and `ZIGAME_ADAPTER`: `AdapterChoice`): a GPU, falling back to a
@@ -117,10 +120,12 @@ pub const HeadlessDevice = struct {
         errdefer wgpu.wgpuAdapterRelease(adapter);
 
         var software = false;
+        var repeats = true;
         var info: wgpu.WGPUAdapterInfo = .{};
         if (wgpu.wgpuAdapterGetInfo(adapter, &info) == wgpu.WGPUStatus_Success) {
             defer wgpu.wgpuAdapterInfoFreeMembers(info);
             software = info.adapterType == wgpu.WGPUAdapterType_CPU;
+            repeats = info.backendType != wgpu.WGPUBackendType_Metal;
             log.info("adapter: {s} ({s}), backend {d}{s}", .{
                 info.device.data[0..info.device.length],
                 info.description.data[0..info.description.length],
@@ -132,7 +137,7 @@ pub const HeadlessDevice = struct {
 
         const device = requestDevice(instance, adapter) orelse return error.FailedToGetDevice;
         const queue = wgpu.wgpuDeviceGetQueue(device);
-        return .{ .instance = instance, .adapter = adapter, .device = device, .queue = queue, .software = software };
+        return .{ .instance = instance, .adapter = adapter, .device = device, .queue = queue, .software = software, .repeats = repeats };
     }
 
     pub fn deinit(self: *HeadlessDevice) void {
