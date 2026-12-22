@@ -5,6 +5,9 @@
 const std = @import("std");
 const ops_mod = @import("../ops/ops.zig");
 const input_ops = @import("../ops/input_ops.zig");
+const pad_ops = @import("../ops/pad_ops.zig");
+const haptics = @import("../runtime/haptics.zig");
+const rumble_patterns = @import("../runtime/rumble_patterns.zig");
 const components = @import("../components/mod.zig");
 const live_mod = @import("live.zig");
 const sim_network = @import("sim_network.zig");
@@ -17,8 +20,9 @@ const allocator = std.testing.allocator;
 const expect = std.testing.expect;
 const expectEqual = std.testing.expectEqual;
 
-/// Each player walks by `Horizontal`, jumps on a tap of Space and hits on a
-/// hold of it; E gets in, and from then on Space is the horn and nothing else.
+/// Each player walks by `Horizontal`, jumps on a tap of Space, which their
+/// controller feels, and hits on a hold of it; E gets in, and from then on
+/// Space is the horn and nothing else.
 const script =
     \\function on_start(self)
     \\  self.state.slot = self:get("PlayerSlot").slot
@@ -27,7 +31,7 @@ const script =
     \\  local input = zigame.input.player(self.state.slot)
     \\  local at = self:get("Transform").position
     \\  at.x = at.x + input.axis("Horizontal") * 3 * dt
-    \\  if input.pressed("jump") then at.y = at.y + 1 end
+    \\  if input.pressed("jump") then at.y = at.y + 1; input.rumble("tap") end
     \\  if input.action("fire") then at.z = at.z + 0.01 end
     \\  if input.pressed("horn") then at.y = at.y + 100 end
     \\  if input.pressed("use") then input.enter_context("driving") end
@@ -268,4 +272,45 @@ test "a component reads the stick of the player on the other machine" {
         try expect(input_ops.actionIsDownSlot(session, 1, "Horizontal"));
         try expectEqual(@as(f32, 0), input_ops.actionValueSlot(session, 2, "Horizontal"));
     }
+}
+
+test "rollback: a rumble comes once and its beats keep their distance, however many ticks are run again" {
+    var match = try Match.init(.rollback, .{ .latency_ms = 80 });
+    defer match.deinit();
+    match.frames(90);
+    const session = match.sessions[0];
+    var pads: haptics.RecordingDevice = .{ .names = &.{"Test Pad A"} };
+    session.setHaptics(pads.device());
+    defer session.setHaptics(null);
+    // The other one's direction changes all the time, so nobody guesses it.
+    const other = struct {
+        fn frame(playing: *Match, number: usize) !void {
+            try playing.sessions[1].scriptInput().?.setKey("D", number % 6 < 3);
+            playing.frames(1);
+        }
+    };
+
+    const beat: rumble_patterns.Beat = .{ .low = 1, .seconds = 0.5 };
+    _ = pad_ops.send(session, pads.device(), .{ .pad = 1 }, &.{ beat, beat, beat });
+    var began: [3]u64 = @splat(0);
+    began[0] = session.frame;
+    var count: usize = 1;
+    for (0..90) |number| {
+        try other.frame(&match, number);
+        while (count < @min(pads.call_count, began.len)) : (count += 1) began[count] = session.frame;
+    }
+    errdefer std.debug.print("{d} beats, at ticks {any}\n", .{ pads.call_count, began });
+    try expectEqual(@as(usize, 3), pads.call_count);
+    for (began[1..], began[0..2]) |later, earlier| try expect(later - earlier >= 29 and later - earlier <= 31);
+
+    // Four taps of the player here: one short beat each.
+    pads.clear();
+    for (0..120) |number| {
+        try session.scriptInput().?.setKey("Space", number % 30 < 4);
+        try other.frame(&match, number);
+    }
+    try expectEqual(@as(usize, 4), pads.call_count);
+    const told = try session.net_live.?.status(allocator);
+    defer Session.freeNetStatus(allocator, told);
+    try expect(told.resimulated > 100);
 }

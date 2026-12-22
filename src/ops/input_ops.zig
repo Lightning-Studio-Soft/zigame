@@ -583,6 +583,7 @@ fn requestRumbleAs(self: *Session, rumble: haptics_mod.Rumble, entity: ?Entity, 
         result.connected = @intCast(@min(device.count(), std.math.maxInt(u8)));
         return result;
     }
+    if (pad_ops.askedBefore(self, &request)) return result;
     const delivery = pad_ops.send(self, device, request, beats);
     result.connected = delivery.connected;
     result.delivered = delivery.delivered;

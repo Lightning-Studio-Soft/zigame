@@ -382,7 +382,7 @@ tables, `self.state` and locals of numbers, strings and tables.
 
 While the driver re-simulates ticks it has run once, `Session.resimulating` is set, so the
 injectors do not count their presses down a second time: an injected `press` of three frames
-is still three real ticks long.
+is still three real ticks long. A controller feels a rumble once, for as long as it was asked for.
 
 **Physics-free scenes only, in this phase.** Jolt and Box2D keep their state on their own
 heaps, and a `Cloth` its side table; a scene carrying a `RigidBody`, `Collider`, `CharacterBody`,

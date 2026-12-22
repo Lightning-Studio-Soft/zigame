@@ -41,9 +41,18 @@ pub const State = struct {
     lights: [max_players]pad_light.Light = @splat(.{}),
     /// What each controller was told last, by its number.
     told: [local_players.max_controllers]Told = @splat(.{}),
+    /// The last rumbles a match asked for (`askedBefore`), and the next to go.
+    asked: [16]Asked = @splat(.{}),
+    asked_next: u8 = 0,
     /// Something was asked for or told since play began, so there is
     /// something to follow and, at Stop, to put back.
     spoke: bool = false,
+};
+
+/// One rumble, and the frame it was asked for in.
+const Asked = struct {
+    frame: u64 = std.math.maxInt(u64),
+    request: haptics.Rumble = .{},
 };
 
 const Told = struct {
@@ -59,9 +68,10 @@ const Told = struct {
 /// frame may be late, and a gap would be felt.
 const overlap_seconds: f32 = 0.03;
 
-/// Once a stepped frame, before anything asks for another one.
+/// Once a stepped frame, before anything asks for another one. A tick a match
+/// runs again is no time that went by.
 pub fn tick(self: *Session) void {
-    if (!self.pads.rumble.isPlaying()) return;
+    if (!self.pads.rumble.isPlaying() or self.resimulating) return;
     const device = self.haptics orelse {
         self.pads.rumble = .{};
         return;
@@ -70,6 +80,20 @@ pub fn tick(self: *Session) void {
     for (self.pads.rumble.step(Session.fixed_dt, &began)) |*one| {
         _ = shake(self, device, requestOf(one.whose, &one.beat, one.more));
     }
+}
+
+/// **Whether this tick of a match has asked for this before**: one that runs
+/// again asks again, and nobody is to feel one hit twice. What it asks for the
+/// first time is remembered.
+pub fn askedBefore(self: *Session, request: *const haptics.Rumble) bool {
+    if (controller_ops.matchPlayer(self) == null) return false;
+    const state = &self.pads;
+    if (self.resimulating) for (&state.asked) |*asked| {
+        if (asked.frame == self.frame and std.meta.eql(asked.request, request.*)) return true;
+    };
+    state.asked[state.asked_next] = .{ .frame = self.frame, .request = request.* };
+    state.asked_next = @intCast((state.asked_next + 1) % state.asked.len);
+    return false;
 }
 
 /// The beats a request names, and the request then says how strong and how long
