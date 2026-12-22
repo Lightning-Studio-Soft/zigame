@@ -203,6 +203,19 @@ test "Retry of the open scene keeps playing: no start screen, the HUD back, one 
     try expect(game.sceneIs("scenes/main.json"));
 }
 
+test "a slow motion ends with the scene it began in, on Retry and on the next level" {
+    for ([_][]const u8{ "scenes/main.json", "scenes/level2.json" }) |target| {
+        const game = try Game.open(.{ .retry_target = target });
+        defer game.close();
+        game.session.time_scale = 0.25;
+        try game.session.ops().loadScene(target);
+        try expect(game.session.play_state != .playing);
+        game.session.resumeGameAfterLoad();
+        try expectEqual(@as(f32, 1), game.session.time_scale);
+        try expectEqual(@as(f32, 1), game.session.stepScale());
+    }
+}
+
 test "a game whose only start screen is game over: Retry reloads once and plays" {
     // The coordinator's project: `game_over` is the start card, and Retry
     // reloads the open scene. It looped for ever, re-showing game over.

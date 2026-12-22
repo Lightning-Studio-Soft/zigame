@@ -70,7 +70,7 @@ So everything slows together (physics, animation, a script's own clock), the rep
 run is the replay of a fast one, and a timer of 0.5 s fires after 30 steps, which is two real
 seconds at 0.25. A script that wants real seconds during slow motion divides by the scale,
 `dt / zigame.time.scale()`, while the world runs; behind a screen that pauses it a step is
-already real time (below).
+already real time (below). When a game loads a scene it plays at full speed again.
 
 `zigame.time.elapsed()` is the game's time: it does not move while a screen pauses the world.
 `zigame.time.tick()` is the frame number, which does.

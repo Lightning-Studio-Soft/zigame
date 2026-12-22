@@ -134,12 +134,16 @@ pub fn startGame(self: *Session) api.Error!void {
 ///    playing: its start screens do NOT come back, and the screens that
 ///    take no input and were up at the load (the HUD) do.
 ///
+/// Either way it plays at full speed: the script that would have ended a slow
+/// motion went with the scene before.
+///
 /// It used to show the start screens after every load. With game over as
 /// a project's start card, Retry reloaded, game over came back, and the
 /// same click pressed Retry again — for ever; in the templates, Retry
 /// landed on the title (the coordinator's closing drive, 2026-09-24).
 pub fn resumeGameAfterLoad(self: *Session) void {
     self.ops().setPlayState(.playing) catch |err| log.err("play failed: {s}", .{@errorName(err)});
+    self.time_scale = 1;
     const current = self.scene_path orelse "";
     if (!std.mem.eql(u8, current, self.started_scene[0..self.started_scene_len])) {
         showStartScreens(self);
@@ -202,8 +206,11 @@ pub fn showStartScreens(self: *Session) void {
 /// already up, which is what the pause action does.
 pub fn showScreenNamed(self: *Session, name: []const u8, toggle: bool) api.Error!void {
     if (name.len == 0) return fail("show_screen", "no screen named", error.InvalidField);
-    if (self.screens.find(name)) |_| {
-        if (toggle) _ = hideScreenNamed(self, name);
+    if (self.screens.find(name)) |instance| {
+        // In a match one that a person has up is on their machine alone. Now the
+        // game shows it on every machine in the same tick: it is everybody's.
+        const theirs = instance.own and controller_ops.matchPlayer(self) != null;
+        if (toggle and !theirs) _ = hideScreenNamed(self, name) else instance.own = false;
         return;
     }
     // `join` the game does not list is the engine's join screen: it
@@ -264,9 +271,11 @@ pub fn showScreenNamed(self: *Session, name: []const u8, toggle: bool) api.Error
 /// they pressed, a tool. In a network match the screen is theirs alone.
 fn showOwn(self: *Session, name: []const u8, toggle: bool) api.Error!void {
     // One that is up already stays whose it is.
-    const up = self.screens.isShown(name);
-    try showScreenNamed(self, name, toggle);
-    if (up) return;
+    if (self.screens.isShown(name)) {
+        if (toggle) _ = hideScreenNamed(self, name);
+        return;
+    }
+    try showScreenNamed(self, name, false);
     if (self.screens.find(name)) |instance| instance.own = true;
 }
 

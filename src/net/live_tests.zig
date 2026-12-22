@@ -268,6 +268,31 @@ test "a screen the game shows stops everybody in the same tick, in a match as in
     try expectEqual(pair.host_session.stateDigest(), pair.client_session.stateDigest());
 }
 
+test "a menu one person has open is everybody's from the tick the game shows it in" {
+    for ([_]live_mod.Model{ .lockstep, .rollback }) |model| {
+        // `zigame.ui.show`, and `zigame.ui.toggle`: for the game it was not up.
+        for ([_]bool{ false, true }) |toggle| {
+            var pair = try Pair.withMenus(model, .{ .latency_ms = 20 });
+            defer pair.deinit();
+            pair.frames(60);
+            const both = [_]*Session{ pair.host_session, pair.client_session };
+            try pair.client_session.ops().injectInput(.{ .kind = .action, .name = "pause", .frames = 3 });
+            pair.frames(20);
+            try expect(pair.client_session.screens.isShown("pause") and !pair.host_session.screens.isShown("pause"));
+            try pair.settle();
+            for (both) |session| try session.showScreenNamed("pause", toggle);
+            const before = Pair.entityX(pair.host_session, "One");
+            try pair.host_session.ops().injectInput(.{ .kind = .action, .name = "right", .phase = .hold });
+            pair.frames(90);
+            for (both) |session| {
+                try expect(session.screens.isShown("pause"));
+                try expectEqual(before, Pair.entityX(session, "One"));
+            }
+            try pair.settle();
+        }
+    }
+}
+
 test "what is pressed in a menu counts once, however often a rollback plays its tick again" {
     var pair = try Pair.withMenus(.rollback, .{ .latency_ms = 70, .jitter_ms = 20 });
     defer pair.deinit();

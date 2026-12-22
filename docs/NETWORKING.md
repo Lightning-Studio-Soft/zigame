@@ -913,9 +913,12 @@ plays old ticks again does not press anything in it twice.
 
 A screen **the game** shows (`zigame.ui.show` in a script, a `show_screen` row on a trigger) is part of
 the match: it comes up on every machine in the same tick, and one with `pauses_world` stops them all.
-So open a person's own menu with the pause key or a button's row, not from a script.
+One that a person has open already becomes everybody's then. So open a person's own menu with the pause
+key or a button's row, not from a script. And take down from the script what the script shows
+(`zigame.ui.hide`): a person who closes it closes it on their machine alone, and that puts the match
+out of sync.
 
-`zigame.ui.is_shown` and the `screen_shown` event speak of the machine they run on, and a button's rows
+`zigame.ui.shown` and the `screen_shown` event speak of the machine they run on, and a button's rows
 act on that one alone. In lockstep and rollback nothing in the world may depend on them: a button whose
 row is `load_scene` or `set_field` puts the match out of sync.
 
