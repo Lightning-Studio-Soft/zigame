@@ -125,7 +125,9 @@ pub const folders = [_]Folder{
         seed("replay", "ci-platformer.replay"),
         seed("replay", "every-kind.replay"),
         seed("replay", "repro-frames-1e300.replay"),
+        seed("replay", "repro-nested-settings.replay"),
         seed("replay", "repro-step-9223372036854775807.replay"),
+        seed("replay", "two-players-settings.replay"),
     } },
     .{ .target = "project_json", .seeds = &.{
         seed("project_json", "empty.json"),

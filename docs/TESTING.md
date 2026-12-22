@@ -2534,10 +2534,11 @@ The web page's `game.tar` reader is JavaScript (`web/zigame.js`) and is not fuzz
 `runCorpus` runs every seed under `tests/fuzz/<target>/` as it is, then N variants made by the
 mutator (`mutator.zig`) from a `std.Random` seeded once: stacked byte edits (bit flips, the
 integers that break length fields in both byte orders, inserted and deleted runs, a splice with
-another seed, a truncation, a run of 2,000 open brackets) and, for JSON, edits of the parsed
-**document** — a value swapped for a number no field can hold, a key renamed to a component or
-field name, an element duplicated three hundred times — re-serialised, so the variant still
-parses and reaches the loader's own checks. Two targets bring their own structure: `png` repairs
+another seed, a truncation, up to 2,000 arrays inside each other in a number's place) and, for
+JSON, edits of the parsed **document** — a value swapped for a number no field can hold, a key
+renamed to a component or field name, an element duplicated three hundred times — re-serialised,
+so the variant still parses and reaches the loader's own checks. A seed that nests more than 64
+levels gets byte edits only. Two targets bring their own structure: `png` repairs
 every chunk's CRC after an edit and edits the inflated pixel stream (recompressed), and `gltf`
 edits a `.glb`'s JSON chunk and rebuilds the container.
 

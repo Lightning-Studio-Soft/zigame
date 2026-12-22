@@ -1,0 +1,11 @@
+{"zigame_replay":1,"project":"Duel","scene":"scenes/main.json","seed":7,"step":0.016666668,"engine":"1.0.0","viewport":[1280,720],"screens":["title"],"local_players":2,"actions":true,"player_settings":{"zigame_player_settings":1,"players":[{"controls":{"jump":{"keyboard":["J"],"pad":["west"],"once":true}},"options":{"look.mouse":1.5,"hold.once":true}},{"options":{"game.speed":0.75,"colors":"deutan"}}]}}
+{"frame":0,"kind":"join","name":"people","phase":"hold","value":0}
+{"frame":0,"player":2,"kind":"controller","name":"Wireless Controller","phase":"hold","value":1}
+{"frame":0,"kind":"controller","name":"Keyboard","phase":"hold","value":0}
+{"frame":4,"kind":"key","name":"J","phase":"hold"}
+{"frame":4,"kind":"action_state","name":"jump","phase":"hold"}
+{"frame":9,"player":2,"kind":"gamepad_axis","name":"LeftX","phase":"hold","value":-0.75}
+{"frame":9,"player":2,"kind":"action_axis","name":"move_x","phase":"hold","value":-0.6}
+{"frame":12,"player":2,"kind":"controller","name":"Wireless Controller","phase":"release","value":1,"in_use":true}
+{"frame":20,"kind":"action_state","name":"jump","phase":"release"}
+{"frame":30,"digest":"9a3c1f0e77b21d04"}
