@@ -220,6 +220,9 @@ pub const WorldMatrices = struct {
     /// asserts does not move on a frame nothing wrote to (step 1 of the
     /// generation rule).
     snapshots: u64 = 0,
+    /// How many entities those looks asked about one by one, ever: a test
+    /// asserts that one that keeps moving is asked about once a frame.
+    looked: u64 = 0,
     /// The `World.write_revision` at the last look, or null before the first
     /// (and after `invalidate`).
     seen_revision: ?u64 = null,
@@ -288,14 +291,18 @@ pub const WorldMatrices = struct {
                 if (try self.take(@intCast(index), row, next)) changed = true;
             }
         } else {
+            // Whoever moves in this step is looked at below, once.
+            const smooth: []const u8 = if (presentation) |view| view.motion.smooth else &.{};
             for ([_]Changes{ selves, locals }) |changes| {
                 if (changes == .none) continue;
                 var written = changes.some;
                 while (written.next()) |entity| {
+                    if (entity < smooth.len and smooth[entity] != 0) continue;
                     if (try self.look(world, presentation, entity, next)) changed = true;
                 }
             }
             for (self.presented.items) |entity| {
+                if (entity < smooth.len and smooth[entity] != 0) continue;
                 if (try self.look(world, presentation, entity, next)) changed = true;
             }
             if (presentation) |view| for (view.motion.moving.items) |entity| {
@@ -392,6 +399,7 @@ pub const WorldMatrices = struct {
 
     /// Take `entity`'s row as the frame draws it. Returns whether it changed.
     fn look(self: *WorldMatrices, world: *const World, presentation: ?smooth_motion.Presentation, entity: Entity, stamp: u64) error{OutOfMemory}!bool {
+        self.looked +%= 1;
         const row = rowOf(world, entity);
         return self.take(entity, if (presentation) |view| view.pose(entity, row) else row, stamp);
     }

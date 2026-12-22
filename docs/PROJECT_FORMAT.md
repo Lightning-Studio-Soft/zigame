@@ -2631,7 +2631,7 @@ fn wobble(ctx: *zigame.Context) void {
 | --- | --- |
 | `describe(T, .{ .name, .category, .description }, &fields)` | a component: the storage conventions and the comptime checks of the engine's own `component_meta.describe` ("Adding a component") — `f32`/`f64`, 8–64-bit ints, `bool`, `zigame.Vec` for vectors and colours, `[N]u8` + a `u8` length for strings, `enum(u8)` with tags `0..n-1`, `zigame.Entity`. A descriptor naming a field that does not exist, or of the wrong type, is a compile error. Row tables are not in ABI 1 |
 | `system("name", fn)` | a system: `fn (ctx: *zigame.Context) void` or `!void`, run in the order `systems` lists them |
-| `ctx.query(T)` / `ctx.get(entity, T)` | the entities carrying one of this library's components (or `zigame.Transform`), and one entity's component to read and write in place |
+| `ctx.query(T)` / `ctx.get(entity, T)` | the entities carrying one of this library's components (or `zigame.Transform`), and one entity's component to read and write in place, during this call: ask again next frame, since a write through a pointer that was kept is not heard and the picture stays as it was |
 | `ctx.has(entity, "Name")` | whether it carries any component, built-in or native |
 | `ctx.dt()`, `ctx.frame()`, `ctx.time()` | the fixed step (1/60 s), frames and seconds since Play |
 | `ctx.emit("name", entity, number)` | a named event on the behaviour bus, as a script's `zigame.emit` (reaction rows answer it next frame) |

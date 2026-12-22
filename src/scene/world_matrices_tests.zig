@@ -490,6 +490,37 @@ test "one thing moved composes that one and what hangs from it, and says who" {
     try std.testing.expect(pass.movedSince(revision) == .all);
 }
 
+test "what keeps moving is looked at once a frame, and what stopped once more" {
+    var world = World.init(allocator);
+    defer world.deinit();
+    for (0..200) |index| _ = try spawn(&world, "Still", .{ .position = math.vec3(@floatFromInt(index), 0, 0) }, null);
+    var movers: [40]Entity = undefined;
+    for (&movers, 0..) |*mover, index| mover.* = try spawn(&world, "Mover", .{ .position = math.vec3(0, 0, @floatFromInt(index)) }, null);
+
+    var pass = world_matrices.WorldMatrices.init(allocator);
+    defer pass.deinit();
+    var motion = smooth_motion.Motion.init(allocator);
+    defer motion.deinit();
+    _ = try pass.update(&world);
+    for (0..7) |step| {
+        // From the sixth step on only ten of them go on.
+        const going = movers[0..if (step < 5) 40 else 10];
+        motion.beginStep(&world);
+        for (going) |mover| world.getComponentMut(mover, Transform).?.position += math.vec3(0.1, 0, 0);
+        motion.endStep(&world);
+        // Two frames of one step, then the next.
+        for ([_]f32{ 0.25, 0.75 }) |alpha| {
+            const before = pass.looked;
+            _ = try pass.updateWith(&world, motion.presentation(alpha));
+            const stopped: u64 = if (step == 5 and alpha == 0.25) 30 else 0;
+            try std.testing.expectEqual(going.len + stopped, pass.looked - before);
+            const drawn = @as(f32, @floatFromInt(step)) * 0.1 + alpha * 0.1;
+            try std.testing.expectApproxEqAbs(drawn, pass.positionOf(movers[0])[0], 1e-5);
+        }
+        try std.testing.expectApproxEqAbs(@as(f32, if (step < 5) @as(f32, @floatFromInt(step)) * 0.1 + 0.075 else 0.5), pass.positionOf(movers[39])[0], 1e-5);
+    }
+}
+
 test "through a long random run, the pass is to the bit what composing everything from scratch gives" {
     const id_count = 900;
     var world = World.init(allocator);

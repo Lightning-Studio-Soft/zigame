@@ -424,10 +424,10 @@ with no `Transform` still takes part — it inherits its parent's frame and pass
 whose matrix changed since the pass stood at `revision`, by themselves or by something they
 hang from, and the ones that are gone.
 
-Measured in ReleaseFast on a test machine, 500 scripted things moving among still ones: 10 µs
-a frame with 10,000 still (640 µs when every row was compared and every matrix composed), 17
-µs with 100,000 (6.3 ms). With 100,000 moving, 1.7 ms (2.2). The writer's side of it is about
-2 ns for each pointer handed out.
+Measured in ReleaseFast on a test machine, 500 scripted things moving among still ones, drawn
+between two steps: 21 µs a frame with 10,000 still (640 µs when every row was compared and every
+matrix composed), 22 µs with 100,000 (6.2 ms). Where all 100,000 move it is no gain: 4.5 ms (3.2),
+since each is looked up by itself. The writer's side of it is about 2 ns for each pointer handed out.
 
 > ⚠ A mutable pointer is write access **when it is handed out**: writing through one kept
 > across a frame is invisible to the revision, and so is a write straight into the public
@@ -690,7 +690,9 @@ the same instance, in the same batch, from the same box as in the frame before. 
 `MeshRenderer` is worked out once, by the code that collects it for one frame, and kept as a row of
 flat arrays (`gpu/kept_draws.zig`); a frame makes again the rows whose entity changed, and picks
 the rows that are seen. The picture is the one collected anew, byte for byte:
-`WorldRenderer.keep_draws = false` draws that one, and the tests hold every frame to it.
+`WorldRenderer.keep_draws = false` draws that one, and the tests hold every frame to it. What it
+costs is memory: 1.0 to 1.4 KB for each object that is drawn (a street of 100,000: 186 → about 300
+MB for the whole program), and it doesn't grow while the scene stays the same.
 
 **What makes a row again** (`gpu/world_kept.zig`), each told by a record that is kept anyway:
 
@@ -878,7 +880,9 @@ the picture. In a browser the answer is not read back: it is tried whenever ther
 | what grows on hills, from a low flight between them | 41,000 instances, 6.7 M triangles | 3,900 to 5,100 of them, 1.1 to 2.0 M triangles | 3.1 → 2.5 ms | 9.7 → 9.3 ms |
 
 (The scenes of docs/TESTING.md → "Targets", with nothing hidden → with it, on a Radeon 8060S: each
-pass's best frame, and those together.)
+pass's best frame, and those together. Over the hills the camera flies, so those bests come from
+different places: the best whole frame there is the same with it and without, 10.4 ms, and it is the
+average that falls, by a sixth to a fifth.)
 
 **What is drawn all the same.** A hidden mesh still goes into the shadow maps, for its shadow may fall
 where the camera looks, and that is most of what is left of the street's frame. Blended, skinned and
