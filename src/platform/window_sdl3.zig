@@ -338,6 +338,13 @@ pub const Window = struct {
         sdl3.events.push(.{ .quit = .{ .common = .{ .timestamp = 0 } } }) catch {};
     }
 
+    /// **Take the window off the screen now.** SDL only queues it on Wayland:
+    /// the pump sends it, or it would stay up until the window is destroyed.
+    pub fn hide(self: *Window) void {
+        self.handle.hide() catch |err| return std.log.warn("the window was not hidden: {s}", .{@errorName(err)});
+        sdl3.events.pump();
+    }
+
     /// Smallest size the user can resize to, in window coordinates.
     pub fn setMinimumSize(self: *Window, width: u32, height: u32) void {
         self.handle.setMinimumSize(width, height) catch {};

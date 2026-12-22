@@ -183,6 +183,8 @@ pub const AgentSession = struct {
     live_models: bool = false,
     /// That ask, on its own thread (`LiveModels`); null when none ran yet.
     live: ?*LiveModels = null,
+    /// The editor is closing: nothing is started again.
+    closing: bool = false,
     /// Turns the provider's running cost total into each turn's cost
     /// (`turn_usage.Meter`): fresh for a new conversation, seeded with the
     /// saved total for a resumed one.
@@ -1288,7 +1290,7 @@ pub const AgentSession = struct {
             },
             else => {},
         };
-        if (self.status == .exited and self.resumed and !self.init_seen and !self.resume_retried and !said_why) {
+        if (self.status == .exited and self.resumed and !self.init_seen and !self.resume_retried and !said_why and !self.closing) {
             log.warn("saved agent session could not be resumed (exit {d}); starting a fresh one", .{self.exit_code orelse -1});
             self.resume_retried = true;
             self.forgetSessionId();
@@ -1527,6 +1529,20 @@ pub const AgentSession = struct {
     /// The child is alive.
     pub fn isRunning(self: *AgentSession) bool {
         return self.agentHost().isRunning();
+    }
+
+    /// **The editor is closing**: the CLI is asked to end, its turn with it.
+    /// Never waits; `stopBy` does.
+    pub fn askToStop(self: *AgentSession, turn_running: bool) void {
+        self.closing = true;
+        self.host.askToStop(turn_running);
+    }
+
+    /// Collect the CLI `askToStop` asked, killing it once `grace` is over.
+    pub fn stopBy(self: *AgentSession, grace: agent.process_tree.Grace) void {
+        self.closing = true;
+        self.host.stopBy(grace);
+        if (self.status != .no_cli) self.status = .stopped;
     }
 
     /// End the session (the state file keeps the id for the next open).

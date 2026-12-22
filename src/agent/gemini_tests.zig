@@ -835,6 +835,15 @@ test "a child that will not leave is ended, and one that is not there is an erro
 }
 
 test "Stop ends a Gemini CLI that keeps running with everything it started, and never waits for what held its pipes" {
+    try endDeafGemini(300, null);
+}
+
+test "an editor that closes ends a Gemini CLI that keeps running in the grace it is given" {
+    try endDeafGemini(never_ms, .startWith(testing.io, 50, 200));
+}
+
+/// End a CLI that never ends by itself: with `stop`, or within `grace`.
+fn endDeafGemini(stop_grace_ms: i64, grace: ?@import("process_tree.zig").Grace) !void {
     // Its stdin closed, the CLI stays, and a process it started holds its
     // output (npm's `gemini.cmd` is cmd.exe running node). The kill ended
     // only the process the host started, and the frame then waited in
@@ -856,7 +865,7 @@ test "Stop ends a Gemini CLI that keeps running with everything it started, and 
     const folder = folder_buffer[0..try tmp.dir.realPath(testing.io, &folder_buffer)];
     const exe = try std.fs.path.join(testing.allocator, &.{ folder, name });
     defer testing.allocator.free(exe);
-    const host = try gemini.GeminiHost.create(testing.allocator, .{ .system_policies = "no-such-folder", .question_grace_ms = never_ms, .open_timeout_ms = never_ms, .stop_grace_ms = 300 });
+    const host = try gemini.GeminiHost.create(testing.allocator, .{ .system_policies = "no-such-folder", .question_grace_ms = never_ms, .open_timeout_ms = never_ms, .stop_grace_ms = stop_grace_ms });
     defer host.destroy();
     // A test that failed before the release must not leave it waiting.
     defer tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" }) catch {};
@@ -875,7 +884,7 @@ test "Stop ends a Gemini CLI that keeps running with everything it started, and 
         try testing.io.sleep(.fromMilliseconds(5), .awake);
     }
 
-    host.stop();
+    if (grace) |given| host.stopBy(given) else host.stop();
     // Nothing it started lives on: told to go on, a survivor writes
     // `survived` before it ends and lets go of the pipes.
     try tmp.dir.writeFile(testing.io, .{ .sub_path = "go", .data = "" });

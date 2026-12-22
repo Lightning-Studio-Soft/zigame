@@ -1048,6 +1048,21 @@ pub const ChatPane = struct {
         chat_composer.focusComposerEnd();
     }
 
+    /// **The editor is closing**: what the agent said since the last frame
+    /// joins the chat, and the chat is written.
+    pub fn keepLast(self: *ChatPane) void {
+        const agent = switch (self.mode) {
+            .live => |agent| agent,
+            .demo => return,
+        };
+        agent.closing = true;
+        if (agent.poll(self.allocator)) |events| {
+            defer agent.freeEvents(self.allocator, events);
+            for (events) |event| self.fold(agent, event) catch |err| log.err("agent event not applied: {s}", .{@errorName(err)});
+        } else |err| log.warn("the agent's last words were not read: {s}", .{@errorName(err)});
+        self.saveChat();
+    }
+
     /// **Put back what was said before the project was closed**
     /// (`chat_log.zig`). The caller has seen that the project is trusted.
     pub fn restoreChat(self: *ChatPane) void {

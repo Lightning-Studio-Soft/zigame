@@ -25,6 +25,7 @@
 //!   (`session/new`); before one, only the default. It takes no effort.
 const std = @import("std");
 const program_path = @import("../util/program_path.zig");
+const child_run = @import("../util/child_run.zig");
 const api = @import("api.zig");
 
 const Allocator = std.mem.Allocator;
@@ -243,7 +244,7 @@ pub fn askCodex(allocator: Allocator, io: std.Io, executable: []const u8, live: 
     // working directory first unless told not to (util/program_path.zig).
     var child_environ = program_path.childEnviron(allocator) catch null;
     defer if (child_environ) |*map| map.deinit();
-    const result = std.process.run(allocator, io, .{
+    const result = child_run.run(allocator, io, .{
         .argv = argv[0 .. 1 + args.len],
         .environ_map = if (child_environ) |*map| map else null,
         .stdout_limit = .limited(max_catalog_bytes),

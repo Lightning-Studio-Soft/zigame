@@ -1222,16 +1222,21 @@ pub const Session = struct {
         mailbox.wake();
     }
 
+    /// Write what the person changed since the last write of the trail's
+    /// file, the watcher's changes still waiting judged now.
+    pub fn keepEditTrail(self: *Session) void {
+        self.edit_trail.settle(std.math.maxInt(i64));
+        edit_trail_ops.save(self);
+    }
+
     /// Release the watcher (joining its thread), the world, registry, project
     /// and the session itself.
     pub fn deinit(self: *Session) void {
         const allocator = self.allocator;
-        // What the person changed since the last write of the trail's file,
-        // the watcher's changes still waiting judged now.
-        self.edit_trail.settle(std.math.maxInt(i64));
-        edit_trail_ops.save(self);
+        self.keepEditTrail();
         // A Blender call still waiting is failed (a host that never closed
-        // the mailbox), its Blender left to finish on its own.
+        // the mailbox), its Blender left to finish on its own (the editor
+        // has ended it: `util/child_run.zig`).
         // A lane being made: its call fails, git finishes on its own.
         // A merge being written is waited for; one waiting fails.
         self.merges.deinit(self);

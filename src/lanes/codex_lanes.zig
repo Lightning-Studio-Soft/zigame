@@ -27,6 +27,7 @@ const std = @import("std");
 const agent_api = @import("../agent/api.zig");
 const claude = @import("../agent/claude.zig");
 const codex = @import("../agent/codex.zig");
+const process_tree = @import("../agent/process_tree.zig");
 const stream = @import("../agent/stream.zig");
 const ops_api = @import("../ops/api.zig");
 const lane_route = @import("../mcp/lane_route.zig");
@@ -227,6 +228,17 @@ pub const CodexLanes = struct {
         const self = try allocator.create(CodexLanes);
         self.* = .{ .allocator = allocator, .io = io, .options = options, .base_arena = .init(allocator) };
         return self;
+    }
+
+    /// **The editor is closing**: every session is asked to end, all at
+    /// once. Never waits; `stopBy` does. Both after the listener stopped.
+    pub fn askToStop(self: *CodexLanes) void {
+        for (self.sessions.items) |session| session.host.askToStop(session.phase == .working);
+    }
+
+    /// Collect every session `askToStop` asked, in one `grace`.
+    pub fn stopBy(self: *CodexLanes, grace: process_tree.Grace) void {
+        for (self.sessions.items) |session| session.host.stopBy(grace);
     }
 
     /// Every session stopped (and its lane left as it is), then freed.

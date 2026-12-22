@@ -14,6 +14,7 @@
 //!    resources/native-binary/claude[.exe]` (the VS Code extension's bundled binary)
 const std = @import("std");
 const program_path = @import("../util/program_path.zig");
+const child_run = @import("../util/child_run.zig");
 const builtin = @import("builtin");
 const api = @import("api.zig");
 const blocking_io = @import("../util/blocking_io.zig");
@@ -218,7 +219,7 @@ fn checkClaudeSignedIn(allocator: Allocator, io: std.Io, executable: []const u8)
     // working directory first unless told not to (util/program_path.zig).
     var child_environ = program_path.childEnviron(allocator) catch null;
     defer if (child_environ) |*map| map.deinit();
-    const result = std.process.run(allocator, io, .{
+    const result = child_run.run(allocator, io, .{
         .argv = &.{ executable, "auth", "status", "--json" },
         .cwd = statusCwd(executable),
         .environ_map = if (child_environ) |*map| map else null,
@@ -264,7 +265,7 @@ fn checkCodexSignedIn(allocator: Allocator, io: std.Io, executable: []const u8) 
     // working directory first unless told not to (util/program_path.zig).
     var child_environ = program_path.childEnviron(allocator) catch null;
     defer if (child_environ) |*map| map.deinit();
-    const result = std.process.run(allocator, io, .{
+    const result = child_run.run(allocator, io, .{
         .argv = &.{ executable, "login", "status" },
         .cwd = statusCwd(executable),
         .environ_map = if (child_environ) |*map| map else null,
@@ -646,7 +647,7 @@ fn readVersion(allocator: Allocator, io: std.Io, executable: []const u8) Error!?
     // working directory first unless told not to (util/program_path.zig).
     var child_environ = program_path.childEnviron(allocator) catch null;
     defer if (child_environ) |*map| map.deinit();
-    const result = std.process.run(allocator, io, .{
+    const result = child_run.run(allocator, io, .{
         .argv = &.{ executable, "--version" },
         .environ_map = if (child_environ) |*map| map else null,
         .stdout_limit = .limited(4096),

@@ -1320,10 +1320,37 @@ pub const ClaudeHost = struct {
         self.push(.{ .exited = code }) catch {};
     }
 
+    /// **The editor is closing**: a running turn is told to stop, as the
+    /// Stop button tells it (the CLI goes on with its turn after its stdin
+    /// closed), and stdin closes, so it ends by itself. Never waits;
+    /// `stopBy` does.
+    pub fn askToStop(self: *ClaudeHost, turn_running: bool) void {
+        if (self.child == null) return;
+        if (turn_running) opInterrupt(self) catch |err| log.debug("claude was not told to stop its turn: {s}", .{@errorName(err)});
+        self.closeStdin();
+        self.pending.cancelAll();
+    }
+
+    /// Waits for the child `askToStop` asked, until `grace` is over; then it
+    /// is killed. What is left in its tree is killed either way: nothing it
+    /// started outlives the editor.
+    pub fn stopBy(self: *ClaudeHost, grace: process_tree.Grace) void {
+        if (self.child == null) return;
+        self.askToStop(false);
+        if (!self.waitForPipesUntil(grace.ask)) if (self.child) |*child| self.tree.ask(child);
+        if (!self.waitForPipesUntil(grace.kill)) log.warn("claude still ran when the editor closed; killing it with what it started", .{});
+        const code = self.killTree();
+        self.push(.{ .exited = code }) catch {};
+    }
+
     /// Waits at most `limit_ms` for both pipes to reach their end; true when
     /// they have.
     fn waitForPipes(self: *ClaudeHost, limit_ms: i64) bool {
-        const deadline = (std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(limit_ms), .clock = .awake } }).toDeadline(self.io);
+        return self.waitForPipesUntil((std.Io.Timeout{ .duration = .{ .raw = .fromMilliseconds(limit_ms), .clock = .awake } }).toDeadline(self.io));
+    }
+
+    /// `waitForPipes`, until a moment several hosts may share.
+    fn waitForPipesUntil(self: *ClaudeHost, deadline: std.Io.Timeout) bool {
         self.mutex.lockUncancelable(self.io);
         defer self.mutex.unlock(self.io);
         while (!(self.stdout_eof and self.stderr_eof)) {

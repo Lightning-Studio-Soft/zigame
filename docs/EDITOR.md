@@ -232,6 +232,24 @@ Turbo mode lets the agent work with no one at the keyboard, under rules you writ
 rules don't name is refused. Publishing, signing and spending money never pass. It's in Settings →
 Permissions, or `/turbo`.
 
+## Closing the editor
+
+The window goes the moment you close it, whatever is still running. What zigame has to finish goes on
+for a moment without it:
+
+- **The chat is written first**, with what the agent said last, and so is the conversation it resumes
+  the next time. A turn under way is stopped, as the Stop button does it.
+- **The agent, the lanes' workers and their agents are all asked to end at once**, and get a second and
+  a half together. One that is still there is ended, with what it started. Nothing zigame started for
+  the project stays behind, except what you opened yourself: a browser, a game's window.
+- **A merge being written, an `.art` export under way and a model order just being sent to Tripo
+  finish.** A play-test run or a Blender step the agent had asked for is ended.
+- **Scene changes you have not saved are not asked about.** `Ctrl+S` saves the scene.
+
+You can open the project again at once: the new window waits up to five seconds for the one that is
+still closing, and the chat says so when that took a moment. **Update and restart**, and handing a
+project to its own version of zigame, close this one the same way first.
+
 ## A newer zigame
 
 The editor never checks for a newer zigame until you say so. The first launch asks once, in the

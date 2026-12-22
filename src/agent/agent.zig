@@ -100,6 +100,21 @@ pub const Host = union(Provider) {
         };
     }
 
+    /// **The editor is closing**: ask the CLI to end, its running turn with
+    /// it. Never waits; `stopBy` does.
+    pub fn askToStop(self: Host, turn_running: bool) void {
+        switch (self) {
+            inline else => |host| host.askToStop(turn_running),
+        }
+    }
+
+    /// Collect what `askToStop` asked, killing it once `grace` is over.
+    pub fn stopBy(self: Host, grace: process_tree.Grace) void {
+        switch (self) {
+            inline else => |host| host.stopBy(grace),
+        }
+    }
+
     /// Whether a turn's child process is live (as opposed to the session).
     pub fn hasChild(self: Host) bool {
         return switch (self) {

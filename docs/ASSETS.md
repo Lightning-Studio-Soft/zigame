@@ -1560,9 +1560,10 @@ thread with its own `Io` and arena that touches no Session and no World, and onc
 chat pane's Blender card folds a finished one on the
 owner thread — the same answer the call makes in line — and answers the waiting call. So the
 agent's call still waits for Blender, and the editor keeps drawing. Closing the session fails
-a waiting call at once, as a queued one is failed, and lets its Blender finish on its own. The
-CLI and `zigame mcp` have no host stepping the jobs, so there the call runs in line as before;
-nothing threaded is reached from the Session's tick or by a single-threaded build.
+a waiting call at once, as a queued one is failed. The editor ends that Blender with itself; any
+other host lets it finish on its own. The CLI and `zigame mcp` have no host stepping the jobs, so
+there the call runs in line as before; nothing threaded is reached from the Session's tick or by a
+single-threaded build.
 `blender_background_tests.zig` holds the stand-in Blender until ten frames have run.
 
 ### The stages and their checks

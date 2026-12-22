@@ -412,7 +412,7 @@ pub fn startConsole(self: *ChatPane, argv: []const []const u8, display: []const 
     // code flow, when no browser opened): its stdin is a pipe the card's
     // code field writes to. Nothing else gets one.
     const stdin: console_card.StdinMode = if (purpose == .sign_in) .pipe else .ignore;
-    const process = console_card.ConsoleProcess.startWith(self.allocator, argv, self.session.project.root, display, .{ .stdin = stdin }) catch |err| {
+    const process = console_card.ConsoleProcess.startWith(self.allocator, argv, self.session.project.root, display, .{ .stdin = stdin, .whole_tree = purpose != .sign_in }) catch |err| {
         self.convo.appendSystemFmt("could not start `{s}`: {s}", .{ display, @errorName(err) }) catch {};
         return;
     };

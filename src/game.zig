@@ -601,6 +601,8 @@ pub fn runEditorWith(options: EditorOptions, game: anytype) !void {
             pacing.reset();
         }
     }
+    runtime_mod.close(&window, project);
+    project = null;
 }
 
 /// Which zigame opens `dir`.

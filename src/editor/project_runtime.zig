@@ -9,12 +9,22 @@
 //! `destroy` unwinds it in exactly the reverse order the frame loop used to
 //! encode in its `defer`s:
 //!
-//! 1. the renderer is unhooked from the session (it points into the shell),
-//! 2. the shell is released (before the dvui renderer it borrows),
-//! 3. the agent stops first — its child may be mid tool call,
-//! 4. the mailbox closes, failing anything still waiting instead of
-//!    deadlocking the listener join,
-//! 5. the MCP server's listener joins, then the session goes.
+//! 1. what must be kept is written: the agent's last words, the chat, the
+//!    edit trail,
+//! 2. everything the editor started is asked to end, all at once, and what
+//!    only answers a question is killed,
+//! 3. the mailbox closes, failing anything still waiting instead of
+//!    deadlocking the listener join, and the MCP server's listener joins, so
+//!    its port is free,
+//! 4. what was asked to end is collected, in one grace for all of it
+//!    (`agent/process_tree.zig` `Grace`),
+//! 5. the renderer is unhooked from the session (it points into the shell) and
+//!    the shell is released (before the dvui renderer it borrows), then the
+//!    session goes.
+//!
+//! The window is off the screen before the first of them (`game.runEditorWith`).
+//! A second editor that opens the project meanwhile waits for them
+//! (`closing_lock.zig`).
 //!
 //! Opening a project is also the one place that records it in the user's recent
 //! list (`recent.zig`), so every door — the sheet, `zigame editor <dir>`, a
@@ -38,6 +48,9 @@ const agent_api = @import("../agent/api.zig");
 const asset_cache = @import("../assets/cache.zig");
 const trust_card = @import("trust_card.zig");
 const driver_mod = @import("driver.zig");
+const closing_lock = @import("closing_lock.zig");
+const child_run = @import("../util/child_run.zig");
+const process_tree = @import("../agent/process_tree.zig");
 
 const Session = ops_mod.Session;
 const Shell = shell_mod.Shell;
@@ -121,6 +134,11 @@ pub const ProjectRuntime = struct {
     /// left running and the caller stays on the welcome sheet.
     pub fn start(options: Options) !*ProjectRuntime {
         const allocator = options.allocator;
+
+        // A zigame that has the project open may still be closing.
+        const waited = closing_lock.waitFor(allocator, options.io, options.project_dir, closing_lock.wait_ms);
+        // What is started for one answer from here on ends with the editor.
+        child_run.open();
 
         const session = try Session.openWith(allocator, options.io, options.project_dir, session_options);
         errdefer session.deinit();
@@ -262,6 +280,7 @@ pub const ProjectRuntime = struct {
         // The chat owns the card from here (and frees it when answered).
         runtime.shell.chat.trust_prompt = trust_prompt;
         if (trust_prompt == null) runtime.shell.chat.restoreChat();
+        if (waited.sentence()) |words| runtime.shell.chat.convo.appendSystem(words) catch |err| log.warn("the wait for another zigame was not said: {s}", .{@errorName(err)});
         prompt_owned = false;
         // Screenshots render with the preview's renderer on the live device;
         // the pointer is into `runtime.shell`, so it is taken after the move.
@@ -303,23 +322,44 @@ pub const ProjectRuntime = struct {
         };
     }
 
-    /// Tear the stack down in the reverse of `start` (see the file header).
+    /// Tear the stack down (see the file header for the order).
     pub fn destroy(self: *ProjectRuntime) void {
-        // The driver first: a call it holds is answered and its file removed
-        // while the chat it drives still exists.
+        self.destroyIn(.start(self.session.io));
+    }
+
+    /// `destroy`, with what is stopped given `grace` to end by itself.
+    pub fn destroyIn(self: *ProjectRuntime, grace: process_tree.Grace) void {
+        // Held to the end: the session may still finish a merge or an art
+        // export, and a second editor must not read files half written.
+        var lock: closing_lock.Lock = .take(self.allocator, self.session.io, &self.session.project);
+        defer lock.release();
+        // What must be kept, before anything is asked to end.
+        const turn_running = self.shell.chat.isBusy();
+        self.shell.chat.keepLast();
+        self.session.keepEditTrail();
+        // Then all of it at once. None of these waits.
+        child_run.endAll();
+        if (self.agent) |live| live.askToStop(turn_running);
+        if (self.lane_workers) |workers| workers.askToStop();
+        // The driver while the chat it drives still exists: a call it holds is
+        // answered and its file removed.
         if (self.driver) |driver| driver.stop();
+        // The MCP listener holds the agent session (the tool gate, the approve
+        // bridge), which `askToStop` woke: close the mailbox, join the
+        // listener, and only THEN free the agent. A CLI inside a call of ours
+        // hears that it failed instead of waiting for a frame that never comes.
+        self.session.mailbox.close();
+        if (self.server) |live| live.stop();
+        // The lanes' Codex sessions after the listener: no token is asked
+        // about any more.
+        if (self.codex_lanes) |lanes| lanes.askToStop();
+        if (self.agent) |live| live.stopBy(grace);
+        if (self.codex_lanes) |lanes| lanes.stopBy(grace);
+        if (self.lane_workers) |workers| workers.stopBy(grace);
         self.session.setHaptics(null);
         self.session.setRenderer(null);
         self.shell.deinit();
-        // The MCP listener holds the agent session (the tool gate, the approve
-        // bridge): stop the CLI and wake any waiting approval first, then close
-        // the mailbox and join the listener, and only THEN free the agent — the
-        // old order freed it while the listener could still call into it.
-        if (self.agent) |live| live.stop();
-        self.session.mailbox.close();
-        if (self.server) |live| live.stop();
-        // The lanes' Codex sessions after the listener (no token is asked
-        // about any more), before the workers their checkpoints go to.
+        // Freed before the workers their checkpoints go to.
         if (self.codex_lanes) |lanes| {
             if (self.lane_workers) |workers| self.session.lanes.workers = workers.laneWorkers();
             if (self.agent) |live| live.useCodexLanes(null);
@@ -344,6 +384,14 @@ pub const ProjectRuntime = struct {
     }
 };
 
+/// **The editor closes** (docs/EDITOR.md -> "Closing the editor"): the window
+/// goes first, whatever still runs, then the project is torn down. What the
+/// editor started may take a moment to end, and nobody waits through that.
+pub fn close(window: anytype, project: ?*ProjectRuntime) void {
+    window.hide();
+    if (project) |live| live.destroy();
+}
+
 /// The lanes' supervisor, started from this executable (`zigame worker`);
 /// null, and no lanes served, when its path cannot be read.
 fn startLaneWorkers(allocator: std.mem.Allocator, io: std.Io) ?*lane_workers_mod.Workers {
@@ -360,4 +408,6 @@ test {
     // How this launch binds its port and leaves the committed files alone.
     _ = @import("../mcp/project_port.zig");
     _ = @import("driver.zig");
+    _ = @import("closing_lock.zig");
+    _ = @import("closing_tests.zig");
 }

@@ -503,6 +503,7 @@ test {
     _ = @import("util/span.zig");
     // A program by name from PATH only, never from a project folder.
     _ = @import("util/program_path.zig");
+    _ = @import("util/child_run.zig");
     // A child of the shared blocking Io inherits the process's environment.
     _ = @import("util/blocking_io_tests.zig");
     // A test's git reads none of the person's own settings.
