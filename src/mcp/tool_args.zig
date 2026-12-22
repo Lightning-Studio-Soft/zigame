@@ -231,6 +231,20 @@ pub fn writeTextBlock(out: *Stringify, text: []const u8) Stringify.Error!void {
     try out.endObject();
 }
 
+/// One PNG as an image block, for the model to look at.
+pub fn writeImageBlock(arena: std.mem.Allocator, out: *Stringify, png: []const u8) (std.mem.Allocator.Error || Stringify.Error)!void {
+    const encoder = std.base64.standard.Encoder;
+    const encoded = encoder.encode(try arena.alloc(u8, encoder.calcSize(png.len)), png);
+    try out.beginObject();
+    try out.objectField("type");
+    try out.write("image");
+    try out.objectField("data");
+    try out.write(encoded);
+    try out.objectField("mimeType");
+    try out.write("image/png");
+    try out.endObject();
+}
+
 /// `{"content":[{"type":"text","text":<text>}]}`.
 pub fn writeTextResult(out: *Stringify, text: []const u8) Stringify.Error!void {
     try out.beginObject();

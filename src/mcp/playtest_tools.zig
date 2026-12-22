@@ -135,19 +135,7 @@ pub fn screenshot(ctx: Context, args: Args, out: *Stringify) CallError!void {
     try out.objectField("content");
     try out.beginArray();
     try writeTextBlock(out, document.written());
-    if (png) |bytes| {
-        const encoder = std.base64.standard.Encoder;
-        const encoded_buffer = try ctx.arena.alloc(u8, encoder.calcSize(bytes.len));
-        const encoded = encoder.encode(encoded_buffer, bytes);
-        try out.beginObject();
-        try out.objectField("type");
-        try out.write("image");
-        try out.objectField("data");
-        try out.write(encoded);
-        try out.objectField("mimeType");
-        try out.write("image/png");
-        try out.endObject();
-    }
+    if (png) |bytes| try tool_args.writeImageBlock(ctx.arena, out, bytes);
     try out.endArray();
     try out.endObject();
 }
@@ -327,8 +315,8 @@ fn writeLogsFooter(writer: *std.Io.Writer, counts: struct {
 // text block so the model can quote a number back rather than describe a
 // picture.
 
-/// The `inject_input` tool.
-pub fn injectInput(ctx: Context, args: Args, out: *Stringify) CallError!void {
+/// `inject_input`'s arguments as the op's request (`play_look` takes the same objects).
+pub fn readInjection(args: Args) CallError!api.InjectInputRequest {
     const defaults: api.InjectInputRequest = .{};
     const kind_text = (try args.optionalString("kind")) orelse "action";
     const kind = std.meta.stringToEnum(api.InputKind, kind_text) orelse
@@ -336,7 +324,7 @@ pub fn injectInput(ctx: Context, args: Args, out: *Stringify) CallError!void {
     const phase_text = (try args.optionalString("phase")) orelse "press";
     const phase = std.meta.stringToEnum(api.InputPhase, phase_text) orelse
         return args.fail("argument \"phase\" must be press, hold or release", .{});
-    const request: api.InjectInputRequest = .{
+    return .{
         .kind = kind,
         .name = (try args.optionalString("name")) orelse "",
         .phase = phase,
@@ -350,6 +338,11 @@ pub fn injectInput(ctx: Context, args: Args, out: *Stringify) CallError!void {
             break :blk @intCast(player);
         },
     };
+}
+
+/// The `inject_input` tool.
+pub fn injectInput(ctx: Context, args: Args, out: *Stringify) CallError!void {
+    const request = try readInjection(args);
     ctx.ops.injectInput(request) catch |err| return writeOpsError(out, err);
     try writeSentence(ctx, out, "Queued {s} \"{s}\" ({s}, {d} frame(s)) for player {d}. It is applied on the next stepped frame: call step next.", .{
         @tagName(request.kind),

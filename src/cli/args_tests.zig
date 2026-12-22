@@ -442,6 +442,21 @@ test "screenshot parses size and camera" {
     try expectError(error.InvalidOptionValue, parse(&.{ "screenshot", ".", "--camera", "" }));
 }
 
+test "play-look takes the project and a word for each moment, a size, a sheet and where the pictures go" {
+    const plain = try parse(&.{ "play-look", ".", "90 up:hold", "25 jump" });
+    try expectEqual(args.Command.play_look, plain.command);
+    try expectEqualStrings(".", plain.dir.?);
+    try expectEqual(@as(usize, 2), plain.rest().len);
+    try expectEqualStrings("90 up:hold", plain.rest()[0]);
+    try std.testing.expect(!plain.sheet and !plain.json);
+    const all = try parse(&.{ "play-look", "game", "30", "--size", "320x180", "--sheet", "--out", "shots/run", "--json" });
+    try std.testing.expect(all.sheet and all.json);
+    try expectEqual(@as(u32, 320), all.width.?);
+    try expectEqualStrings("shots/run", all.out.?);
+    // A project with nothing to play is a mistake, not an empty run.
+    try expectError(error.MissingArgument, parse(&.{ "play-look", "." }));
+}
+
 test "screenshot --debug names the debug-draw layers over the picture" {
     const plain = try parse(&.{ "screenshot", "." });
     // Not given: the op draws what the session has on (nothing, in a CLI).

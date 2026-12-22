@@ -478,6 +478,9 @@ pub const auto_approved_mutators = [_][]const u8{
     // by construction.
     "inject_input",
     "run_tests",
+    // Those calls in one: it queues input, steps the live game and writes pictures under
+    // .zigame/screenshots/, where `screenshot`'s go.
+    "play_look",
     // A kit in one call, and a credit for it (docs/GAME_QUALITY.md,
     // shortfall 2): each is ONE `edit:` checkpoint Undo reverts — files the
     // person gets back. `fetch_asset` is NOT here: it downloads, so it asks.

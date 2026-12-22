@@ -17,6 +17,7 @@ const permissions = @import("../project/permissions.zig");
 const ask_ops = @import("../ops/ask_ops.zig");
 const scene_tools = @import("scene_tools.zig");
 const playtest_tools = @import("playtest_tools.zig");
+const play_look_tool = @import("play_look_tool.zig");
 const game_tools = @import("game_tools.zig");
 const system_tools = @import("system_tools.zig");
 const settings_tools = @import("settings_tools.zig");
@@ -578,6 +579,7 @@ const ToolName = enum {
     approve,
     ask_person,
     inject_input,
+    play_look,
     rumble,
     controllers,
     get_state,
@@ -1034,6 +1036,7 @@ fn callTool(
         .approve => try approve(ctx, args, out),
         .ask_person => try askPerson(ctx, args, out),
         .inject_input => try playtest_tools.injectInput(ctx, args, out),
+        .play_look => try play_look_tool.playLook(ctx, args, out),
         .rumble => try playtest_tools.rumble(ctx, args, out),
         .controllers => try playtest_tools.controllers(ctx, args, out),
         .get_state => try playtest_tools.getState(ctx, args, out),

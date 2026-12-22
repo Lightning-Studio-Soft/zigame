@@ -159,8 +159,13 @@ fn writeComponents(self: *Session, json: *std.json.Stringify, entity: Entity, on
 /// component's default (`all_fields`); nothing when it does not hold it.
 fn writeComponent(self: *Session, json: *std.json.Stringify, entity: Entity, meta: *const ComponentMeta, all_fields: bool) std.json.Stringify.Error!void {
     const ptr = self.world.getComponentByMeta(entity, meta) orelse return;
-    const extra = self.registry.extraFields(meta, ptr);
     try json.objectField(meta.name);
+    try writeFields(self, json, meta, ptr, all_fields);
+}
+
+/// A component's fields as one object, every one or only those off its default.
+pub fn writeFields(self: *Session, json: *std.json.Stringify, meta: *const ComponentMeta, ptr: [*]const u8, all_fields: bool) std.json.Stringify.Error!void {
+    const extra = self.registry.extraFields(meta, ptr);
     if (all_fields or meta.default_bytes == null) return serialization.writeComponentWith(json, meta, ptr, extra);
     const defaults = meta.default_bytes.?.ptr;
     try json.beginObject();

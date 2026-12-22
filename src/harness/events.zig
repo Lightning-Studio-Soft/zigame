@@ -238,6 +238,15 @@ pub const EventLog = struct {
         self.record(kind, entity, entity_name, text);
     }
 
+    /// The record numbered `seq`, or null when it is not recorded yet or the ring
+    /// dropped it. Valid until the next `record`.
+    pub fn bySeq(self: *const EventLog, seq: u64) ?*const Record {
+        if (seq >= self.total) return null;
+        const back = self.total - seq;
+        if (back > self.len) return null;
+        return &self.records[(self.head + self.records.len - @as(usize, @intCast(back))) % self.records.len];
+    }
+
     /// Events matching `filter`, oldest first, at most `filter.max`. The records
     /// are copied into `out` (borrowed by the caller for as long as it likes).
     pub fn collect(self: *const EventLog, filter: Filter, out: []Record) []Record {

@@ -50,6 +50,7 @@ pub fn projectOf(invocation: Invocation) ?[]const u8 {
         .check,
         .screenshot,
         .capture,
+        .play_look,
         .sound,
         .scene,
         .mcp,

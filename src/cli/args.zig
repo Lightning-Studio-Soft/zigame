@@ -18,6 +18,9 @@ pub const Command = enum {
     /// `zigame capture <dir>` — a full-resolution still, or a replay as an
     /// image sequence and a video (docs/RENDERING.md → "Capture").
     capture,
+    /// `zigame play-look <dir> "90 up:hold" "25 jump"` — play a list of moments
+    /// and picture each (docs/TESTING.md → "Play and look in one call").
+    play_look,
     sound,
     scene,
     mcp,
@@ -929,6 +932,9 @@ pub const Invocation = struct {
     /// `scene place --clear`: empty the scene first.
     clear: bool = false,
 
+    /// `play-look --sheet`: every picture on one labelled sheet.
+    sheet: bool = false,
+
     /// Positional arguments after the fixed ones: the scene action's arguments, or
     /// `schema`'s optional component name. Borrowed from this invocation.
     pub fn rest(self: *const Invocation) []const []const u8 {
@@ -1116,6 +1122,10 @@ pub fn parseWords(args: []const []const u8) ParseError!Invocation {
         }
         if (std.mem.eql(u8, arg, "--json")) {
             invocation.json = true;
+            continue;
+        }
+        if (std.mem.eql(u8, arg, "--sheet")) {
+            invocation.sheet = true;
             continue;
         }
         if (std.mem.eql(u8, arg, "--trust")) {
@@ -1308,6 +1318,12 @@ fn dispatch(words: Invocation) ParseError!Invocation {
         .sound, .eval, .lua => {
             if (found.len < 3) return error.MissingArgument;
             if (found.len > 3) return error.TooManyArguments;
+            invocation.dir = found[1];
+            invocation.rest_start = 2;
+        },
+        .play_look => {
+            // The folder, then a word for each moment (`api.parseMoment`).
+            if (found.len < 3) return error.MissingArgument;
             invocation.dir = found[1];
             invocation.rest_start = 2;
         },
@@ -2049,11 +2065,13 @@ fn commandFromName(name: []const u8) ?Command {
     if (std.mem.eql(u8, name, "publish-workflow")) return .publish_workflow;
     if (std.mem.eql(u8, name, "publish_workflow")) return null;
     if (std.mem.eql(u8, name, "agent-files")) return .agent_files;
+    if (std.mem.eql(u8, name, "play-look")) return .play_look;
     if (std.mem.eql(u8, name, "agent-model")) return .agent_model;
     if (std.mem.eql(u8, name, "agent_model")) return null;
     if (std.mem.eql(u8, name, "how-to")) return .how_to;
     if (std.mem.eql(u8, name, "how_to")) return null;
     if (std.mem.eql(u8, name, "agent_files")) return null;
+    if (std.mem.eql(u8, name, "play_look")) return null;
     // `zigame serve <dir>` is `zigame net serve <dir>`.
     if (std.mem.eql(u8, name, "serve")) return .net;
     // `version_history` is reached as `zigame version <...>`, never by its own
@@ -2496,6 +2514,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame publish <dir> [--bump none|patch|minor|major|<version>] [--upload] [--butler <path>] [--json]", .text = "Build a release (docs/PACKAGING.md -> \"Publishing from the editor\"): bump project.json's version, prepend the changelog of checkpoint captions since the last release to CHANGELOG.md, make ONE `edit: Release <version>` checkpoint, build every target in project.json publish.targets into <dir>/dist/releases/<version>/ (the Windows single .exe with the icon and version, a .zip for a share, for the web target the browser build zipped with index.html at its root for itch.io's HTML5 player (its channel is html5; the web game module is found like `zigame build --web` finds it), the signed latest.json when publish.update_url and the update key are set), and tag it v<version> (what GitHub and `zigame publish-workflow`'s workflow build on). Prints every artefact with its size and sha256. --upload then pushes each target's build to the itch.io page in publish.itch with butler (found on PATH or ZIGAME_BUTLER, logged in with `butler login`); nothing is ever uploaded without it." },
     .{ .syntax = "zigame publish <dir> ls|set <json-object>|plan|upload [version]|connect", .text = "ls prints the publish settings with their defaults; set patches them (targets, itch, channels, update_url; null resets a field); plan says what a publish would do and what would refuse it, and whether butler is ready; upload pushes an already built release (default: the current version) to itch.io and prints each channel's build number; connect installs butler when none is found (from itch.io's broth, its signature or checksum checked, into zigame's per-user tools folder, never onto PATH) and runs `butler login` in this terminal — upload and connect are the person's commands, with no MCP tool." },
     .{ .syntax = "zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<bookmark>] [--debug colliders,triggers,...|all]", .tool = "screenshot" },
+    .{ .syntax = "zigame play-look <dir> \"90 up:hold\" \"jump until=landed\" ... [--size WxH] [--sheet] [--out p] [--json]", .tool = "play_look" },
     .{ .syntax = "zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
     .{ .syntax = "zigame sound <dir> <clip> [--volume V] [--pitch P] [--bus B] [--seconds N]", .tool = "play_sound" },
     .{ .syntax = "zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--json]", .tool = "net_simulate" },

@@ -61,6 +61,7 @@ pub const Option = enum {
     local,
     absolute,
     flat,
+    sheet,
     group,
     clear,
     space,
@@ -162,6 +163,7 @@ pub const Option = enum {
             .local => "--local",
             .absolute => "--absolute",
             .flat => "--flat",
+            .sheet => "--sheet",
             .group => "--group",
             .clear => "--clear",
             .space => "--space",
@@ -266,6 +268,7 @@ pub const Option = enum {
             .local => invocation.local,
             .absolute => invocation.absolute,
             .flat => invocation.flat,
+            .sheet => invocation.sheet,
             .group => invocation.group != null,
             .clear => invocation.clear,
             .space => invocation.space != .world,
@@ -386,6 +389,9 @@ pub const Builder = enum {
     debug_draw,
     /// `/checkpoint <caption>`: a checkpoint of the person's own, `edit:`.
     checkpoint,
+    /// `/play_look "90 up:hold" "jump until=landed"`: a word for each moment, the
+    /// same words `zigame play-look` takes.
+    moments,
 };
 
 /// A person-only op (`api.forbidden_tool_names`): never an agent tool, and so
@@ -565,6 +571,7 @@ pub const commands = [_]Command{
     .{ .name = "get_input_map", .tool = "get_input_map", .usage = "/get_input_map" },
     .{ .name = "set_input_map", .tool = "set_input_map", .usage = "/set_input_map <action> [--keys A,B] [--buttons south] [--axes leftx] [--kind digital|axis] [--dead-zone F] [--invert] [--scale F]", .positionals = &.{"action"}, .options = &.{ opt(.kind, "kind"), opt(.keys, "keys"), opt(.negative_keys, "negative_keys"), opt(.mouse_buttons, "mouse"), opt(.pad_buttons, "buttons"), opt(.negative_pad_buttons, "negative_buttons"), opt(.pad_axes, "axes"), opt(.dead_zone, "dead_zone"), opt(.invert, "invert"), opt(.scale, "scale") } },
     .{ .name = "inject_input", .tool = "inject_input", .usage = "/inject_input <name> [press|hold|release] [--kind key|action|…] [--frames N]", .positionals = &.{ "name", "phase" }, .options = &.{ opt(.kind, "kind"), opt(.frames, "frames") }, .checkpoint = .never },
+    .{ .name = "play_look", .tool = "play_look", .usage = "/play_look \"90 up:hold\" \"jump until=landed\" … [--size WxH] [--sheet]", .help = "Play a list of moments from the start and picture each: a number is the frames, any other word an input.", .positionals = &.{"moment"}, .required = 1, .rest = true, .options = &.{ opt(.size, "size"), opt(.sheet, "sheet") }, .builder = .moments, .checkpoint = .never },
     .{ .name = "rumble", .tool = "rumble", .usage = "/rumble [--low L] [--high H] [--seconds N] [--pad N]", .options = &.{ opt(.low, "low"), opt(.high, "high"), opt(.seconds, "seconds"), opt(.pad, "pad") } },
     .{ .name = "controllers", .tool = "controllers", .usage = "/controllers [<controller> <player>]", .positionals = &.{ "controller", "player" } },
     .{ .name = "join", .tool = "controllers", .usage = "/join open|close", .positionals = &.{"join"}, .required = 1 },
@@ -1047,6 +1054,7 @@ pub fn build(arena: Allocator, command: *const Command, tail: []const u8, entiti
         .variable => buildVariable(arena, positionals, false),
         .vars => buildVars(arena, positionals),
         .debug_draw => buildDebugDraw(arena, positionals),
+        .moments => buildMoments(arena, positionals, &invocation),
         .checkpoint => unreachable,
     };
 }
@@ -1257,7 +1265,7 @@ fn putOption(arena: Allocator, arguments: *ObjectMap, mapped: OptionMap, invocat
         // `--local` keeps the LOCAL transform: `keep_world` false.
         .local => .{ .bool = false },
         .absolute => .{ .string = "absolute" },
-        .flat => .{ .bool = true },
+        .flat, .sheet => .{ .bool = true },
         .group => .{ .string = invocation.group.? },
         .clear => .{ .bool = true },
         .space => .{ .string = @tagName(invocation.space) },
@@ -1521,6 +1529,18 @@ fn buildDebugDraw(arena: Allocator, positionals: []const []const u8) !Built {
     var arguments: ObjectMap = .empty;
     try arguments.put(arena, verb, .{ .array = array });
     return .{ .call = .{ .tool = "set_debug_draw", .arguments = arguments } };
+}
+
+/// The moments as the tool's own list; the tool reads each word (`api.parseMoment`).
+fn buildMoments(arena: Allocator, positionals: []const []const u8, invocation: *const args.Invocation) !Built {
+    var moments = std.json.Array.init(arena);
+    for (positionals) |word| try moments.append(.{ .string = word });
+    var arguments: ObjectMap = .empty;
+    try arguments.put(arena, "moments", .{ .array = moments });
+    if (invocation.sheet) try arguments.put(arena, "sheet", .{ .bool = true });
+    if (invocation.width) |width| try arguments.put(arena, "width", .{ .integer = width });
+    if (invocation.height) |height| try arguments.put(arena, "height", .{ .integer = height });
+    return .{ .call = .{ .tool = "play_look", .arguments = arguments } };
 }
 
 // ─── Running ───────────────────────────────────────────────────────────────

@@ -23,6 +23,7 @@ const args_mod = @import("args.zig");
 const project_mod = @import("../project/project.zig");
 const manifest_mod = @import("../project/manifest.zig");
 const agent_files = @import("../project/agent_files.zig");
+const play_look_command = @import("play_look_command.zig");
 const game = @import("../game.zig");
 const headless = @import("../gpu/headless.zig");
 const trusted_projects = @import("../editor/trusted_projects.zig");
@@ -203,6 +204,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .check => return test_commands.runCheck(init, invocation, out),
         .screenshot => return scene_commands.runScreenshot(init, invocation, out),
         .capture => return scene_commands.runCapture(init, invocation, out),
+        .play_look => return play_look_command.run(init, invocation, out),
         .sound => return game_commands.runSound(init, invocation, out),
         .rumble => return game_commands.runRumble(init, invocation, out),
         .fighter => return game_commands.runFighter(init, invocation, out),

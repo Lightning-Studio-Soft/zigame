@@ -64,6 +64,24 @@ test "the ring drops the oldest and seq still counts every event" {
     try std.testing.expectEqual(@as(u64, 10), log.total);
 }
 
+test "a record is found by its number until the ring drops it, before and after a reset" {
+    var log = try EventLog.init(std.testing.allocator, 4);
+    defer log.deinit(std.testing.allocator);
+    try std.testing.expect(log.bySeq(0) == null);
+    for ([_][]const u8{ "a", "b", "c", "d", "e", "f" }) |name| log.record(.spawn, 1, name, "{}");
+    // Six recorded, the newest four kept.
+    try std.testing.expect(log.bySeq(1) == null);
+    try std.testing.expectEqualStrings("c", log.bySeq(2).?.entityName());
+    try std.testing.expectEqualStrings("f", log.bySeq(5).?.entityName());
+    try std.testing.expect(log.bySeq(6) == null);
+    // Numbers go on after a reset; the rows from before it are gone.
+    log.reset();
+    try std.testing.expect(log.bySeq(5) == null);
+    log.record(.spawn, 1, "g", "{}");
+    try std.testing.expectEqualStrings("g", log.bySeq(6).?.entityName());
+    try std.testing.expect(log.bySeq(5) == null);
+}
+
 test "an over-long detail becomes an empty object rather than broken JSON" {
     var log = try EventLog.init(std.testing.allocator, 4);
     defer log.deinit(std.testing.allocator);

@@ -523,6 +523,30 @@ test "run_lua answers a chunk that touched 300 entities and returned them all as
     try expectEqual(@as(usize, 300), rows(full, "touched").len);
 }
 
+test "play_look answers 24 moments of a noisy game within the ceiling: a line each, and says what it left out" {
+    var fixture = try Fixture.init("platformer");
+    defer fixture.deinit();
+    // Twelve different events every frame.
+    try fixture.session.project.writeFile("scripts/noisy.lua",
+        \\function on_update(self, dt)
+        \\  for i = 1, 12 do zigame.emit("something_happened_" .. i) end
+        \\end
+    );
+    _ = try fixture.call("spawn", "{\"name\":\"Noisy\",\"components\":{\"Transform\":{},\"Script\":{\"path\":\"scripts/noisy.lua\"}}}");
+    var moments: std.Io.Writer.Allocating = .init(fixture.arena());
+    for (0..24) |index| {
+        if (index > 0) try moments.writer.writeAll(",");
+        try moments.writer.print("{{\"name\":\"moment number {d}\",\"frames\":5,\"look\":[],\"perf\":true,\"read\":[\"Noisy.Transform\",\"Noisy.Script\"]}}", .{index + 1});
+    }
+    const reply = try fixture.call("play_look", try std.fmt.allocPrint(fixture.arena(), "{{\"moments\":[{s}]}}", .{moments.written()}));
+    try expect(!reply.failed);
+    try holdsBudget("play_look", reply.text, answer_budget.ceiling);
+    // Every moment has its line, the last one too, and the answer says it is not all of it.
+    try expect(contains(reply.text, "moment number 1"));
+    try expect(contains(reply.text, "24 moment number 24: frame 120 (+5)"));
+    try expect(contains(reply.text, "ask for fewer at once"));
+}
+
 test "logs answers the newest lines within the budget, repeats folded, and older ones through since, level and detail" {
     var fixture = try Fixture.init("empty");
     defer fixture.deinit();

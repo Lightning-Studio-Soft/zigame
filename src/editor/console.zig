@@ -114,7 +114,7 @@ pub fn drivesSimulation(name: []const u8) bool {
         "play",          "pause",             "stop",        "step",        "load_scene", "inject_input",   "rumble",
         "load_snapshot", "snapshot",          "load_game",   "save_game",   "run_tests",  "bench",          "replay",
         "checkpoint",    "keep_play_changes", "show_screen", "hide_screen", "play_sound", "set_bus_volume", "select",
-        "controllers",
+        "controllers",   "play_look",
     };
     for (drivers) |driver| {
         if (std.mem.eql(u8, driver, name)) return true;

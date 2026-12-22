@@ -155,6 +155,8 @@ test "while playing, an edit is a play-mode change on the Keep card, and driving
     // Stepping moves the world, but it is playing the game, not tuning it.
     try expect(console.run(allocator, fixture.session, "step {\"frames\": 5}") == null);
     try expectEqual(@as(usize, 1), fixture.session.play_changes.count());
+    try expect(console.run(allocator, fixture.session, "play_look {\"moments\": [{\"frames\": 5, \"look\": []}], \"from\": \"here\"}") == null);
+    try expectEqual(@as(usize, 1), fixture.session.play_changes.count());
     // A Lua write while playing lands on the same list.
     _ = console.run(allocator, fixture.session, "Ground.MeshRenderer = { visible = false }");
     try expectEqual(@as(usize, 2), fixture.session.play_changes.count());

@@ -36,6 +36,7 @@ const api_packages = @import("api/packages.zig");
 const api_asset_render = @import("api/asset_render.zig");
 const api_authoring = @import("api/authoring.zig");
 const api_entity_batch = @import("api/entity_batch.zig");
+const api_play_look = @import("api/play_look.zig");
 const api_spawners = @import("api/spawners.zig");
 const api_upgrade = @import("api/upgrade.zig");
 const tool_table = @import("api/tool_table.zig");
@@ -125,6 +126,22 @@ pub const MadeAudio = api_media.MadeAudio;
 pub const AimRequest = api_authoring.AimRequest;
 pub const Aimed = api_authoring.Aimed;
 pub const PlaceRequest = api_authoring.PlaceRequest;
+// A drive through the game in one call (`api/play_look.zig`).
+pub const max_look_moments = api_play_look.max_look_moments;
+pub const max_look_pictures = api_play_look.max_look_pictures;
+pub const PlayLookFrom = api_play_look.PlayLookFrom;
+pub const PlayLookRequest = api_play_look.PlayLookRequest;
+pub const PlayMoment = api_play_look.PlayMoment;
+pub const PlayLookEvent = api_play_look.PlayLookEvent;
+pub const PlayLookLog = api_play_look.PlayLookLog;
+pub const PlayLookRead = api_play_look.PlayLookRead;
+pub const PlayLookPerf = api_play_look.PlayLookPerf;
+pub const PlayLookPicture = api_play_look.PlayLookPicture;
+pub const PlayLookRow = api_play_look.PlayLookRow;
+pub const PlayLookResult = api_play_look.PlayLookResult;
+pub const parseMoment = api_play_look.parseMoment;
+pub const parseInputWord = api_play_look.parseInput;
+
 // Many entities in one call (`api/entity_batch.zig`).
 pub const GetEntitiesRequest = api_entity_batch.GetEntitiesRequest;
 pub const EntitySelector = api_entity_batch.EntitySelector;
@@ -743,6 +760,13 @@ fn unpackSpawnerUnsupported(ctx: *anyopaque, entity: Entity) Error!UnpackedSpawn
     return error.NotSupported;
 }
 
+fn playLookUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: PlayLookRequest) Error!PlayLookResult {
+    _ = ctx;
+    _ = allocator;
+    _ = request;
+    return error.NotSupported;
+}
+
 fn getEntitiesUnsupported(ctx: *anyopaque, allocator: std.mem.Allocator, request: GetEntitiesRequest) Error!EntitiesRead {
     _ = ctx;
     _ = allocator;
@@ -1201,6 +1225,8 @@ pub const Ops = struct {
         aim: *const fn (ctx: *anyopaque, request: AimRequest) Error!Aimed = aimUnsupported,
         /// A table of entities and prefab instances into a scene, one checkpoint (`place_ops.zig`).
         place: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed = placeUnsupported,
+        /// A list of moments played and looked at in one call (`play_look_ops.zig`).
+        playLook: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: PlayLookRequest) Error!PlayLookResult = playLookUnsupported,
         // ─── Many entities in one call (`entity_batch_ops.zig`) ─────────
         /// Many entities with their components' fields (`get_entities`).
         getEntities: *const fn (ctx: *anyopaque, allocator: std.mem.Allocator, request: GetEntitiesRequest) Error!EntitiesRead = getEntitiesUnsupported,
@@ -2207,6 +2233,11 @@ pub const Ops = struct {
     pub fn place(self: Ops, allocator: std.mem.Allocator, request: PlaceRequest) Error!Placed {
         return self.vtable.place(self.ctx, allocator, request);
     }
+    /// Play a list of moments and look at each: input, frames, pictures, what happened
+    /// (docs/TESTING.md → "Play and look in one call"). Free with `deinit`.
+    pub fn playLook(self: Ops, allocator: std.mem.Allocator, request: PlayLookRequest) Error!PlayLookResult {
+        return self.vtable.playLook(self.ctx, allocator, request);
+    }
     /// Read many entities with their components' fields in one call
     /// (docs/PROJECT_FORMAT.md → "Many entities in one call"). Free with `deinit`.
     pub fn getEntities(self: Ops, allocator: std.mem.Allocator, request: GetEntitiesRequest) Error!EntitiesRead {
@@ -2252,4 +2283,5 @@ pub const resources = tool_table.resources;
 
 test {
     _ = @import("api/tool_table_tests.zig");
+    _ = @import("api/play_look.zig");
 }

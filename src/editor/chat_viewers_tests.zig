@@ -492,6 +492,20 @@ test "a newcomer reads a question's headers on its tool row, not its JSON" {
     }
 }
 
+test "a newcomer reads a play_look's moments by name on its tool row, or how many there are, not its JSON" {
+    const fixture = try Fixture.create();
+    defer fixture.destroy();
+    const cases = [_][3][]const u8{
+        .{ "p1", "{\"moments\":[{\"name\":\"the start\",\"frames\":1},{\"name\":\"mid-jump\",\"input\":\"jump\",\"frames\":20}]}", "the start · mid-jump" },
+        .{ "p2", "{\"moments\":[{\"frames\":60},{\"input\":\"jump\",\"frames\":20}]}", "2 moments" },
+    };
+    for (cases) |case| {
+        try fixture.fold(.{ .tool_use = .{ .id = case[0], .name = "mcp__zigame__play_look", .input_json = case[1] } });
+        const tool = fixture.pane.convo.entries.items[fixture.pane.convo.entries.items.len - 1].tool;
+        try std.testing.expectEqualStrings(case[2], tool.summary);
+    }
+}
+
 test "a newcomer reads a list of names on a tool row, not its JSON" {
     // The same walk: `get_schema {"components":["PostProcess.tonemap",…`.
     const fixture = try Fixture.create();
