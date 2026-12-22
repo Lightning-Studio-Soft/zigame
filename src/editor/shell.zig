@@ -175,6 +175,8 @@ pub const Shell = struct {
             defer self.allocator.free(recording.path);
             self.chat.offerRecording(recording.frames, recording.rows, recording.path);
         }
+        // Their pictures and videos are the preview's; the chat's card shows them.
+        self.chat.followRecordings(&self.preview.recordings);
         // `/tour` in the chat and the F1 sheet's button: the tour is the
         // shell's, since it points at both panes.
         if (self.chat.takeTourRequest()) self.tour.start();

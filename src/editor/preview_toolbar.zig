@@ -347,14 +347,13 @@ pub fn drawTool(self: *PreviewPane, ctx: *Context, slot: Tool, state: api.PlaySt
             self.takeScreenshot();
         },
         .record => {
-            const recording = self.recorder.isRecording();
-            const icon = if (recording) ds.icons.circle_dot else ds.icons.circle;
             var tip_buffer: [48]u8 = undefined;
             var key_buffer: [16]u8 = undefined;
             const key = shortcuts.chordText(&key_buffer, .toggle_record);
-            const tip = std.fmt.bufPrint(&tip_buffer, "{s} ({s})", .{ if (recording) "Stop recording" else "Record a .replay", key }) catch "Record a .replay";
-            if (self.chip(@src(), "record", icon, recording, index, tip, slot.tagName())) self.toggleRecord();
+            const tip = std.fmt.bufPrint(&tip_buffer, "Record a video of play ({s})", .{key}) catch "Record a video of play";
+            if (self.chip(@src(), "record", ds.icons.circle, false, index, tip, slot.tagName())) self.toggleRecord();
         },
+        .recording => if (self.drawRecordingChip(index)) self.toggleRecord(),
         // Snapshots are of the LIVE world, so they only mean anything while
         // there is one (docs/TESTING.md "Snapshots") — but they keep their
         // PLACE either way. A bar that is narrower when stopped moves every
@@ -561,7 +560,7 @@ pub fn drawOverflowSheet(
         return;
     }
     const recording = self.recorder.isRecording();
-    if (self.overflowRow(@src(), if (recording) "Stop recording" else "Record a .replay", "overflow_record", if (recording) ds.icons.circle_dot else ds.icons.circle)) {
+    if (self.overflowRow(@src(), if (recording) "Stop recording" else "Record a video of play", "overflow_record", if (recording) ds.icons.circle_dot else ds.icons.circle)) {
         self.show_overflow = false;
         self.toggleRecord();
         return;
@@ -616,12 +615,19 @@ pub fn overflowRow(self: *PreviewPane, src: std.builtin.SourceLocation, text: []
 /// children are simply not drawn.
 pub fn toolbarPlan(self: *const PreviewPane, tier: BarTier, state: api.PlayState, buffer: []Tool) []const Tool {
     var count: usize = 0;
+    const recording = self.recorder.isRecording();
     // **The compact tier** (Phase 16): Play, Pause, Stop, the three handle
     // modes, `⋯` and Inspect — 267 logical pixels, which the picture has
     // at the shell's minimum width; Speed, the axes and the camera become
     // rows of the `⋯` menu.
     if (tier == .compact) {
-        for ([_]Tool{ .play, .pause, .stop, .separator, .move, .rotate, .scale, .separator, .overflow, .separator, .inspect }) |slot| {
+        // The running recording takes the handles' place: how to stop it stays
+        // in sight at any width.
+        const slots: []const Tool = if (recording)
+            &.{ .play, .pause, .stop, .recording, .separator, .overflow, .separator, .inspect }
+        else
+            &.{ .play, .pause, .stop, .separator, .move, .rotate, .scale, .separator, .overflow, .separator, .inspect };
+        for (slots) |slot| {
             buffer[count] = slot;
             count += 1;
         }
@@ -663,10 +669,14 @@ pub fn toolbarPlan(self: *const PreviewPane, tier: BarTier, state: api.PlayState
     buffer[count] = .separator;
     count += 1;
     if (narrow) {
+        if (recording) {
+            buffer[count] = .recording;
+            count += 1;
+        }
         buffer[count] = .overflow;
         count += 1;
     } else {
-        buffer[count] = .record;
+        buffer[count] = if (recording) .recording else .record;
         count += 1;
         buffer[count] = .snapshot;
         count += 1;

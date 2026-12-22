@@ -371,8 +371,8 @@ pub fn showReplays(self: *ChatPane) void {
     }
 }
 
-/// A recording finished on the overlay bar: show what it captured, with
-/// **Attach to chat** and **Replay**. Called by `Shell.update` with what
+/// A recording finished on the tool bar: its card
+/// (`chat_play_cards.drawRecordingCard`). Called by `Shell.update` with what
 /// the preview pane's recorder wrote (the same hand-over as the Keep card).
 pub fn offerRecording(self: *ChatPane, frames: u64, rows: usize, path: []const u8) void {
     self.convo.appendRecording(frames, rows, path) catch |err| {
@@ -381,6 +381,13 @@ pub fn offerRecording(self: *ChatPane, frames: u64, rows: usize, path: []const u
     };
     self.latest_recording = self.convo.entries.items.len - 1;
     self.stick_to_bottom = true;
+}
+
+/// The preview's recordings, every frame: the cards draw from them, and Attach
+/// to chat on the notice over the picture names one in the message box.
+pub fn followRecordings(self: *ChatPane, shelf: *@import("recordings.zig").Shelf) void {
+    self.recordings = shelf;
+    if (shelf.takeAttach()) |item| self.insertIntoComposer(item.path);
 }
 
 /// **Replay**: re-run the recording through `ops.replay`, which loads it
@@ -528,7 +535,6 @@ pub fn showSlashDone(self: *ChatPane, done: slash_commands.Done) !void {
     try self.convo.appendSystem(try self.convo.own(done.text));
     const made = done.checkpoint orelse return;
     if (made.files_changed == 0) return;
-    self.captureThumbnail(made.commit);
     // Typed by the person: part of what the agent is told they just did.
     if (self.direct_edits) |edits| edits.note(done.caption);
     self.latest_checkpoint = self.convo.count();

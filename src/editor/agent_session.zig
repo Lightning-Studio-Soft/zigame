@@ -2218,7 +2218,9 @@ pub fn renderSystemPrompt(allocator: Allocator, project_name: []const u8) Alloca
         \\- After a visual change, look at a `screenshot` before you describe it.
         \\- Before saying you are done, call `check` and fix what it reports.
         \\- End substantive work with `checkpoint` (a one-line summary): it saves and commits the
-        \\  scene, which the editor's Undo reverts; nothing is on disk until then.
+        \\  scene, which the editor's Undo reverts; nothing is on disk until then. The person
+        \\  finds their way back by its picture: pass as `picture` the screenshot you took that
+        \\  shows the change best. Without one the engine takes one from the game's camera.
         \\- Keep replies short, leading with what changed; the chat pane is narrow.
         \\
         \\## A first idea for a game: a first look in minutes, then ask

@@ -633,6 +633,25 @@ test "how-to takes a project and one question, and --detail" {
     try expectError(error.MissingArgument, parse(&.{ "how-to", "demo" }));
 }
 
+test "checkpoint takes a project and one summary, and the picture that shows it" {
+    const made = try parse(&.{ "checkpoint", "demo", "a door that opens", "--picture", ".zigame/screenshots/door.png", "--json" });
+    try expectEqual(args.Command.checkpoint, made.command);
+    try expectEqualStrings("demo", made.dir.?);
+    try expectEqualStrings("a door that opens", made.rest()[0]);
+    try expectEqualStrings(".zigame/screenshots/door.png", made.picture.?);
+    try expect(made.json);
+    try expect((try parse(&.{ "checkpoint", "demo", "a door" })).picture == null);
+    try expectError(error.MissingArgument, parse(&.{ "checkpoint", "demo" }));
+    try expectError(error.TooManyArguments, parse(&.{ "checkpoint", "demo", "a", "door" }));
+}
+
+test "capture as one video that says how far it is" {
+    const made = try parse(&.{ "capture", "demo", "--replay", "replays/run.replay", "--out", "run.mp4", "--progress" });
+    try expect(made.progress);
+    try expectEqualStrings("run.mp4", made.out.?);
+    try expect(!(try parse(&.{ "capture", "demo" })).progress);
+}
+
 test "undo takes exactly a project directory" {
     const undo = try parse(&.{ "undo", "demo" });
     try expectEqual(args.Command.undo, undo.command);

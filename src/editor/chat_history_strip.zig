@@ -35,7 +35,7 @@ pub fn historyIcon(kind: history_cards.RowKind) ds.Source {
         .upgrade => ds.Source.namedIcon("hist-upgrade", ds.icons.circle_arrow_up),
         .version => ds.Source.namedIcon("hist-version", ds.icons.tag),
         .fork_point => ds.Source.namedIcon("hist-fork", ds.icons.git_branch),
-        .other => ds.Source.namedIcon("hist-other", ds.icons.circle),
+        .other => ds.Source.namedIcon("hist-other", ds.icons.git_commit_horizontal),
     };
 }
 
@@ -115,10 +115,12 @@ pub fn drawStripDivider(src: std.builtin.SourceLocation) void {
     divider.deinit();
 }
 
-/// A checkpoint's preview picture, or the placeholder when there is none —
-/// every checkpoint the CLI, another machine or an older build made has no
-/// thumbnail, and that is not an error.
-pub fn drawThumbnail(self: *ChatPane, src: std.builtin.SourceLocation, short: []const u8, width: f32, height: f32, id_extra: usize) void {
+/// A checkpoint's picture, or a plate with its kind's icon when it has none —
+/// one made while no editor was open, on another machine or by an older build.
+/// That is not an error, so it does not look like one: the plate says what the
+/// checkpoint is, never "image missing".
+pub fn drawThumbnail(self: *ChatPane, src: std.builtin.SourceLocation, row: history_cards.Row, width: f32, height: f32, id_extra: usize) void {
+    const short = row.short;
     const theme = ds.tokens.current;
     if (self.thumbs.get(self.session, short)) |bytes| {
         if (thumbnail.draw(src, bytes, .{ .w = width, .h = height }, .{
@@ -136,16 +138,15 @@ pub fn drawThumbnail(self: *ChatPane, src: std.builtin.SourceLocation, short: []
         .gravity_y = 0.5,
     });
     // ⚠ **Sized to the slot and CENTRED.** An `icon_sm` glyph in the
-    // top-left corner of a 96 x 54 plate does not read as "no picture yet",
-    // it reads as dvui's missing-glyph box — which is exactly what the live
-    // drive called it (2026-09-05). A placeholder has to be obviously a
-    // symbol placed in the middle of its plate, so the glyph is a third of
-    // the slot's short side and both gravities are 0.5.
+    // top-left corner of a 96 x 54 plate does not read as a symbol, it reads
+    // as dvui's missing-glyph box — which is exactly what the live drive
+    // called it (2026-09-05): a third of the slot's short side, both
+    // gravities 0.5, and quieter than the caption beside it.
     const glyph = layout.snap(@max(theme.icon_md, @round(height / 3)));
-    if (ds.Source.namedIcon("thumb-missing", ds.icons.image_off).resolveToTvg()) |resolved| {
+    if (historyIcon(row.kind).resolveToTvg()) |resolved| {
         dvui.icon(@src(), resolved.name, resolved.bytes, .{
-            .fill_color = .{ .color = theme.text_muted },
-            .stroke_color = .{ .color = theme.text_muted },
+            .fill_color = .{ .color = theme.text_ghost },
+            .stroke_color = .{ .color = theme.text_ghost },
         }, .{
             .id_extra = id_extra,
             .min_size_content = .{ .w = glyph, .h = glyph },

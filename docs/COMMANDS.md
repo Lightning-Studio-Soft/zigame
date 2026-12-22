@@ -456,13 +456,16 @@ zig-out/bin/zigame rumble <dir> [--low L] [--high H] [--seconds N] [--player N] 
 ## Playing, testing and measuring
 
 ```bash
-zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video]
+zig-out/bin/zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]
                                                # photo mode and capture (docs/RENDERING.md -> "Capture"): one frame at any size
                                                # (3840x2160 by default) to a PNG at FULL resolution, never scaled; --replay re-runs a
                                                # recording in a second session and writes every fixed step (every second one at --fps 30)
                                                # as frame_00001.png... with the replay's own digests, joined into capture.mp4 when
                                                # ffmpeg is on PATH ("no ffmpeg" otherwise). The MCP `capture` tool and `/capture` take
-                                               # stills only; a long sequence is the person's command line
+                                               # stills only; a long sequence is the person's command line.
+                                               # --replay with an --out that ends in .mp4 or .avi writes that one file and no frames, with
+                                               # the game's sound, 1280x720 at 30 fps unless told: the video the editor's Record makes
+                                               # (.mp4 needs ffmpeg on PATH, else the .avi is written). --progress prints progress 120/300
 zig-out/bin/zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<saved view name or slot>] [--debug colliders,triggers,...|all]
                                                # --debug draws debug-draw layers over the picture (colliders, triggers,
                                                # probes, frustum, lights, audio, waypoints, contacts, chunks, hitboxes, motors, ropes, flow_field, cloth —):
@@ -557,6 +560,9 @@ zig-out/bin/zigame run <dir> [--headless] [--seconds N] [--record out.replay] [-
 ## History
 
 ```bash
+zig-out/bin/zigame checkpoint <dir> <summary> [--picture <p.png>|game|editor|<saved view>]
+                                               # save the open scene and commit the project; --picture is what the History list
+                                               # shows for it (docs/HISTORY.md → "Pictures")
 zig-out/bin/zigame undo <dir>                  # git revert of the last `agent:`/`edit:`/`merge:`/`upgrade:` checkpoint + scene reload
 zig-out/bin/zigame redo <dir>                  # revert that revert: put back what undo took away (Ctrl+Y)
 zig-out/bin/zigame history [dir] [--limit N] [--json]                                    # the checkpoint list (docs/HISTORY.md)

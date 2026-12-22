@@ -175,6 +175,7 @@ zigame run <dir> --record bug.replay             # play; every key you press is 
 zigame run <dir> --replay bug.replay --digest    # re-run it headless, digest per frame
 zigame run <dir> --replay bug.replay --until 600 # stop at frame 600
 zigame run <dir> --replay bug.replay --watch     # play it in the game window, in real time
+zigame capture <dir> --replay bug.replay --out bug.mp4   # a video of it, with sound (docs/RENDERING.md → "Capture")
 ```
 
 **Both hosts record input the same way.** `zigame run --record` and the editor's Record

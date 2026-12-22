@@ -33,6 +33,8 @@ const restart_tag = preview_pane.restart_tag;
 const time_menu_width = preview_pane.time_menu_width;
 const sheetRect = preview_pane.sheetRect;
 const RecordingOffer = preview_pane.RecordingOffer;
+const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
+const recordings = @import("recordings.zig");
 
 /// **`Ctrl+P`**: the tool bar's Play and Pause on one key. Play from
 /// stopped flushes the checkpoint an edit owes first, exactly as the chip
@@ -218,6 +220,9 @@ pub fn trackErrorPause(self: *PreviewPane) void {
 pub fn toggleRecord(self: *PreviewPane) void {
     if (self.recorder.isRecording()) return self.stopRecording();
     const session = self.scene.session;
+    self.recording_notice.open = false;
+    // Pressed while another is watched: that one is done with.
+    self.watched = null;
     if (session.play_state != .stopped) {
         session.ops().setPlayState(.stopped) catch |err| {
             log.err("record: stop failed: {s}", .{@errorName(err)});
@@ -225,6 +230,15 @@ pub fn toggleRecord(self: *PreviewPane) void {
             return;
         };
     }
+    // The video and any replay start from the scene on disk, so what is about
+    // to be played goes there first, as a checkpoint would write it.
+    self.flushCheckpoint();
+    _ = checkpoint_ops.saveOpenScene(session) catch |err| {
+        log.err("record: the scene was not saved: {s}", .{@errorName(err)});
+        self.setNotice("Recording could not start: the scene could not be saved (see the log drawer)");
+        return;
+    };
+    self.recordings.begin();
     self.recorder.start(self.allocator, session) catch |err| {
         log.err("record: {s}", .{@errorName(err)});
         self.setNotice("Recording could not start (see the log drawer)");
@@ -236,26 +250,42 @@ pub fn toggleRecord(self: *PreviewPane) void {
         self.setNotice("Recording could not start (see the log drawer)");
         return;
     };
-    self.setNotice("Recording — press Record or Stop to finish");
+    self.setNotice("Recording a video. The red button or Stop ends it");
 }
 
-/// Finish the recording and write `replays/<timestamp>.replay`. The card
-/// is the chat pane's (`Shell.update` hands the result over), so this only
-/// leaves the offer and says one line in the status strip.
+/// Finish the recording and write `replays/<timestamp>.replay`. Its video is
+/// made from that (`recordings.zig`), and two cards say so: the notice over the
+/// picture, and the chat's (`Shell.update` hands the result over).
 pub fn stopRecording(self: *PreviewPane) void {
     if (!self.recorder.isRecording()) return;
     const session = self.scene.session;
+    // The strip's "Recording a video" ends with it: Stop puts the clock back
+    // to 0, where that note was made, and it would stay up.
+    self.notice_len = 0;
+    // A slip of the finger, or Record pressed again where Stop was meant: say
+    // so, and leave no file behind.
+    const frames = self.recorder.length(session) + 1;
+    if (frames < recordings.min_frames) {
+        self.recorder.cancel();
+        const seconds = @as(f64, @floatFromInt(frames)) / @as(f64, @floatFromInt(recordings.frames_per_second));
+        var words: [120]u8 = undefined;
+        self.recording_notice.say(std.fmt.bufPrint(&words, "Too short to keep: it ran for {d:.1} seconds. Record plays the game and records until you stop it.", .{seconds}) catch "Too short to keep");
+        return;
+    }
     const millis = std.Io.Timestamp.now(session.io, .real).toMilliseconds();
     const finished = self.recorder.finish(self.allocator, session, millis) catch |err| {
         log.err("recording not written: {s}", .{@errorName(err)});
         self.recorder.cancel();
-        self.setNotice("Recording could not be written (see the log drawer)");
+        self.recording_notice.say("The recording could not be written (see the log drawer)");
         return;
     };
+    if (self.recordings.add(session, finished.path, finished.frames)) |item| {
+        self.recording_notice.show(item);
+    } else |err| {
+        log.err("recording: {s}", .{@errorName(err)});
+    }
     if (self.recording_offer) |old| self.allocator.free(old.path);
     self.recording_offer = .{ .path = finished.path, .frames = finished.frames, .rows = finished.rows };
-    var buffer: [notice_bytes]u8 = undefined;
-    self.setNotice(std.fmt.bufPrint(&buffer, "Recorded {d} frames → {s}", .{ finished.frames, finished.path }) catch "Recorded");
 }
 
 /// The finished recording, taken once (`Shell.update` → the chat card).
@@ -397,6 +427,7 @@ pub fn trackPlayState(self: *PreviewPane) void {
             self.scene.active_camera = .game;
         }
     }
+    if (self.last_play_state == .stopped) self.notePlayChange(true);
     // A fresh play session empties the list by itself: the Session does it
     // at Play (`beginPlayChanges`), so an agent's `play` does too.
     if (state != .stopped) return;
@@ -405,6 +436,7 @@ pub fn trackPlayState(self: *PreviewPane) void {
     // one step earlier (while the played world is still live, so the file
     // gets a closing digest); this is the net for every other route.
     if (self.recorder.isRecording()) self.stopRecording();
+    self.notePlayChange(false);
     // Play (or Play from here) switched the picture to the game's camera;
     // Stop switches it back, whoever pressed Stop.
     if (self.camera_before_play) |kind| {

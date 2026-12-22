@@ -48,7 +48,6 @@ const pointer_lock = @import("pointer_lock.zig");
 const frame_readout = @import("frame_readout.zig");
 const harness_cards = @import("harness_cards.zig");
 const perf_overlay_mod = @import("perf_overlay.zig");
-const history_thumbs = @import("history_thumbs.zig");
 const asset_drop = @import("asset_drop.zig");
 const model_bounds = @import("../assets/model_bounds.zig");
 const assets_sheet_mod = @import("assets_sheet.zig");
@@ -236,6 +235,8 @@ pub const Tool = enum {
     debug,
     screenshot,
     record,
+    /// Record while one runs: red, with its time, in every tier of the bar.
+    recording,
     snapshot,
     /// The inline "name this snapshot" field, only while it is open.
     name_field,
@@ -255,6 +256,7 @@ pub const Tool = enum {
             .separator => ds.hairline(scale),
             .name_field => snapshot_field_width,
             .play_copy => lane_views_mod.play_pick_width,
+            .recording => layout.snapAt(preview_recording.recording_slot_width, scale),
             else => ds.tokens.current.chrome_chip_size,
         };
     }
@@ -286,6 +288,9 @@ pub const Tool = enum {
             .debug => "preview-tool-debug",
             .screenshot => "preview-tool-screenshot",
             .record => "preview-tool-record",
+            // Record's own name, one control: pressed where it was, it starts
+            // and stops (`preview_recording.drawRecordingChip`).
+            .recording => null,
             .snapshot => "preview-tool-snapshot",
             .load => "preview-tool-load",
             .perf => "preview-tool-perf",
@@ -603,6 +608,8 @@ const preview_drop = @import("preview_drop.zig");
 const preview_sheets = @import("preview_sheets.zig");
 const preview_commands = @import("preview_commands.zig");
 const preview_play = @import("preview_play.zig");
+const preview_recording = @import("preview_recording.zig");
+const recordings_mod = @import("recordings.zig");
 const preview_toolbar = @import("preview_toolbar.zig");
 const preview_status = @import("preview_status.zig");
 
@@ -617,6 +624,8 @@ pub const source_files = [_][]const u8{
     "preview_sheets.zig",
     "preview_commands.zig",
     "preview_play.zig",
+    "preview_recording.zig",
+    "recording_card.zig",
     "preview_toolbar.zig",
     "preview_status.zig",
 };
@@ -819,6 +828,12 @@ pub const PreviewPane = struct {
     /// A finished recording waiting for `Shell.update` to hand it to the chat
     /// pane, which shows the card. Owns `path`.
     recording_offer: ?RecordingOffer = null,
+    /// The recordings of this session, their pictures and their videos.
+    recordings: recordings_mod.Shelf,
+    /// What the notice over the picture says about one (`preview_recording.zig`).
+    recording_notice: preview_recording.Notice = .{},
+    /// The recording Watch is playing: its notice comes back when that ends.
+    watched: ?*recordings_mod.Item = null,
     /// The snapshot name field is open on the overlay bar.
     snapshot_naming: bool = false,
     snapshot_name: [snapshot_name_bytes]u8 = @splat(0),
@@ -990,6 +1005,7 @@ pub const PreviewPane = struct {
             .scene = PreviewScene.init(allocator, device, queue, instance, session),
             .renderer = renderer,
             .overlay = overlay_mod.Batch.init(allocator),
+            .recordings = recordings_mod.Shelf.init(allocator),
         };
     }
 
@@ -1004,6 +1020,7 @@ pub const PreviewPane = struct {
         self.recorder.cancel();
         if (self.recording_offer) |offer| self.allocator.free(offer.path);
         self.recording_offer = null;
+        self.recordings.deinit(self.scene.session);
         // The `/assets` sheet's thumbnail cache holds PNG bytes for the whole
         // session (dvui keys its texture cache on the bytes' POINTER, so the
         // cache never evicts — `asset_thumbs.zig`, rule 3).
@@ -1131,6 +1148,7 @@ pub const PreviewPane = struct {
             self.syncDebugDraw();
             self.answerQuit();
             self.trackPlayState();
+            self.stepRecordings(ctx.dt);
             self.trackStill();
             self.updatePerfLine();
             // The tree's double click (and its row menu's Frame) asks for an
@@ -1147,6 +1165,10 @@ pub const PreviewPane = struct {
             // The agent's `play_from_here` with no view starts from what the
             // person is looking at: the session is told every frame.
             self.scene.session.host_view = self.editorPose();
+            self.scene.session.host_camera = switch (self.scene.active_camera) {
+                .game => .game,
+                .editor => .editor,
+            };
             self.followPlayFromHere();
         }
 
@@ -1383,6 +1405,10 @@ pub const PreviewPane = struct {
                 .budget => |milliseconds| self.setFrameBudget(milliseconds),
             }
         }
+        // A finished recording's notice, and the line while one is watched:
+        // under the sheets, like the overlay.
+        preview_recording.drawRecordingNotice(self, free.bounds, scene);
+        preview_recording.drawWatching(self, free.bounds, scene);
         // ⚠ **A sheet centres on the FREE area, not on the whole picture.**
         // Centred on the picture, F1 with the drawer open put its left half
         // under the drawer and cut the labels down that edge — the drawer
@@ -1909,10 +1935,8 @@ pub const PreviewPane = struct {
     /// A failure is a log line and a note, never a lost edit: the world
     /// already has the change.
     ///
-    /// The commit is also where the checkpoint's **thumbnail** comes from: the
-    /// preview is rendered small into `.zigame/thumbs/<short sha>.png` so the
-    /// strip and `/history` can show what the project looked like here
-    /// (`history_thumbs.zig` — best effort, never an error).
+    /// Its picture is the Session's (`ops/checkpoint_pictures.zig`), as every
+    /// checkpoint's is.
     // ─── Dropping a file on the picture (docs/ASSETS.md) ────────────────────
 
     // Files dropped on the picture: `preview_drop.zig`.
@@ -2018,7 +2042,12 @@ pub const PreviewPane = struct {
     pub const commitSnapshotField = preview_play.commitSnapshotField;
     pub const refreshSnapshotList = preview_play.refreshSnapshotList;
     pub const loadSnapshotNamed = preview_play.loadSnapshotNamed;
-    const trackPlayState = preview_play.trackPlayState;
+    pub const trackPlayState = preview_play.trackPlayState;
+    // Record's red control, its notice and Watch: `preview_recording.zig`.
+    const stepRecordings = preview_recording.stepRecordings;
+    pub const watchRecording = preview_recording.watchRecording;
+    pub const notePlayChange = preview_recording.notePlayChange;
+    pub const drawRecordingChip = preview_recording.drawRecordingChip;
     pub const drawSnapshotField = preview_play.drawSnapshotField;
     const drawSnapshotSheet = preview_play.drawSnapshotSheet;
     const drawTimeMenu = preview_play.drawTimeMenu;
@@ -2343,7 +2372,6 @@ pub fn commitDirectEdit(session: *Session, allocator: std.mem.Allocator, caption
         return;
     };
     defer Session.freeCheckpointResult(allocator, result);
-    history_thumbs.capture(session, allocator, result.commit);
 }
 
 pub const Lanes = struct { position: bool = false, rotation: bool = false, scale: bool = false };
@@ -2454,6 +2482,13 @@ test {
     _ = @import("time_controls_tests.zig");
     // Snapshot and Load snapshot, clicked.
     _ = @import("snapshot_buttons_tests.zig");
+    // Record and Stop, and what the person sees of the recording.
+    _ = @import("record_flow_tests.zig");
+    // Named here too: a filtered build finds a test file from a root alone.
+    _ = @import("recordings_tests.zig");
+    _ = @import("video_maker_tests.zig");
+    // Checkpoints made with the agent's tool, and the picture each leaves.
+    _ = @import("checkpoint_pictures_ui_tests.zig");
     // Reached only through this pane, so named here or their tests never run
     // (a plain `@import` does not pull in a file's test block).
     _ = @import("harness_cards.zig");

@@ -316,9 +316,6 @@ pub fn checkpointTurn(self: *ChatPane, reply: []const u8, caption: []const u8) !
         return agent_files;
     };
     defer Session.freeCheckpointResult(self.allocator, result);
-    // What the project looked like at this checkpoint, for the strip and
-    // `/history` (best effort; a session with no renderer has none).
-    self.captureThumbnail(result.commit);
     const total = result.files_changed + agent_files;
     if (total == 0) {
         try self.convo.appendSystemFmt("Turn {d} · no changes", .{self.turn});
@@ -424,7 +421,6 @@ pub fn noteTurnStart(self: *ChatPane) void {
     };
     defer Session.freeCheckpointResult(self.allocator, saved);
     if (saved.commit.len == 0) return;
-    self.captureThumbnail(saved.commit);
     self.turn_base = .from(saved.commit);
 }
 

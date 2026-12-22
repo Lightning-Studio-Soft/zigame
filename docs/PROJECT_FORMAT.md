@@ -57,6 +57,8 @@ MyGame/
   .zigame/chat.jsonl  what the editor's chat showed, one entry a line, put back on the next open (its pictures'
                       thumbnails in .zigame/chat/); `/clear` empties it
   .zigame/agent-system.md   the standing instructions the editor appends to the agent's system prompt (rewritten per spawn)
+  .zigame/thumbs/     each checkpoint's picture, for the editor's History list (docs/HISTORY.md → "Pictures")
+  .zigame/videos/     the videos of the editor's Record, and their stills (docs/EDITOR.md → "Record a video")
   .zigame/docs/       the engine's docs its agent needs (21 of docs/*.md), which the guide, the recipes and the tools cite — "The agent guide"
   .claude/CLAUDE.md   the agent guide: a stamped block the engine generates, plus anything the person
   AGENTS.md           writes above or below it (the two files are the same block) — see "The agent guide"

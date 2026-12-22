@@ -220,6 +220,7 @@ fn execute(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
         .blender => return runBlender(init, invocation, out),
         .tripo => return runTripo(init, invocation, out),
         .drive => return runDrive(init, invocation, out),
+        .checkpoint => return history_commands.runCheckpoint(init, invocation, out),
         .undo => return history_commands.runUndo(init, invocation, out),
         .redo => return history_commands.runRedo(init, invocation, out),
         .@"test" => return test_commands.runTests(init, invocation, out),

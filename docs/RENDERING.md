@@ -3894,6 +3894,17 @@ frames, every digest the recording's. Tests: `ops/capture_ops_tests.zig` (the re
 fps 30 with the recording's digests; a video exactly when ffmpeg is there; the first diverging frame
 named).
 
+**A recording as one video.** An `out` that ends in `.avi` or `.mp4` writes that file and no frames
+(`ops/video_capture.zig`), at 1280×720 and 30 pictures a second unless told: what the editor's Record
+makes (docs/EDITOR.md → "Record a video"), in a process of its own beside the editor
+(`editor/video_maker.zig`). The engine writes the AVI itself, with nothing installed: each picture a
+JPEG (`image/jpeg_encode.zig`, 4:2:0, quality 82), the sound the run mixed as 16-bit stereo beside it
+(`video/avi.zig`, which stops short of the format's 2 GB). With ffmpeg on `PATH`, an `.mp4` is made
+from it (H.264 and AAC) and the AVI goes; without, the `.avi` is the answer. The file has its name only once
+it is whole (`.part` until then). `--progress` prints a line per picture. Tests:
+`image/jpeg_encode_tests.zig` and `video/avi_tests.zig` (read back by a decoder of our own),
+`ops/video_capture_tests.zig`.
+
 ## Art styles
 
 The look of a whole game, picked by name: `get_art_style` / `set_art_style`

@@ -29,6 +29,7 @@
 const std = @import("std");
 const api = @import("../ops/api.zig");
 const history = @import("../history/history.zig");
+const picture_files = @import("../history/picture_files.zig");
 
 const Allocator = std.mem.Allocator;
 
@@ -47,19 +48,12 @@ pub const max_confirm_files: usize = 12;
 /// is reached.
 pub const max_sheet_rows: usize = list_limit;
 
-/// Where a checkpoint's preview thumbnail lives, under the git-ignored
-/// `.zigame/`. One PNG per checkpoint, named by its short sha.
-pub const thumb_dir = ".zigame/thumbs";
-/// Thumbnail size. Small on purpose: it is a reminder of what the project
-/// looked like, not a screenshot, and 200 of them have to stay cheap — but
-/// never smaller than the biggest place it is shown at the biggest scale:
-/// the strip's hover preview is 176 x 100 logical, 352 x 200 physical at
-/// 200 %, and a picture the sampler blows up is soft (`thumbnail.zig`).
-pub const thumb_width: u32 = 352;
-pub const thumb_height: u32 = 198;
-/// Thumbnails kept on disk. Past this the oldest are removed after every
-/// capture, so a long-lived project cannot grow an unbounded folder.
-pub const max_thumbs: usize = 200;
+/// Where a checkpoint's picture is, its size and how many are kept
+/// (`history/picture_files.zig`).
+pub const thumb_dir = picture_files.folder;
+pub const thumb_width: u32 = picture_files.width;
+pub const thumb_height: u32 = picture_files.height;
+pub const max_thumbs: usize = picture_files.max_kept;
 
 /// Longest caption a chip or a row shows before it is cut.
 pub const max_caption: usize = 72;
@@ -446,18 +440,11 @@ pub fn writeRelativeTime(buffer: []u8, now_seconds: i64, timestamp: i64) []const
     return std.fmt.bufPrint(buffer, "{d} w ago", .{seconds / (86_400 * 7)}) catch "a while ago";
 }
 
-/// `.zigame/thumbs/<short>.png` into `buffer`. `short` is the seven-character
-/// id every row shows; anything longer is cut to seven so a full sha and its
-/// short form name the same file.
-pub fn thumbPath(buffer: []u8, short: []const u8) []const u8 {
-    const seven = short[0..@min(7, short.len)];
-    return std.fmt.bufPrint(buffer, thumb_dir ++ "/{s}.png", .{seven}) catch thumb_dir;
-}
-
+/// `.zigame/thumbs/<short>.png` into `buffer`; a full sha and its short form
+/// name the same file.
+pub const thumbPath = picture_files.path;
 /// How many of the oldest thumbnails to remove when `count` are on disk.
-pub fn pruneCount(count: usize) usize {
-    return count -| max_thumbs;
-}
+pub const pruneCount = picture_files.extra;
 
 // ─── The confirmation card ──────────────────────────────────────────────────
 

@@ -373,7 +373,7 @@ pub const table = [_]Entry{
     // rows, like save and F1: no text field uses them, so they work wherever
     // the pointer is. (The add palette's Ctrl+Shift+A stays the picture's:
     // dvui reads it as a text field's select-all.)
-    .{ .action = .toggle_record, .binding = .{ .chord = .{ .key = .r, .ctrl = true, .shift = true } }, .description = "Record a .replay of the play session", .group = .testing, .scope = .window },
+    .{ .action = .toggle_record, .binding = .{ .chord = .{ .key = .r, .ctrl = true, .shift = true } }, .description = "Record a video of play, or stop it", .group = .testing, .scope = .window },
     .{ .action = .snapshot, .binding = .{ .chord = .{ .key = .s, .ctrl = true, .shift = true } }, .description = "Snapshot the live world", .group = .testing, .scope = .window },
     .{ .action = .toggle_perf_overlay, .binding = .{ .chord = .{ .key = .f3 } }, .description = "Frame time by system, against the budget", .group = .testing, .scope = .window },
 

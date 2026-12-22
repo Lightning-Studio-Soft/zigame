@@ -170,7 +170,7 @@ The same picture is a PNG for the agent: the `animation_graph` tool, or
 | `Ctrl+F5` | play from where the editor's camera is |
 | `Ctrl+Shift+F5` | restart from the last checkpoint |
 | `Ctrl+Shift+,`, `Ctrl+Shift+.` | slower, faster |
-| `Ctrl+Shift+R` | record a replay |
+| `Ctrl+Shift+R` | record a video of play, and stop recording |
 | `F3` | frame times, and what costs the most |
 | `F11`, `Shift+F11` | photo mode, a 4K picture |
 
@@ -187,6 +187,31 @@ doesn't see that press; switching to another window or stopping gives it back to
 The strip under the picture shows the frame rate averaged over the last second, the entities and this
 run's errors. `` Ctrl+` `` opens the log drawer. It follows new lines while you are at the bottom;
 scroll up and it stays where you are, and **Jump to latest** follows again.
+
+### Record a video
+
+**Record** (the circle in the tool bar) starts the game from the scene as it is and records until you
+stop it. While it runs the button is red, with the time: press it to stop recording and go on playing,
+or press Stop to end both. A notice then comes up over the picture, and a card in the chat, with a still,
+the length and how far the video is.
+
+| | |
+| --- | --- |
+| **Watch** | plays it again in the preview. `Esc` or Stop ends it |
+| **Show in folder** | opens the folder the video is in, `.zigame/videos/` |
+| **Attach to chat** | puts the recording's name in your message, for the agent |
+
+The video is made while you work, 720 tall, with the game's sound: an MP4 where
+[ffmpeg](https://ffmpeg.org) is installed, else an AVI, which takes about 1 MB a second (an MP4 is
+a tenth of that or less) and plays in a desktop's video player but not in a browser. Nothing is
+downloaded for it. A recording shorter than a second is not kept.
+
+A recording is two things. The **video** is for people. The **`.replay`** in `replays/` holds what you
+pressed, a few kilobytes: it is what Watch and the agent play back, frame for frame, and what to send with
+a report of a bug ([testing](TESTING.md)). Git keeps `replays/` and not the videos: copy one out of
+`.zigame/videos/` to keep it. `/replays` lists the recordings of earlier sessions, each with its video or
+a button that makes one. The button at the end of the chat card's title runs the recording again without a
+window and says whether it still plays out the same.
 
 ## Several agents at once
 

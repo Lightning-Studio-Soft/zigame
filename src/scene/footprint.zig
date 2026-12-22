@@ -102,6 +102,59 @@ fn lower(lowest: *?f32, value: f32) void {
     lowest.* = if (lowest.*) |known| @min(known, value) else value;
 }
 
+/// A ball around something in the world, metres.
+pub const Sphere = struct { center: Vec, radius: f32 };
+
+/// **The ball around everything `root` and what is under it draw** — meshes and
+/// sprites, in world space — or null when none of it has a size (a light, a
+/// camera, an empty). `models` as for `lowestPoint`.
+pub fn drawnSphere(world: *const World, root: Entity, models: ?model_bounds.Lookup) ?Sphere {
+    var box: ?[2]Vec = null;
+    grow(world, root, models, &box, 0);
+    const found = box orelse return null;
+    const center = (found[0] + found[1]) * math.splat3(0.5);
+    return .{ .center = center, .radius = @max(math.length3(found[1] - center)[0], 0.05) };
+}
+
+/// The ball around two of them.
+pub fn around(first: Sphere, second: Sphere) Sphere {
+    const low = @min(first.center - math.splat3(first.radius), second.center - math.splat3(second.radius));
+    const high = @max(first.center + math.splat3(first.radius), second.center + math.splat3(second.radius));
+    const center = (low + high) * math.splat3(0.5);
+    const apart = math.length3(first.center - second.center)[0];
+    return .{ .center = center, .radius = @max(@max(first.radius, second.radius), (apart + first.radius + second.radius) / 2) };
+}
+
+fn grow(world: *const World, entity: Entity, models: ?model_bounds.Lookup, box: *?[2]Vec, depth: usize) void {
+    if (depth > max_depth) return;
+    if (drawnBox(world, entity, models)) |own| {
+        const composed = hierarchy.worldTransform(world, entity);
+        for (0..8) |corner| {
+            const sign = math.vec3(
+                if (corner & 1 == 0) -1 else 1,
+                if (corner & 2 == 0) -1 else 1,
+                if (corner & 4 == 0) -1 else 1,
+            );
+            const point = composed.position + math.rotate(composed.rotation, (own.center + own.half * sign) * composed.scale);
+            box.* = if (box.*) |known| .{ @min(known[0], point), @max(known[1], point) } else .{ point, point };
+        }
+    }
+    for (world.getChildren(entity) orelse &.{}) |child| grow(world, child, models, box, depth + 1);
+}
+
+/// What the entity itself draws, in its own frame.
+fn drawnBox(world: *const World, entity: Entity, models: ?model_bounds.Lookup) ?LocalBox {
+    if (!world.hasComponent(entity, Transform)) return null;
+    if (world.getComponent(entity, components.MeshRenderer)) |renderer| {
+        if (renderer.visible) if (meshBox(world, entity, renderer.getMesh(), models)) |box| return box;
+    }
+    if (world.getComponent(entity, components.Sprite)) |sprite| {
+        const half = math.vec3(@abs(sprite.size[0]) / 2, @abs(sprite.size[1]) / 2, 0);
+        return .{ .center = .{ (0.5 - sprite.pivot[0]) * sprite.size[0], (0.5 - sprite.pivot[1]) * sprite.size[1], 0, 0 }, .half = half };
+    }
+    return null;
+}
+
 const LocalBox = struct { center: Vec, half: Vec };
 
 /// A mesh's box in the entity's own frame: a primitive's, or a glTF model's

@@ -34,6 +34,8 @@ const world_matrices = @import("../scene/world_matrices.zig");
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.ops);
 
+const replay_watch = @import("replay_watch.zig");
+
 const Session = ops_mod.Session;
 
 fn from(ctx: *anyopaque) *Session {
@@ -95,6 +97,7 @@ pub fn opSetPlayState(ctx: *anyopaque, state: api.PlayState) api.Error!void {
             harness_ops.resetHarness(self);
             join_ops.runEnded(self);
             controller_ops.runEnded(self);
+            replay_watch.end(self);
             // The run is over, and any network request of its game that
             // waited for the person with it (`net_ops.gameNetwork`).
             self.agent_run = false;

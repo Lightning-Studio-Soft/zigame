@@ -14,8 +14,8 @@ const Context = @import("context.zig").Context;
 const chat_pane = @import("chat_pane.zig");
 const ChatPane = chat_pane.ChatPane;
 const confirm_window_seconds = chat_pane.confirm_window_seconds;
-const thumb_row_width = chat_pane.thumb_row_width;
-const thumb_row_height = chat_pane.thumb_row_height;
+const thumb_row_min = chat_pane.thumb_row_min;
+const thumb_row_max = chat_pane.thumb_row_max;
 const sheet_max_width = chat_pane.sheet_max_width;
 const NamingKind = chat_pane.NamingKind;
 const HistorySheet = chat_pane.HistorySheet;
@@ -316,7 +316,9 @@ pub fn drawCheckpointRow(self: *ChatPane, sheet: *HistorySheet, index: usize, sl
     {
         var top = dvui.box(@src(), .{ .dir = .horizontal, .gap = theme.space_sm }, .{ .expand = .horizontal });
         defer top.deinit();
-        self.drawThumbnail(@src(), row.short, thumb_row_width, thumb_row_height, slot);
+        // Two fifths of the row, so a narrow column keeps room for the words.
+        const picture_width = layout.snap(std.math.clamp(top.data().contentRect().w * 0.4, thumb_row_min, thumb_row_max));
+        self.drawThumbnail(@src(), row, picture_width, layout.snap(picture_width * 9 / 16), slot);
         var text = dvui.box(@src(), .{ .dir = .vertical, .gap = 0 }, .{ .expand = .horizontal, .gravity_y = 0.5 });
         defer text.deinit();
         {
@@ -337,19 +339,18 @@ pub fn drawCheckpointRow(self: *ChatPane, sheet: *HistorySheet, index: usize, sl
             });
         }
         var meta_buffer: [200]u8 = undefined;
-        const meta = std.fmt.bufPrint(&meta_buffer, "{s} · {s} · {s}{s}{s}", .{
-            row.short,
+        const meta = std.fmt.bufPrint(&meta_buffer, "{s} · {s} · {s}{s}", .{
             row.when,
             if (row.files_text.len > 0) row.files_text else "no files",
-            if (row.is_current) " · you are here" else "",
+            row.short,
             if (row.newer_than_current) " · rolled back past" else "",
         }) catch row.short;
-        // A meta line of short codes, one line in every row: the row's
+        // One line in every row, what a person reads first: the row's
         // border, icon and caption colour already say whether it is the one
         // you are on or one rolled back past, so its tail may go under the
         // "…" in a narrow column.
         theme_dvui.oneLine(@src(), meta, .{}, .{
-            .font = ds.fontMono(theme.font_size_sm),
+            .font = ds.font(theme.font_size_sm),
             .color_text = .{ .color = theme.text_ghost },
             .expand = .horizontal,
         });

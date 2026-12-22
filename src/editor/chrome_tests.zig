@@ -2052,7 +2052,7 @@ test "the chrome's icon buttons say what they do and their key on hover: the sce
     const Case = struct { tag: []const u8, words: []const u8, action: ?shortcuts.Action };
     const cases = [_]Case{
         .{ .tag = preview_pane.scene_title_tag, .words = "Scene: main · click to switch", .action = null },
-        .{ .tag = preview_pane.Tool.record.tagName().?, .words = "Record a .replay", .action = .toggle_record },
+        .{ .tag = preview_pane.Tool.record.tagName().?, .words = "Record a video of play", .action = .toggle_record },
         .{ .tag = preview_pane.Tool.snapshot.tagName().?, .words = "Snapshot the live world", .action = .snapshot },
         .{ .tag = preview_pane.logs_toggle_tag, .words = "Logs", .action = .toggle_logs },
         .{ .tag = inspect_drawer.header_add_tag, .words = "Add an entity", .action = .add_entity },

@@ -212,6 +212,8 @@ pub const image = struct {
     /// Grey at its own depth: a `Terrain`'s 16-bit height map.
     pub const png_gray = @import("image/png_gray.zig");
     pub const jpeg = @import("image/jpeg.zig");
+    /// A picture written as a JPEG: the frames of a recording's video.
+    pub const jpeg_encode = @import("image/jpeg_encode.zig");
     /// Either of the two, by its bytes: what every texture goes through.
     pub const picture = @import("image/picture.zig");
     /// Whether two pictures show the same thing, whichever GPU drew them.
@@ -220,6 +222,11 @@ pub const image = struct {
     pub const hdr = @import("image/hdr.zig");
     /// A picture resampled to the pixels it is shown at (thumbnails).
     pub const resample = @import("image/resample.zig");
+};
+
+/// The video file the engine writes itself: a recording as an AVI.
+pub const video = struct {
+    pub const avi = @import("video/avi.zig");
 };
 
 /// The scene's sky, image-based lighting, sun presets and fog, minus the GPU
@@ -566,6 +573,9 @@ test {
     _ = @import("gpu/hud.zig");
     _ = @import("history/git.zig");
     _ = @import("history/instance_merge.zig");
+    _ = @import("history/picture_files.zig");
+    _ = @import("image/jpeg_encode.zig");
+    _ = @import("video/avi.zig");
     _ = @import("mcp/jsonrpc.zig");
     _ = @import("mcp/lane_session_tools.zig");
     _ = @import("mcp/server.zig");

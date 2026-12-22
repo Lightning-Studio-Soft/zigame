@@ -41,6 +41,8 @@ pub const Command = enum {
     replay,
     /// `zigame history [dir]` — the checkpoint list (docs/HISTORY.md).
     history,
+    /// `zigame checkpoint <dir> <summary>` — save the project's work as one.
+    checkpoint,
     /// `zigame trail <dir>` — what the person changed in this copy, the agent's
     /// `edit_trail` (docs/HISTORY.md → "The edit trail").
     trail,
@@ -791,6 +793,11 @@ pub const Invocation = struct {
     fps: ?u32 = null,
     /// `capture --no-video`: leave ffmpeg out even when it is on PATH.
     no_video: bool = false,
+    /// `capture --progress`: a `progress <done>/<total>` line per picture.
+    progress: bool = false,
+    /// `checkpoint --picture <path|game|editor|view>`: what the History list
+    /// shows for it.
+    picture: ?[]const u8 = null,
     /// `run --trace <path>`: write every event as a JSON line.
     trace: ?[]const u8 = null,
     /// `bench|run --chrome-trace <path>`: also write every frame, split by
@@ -1158,6 +1165,10 @@ pub fn parseWords(args: []const []const u8) ParseError!Invocation {
             invocation.no_video = true;
             continue;
         }
+        if (std.mem.eql(u8, arg, "--progress")) {
+            invocation.progress = true;
+            continue;
+        }
         // `--keep-world` is the default; naming it is allowed so a script can
         // be explicit, and `--local` is how you turn it off.
         if (std.mem.eql(u8, arg, "--keep-world")) {
@@ -1348,6 +1359,12 @@ fn dispatch(words: Invocation) ParseError!Invocation {
         // The question is the rest of the line, quoted or not.
         .how_to => {
             if (found.len < 3) return error.MissingArgument;
+            invocation.dir = found[1];
+            invocation.rest_start = 2;
+        },
+        .checkpoint => {
+            if (found.len < 3) return error.MissingArgument;
+            if (found.len > 3) return error.TooManyArguments;
             invocation.dir = found[1];
             invocation.rest_start = 2;
         },
@@ -2273,6 +2290,8 @@ fn applyOption(invocation: *Invocation, key: []const u8, value: []const u8) Pars
         invocation.record = value;
     } else if (std.mem.eql(u8, key, "replay")) {
         invocation.replay = value;
+    } else if (std.mem.eql(u8, key, "picture")) {
+        invocation.picture = value;
     } else if (std.mem.eql(u8, key, "fps")) {
         invocation.fps = std.fmt.parseInt(u32, value, 10) catch return error.InvalidOptionValue;
         if (invocation.fps.? == 0 or invocation.fps.? > 240) return error.InvalidOptionValue;
@@ -2496,7 +2515,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame publish <dir> [--bump none|patch|minor|major|<version>] [--upload] [--butler <path>] [--json]", .text = "Build a release (docs/PACKAGING.md -> \"Publishing from the editor\"): bump project.json's version, prepend the changelog of checkpoint captions since the last release to CHANGELOG.md, make ONE `edit: Release <version>` checkpoint, build every target in project.json publish.targets into <dir>/dist/releases/<version>/ (the Windows single .exe with the icon and version, a .zip for a share, for the web target the browser build zipped with index.html at its root for itch.io's HTML5 player (its channel is html5; the web game module is found like `zigame build --web` finds it), the signed latest.json when publish.update_url and the update key are set), and tag it v<version> (what GitHub and `zigame publish-workflow`'s workflow build on). Prints every artefact with its size and sha256. --upload then pushes each target's build to the itch.io page in publish.itch with butler (found on PATH or ZIGAME_BUTLER, logged in with `butler login`); nothing is ever uploaded without it." },
     .{ .syntax = "zigame publish <dir> ls|set <json-object>|plan|upload [version]|connect", .text = "ls prints the publish settings with their defaults; set patches them (targets, itch, channels, update_url; null resets a field); plan says what a publish would do and what would refuse it, and whether butler is ready; upload pushes an already built release (default: the current version) to itch.io and prints each channel's build number; connect installs butler when none is found (from itch.io's broth, its signature or checksum checked, into zigame's per-user tools folder, never onto PATH) and runs `butler login` in this terminal — upload and connect are the person's commands, with no MCP tool." },
     .{ .syntax = "zigame screenshot <dir> [--out p] [--size WxH] [--camera game|editor|<bookmark>] [--debug colliders,triggers,...|all]", .tool = "screenshot" },
-    .{ .syntax = "zigame capture <dir> [--out p.png|folder] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
+    .{ .syntax = "zigame capture <dir> [--out p.png|folder|clip.mp4|clip.avi] [--size WxH] [--camera game|editor|<bookmark>] [--replay r.replay] [--fps N] [--until N] [--no-video] [--progress]", .text = "Photo mode and capture (docs/RENDERING.md -> \"Capture\"): one frame of the default scene at any size (3840x2160 unless --size says) to a PNG at full resolution, never scaled. With --replay the recording is re-run in a second session at its fixed step and every frame (every second one at --fps 30) is rendered into the --out folder as frame_00001.png, frame_00002.png, ... — deterministic: the frames' digests are the replay's — and, when ffmpeg is on PATH, joined into capture.mp4 at --fps (report \"no ffmpeg\" otherwise; --no-video skips it). With --replay and an --out ending in .avi or .mp4 the recording becomes that one video, with sound (1280x720 unless --size says, 30 a second unless --fps does): the .avi is written by the engine itself, the .mp4 by ffmpeg when it is on PATH, else an .avi is left in its place; --progress prints how far it is. An output path is absolute, or relative to the project. Exit 1 when the replay diverges." },
     .{ .syntax = "zigame sound <dir> <clip> [--volume V] [--pitch P] [--bus B] [--seconds N]", .tool = "play_sound" },
     .{ .syntax = "zigame net simulate <dir> [--peers N] [--players N] [--host-idle] [--model lockstep|rollback|state_sync] [--latency MS] [--jitter MS] [--loss P] [--seconds N] [--seed N] [--json]", .tool = "net_simulate" },
     .{ .syntax = "zigame net host <dir> [--port N] [--ws-port N] [--model lockstep|rollback|state_sync] [--players N] [--delay N] [--headless] [--seconds N]", .text = "Host a match of this project over UDP on this machine (docs/NETWORKING.md): the window (or --headless) waits until --players (2) have joined, then the game runs in lockstep, or what --model names (rollback; or state sync: the host simulates, the clients draw its snapshots and predict their own players); a joiner plays the host's model, so a join line or link names none. --port picks the port (4242; 0 for any free one; the address is printed). --ws-port N also takes WebSocket joiners on TCP port N in the same match (a browser page opened with ?join=ws://<host>:N, or zigame net join ws://<host>:N; 0 for any free one; the ws:// address is printed); plain ws:// only, so an https page needs a proxy that ends the TLS in front (wss://). --seconds N ends it after N seconds. Sends datagrams to the peers that joined and to nobody else (docs/PRIVACY.md)." },
@@ -2520,6 +2539,7 @@ pub const usage_lines = [_]UsageLine{
     .{ .syntax = "zigame schema <dir> [component]", .tool = "get_schema" },
     .{ .syntax = "zigame eval <dir> <expression>", .tool = "eval" },
     .{ .syntax = "zigame lua <dir> <chunk> [--json]", .tool = "run_lua" },
+    .{ .syntax = "zigame checkpoint <dir> \"<summary>\" [--picture <png>|game|editor|<bookmark>] [--json]", .tool = "checkpoint" },
     .{ .syntax = "zigame undo <dir>", .text = "Undo one checkpoint: revert the newest agent turn or direct edit that is not already undone (a `git revert`, so history stays linear and nothing is rewritten) and reload the scene. Repeatable down to the project's first checkpoint; a rollback ends the run." },
     .{ .syntax = "zigame redo <dir>", .text = "Put back what `zigame undo` took away, one checkpoint at a time: reverts the newest undo that has not been reapplied and reloads the scene. Refuses once the redo run has ended (nothing was undone, or a new checkpoint after the undos ended it), or when the working tree has uncommitted changes." },
     .{ .syntax = "zigame test <dir> [tests-dir | tests/file.lua] [--filter X] [--scene S] [--json] [--junit <path>] [--update-golden] [--no-pictures] [--no-native]", .tool = "run_tests" },

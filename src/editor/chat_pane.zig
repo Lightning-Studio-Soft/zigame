@@ -171,6 +171,14 @@ pub const checkpoint_strip_tag = "chat-checkpoint-strip";
 /// One recording card at a time is what a test
 /// presses, so the tag is shared; `idExtra` keeps the buttons apart.
 pub const recording_replay_tag = "chat-recording-replay";
+/// The newest recording card's controls.
+pub const recording_tags: @import("recording_card.zig").Tags = .{
+    .watch = "chat-recording-watch",
+    .show = "chat-recording-show",
+    .attach = "chat-recording-attach",
+    .make = "chat-recording-make",
+    .corner = recording_replay_tag,
+};
 
 /// The newest thinking card's header:
 /// what a test clicks to open it.
@@ -258,10 +266,10 @@ pub const confirm_window_seconds: f64 = 4.0;
 /// Caption bytes on a checkpoint chip in the strip. A chip is a place, not a
 /// sentence; the full caption is in its hover and in `/history`.
 const chip_caption_max: usize = 16;
-/// Thumbnail size in the sheet's rows and the strip's hover preview, in
-/// logical pixels (16:9, the shape `history_cards.thumb_width` writes).
-pub const thumb_row_width: f32 = 96;
-pub const thumb_row_height: f32 = 54;
+/// The narrowest and widest picture in the sheet's rows, in logical pixels
+/// (16:9; the widest at 200 % is what `history_cards.thumb_width` writes).
+pub const thumb_row_min: f32 = 112;
+pub const thumb_row_max: f32 = 176;
 /// Widest the `/history` sheet grows, in logical pixels. A wide chat column
 /// gets a readable sheet, not a stretched one; a narrow one gets the column
 /// minus its margin.
@@ -799,6 +807,8 @@ pub const ChatPane = struct {
     ///. Owned by the preview pane; `Shell.update` copies
     /// the pointer every frame, as it does the selection label.
     direct_edits: ?*context_mod.DirectEdits = null,
+    /// The preview's recordings, with their pictures and videos (`Shell.update`).
+    recordings: ?*@import("recordings.zig").Shelf = null,
     /// The shared selection (`context.Selection`), so clicking a failing test
     /// case selects the entity its event tail names — the preview outlines it
     /// and the drawer shows it, with no search. The preview pane owns it;
@@ -1308,16 +1318,6 @@ pub const ChatPane = struct {
     pub const applyKeepBoth = chat_history_actions.applyKeepBoth;
     const versionProblemText = chat_history_actions.versionProblemText;
 
-    /// The thumbnail every checkpoint the EDITOR makes leaves behind. Best
-    /// effort and never an error: a session with no renderer simply has none,
-    /// and the rows draw a placeholder (`history_thumbs.zig`).
-    pub fn captureThumbnail(self: *ChatPane, commit: []const u8) void {
-        if (commit.len == 0) return;
-        history_thumbs.capture(self.session, self.allocator, commit);
-        // A sha that was "looked at, not there" a moment ago now has a file.
-        self.thumbs.forget(commit[0..@min(7, commit.len)]);
-    }
-
     /// A screenshot was taken (by the preview's button or the agent): the next
     /// turn's context names it.
     pub fn noteScreenshot(self: *ChatPane, path: []const u8) void {
@@ -1668,6 +1668,7 @@ pub const ChatPane = struct {
     pub const max_replay_cards = chat_commands.max_replay_cards;
     pub const showReplays = chat_commands.showReplays;
     pub const offerRecording = chat_commands.offerRecording;
+    pub const followRecordings = chat_commands.followRecordings;
     pub const runReplay = chat_commands.runReplay;
     pub const consoleCommands = chat_commands.consoleCommands;
     const runConsoleCommand = chat_commands.runConsoleCommand;

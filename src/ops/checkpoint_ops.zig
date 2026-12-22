@@ -12,6 +12,7 @@ const run_lua_ops = @import("run_lua_ops.zig");
 const scene_file_ops = @import("scene_file_ops.zig");
 const history_mod = @import("../history/history.zig");
 const scene_set = @import("../scene/scene_set.zig");
+const checkpoint_pictures = @import("checkpoint_pictures.zig");
 const Allocator = std.mem.Allocator;
 const log = @import("../util/log.zig").scoped(.ops);
 
@@ -131,6 +132,16 @@ fn headShaAndFiles(self: *Session, allocator: Allocator) api.Error!HeadInfo {
     return .{ .sha = allocator.dupe(u8, sha) catch return error.OutOfMemory, .files_changed = files_changed };
 }
 
+/// HEAD's full sha, or null when git has none to give (no repository, no
+/// commit); not a failure worth a line. Caller frees.
+pub fn headSha(self: *Session, allocator: Allocator) ?[]u8 {
+    const head = git(self, allocator, &.{ "git", "rev-parse", "--verify", "-q", "HEAD" }) catch return null;
+    defer freeGitResult(allocator, head);
+    const sha = trimmed(head.stdout);
+    if (!head.ok or sha.len == 0) return null;
+    return allocator.dupe(u8, sha) catch null;
+}
+
 /// Write the open scene back to its file exactly as `save_scene` does (so the
 /// watcher does not reload the engine's own write). False when no scene is open.
 ///
@@ -205,7 +216,7 @@ pub fn opCheckpoint(ctx: *anyopaque, allocator: Allocator, request: api.Checkpoi
         if (std.mem.indexOf(u8, commit.stdout, "nothing to commit") != null or std.mem.indexOf(u8, commit.stderr, "nothing to commit") != null) {
             log.info("checkpoint: nothing to commit{s}", .{saved_note});
             self.lua_notes.clear();
-            return .{ .commit = try allocator.dupe(u8, ""), .files_changed = 0 };
+            return .{ .commit = try allocator.dupe(u8, ""), .files_changed = 0, .picture = pictureLast(self, allocator, request.picture) };
         }
         return fail("git commit", trimmed(commit.stderr), error.GitFailed);
     }
@@ -218,7 +229,18 @@ pub fn opCheckpoint(ctx: *anyopaque, allocator: Allocator, request: api.Checkpoi
     self.noteHistoryChanged();
     self.event_log.recordFmt(.checkpoint, null, "", "{{\"commit\":\"{s}\",\"files\":{d}}}", .{ sha[0..@min(sha.len, 7)], files_changed });
     log.info("checkpoint {s}: {d} files{s}", .{ sha[0..@min(sha.len, 7)], files_changed, saved_note });
-    return .{ .commit = sha, .files_changed = files_changed };
+    const picture = checkpoint_pictures.forCheckpoint(self, sha, request.picture, true);
+    return .{ .commit = sha, .files_changed = files_changed, .picture = picture };
+}
+
+/// Nothing to commit, and a picture was named: every edit since was
+/// checkpointed by the tool that made it, so the picture is for the last of
+/// those. Without a name there is nothing to do.
+fn pictureLast(self: *Session, allocator: Allocator, picture: []const u8) api.CheckpointPicture {
+    if (picture.len == 0) return .automatic;
+    const sha = headSha(self, allocator) orelse return .automatic;
+    defer allocator.free(sha);
+    return checkpoint_pictures.forCheckpoint(self, sha, picture, false);
 }
 
 // ─── Keep what you tuned while playing ──────────────
