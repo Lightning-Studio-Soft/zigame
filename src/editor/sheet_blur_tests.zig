@@ -487,14 +487,26 @@ test "sheet_blur: every glass scene of the editor is opened by glass_capture" {
             from = at + 1;
             const line_start = if (std.mem.lastIndexOfScalar(u8, source[0..at], '\n')) |found| found + 1 else 0;
             const statement_end = std.mem.indexOfScalarPos(u8, source, at, ';') orelse source.len;
-            const line = source[line_start..statement_end];
-            if (std.mem.startsWith(u8, std.mem.trim(u8, line, " "), "//")) continue;
-            if (std.mem.indexOf(u8, line, ".begin()") == null) continue;
-            std.debug.print("{s}: open this glass scene with glass_capture.begin: {s}\n", .{ entry.name, std.mem.trim(u8, line, " ") });
+            const line = std.mem.trim(u8, source[line_start..statement_end], " ");
+            if (std.mem.startsWith(u8, line, "//")) continue;
+            if (std.mem.indexOf(u8, line, ".begin()") == null and !try begunLater(source, line)) continue;
+            std.debug.print("{s}: open this glass scene with glass_capture.begin: {s}\n", .{ entry.name, line });
             return error.GlassOutsideTheHelper;
         }
     }
-    try expect(scenes >= 4);
+    try expect(scenes >= 5);
+}
+
+/// Whether the plan `statement` keeps in a variable is begun by itself somewhere
+/// in its file.
+fn begunLater(source: []const u8, statement: []const u8) !bool {
+    var words = std.mem.tokenizeScalar(u8, statement, ' ');
+    const keyword = words.next() orelse return false;
+    if (!std.mem.eql(u8, keyword, "var") and !std.mem.eql(u8, keyword, "const")) return false;
+    const name = std.mem.trimEnd(u8, words.next() orelse return false, ":");
+    const opening = try std.fmt.allocPrint(allocator, "{s}.begin()", .{name});
+    defer allocator.free(opening);
+    return std.mem.indexOf(u8, source, opening) != null;
 }
 
 test {

@@ -13,6 +13,7 @@
 const std = @import("std");
 const dvui = @import("dvui");
 const ds = @import("dvui_ds");
+const glass_capture = @import("glass_capture.zig");
 const layout = @import("layout.zig");
 const motion = @import("motion.zig");
 const theme_dvui = @import("theme_dvui.zig");
@@ -163,9 +164,9 @@ pub const Question = struct {
         // blur; no capture while there is no dialog.
         var plan = ds.glassScene(@src()).witness(0);
         if (self.open and theme_dvui.backdropCapture()) plan = plan.rect(wholeWindow());
-        const backdrop = plan.begin();
+        const backdrop = glass_capture.begin(plan);
         window.draw();
-        self.draw(backdrop, held);
+        self.draw(backdrop.handle, held);
         backdrop.end();
     }
 
