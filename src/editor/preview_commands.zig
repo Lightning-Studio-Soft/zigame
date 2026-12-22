@@ -9,7 +9,6 @@ const api = @import("../ops/api.zig");
 const Session = @import("../ops/ops.zig").Session;
 const edit_trail_ops = @import("../ops/edit_trail_ops.zig");
 const checkpoint_ops = @import("../ops/checkpoint_ops.zig");
-const history_thumbs = @import("history_thumbs.zig");
 const inspect_drawer = @import("inspect_drawer.zig");
 const gizmo_mod = @import("gizmo.zig");
 const editor_settings = @import("../project/editor_settings.zig");
@@ -99,8 +98,7 @@ pub fn commitLastEdit(self: *PreviewPane) void {
         log.err("checkpoint: {s}", .{@errorName(err)});
         return;
     };
-    defer Session.freeCheckpointResult(self.allocator, result);
-    history_thumbs.capture(session, self.allocator, result.commit);
+    Session.freeCheckpointResult(self.allocator, result);
 }
 
 pub fn checkpoint(self: *PreviewPane, caption: []const u8) void {

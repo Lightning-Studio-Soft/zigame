@@ -759,9 +759,10 @@ A checkpoint's picture is how a person finds the one they want. It is
 `.zigame/thumbs/<short sha>.png`, 352×198, and `ops/checkpoint_pictures.zig` takes
 it: the Session looks at HEAD once a frame, so a checkpoint has a picture whether a
 person, the agent's `checkpoint`, an edit's own `edit:` commit, an undo or another
-process made it. `zigame mcp` takes them too on a machine with a GPU, and `zigame
-checkpoint` when it is given one or told which camera. Without a GPU there are none,
-and nothing says so; a lane's worker takes none either.
+process made it; the ones closing the editor makes get theirs before it ends. `zigame
+mcp` takes them too on a machine with a GPU, and `zigame checkpoint` when it is given
+one or told which camera. Without a GPU there are none, and nothing says so; a lane's
+worker takes none either.
 
 **What it shows.** While the game plays, the moment on screen. Stopped, the view of
 the game's own camera; the whole scene when it has none. An edit out of that view is

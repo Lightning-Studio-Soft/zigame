@@ -19,7 +19,7 @@
 //!    its port is free,
 //! 4. what was asked to end is collected, in one grace for all of it
 //!    (`agent/process_tree.zig` `Grace`), and the last hand edit and the turn it
-//!    stopped get their checkpoints,
+//!    stopped get their checkpoints and those a picture,
 //! 5. the renderer is unhooked from the session (it points into the shell) and
 //!    the shell is released (before the dvui renderer it borrows), then the
 //!    session goes.
@@ -41,6 +41,7 @@ const lane_workers_mod = @import("../lanes/workers.zig");
 const lane_hooks_mod = @import("../lanes/hooks.zig");
 const codex_lanes_mod = @import("../lanes/codex_lanes.zig");
 const ops_mod = @import("../ops/ops.zig");
+const checkpoint_pictures = @import("../ops/checkpoint_pictures.zig");
 const recent = @import("recent.zig");
 const chat_turbo = @import("chat_turbo.zig");
 const sdl_keys = @import("../runtime/sdl_keys.zig");
@@ -364,6 +365,8 @@ pub const ProjectRuntime = struct {
         // The checkpoints of what was written, now that no one writes more.
         self.shell.preview.commitLastEdit();
         self.shell.chat.endClosedTurn();
+        // Their picture, which the next frame would have taken.
+        checkpoint_pictures.step(self.session);
         self.session.setHaptics(null);
         self.session.setRenderer(null);
         self.shell.deinit();

@@ -5,6 +5,7 @@
 //! when it was hidden.
 const std = @import("std");
 const builtin = @import("builtin");
+const api = @import("../ops/api.zig");
 const ops = @import("../ops/ops.zig");
 const mcp = @import("../mcp/server.zig");
 const agent_mod = @import("../agent/agent.zig");
@@ -14,6 +15,7 @@ const harness_mod = @import("pane_test_harness.zig");
 const project_runtime = @import("project_runtime.zig");
 const workers_mod = @import("../lanes/workers.zig");
 const test_project = @import("../project/test_project.zig");
+const picture_files = @import("../history/picture_files.zig");
 const git_process = @import("../util/git_process.zig");
 const Patience = @import("../harness/patience.zig").Patience;
 
@@ -290,14 +292,48 @@ fn gitSays(editor: *const Editor, argv: []const []const u8) ![]u8 {
     return result.stdout;
 }
 
+/// A renderer that answers one colour.
+const Flat = struct {
+    const vtable: ops.Renderer.VTable = .{ .render = render, .renderPose = renderPose };
+    var nothing: u8 = 0;
+    const renderer: ops.Renderer = .{ .ctx = &nothing, .vtable = &vtable };
+
+    fn fill(into: std.mem.Allocator, width: u32, height: u32) ![]u8 {
+        const pixels = try into.alloc(u8, @as(usize, width) * height * 4);
+        @memset(pixels, 0xff);
+        return pixels;
+    }
+
+    fn render(_: *anyopaque, into: std.mem.Allocator, _: *const @import("../ecs/world.zig").World, _: api.CameraChoice, width: u32, height: u32, _: f32) anyerror![]u8 {
+        return fill(into, width, height);
+    }
+
+    fn renderPose(_: *anyopaque, into: std.mem.Allocator, _: *ops.Session, _: api.CameraPose, width: u32, height: u32) anyerror![]u8 {
+        return fill(into, width, height);
+    }
+};
+
+/// The newest checkpoint has its picture in the History list.
+fn expectPictured(editor: *const Editor) !void {
+    const sha = try gitSays(editor, &.{ "git", "rev-parse", "HEAD" });
+    defer allocator.free(sha);
+    var buffer: [picture_files.path_capacity]u8 = undefined;
+    const name = picture_files.path(&buffer, sha);
+    std.Io.Dir.cwd().access(io, try pathIn(editor, name), .{}) catch {
+        std.debug.print("no {s} for the checkpoint closing made\n", .{name});
+        return error.NoPicture;
+    };
+}
+
 const newest_subject = [_][]const u8{ "git", "log", "-1", "--format=%s" };
 const commit_count = [_][]const u8{ "git", "rev-list", "--count", "HEAD" };
 
-test "a hand edit made a moment before the close is in the scene's file, with its own checkpoint" {
+test "a hand edit made a moment before the close is in the scene's file, with its own checkpoint and picture" {
     if (!test_project.hasGit()) return error.SkipZigTest;
     var editor: Editor = undefined;
     try editor.openWith(sh_in_call, ps_in_call, .{ .git = true });
     defer editor.deinit();
+    editor.runtime.session.setRenderer(Flat.renderer);
     _ = try editor.runtime.session.ops().spawn(.{ .name = "Moved by hand" });
     editor.runtime.shell.preview.recordDirectEdit("Added Moved by hand");
     try expect(editor.runtime.shell.preview.pending.isPending());
@@ -309,6 +345,7 @@ test "a hand edit made a moment before the close is in the scene's file, with it
     const subject = try gitSays(&editor, &newest_subject);
     defer allocator.free(subject);
     try testing.expectEqualStrings("edit: Added Moved by hand\n", subject);
+    try expectPictured(&editor);
 }
 
 test "with nothing unsaved, closing writes no scene and makes no checkpoint" {
@@ -337,6 +374,7 @@ test "closing in the middle of a turn saves what the agent built and checkpoints
     var editor: Editor = undefined;
     try editor.openWith(sh_mid_turn, ps_mid_turn, .{ .git = true });
     defer editor.deinit();
+    editor.runtime.session.setRenderer(Flat.renderer);
     editor.runtime.shell.chat.say("Make a cube");
     try editor.awaitFile("said");
     _ = try editor.runtime.session.ops().spawn(.{ .name = "Built by the agent" });
@@ -347,6 +385,7 @@ test "closing in the middle of a turn saves what the agent built and checkpoints
     const subject = try gitSays(&editor, &newest_subject);
     defer allocator.free(subject);
     try testing.expectEqualStrings("agent: interrupted, the editor was closed\n", subject);
+    try expectPictured(&editor);
     // The chat says how the turn ended, for the next time it is open.
     const chat = try std.Io.Dir.cwd().readFileAlloc(io, try pathIn(&editor, @import("chat_log.zig").file), allocator, .limited(1 << 20));
     defer allocator.free(chat);
