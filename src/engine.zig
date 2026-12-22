@@ -412,6 +412,7 @@ test {
     _ = @import("editor/blender_jobs_card.zig");
     _ = @import("editor/camera_sheet.zig");
     _ = @import("editor/chat_turbo.zig");
+    _ = @import("editor/closing_question.zig");
     _ = @import("editor/console_card.zig");
     _ = @import("editor/drawer_states.zig");
     _ = @import("editor/environment_card.zig");
@@ -447,6 +448,7 @@ test {
     _ = @import("gpu/world_instances.zig");
     _ = @import("gpu/world_lighting.zig");
     _ = @import("lanes/person_door.zig");
+    _ = @import("lanes/workers.zig");
     _ = @import("platform/gamepad.zig");
     _ = @import("runtime/sdl_keys.zig");
     // render_asset's pictures (docs/ASSETS.md -> "The engine's own views"): the views on a
