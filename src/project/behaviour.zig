@@ -65,6 +65,12 @@ pub const table = [_]Change{
         .now = "while a match the game opened does not run (it joins, waits for players, was refused or is over), the world waits, the screens answer, and the scripts that run while paused go on",
         .before = "once the game opens a match, nothing in it runs or answers until the match starts, and never again if the join is refused or the match ends",
     },
+    .{
+        .name = "hear_script_variables",
+        .since = "1.1.0",
+        .now = "a game variable that a script changes is heard on the next frame by the reactions that wait for a variable, and zigame.on(\"variable\") hears every change",
+        .before = "a reaction that waits for a variable hears only what a reaction or a pickup writes, never a script, and zigame.on(\"variable\") hears nothing",
+    },
 };
 
 /// Which of them a project has. A field for each row, in its order.
@@ -72,6 +78,7 @@ pub const Set = struct {
     strict_save_keys: bool = true,
     keep_new_variables: bool = true,
     online_menus: bool = true,
+    hear_script_variables: bool = true,
 };
 
 comptime {

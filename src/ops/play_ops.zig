@@ -16,6 +16,7 @@ const serialization = @import("../scene/serialization.zig");
 const scene_set_mod = @import("../scene/scene_set.zig");
 const hot_reload_ops = @import("hot_reload_ops.zig");
 const editor_settings = @import("../project/editor_settings.zig");
+const behaviour = @import("../project/behaviour.zig");
 const crowd_ops = @import("crowd_ops.zig");
 const cloth_ops = @import("cloth_ops.zig");
 const join_ops = @import("join_ops.zig");
@@ -121,6 +122,7 @@ fn beginRun(self: *Session) void {
     // What was said before the run, such as a variable set while the game
     // was stopped, is where it starts and not something that happens in it.
     self.bus.clear();
+    self.bus.hears_written = behaviour.of(self.project.manifest()).hear_script_variables;
     // A local match's seats: picked on the join screen, or dealt.
     join_ops.beginPlay(self);
 }

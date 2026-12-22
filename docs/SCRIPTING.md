@@ -667,7 +667,9 @@ end)
 ```
 
 A script runs after the frame's reactions, so its write is heard on the next frame, once however
-often the frame wrote it. Writing the value a variable already holds is no change.
+often the frame wrote it. Writing the value a variable already holds is no change. A game from 1.0.0
+goes on hearing only what its reactions and pickups write until you turn `hear_script_variables` on
+(docs/PROJECT_FORMAT.md → "Behaviour").
 
 ## Script fields
 

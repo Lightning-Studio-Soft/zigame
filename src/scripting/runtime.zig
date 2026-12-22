@@ -1430,9 +1430,11 @@ pub const ScriptRuntime = struct {
     /// A game variable is heard as `variable`, whoever wrote it, with its name in `event`. One
     /// a pickup or a reaction row wrote is also heard under its own name, as it always was; one a
     /// script wrote is not, because a script may well emit an event of its own called `wave`
-    /// beside writing the variable `wave`, and its listener must run once.
+    /// beside writing the variable `wave`, and its listener must run once. A game of 1.0.0 hears
+    /// the first of the two only (`Bus.hears_written`).
     pub fn queueGameEvent(self: *ScriptRuntime, event: *const game_events.Event) void {
-        if (event.kind == .variable) {
+        const hears = if (self.bus) |bus| bus.hears_written else true;
+        if (event.kind == .variable and hears) {
             const kind_name = event.kind.eventName();
             // Untraced: the change has a `variable_changed` row.
             self.queueGameEventAs(kind_name, event, queueUntraced);
