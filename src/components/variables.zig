@@ -202,12 +202,14 @@ pub fn tableConst(world: *const World) ?*const Variables {
     return world.getComponent(entity, Variables);
 }
 
-/// What a write did, for the caller to turn into a `variable_changed` event.
+/// What a write did, for the caller to turn into a `variable` event.
 pub const Change = struct {
     /// The entity holding the table (the event's source).
     entity: Entity,
     /// The value after the write, as a number (0 for text).
     number: f64,
+    /// Whether the variable holds something else than before.
+    different: bool,
 };
 
 /// Read a variable as a number (text reads as 0, a flag as 0 or 1).
@@ -228,9 +230,10 @@ pub fn setNumber(world: *World, name: []const u8, value: f64) ?Change {
     const entity = owner(world) orelse return null;
     const vars = world.getComponentMut(entity, Variables) orelse return null;
     const row = vars.find(name) orelse return null;
+    const different = row.kind != .number or row.number != value;
     row.kind = .number;
     row.number = value;
-    return .{ .entity = entity, .number = value };
+    return .{ .entity = entity, .number = value, .different = different };
 }
 
 /// Add to a number variable (the whole point of `add_to_variable`).
@@ -244,9 +247,10 @@ pub fn setText(world: *World, name: []const u8, value: []const u8) ?Change {
     const entity = owner(world) orelse return null;
     const vars = world.getComponentMut(entity, Variables) orelse return null;
     const row = vars.find(name) orelse return null;
+    const different = row.kind != .text or !std.mem.eql(u8, row.getText(), value[0..@min(value.len, max_text_len)]);
     row.kind = .text;
     row.setText(value);
-    return .{ .entity = entity, .number = 0 };
+    return .{ .entity = entity, .number = 0, .different = different };
 }
 
 /// Set a variable to a flag.
@@ -254,9 +258,10 @@ pub fn setFlag(world: *World, name: []const u8, value: bool) ?Change {
     const entity = owner(world) orelse return null;
     const vars = world.getComponentMut(entity, Variables) orelse return null;
     const row = vars.find(name) orelse return null;
+    const different = row.kind != .flag or row.flag != value;
     row.kind = .flag;
     row.flag = value;
-    return .{ .entity = entity, .number = if (value) 1 else 0 };
+    return .{ .entity = entity, .number = if (value) 1 else 0, .different = different };
 }
 
 // ─── `{name}` substitution ──────────────────────────────────────────────────

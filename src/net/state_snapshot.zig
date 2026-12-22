@@ -3,7 +3,8 @@
 //! the simulated clock, the scene fade, every player slot's input snapshot
 //! (the edges `pressed` and `released` are made of), and the scripts
 //! (`scripting/snapshot.zig`: `self.state`, environments, upvalues, timers,
-//! listeners, queued events, `math.random`), and every crowd's rows and clock
+//! listeners, queued events, `math.random`), the events waiting for the next
+//! frame's reaction rows, and every crowd's rows and clock
 //! (`crowd.Crowds.serialize`: a crowd lives outside the ECS, so the world's
 //! bytes alone left a taken-back frame's units walking on until 2026-10-01).
 //! Rollback takes one every tick and
@@ -26,6 +27,7 @@ const world_snapshot = @import("../ecs/world_snapshot.zig");
 const scripting = @import("../scripting/scripting.zig");
 const input_snapshot = @import("../scripting/input.zig");
 const harness = @import("../harness/harness.zig");
+const event_bus = @import("../components/event_bus.zig");
 const procgen_ops = @import("../ops/procgen_ops.zig");
 const crowd_ops = @import("../ops/crowd_ops.zig");
 const input_ops = @import("../ops/input_ops.zig");
@@ -81,6 +83,8 @@ pub const StateSnapshot = struct {
     /// Every crowd's rows and clock (`Crowds.serialize`), or null when the
     /// scene has none.
     crowds: ?[]u8 = null,
+    /// What this frame said and the next frame's reaction rows hear.
+    waiting: []event_bus.Event = &.{},
 
     /// Capture `session`'s state. Between ticks only.
     pub fn capture(allocator: Allocator, session: *Session) CaptureError!*StateSnapshot {
@@ -105,6 +109,8 @@ pub const StateSnapshot = struct {
             self.crowds = session.crowds.serialize(allocator) catch return error.OutOfMemory;
         }
         errdefer if (self.crowds) |crowd_bytes| allocator.free(crowd_bytes);
+        self.waiting = try allocator.dupe(event_bus.Event, session.bus.waiting());
+        errdefer allocator.free(self.waiting);
         var slot: u8 = 1;
         while (slot <= input_snapshot.max_players) : (slot += 1) {
             self.inputs[slot - 1] = if (session.playerInput(slot)) |live| live.* else .{};
@@ -129,6 +135,7 @@ pub const StateSnapshot = struct {
         }
         if (self.rows) |*rows| rows.deinit(allocator);
         if (self.crowds) |crowd_bytes| allocator.free(crowd_bytes);
+        allocator.free(self.waiting);
         allocator.destroy(self);
     }
 
@@ -161,8 +168,9 @@ pub const StateSnapshot = struct {
             if (session.playerInput(slot)) |live| live.* = self.inputs[slot - 1];
         }
         input_ops.restoreRows(session, if (self.rows) |*rows| rows else null);
-        // Nothing emitted on the other timeline may be delivered on this one.
-        session.bus.clear();
+        // Nothing emitted on the other timeline may be delivered on this one, and what
+        // this one had said by then still is.
+        try session.bus.restoreWaiting(self.waiting);
         session.pending_scene_count = 0;
     }
 
@@ -175,7 +183,7 @@ pub const StateSnapshot = struct {
 
     /// Bytes the capture holds (the world's, the scripts' and the crowds').
     pub fn bytes(self: *const StateSnapshot) usize {
-        return self.world.len() + (if (self.lua) |lua| lua.len() else 0) + (if (self.crowds) |crowd_bytes| crowd_bytes.len else 0);
+        return self.world.len() + (if (self.lua) |lua| lua.len() else 0) + (if (self.crowds) |crowd_bytes| crowd_bytes.len else 0) + std.mem.sliceAsBytes(self.waiting).len;
     }
 };
 

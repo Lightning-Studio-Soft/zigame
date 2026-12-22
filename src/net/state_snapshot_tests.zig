@@ -215,3 +215,51 @@ test "a scene with physics is refused with a sentence naming the components" {
     try expect(std.mem.indexOf(u8, refusal, "physics-free") != null);
     try expectError(error.PhysicsInTheScene, StateSnapshot.capture(allocator, session));
 }
+
+test "an event a script raised on the captured frame is still delivered after the restore, so a taken-back frame ends on the same digest" {
+    // `zigame.emit` and `zigame.vars` reach the reaction rows on the NEXT frame. A capture between the
+    // two that forgot the waiting event gave the player who was taken back one wave fewer than the other.
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    const ops = session.ops();
+    _ = try ops.spawn(.{ .name = "Game", .components_json =
+        \\{"Variables":{"vars":[{"name":"bumps","number":0},{"name":"score","number":0},{"name":"heard","number":0}]},
+        \\ "Timer":{"duration":3600,"reactions":[{"on":"variable","event":"score","do":"add_to_variable","target":"heard","value":"1"}]}}
+    });
+    // On every seventh frame it writes the score and says so.
+    try writeFile(fixture.root, "scripts/score.lua",
+        \\function on_start(self) self.state.frame = 0 end
+        \\function on_update(self, dt)
+        \\  self.state.frame = self.state.frame + 1
+        \\  if self.state.frame % 7 == 0 then zigame.vars.add("score", 1) zigame.emit("scored") end
+        \\end
+    );
+    _ = try ops.spawn(.{ .name = "Score", .components_json =
+        \\{"Script":{"path":"scripts/score.lua"},
+        \\ "Timer":{"duration":3600,"reactions":[{"on":"custom","event":"scored","do":"add_to_variable","target":"bumps","value":"1"}]}}
+    });
+    try ops.setPlayState(.playing);
+    session.setNetworkInputs(&.{ InputFrame.empty, InputFrame.empty });
+    // The frame both were raised on has just ended.
+    try ops.step(14);
+    const number = components.variables_mod.getNumber;
+    try expectEqual(@as(?f64, 2), number(&session.world, "score"));
+    try expectEqual(@as(?f64, 1), number(&session.world, "heard"));
+    const snapshot = try StateSnapshot.capture(allocator, session);
+    defer snapshot.destroy(session);
+
+    try ops.step(3);
+    const first_digest = session.stateDigest();
+    try expectEqual(@as(?f64, 2), number(&session.world, "heard"));
+    try expectEqual(@as(?f64, 2), number(&session.world, "bumps"));
+
+    // Twice: a restore must not use the waiting events up.
+    for (0..2) |_| {
+        try snapshot.restore(session);
+        try ops.step(3);
+        try expectEqual(@as(?f64, 2), number(&session.world, "bumps"));
+        try expectEqual(@as(?f64, 2), number(&session.world, "heard"));
+        try expectEqual(first_digest, session.stateDigest());
+    }
+}

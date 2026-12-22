@@ -172,3 +172,68 @@ test "an event about no entity reports a null id" {
     try std.testing.expect(kept[0].entityId() == null);
     try std.testing.expectEqualStrings("", kept[0].entityName());
 }
+
+test "a variable's first eight quick changes have a row each, then the newest row grows; a rest of a second and a half starts again" {
+    var log = try EventLog.init(std.testing.allocator, 64);
+    defer log.deinit(std.testing.allocator);
+    // A countdown: it changes once a second.
+    var buffer: [16]u8 = undefined;
+    for (0..20) |second| {
+        log.recordWritten(3, "Game", "left", try std.fmt.bufPrint(&buffer, "{d}", .{20 - second}));
+        for (0..60) |_| log.nextFrame();
+    }
+    try std.testing.expectEqual(@as(usize, 8), log.count(.{ .kind = .variable_changed }));
+    const grown = log.bySeq(7).?;
+    try std.testing.expectEqual(@as(u64, 420), grown.frame);
+    try std.testing.expectEqualStrings("{\"name\":\"left\",\"value\":1,\"changes\":13,\"until\":1140}", grown.detail());
+    // Asked for the last frames, it is there: it changed on one of them.
+    try std.testing.expectEqual(@as(usize, 1), log.count(.{ .since_frame = 1100 }));
+    // Another variable has rows of its own beside it.
+    log.recordWritten(3, "Game", "mood", "\"calm\"");
+    try std.testing.expectEqualStrings("{\"name\":\"mood\",\"value\":\"calm\"}", log.bySeq(8).?.detail());
+    // After a rest the next change is an event again, with its own frame.
+    for (0..60) |_| log.nextFrame();
+    log.recordWritten(3, "Game", "left", "20");
+    try std.testing.expectEqualStrings("{\"name\":\"left\",\"value\":20}", log.bySeq(9).?.detail());
+}
+
+test "the trace's file gets a row that grew twice: as it starts and as it ends, however it ends" {
+    var collector = Collector{ .allocator = std.testing.allocator };
+    defer collector.lines.deinit(std.testing.allocator);
+    var log = try EventLog.init(std.testing.allocator, 16);
+    defer log.deinit(std.testing.allocator);
+    log.sink = collector.sink();
+    const lines = struct {
+        fn count(text: []const u8, needle: []const u8) usize {
+            return std.mem.count(u8, text, needle);
+        }
+    };
+
+    // Stop ends it.
+    for (0..100) |_| {
+        log.recordWritten(3, "Game", "clock", "1");
+        log.nextFrame();
+    }
+    try std.testing.expectEqual(@as(usize, 8), lines.count(collector.lines.items, "\n"));
+    log.reset();
+    try std.testing.expectEqual(@as(usize, 9), lines.count(collector.lines.items, "\n"));
+    try std.testing.expect(std.mem.endsWith(u8, collector.lines.items, "\"frame\":7,\"seq\":7,\"kind\":\"variable_changed\",\"entity\":3,\"name\":\"Game\",\"detail\":{\"name\":\"clock\",\"value\":1,\"changes\":93,\"until\":99}}\n"));
+
+    // The ring dropping its row ends it too, and the clock starts a new one.
+    collector.lines.clearRetainingCapacity();
+    for (0..100) |_| {
+        log.recordWritten(3, "Game", "clock", "2");
+        log.record(.spawn, 9, "Bullet", "{}");
+        log.nextFrame();
+    }
+    const rows = lines.count(collector.lines.items, "variable_changed");
+    try std.testing.expect(rows < 100);
+    try std.testing.expect(lines.count(collector.lines.items, "\"changes\":") > 1);
+    try std.testing.expectEqual(@as(usize, 100), lines.count(collector.lines.items, "\"kind\":\"spawn\""));
+    // A row that never grew is not written again.
+    log.reset();
+    collector.lines.clearRetainingCapacity();
+    log.recordWritten(3, "Game", "score", "10");
+    log.finishRuns();
+    try std.testing.expectEqual(@as(usize, 1), lines.count(collector.lines.items, "\n"));
+}
