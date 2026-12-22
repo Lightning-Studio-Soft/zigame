@@ -202,11 +202,77 @@ test "every example's arguments are what its tool takes, and every component in 
                         }
                     }
                 }
+                if (std.mem.eql(u8, step.tool, "play_look")) try checkMoments(&actions, recipe.key, args.get("moments").?);
                 checked += 1;
             }
         }
     }
     try expect(checked >= 20);
+}
+
+/// Every input word of a `play_look` step is one the tool reads, and its action is in the
+/// default input map.
+fn checkMoments(actions: *const action_map.ActionMap, key: []const u8, moments: std.json.Value) !void {
+    for (moments.array.items) |moment| {
+        const input = moment.object.get("input") orelse continue;
+        const words: []const std.json.Value = if (input == .array) input.array.items else &.{input};
+        for (words) |word| {
+            const injected = ops_api.parseInputWord(word.string) orelse {
+                std.debug.print("recipe {s} presses \"{s}\", which is not an input\n", .{ key, word.string });
+                return error.NotAnInput;
+            };
+            if (injected.kind != .action or actions.find(injected.name) != null) continue;
+            std.debug.print("recipe {s} presses the action \"{s}\", which the default input map does not have\n", .{ key, injected.name });
+            return error.UnknownAction;
+        }
+    }
+}
+
+/// Steps that press, play or look one at a time where `play_look` does it in one call.
+fn looksOneByOne(steps: []const recipes.Step) bool {
+    for (steps, 0..) |step, index| {
+        if (!std.mem.eql(u8, step.tool, "step")) continue;
+        for (steps[index + 1 ..]) |later| {
+            if (std.mem.eql(u8, later.tool, "stop")) break;
+            if (std.mem.eql(u8, later.tool, "screenshot")) return true;
+        }
+    }
+    return false;
+}
+
+test "a recipe that plays and then looks does it in one play_look, never a step and a screenshot each" {
+    var taught: usize = 0;
+    for (recipes.all) |recipe| {
+        for ([_][]const recipes.Step{ recipe.example, recipe.verify }) |steps| {
+            if (looksOneByOne(steps)) {
+                std.debug.print("recipe {s} plays with `step` and looks with `screenshot`: one `play_look` does both\n", .{recipe.key});
+                return error.OneByOne;
+            }
+            for (steps) |step| taught += @intFromBool(std.mem.eql(u8, step.tool, "play_look"));
+        }
+    }
+    try expect(taught >= 6);
+}
+
+test "the real-game recipe says which parts go to lanes once the look is approved, what waits for the main copy, and when not to" {
+    const text = try render(recipes.find("real_game") orelse return error.RecipeMissing);
+    defer allocator.free(text);
+    const at = std.mem.indexOf(u8, text, "**Side by side**") orelse return error.NoLanes;
+    const paragraph = text[at .. std.mem.indexOfPos(u8, text, at, "\n\n") orelse text.len];
+    for ([_][]const u8{
+        "after the yes to the look", "`checkpoint`", // the look is the person's; a lane starts from a checkpoint
+        "tell the person what runs where", "at once", //
+        "the layout (4)", "scenery and props (5", "sound and music (7)", "menus and screens (9)", // the parts
+        "`merge_lane`", "when it is done", // each comes back by itself
+        "light and feel on the main copy", // what needs the whole game waits
+        "Not for a small game", "short of memory", // when not to
+    }) |needle| {
+        if (std.mem.indexOf(u8, paragraph, needle) != null) continue;
+        std.debug.print("the real-game recipe's lanes do not say \"{s}\":\n{s}\n", .{ needle, paragraph });
+        return error.LanesMissing;
+    }
+    // The numbers are the passes' own.
+    for ([_][]const u8{ "\n4. **Greybox**", "\n5. **Dress**", "\n7. **Score**", "\n9. **The loop**" }) |pass| try expect(std.mem.indexOf(u8, text, pass) != null);
 }
 
 test "every file an example writes loads as what its path says: a scene through the registry, a fighter or a state machine through its parser" {
@@ -549,7 +615,7 @@ test "the first-look recipe builds a playable first version from the engine's ow
     try std.testing.expectEqual(@as(usize, 1), questions);
     const verify = recipe.verify;
     try expect(std.mem.eql(u8, verify[verify.len - 1].tool, "ask_person"));
-    for ([_][]const u8{ "play", "inject_input", "step", "events", "screenshot", "check", "checkpoint" }) |tool| {
+    for ([_][]const u8{ "play_look", "check", "checkpoint" }) |tool| {
         if (!hasStep(verify, tool, "")) {
             std.debug.print("the first look is not verified with `{s}` before the question\n", .{tool});
             return error.VerifyMissing;

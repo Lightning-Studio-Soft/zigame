@@ -105,15 +105,17 @@ pub const lane_disallowed_tools = [_][]const u8{ "Agent", "Task", "mcp__zigame__
 /// rides every turn: `lane_guide_budget_bytes` holds it short.
 pub const lane_guide =
     \\
-    \\## Lanes: takes side by side
+    \\## Lanes: work side by side
     \\
     \\- For several takes on one thing, or parts that can be built apart, start one `lane`
-    \\  subagent each (Agent, `subagent_type: "lane"`, in the background). Each works in its
-    \\  own copy of the project, shown beside the others; its zigame calls reach that copy.
+    \\  subagent each (Agent, `subagent_type: "lane"`, in the background): its own copy of the
+    \\  project. The person picks the take to keep.
+    \\- Full pass, look approved: layout, scenery and props, sound and music, menus and screens
+    \\  go to lanes at once (the recipe says when not to). Say what runs where; `merge_lane`
+    \\  each when done.
     \\- Give each a short description (its name in the chat) and a prompt that stands alone.
-    \\  Each ends in a checkpoint in its copy; the person picks what to keep.
     \\- `@<name>` in the person's message means that lane.
-    \\- A single small change is yours to make, on the main copy.
+    \\- A small change is yours, on the main copy.
     \\
 ;
 pub const lane_guide_budget_bytes = 640;

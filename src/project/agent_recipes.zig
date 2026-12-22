@@ -182,15 +182,15 @@ pub const all = [_]Recipe{
         \\   pickups name), pickups (`Collectible` with a `variable` and a `sound`), a count on
         \\   screen (`Variables`, a `Label` showing `{mushrooms}`), a camera that follows
         \\   (`FollowCamera`); `make_sound` for the pickup, `make_music` for a loop.
-        \\3. **Check it**: play, press, step and read `events`; look at a `screenshot`; `check`;
-        \\   `checkpoint`.
+        \\3. **Check it**: one `play_look` plays, presses and pictures it: read what happened, look
+        \\   at the pictures; `check`; `checkpoint`.
         \\4. **Show it** in three lines: what it is, the keys, what is a stand-in.
         \\5. **Then ONE `ask_person` card, "What next?"**: the full art and asset pass first and
         \\   recommended (the recipe "A real game, from a description": its questions, then real
         \\   models, sky and sound), more gameplay, or their own direction (Other). End the turn
         \\   there.
         ,
-        .tools = &.{ "list_entities", "spawn", "make_sound", "make_music", "ask_person" },
+        .tools = &.{ "list_entities", "spawn", "make_sound", "make_music", "play_look", "ask_person" },
         .example = &.{
             .{ .tool = "spawn", .args = "{\"name\":\"Ground\",\"components\":{\"Transform\":{\"scale\":[2,1,2]},\"MeshRenderer\":{\"mesh\":\"plane\",\"material\":\"#4a7a3a\"},\"RigidBody\":{\"motion\":\"static\"},\"Collider\":{\"shape\":\"box\",\"size\":[10,0.5,10],\"offset\":[0,-0.5,0]}}}", .note = "a forest floor: id 2" },
             .{ .tool = "spawn", .args = "{\"name\":\"Fox\",\"components\":{\"Transform\":{\"position\":[0,0.45,0],\"scale\":[0.6,0.9,0.6]},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"orange\"},\"Tag\":{\"value\":\"player\"},\"CharacterBody\":{\"radius\":0.3,\"height\":0.9},\"PlayerController\":{\"preset\":\"top_down\",\"speed\":5}}}", .note = "the player: id 3" },
@@ -204,12 +204,7 @@ pub const all = [_]Recipe{
             .{ .tool = "set_component", .args = "{\"entity\":0,\"component\":\"FollowCamera\",\"fields\":{\"target\":3,\"preset\":\"top_down\"}}" },
         },
         .verify = &.{
-            .{ .tool = "play" },
-            .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"right\",\"frames\":30}" },
-            .{ .tool = "step", .args = "{\"frames\":45}" },
-            .{ .tool = "events", .args = "{\"kind\":\"variable_changed\"}", .note = "mushrooms went to 1: the loop works" },
-            .{ .tool = "screenshot", .note = "the player's view: is it readable?", .runs = false },
-            .{ .tool = "stop" },
+            .{ .tool = "play_look", .args = "{\"moments\":[{\"name\":\"the start\",\"frames\":1},{\"name\":\"at the mushroom\",\"input\":\"right:30\",\"frames\":45}]}", .note = "mushrooms went to 1: the loop works; two pictures of the player's view: is it readable?" },
             .{ .tool = "check" },
             .{ .tool = "checkpoint", .args = "{\"summary\":\"First look: a fox collecting mushrooms\"}" },
             .{ .tool = "ask_person", .args = "{\"questions\":[{\"question\":\"What next?\",\"header\":\"Next\",\"options\":[{\"label\":\"Full art pass\",\"description\":\"Real models, sky, sound and screens; a few questions first\",\"recommended\":true},{\"label\":\"More gameplay\",\"description\":\"Enemies, a goal, a timer, more levels\"}]}]}", .note = "the one question; Other is their own direction", .runs = false },
@@ -229,10 +224,11 @@ pub const all = [_]Recipe{
         // hero and one piece of the world come first, shown and agreed, and
         // the passes run in the plan's order. Ask names every art style (a
         // test holds it to `art_styles.looks`), Score names the made sounds.
+        // Half a KiB more than its nine passes need: which of them run side by side.
         .key = "real_game",
         .title = "A real game, from a description",
         .when = "after the first look: the full art pass, a level or a big change — the passes, in order, and the bar",
-        .budget = 7 * 1024,
+        .budget = 7 * 1024 + 512,
         .intro =
         \\The person directs the build; the bar is a game a player would choose, set beside shipped
         \\games in its genre — never a scene that renders. Build in passes, **in the plan's order**;
@@ -277,10 +273,15 @@ pub const all = [_]Recipe{
             \\   where it happens (its spark or puff from `make_texture`); `Animator` clips.
             \\9. **The loop**: menus, levels, progress (the finished-game recipe); keys and pad.
             \\
-            \\**After every pass**: a `screenshot` from the player's view, what changed and what is
-            \\next, then `ask_person` whether to go on; they may redirect at any pass.
-            \\A pass tried in a lane (`lane_new`, calls with `lane`) comes back with `merge_lane`: one
-            \\checkpoint Undo takes back; a conflict writes nothing and is named, for `take` or `choices`.
+            \\**After every pass**: pictures from the player's view (`play_look`), what changed and what
+            \\is next, then `ask_person` whether to go on; they may redirect at any pass.
+            \\
+            \\**Side by side**: after the yes to the look, `checkpoint`, tell the person what runs where,
+            \\and start a lane at once for each: the layout (4); scenery and props (5: models, prefabs);
+            \\sound and music (7); menus and screens (9). Merge each when it is done (`merge_lane`: one
+            \\checkpoint Undo takes back; a conflict writes nothing and is named, for `take` or
+            \\`choices`), then dress the layout, light and feel on the main copy. Not for a small game or
+            \\a machine short of memory: every lane runs an engine.
         ,
         // The question and the render are the doors this process adds; every
         // other tool it names is in its steps, its example and the bar.
@@ -301,10 +302,7 @@ pub const all = [_]Recipe{
             .{ .tool = "set_component", .args = "{\"entity\":0,\"component\":\"FollowCamera\",\"fields\":{\"target\":2,\"damping\":6,\"look_ahead\":1.5}}" },
         },
         .verify = &.{
-            .{ .tool = "play" },
-            .{ .tool = "step", .args = "{\"frames\":30}" },
-            .{ .tool = "screenshot", .note = "judge it against the bar", .runs = false },
-            .{ .tool = "stop" },
+            .{ .tool = "play_look", .args = "{\"moments\":[{\"name\":\"the start\",\"frames\":30,\"perf\":true},{\"name\":\"running\",\"input\":\"right:hold\",\"frames\":60}]}", .note = "judge both pictures against the bar" },
             .{ .tool = "check", .note = "names a missing model or sky" },
             .{ .tool = "checkpoint", .args = "{\"summary\":\"Dressed, lit and scored\"}" },
         },
@@ -319,7 +317,7 @@ pub const all = [_]Recipe{
         \\- [ ] **A whole game**: title, a goal clear in seconds, win or lose, play again; keys and
         \\  pad. Evidence: a `tests/*.lua` play test walking the loop (`run_tests`).
         \\- [ ] **Feels good**: the camera frames the action; feedback on every hit, pickup and
-        \\  failure. Evidence: `inject_input`, `step`, a `screenshot` mid-action.
+        \\  failure. Evidence: `play_look` pictures mid-action.
         \\- [ ] **Holds attention** for its length, and ramps. Evidence: a full run's time in frames.
         \\- [ ] **Runs**: `check` clean, `get_perf` within budget (many things moving: one
         \\  `zigame.world.set_many` a step, not a `set` each). Evidence: both answers.
@@ -415,8 +413,7 @@ pub const all = [_]Recipe{
             .{ .tool = "spawn", .args = "{\"name\":\"Ball\",\"components\":{\"Transform\":{\"position\":[0,3,0]},\"MeshRenderer\":{\"mesh\":\"sphere\",\"material\":\"red\"},\"RigidBody\":{},\"Collider\":{\"shape\":\"sphere\"}}}", .note = "something to fall through it" },
         },
         .verify = &.{
-            .{ .tool = "play" },
-            .{ .tool = "step", .args = "{\"frames\":60}" },
+            .{ .tool = "play_look", .args = "{\"moments\":[{\"until\":\"score\",\"read\":\"vars.score\"}],\"end\":\"paused\"}", .note = "played to the frame the score changes, and pictured there" },
             .{ .tool = "events", .args = "{\"kind\":\"variable_changed\"}", .note = "score 0 -> 10, with its frame" },
             .{ .tool = "eval", .args = "{\"expression\":\"vars.score\"}", .note = "10" },
             .{ .tool = "stop" },
@@ -462,10 +459,7 @@ pub const all = [_]Recipe{
         },
         .verify = &.{
             .{ .tool = "screen_layout", .args = "{\"screen\":\"help\",\"width\":800,\"height\":600}", .note = "every rectangle, and no findings" },
-            .{ .tool = "screenshot", .runs = false },
-            .{ .tool = "play" },
-            .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"ui_accept\"}", .note = "presses the focused Close" },
-            .{ .tool = "step", .args = "{\"frames\":2}" },
+            .{ .tool = "play_look", .args = "{\"moments\":[{\"name\":\"open\"},{\"name\":\"closed\",\"input\":\"ui_accept\",\"frames\":2}],\"end\":\"paused\"}", .note = "ui_accept presses the focused Close" },
             .{ .tool = "get_screens", .note = "help is down again" },
             .{ .tool = "stop" },
             .{ .tool = "check", .note = "screens, the theme and the strings are validated here" },
@@ -624,13 +618,7 @@ pub const all = [_]Recipe{
         },
         .verify = &.{
             .{ .tool = "check", .note = "every clip, bone, state, parameter, layer and limb named" },
-            .{ .tool = "play" },
-            .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"up\",\"phase\":\"hold\"}" },
-            .{ .tool = "step", .args = "{\"frames\":90}" },
-            .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"jump\"}" },
-            .{ .tool = "inject_input", .args = "{\"kind\":\"action\",\"name\":\"fire\"}" },
-            .{ .tool = "step", .args = "{\"frames\":20}" },
-            .{ .tool = "screenshot", .note = "mid-jump, the arms swinging", .runs = false },
+            .{ .tool = "play_look", .args = "{\"moments\":[{\"name\":\"run\",\"input\":\"up:hold\",\"frames\":90},{\"name\":\"mid-jump\",\"input\":[\"jump\",\"fire\"],\"frames\":20}],\"end\":\"paused\"}", .note = "running, then mid-jump, the arms swinging" },
             .{ .tool = "animation_states", .args = "{\"entity\":2}", .note = "Jump and Arms Attack now; Idle > Walk > Run > Jump taken" },
             .{ .tool = "animation_graph", .args = "{\"entity\":2}", .note = "the machine as boxes and arrows, Jump and Attack lit: look at it", .runs = false },
             .{ .tool = "events", .args = "{\"kind\":\"script_event\"}", .note = "\"hit\", a quarter second into the swing" },
@@ -696,10 +684,9 @@ pub const all = [_]Recipe{
         },
         .verify = &.{
             .{ .tool = "check", .note = "a map that is missing, not grey, not square or too large is named; so are a mask that is not there and growth on a material slot the terrain has not" },
-            .{ .tool = "play" },
-            .{ .tool = "step", .args = "{\"frames\":480}" },
+            .{ .tool = "play_look", .args = "{\"moments\":[{\"frames\":480}],\"end\":\"paused\"}", .note = "from near the ground" },
             .{ .tool = "eval", .args = "{\"expression\":\"Ball.Transform.position.y - terrain.height(Ball.Transform.position.x, Ball.Transform.position.z)\"}", .note = "above 0: it stands on the ground" },
-            .{ .tool = "screenshot", .note = "near the ground, then from far and above", .runs = false },
+            .{ .tool = "screenshot", .args = "{\"camera\":\"editor\"}", .note = "and from far and above", .runs = false },
             .{ .tool = "stop" },
         },
         .outro =
@@ -1077,13 +1064,11 @@ pub const all = [_]Recipe{
             .{ .tool = "fighter_frames", .args = "{\"path\":\"assets/fighters/juniper.moves.json\"}" },
             .{ .tool = "save_scene", .args = "{\"path\":\"scenes/main.json\"}" },
             .{ .tool = "run_tests", .args = "{\"filter\":\"fight.lua\"}", .note = "the template's sample may not fit" },
-            .{ .tool = "show_screen", .args = "{\"name\":\"hud\"}", .note = "the game shows it at its start, the preview when asked" },
-            .{ .tool = "play" },
-            .{ .tool = "step", .args = "{\"frames\":1800}" },
+            .{ .tool = "show_screen", .args = "{\"name\":\"hud\"}", .note = "the game shows it itself" },
+            .{ .tool = "play_look", .args = "{\"moments\":[{\"until\":\"hit\"},{\"frames\":1800}],\"end\":\"paused\"}", .note = "both pictured" },
             .{ .tool = "events", .args = "{\"kind\":\"fight\"}", .note = "each hit, its move and damage; the ko" },
-            .{ .tool = "screenshot", .runs = false },
             .{ .tool = "stop" },
-            .{ .tool = "check", .note = "a bad moves file, by its place; a typo is a warning" },
+            .{ .tool = "check", .note = "a bad moves file, by its place" },
         },
         .outro =
         \\What will surprise you:

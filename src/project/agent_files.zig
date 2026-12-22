@@ -591,20 +591,18 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\NUMBERS you can quote back rather than a description you have to trust:
         \\
         \\```
-        \\play                                   start the scene running
-        \\inject_input {"kind":"action","name":"right","frames":30}   press something
-        \\step {"frames":40}                     let the game react
+        \\play_look {"moments":[{"input":"right:30","frames":40},{"input":"jump","frames":25}],"end":"paused"}
         \\events {"max":20}                      what actually happened, with frame numbers
         \\get_state {"entity":<id>}              where things ended up, plus a state digest
         \\probe_pixels {"y":0,"height":120}      is the picture right, by the numbers
-        \\screenshot                             and only then, look at it
+        \\stop                                   the scene as it was
         \\```
         \\
-        \\**Injected input lands on the NEXT stepped frame.** `inject_input` alone changes
-        \\nothing; `inject_input` then `step` is the pair that makes something happen.
-        \\Actions are `left`, `right`, `up`, `down`, `jump`, `fire`, `interact`, `pause`; you
-        \\can also inject a raw key by its SDL name (`"Space"`), a mouse button or a gamepad
-        \\axis.
+        \\**`play_look` presses, plays and looks in one call**: a line and a picture for each moment.
+        \\`"until":"score"` ends one when that happens, `"read":["Player.Transform.position"]` brings
+        \\numbers. By hand it is `play`, `inject_input` (it lands on the NEXT stepped frame), `step`.
+        \\Actions are `left`, `right`, `up`, `down`, `jump`, `fire`, `interact`, `pause`; a raw key is
+        \\`"key:Space"` (its SDL name), a mouse button or a gamepad axis an `inject_input` object.
         \\
         \\**Write a test for anything that should keep working.** `tests/*.lua` are play
         \\tests: load a scene, press something, step, assert. `run_tests` runs them, and so
@@ -663,7 +661,7 @@ fn writeBody(writer: *std.Io.Writer, name: []const u8, default_scene: []const u8
         \\4. **Run `check` before saying you are done** and fix every error it reports (it
         \\   validates the project, its scenes and assets, script errors from the last play, **and
         \\   runs the play tests in `tests/`**). Anything that moves or reacts is verified first by
-        \\   playing it: `inject_input` -> `step` -> `events` (see "Verify your work").
+        \\   playing it: `play_look` (see "Verify your work").
         \\5. **Commit with `checkpoint`** and a one-line summary once a step works; the user's
         \\   Undo reverts checkpoints, so keep them small and frequent.
         \\

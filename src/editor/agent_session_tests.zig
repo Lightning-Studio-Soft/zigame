@@ -123,7 +123,7 @@ test "the instructions ask for craft when a game is asked for: a design, real as
         "CC0", "`CREDITS.md`", "never primitives as the look", // real assets
         "greybox", "dress", "light", "score", "feel", // passes
         "against the bar", // judge
-        "`inject_input`", "`step`", "`events`", "`run_tests`", // playtest
+        "`play_look`", "`run_tests`", // playtest
     }) |needle| {
         if (std.mem.indexOf(u8, text, needle) == null) {
             std.debug.print("the standing instructions do not say \"{s}\"\n", .{needle});
@@ -246,7 +246,7 @@ test "a first idea gets a playable first look before any question: the engine's 
         first_look.title, agent_recipes.pathFor("first_look").?, // the recipe, by its own title and file
         "without asking", "too vague", // the question waits unless the idea cannot start
         "no web, downloads or shell", "`make_sound`", "`make_music`", // the engine's own pieces
-        "`inject_input`", "`step`", "`events`", "`screenshot`", "`check`", "`checkpoint`", // checked and kept
+        "`play_look`", "`check`", "`checkpoint`", // played and looked at in one call, checked and kept
         "ONE `ask_person` card", "full art and asset pass", "more gameplay", "own direction", // then one card
     }) |needle| {
         if (std.mem.indexOf(u8, section, needle) == null) {
