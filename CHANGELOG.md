@@ -21,6 +21,12 @@ commits; the next release lists the commits since that tag.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-22
+
+### Fixed
+
+- **zigame and the games it packages start on any 64-bit Linux PC:** the 1.0.0 Linux downloads were built for a CPU with AVX-512 and stopped at once with "illegal instruction" on the many PCs without it. A Linux game packaged with 1.0.0 has the same fault: build it again with 1.0.1. Windows, macOS and browser builds never had it.
+
 ## [1.0.0] - 2026-12-15
 
 zigame is a game engine and editor written in Zig, made for building games with an AI coding
@@ -200,5 +206,6 @@ by area.
 
 - **For work on the engine itself:** this changelog kept from the commit history (`zig build changelog`), a docs site with a link checker (`zig build docs-site`), the version written in one place, a per-machine performance gate, and the editor's layout measured as numbers (`zigame ui dump`, `zigame ui lint`).
 
-[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.0.0
