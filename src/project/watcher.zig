@@ -740,6 +740,9 @@ pub const Watcher = struct {
                     }
                     if (swallowed) continue;
                 }
+                // Written again before anyone looked: the change already in the queue stands for
+                // both, since whoever drains it reads the file as it is then.
+                if (report.kind == .modified and self.queuedPresent(report.path)) continue;
                 self.queue.appendAssumeCapacity(.{ .path = report.path, .kind = report.kind });
                 report.path = &.{};
                 queued += 1;
@@ -749,6 +752,17 @@ pub const Watcher = struct {
         if (queued > 0) {
             if (self.options.wake) |wake| wake.invoke();
         }
+    }
+
+    /// Whether the last change queued for `path` says the file is there.
+    fn queuedPresent(self: *const Watcher, path: []const u8) bool {
+        var i = self.queue.items.len;
+        while (i > 0) {
+            i -= 1;
+            const change = self.queue.items[i];
+            if (std.mem.eql(u8, change.path, path)) return change.kind != .deleted;
+        }
+        return false;
     }
 
     fn ageSuppressions(self: *Watcher) Allocator.Error!void {

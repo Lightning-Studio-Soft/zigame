@@ -256,14 +256,14 @@ test "drain returns changes oldest first and empties the queue" {
     try sandbox.write("scenes/a.json", "{}");
     watcher.scanOnce();
     watcher.scanOnce();
-    try sandbox.write("scenes/a.json", "{ \"changed\": true }");
+    try sandbox.write("scenes/first.json", "{}");
     watcher.scanOnce();
     watcher.scanOnce();
     const changes = try watcher.drain(std.testing.allocator);
     defer Watcher.freeChanges(std.testing.allocator, changes);
     try expectEqual(@as(usize, 2), changes.len);
-    try expectEqual(watcher_mod.Kind.created, changes[0].kind);
-    try expectEqual(watcher_mod.Kind.modified, changes[1].kind);
+    try expectEqualStrings("scenes/a.json", changes[0].path);
+    try expectEqualStrings("scenes/first.json", changes[1].path);
     try expectNone(watcher);
 }
 
@@ -275,6 +275,52 @@ const WakeFlag = struct {
         _ = self.hits.fetchAdd(1, .release);
     }
 };
+
+test "a file saved again before anyone looked is one change, and still two when it was deleted between" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    try sandbox.write("scenes/main.json", "{}");
+    const watcher = try sandbox.watch(.{});
+    defer watcher.deinit();
+
+    // A save that empties the file and then fills it, seen settled at both: a busy machine can hold
+    // the program that writes it back between the two for longer than the watcher waits.
+    try sandbox.write("scenes/main.json", "");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    try sandbox.write("scenes/main.json", "{\"entities\": []}");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    try expectOne(watcher, "scenes/main.json", .modified);
+
+    // Made and then written again: whoever drains hears of a new file.
+    try sandbox.write("scenes/new.json", "{}");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    try sandbox.write("scenes/new.json", "{\"entities\": []}");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    try expectOne(watcher, "scenes/new.json", .created);
+
+    // Drained in between, each save is a change of its own.
+    try sandbox.write("scenes/new.json", "{\"entities\": [], \"a\": 1}");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    try expectOne(watcher, "scenes/new.json", .modified);
+
+    // Gone and back: the file it was and the file it is are two things.
+    try sandbox.delete("scenes/new.json");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    try sandbox.write("scenes/new.json", "{}");
+    watcher.scanOnce();
+    watcher.scanOnce();
+    const changes = try watcher.drain(std.testing.allocator);
+    defer Watcher.freeChanges(std.testing.allocator, changes);
+    try expectEqual(@as(usize, 2), changes.len);
+    try expectEqual(watcher_mod.Kind.deleted, changes[0].kind);
+    try expectEqual(watcher_mod.Kind.created, changes[1].kind);
+}
 
 test "the thread scans on its own interval and wakes the host when it queued a change" {
     var sandbox = try Sandbox.init();
