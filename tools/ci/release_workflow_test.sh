@@ -153,11 +153,12 @@ needs() { # <job> <other...>
 }
 check "the Mac's files are signed after they are built" needs mac release runtime
 check "runtimes.json is put together after the Mac's files are signed" needs pin runtime web mac
-check "the update list comes after everything it lists" needs update runtime msi mac try-mac pin
+check "the update list comes after everything that makes a file" needs update web runtime msi mac try-mac pin
 condition="$(field update if)"
 # One that failed now can have left the files of an earlier attempt on the release, and their digests
 # in this run: what Defender or Apple's notary refused today would be offered to every installed copy.
-for job in runtime msi mac pin; do
+# And a release with its list is finished: what failed, the browser module too, could not be made again.
+for job in web runtime msi mac pin; do
     check "no list when the job $job failed" grep -qF "&& needs.$job.result == 'success'" <<< "$condition"
 done
 # It ran, or there is none to try. A try that was cancelled, or ran out of time, says neither.

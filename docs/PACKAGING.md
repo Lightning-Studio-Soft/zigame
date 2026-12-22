@@ -1157,9 +1157,9 @@ with the key whose public half is built into it.
 and only files that are on the release as this run made them. When signing or notarizing fails, the run
 fails, and the release has no Mac files and no update list, rather than unsigned ones: `gh run rerun <run>
 --failed` tries again. The signed `.dmg` is opened and used on a Mac without a secret before the update
-list names its app. The list waits for every job that makes one of its files: after one that failed there
-is none, even where an earlier try left the file. A pre-release's list goes on `channel-pre` at once; a
-full one's waits for a person.
+list names its app. The list waits for every job that makes a file: after one that failed there is none,
+even where an earlier try left the file, and `--failed` still completes the release. A pre-release's list
+goes on `channel-pre` at once; a full one's waits for a person.
 
 **In a copy of the repository** (a fork) the environment is empty. Each of the two jobs then says in one
 notice what is missing, and the release comes out with an unsigned Mac runtime, no `.dmg` and no update

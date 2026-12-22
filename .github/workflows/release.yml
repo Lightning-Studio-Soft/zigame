@@ -958,16 +958,17 @@ jobs:
   # SHA-256 was found to be the one runtimes.json pins (tools/ci/release_list.sh says what is
   # checked, and why these are three steps). Without the key, one notice and no list.
   #
-  # It does not start after a job that failed: an earlier attempt's files can still be on the release,
-  # and what Defender or Apple's notary refused today is not offered to every installed copy.
+  # It does not start after a job that failed. An earlier attempt's files can still be on the release,
+  # and what Defender or Apple's notary refused today is not offered to every installed copy. And with
+  # its list a release is finished: what failed could not be made again.
   update:
     name: zigame-update.json
-    needs: [release, runtime, msi, mac, try-mac, pin]
+    needs: [release, web, runtime, msi, mac, try-mac, pin]
     if: >-
       ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
       && needs.release.outputs.from_tag == 'true' && needs.release.outputs.ref == github.sha
-      && needs.runtime.result == 'success' && needs.msi.result == 'success' && needs.mac.result == 'success'
-      && needs.pin.result == 'success'
+      && needs.web.result == 'success' && needs.runtime.result == 'success' && needs.msi.result == 'success'
+      && needs.mac.result == 'success' && needs.pin.result == 'success'
       && contains(fromJSON('["success", "skipped"]'), needs.try-mac.result) }}
     # The machine that built this zigame, and has tried it.
     runs-on: ubuntu-22.04
