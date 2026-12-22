@@ -44,9 +44,10 @@ step web-check tools/zig build web-check
 if [ "$core_only" -eq 0 ]; then
     step web-test tools/zig build web-test
     step mac-check tools/zig build mac-check
-    # The Mac release-signing script, every Apple tool stubbed (needs jq; skipped where there is none).
+    # The Mac release-signing scripts, every Apple tool stubbed (needs jq; skipped where there is none).
     if command -v jq >/dev/null 2>&1; then
         step mac-sign bash tools/mac/sign_release_test.sh
+        step mac-keychain bash tools/mac/ci_keychain_test.sh
     else
         echo "SKIP mac-sign (no jq on PATH)"
     fi

@@ -72,8 +72,10 @@ test "signing a release's folder lists the downloads it holds, with their sizes 
         .folder = folder,
         .version = "1.2.0",
         .key_path = key_path,
+        .public_key = &public,
     });
     defer allocator.free(signed.path);
+    try expect(signed.checked);
     try expectEqual(@as(usize, 2), signed.kinds.count());
     try expect(signed.kinds.contains(.windows_folder) and signed.kinds.contains(.linux_appimage));
 
@@ -101,4 +103,39 @@ test "a new key never replaces an existing one, and its secret reads back to the
     defer allocator.free(secret);
     const pair = try sign.parseSecret(allocator, secret);
     try expectEqualStrings(&public, &sign.publicText(pair));
+}
+
+test "a list that no copy of this zigame would take is not written" {
+    var sandbox = try Sandbox.init();
+    defer sandbox.deinit();
+    const folder = try sandbox.join(&.{"out"});
+    defer allocator.free(folder);
+    const zip = try std.fs.path.join(allocator, &.{ folder, Kind.windows_folder.assetName() });
+    defer allocator.free(zip);
+    try testing_support.writeFile(zip, "zip bytes");
+    const list = try std.fs.path.join(allocator, &.{ folder, engine.manifest_name });
+    defer allocator.free(list);
+    const key_path = try sandbox.join(&.{ "keys", "zigame-update.secret" });
+    defer allocator.free(key_path);
+    // A key of its own: the public half built into this zigame is another's.
+    _ = try publish.newKey(allocator, io, key_path);
+    try expectError(error.NotTheReleaseKey, publish.signDownloads(.{
+        .allocator = allocator,
+        .io = io,
+        .folder = folder,
+        .version = "1.2.0",
+        .key_path = key_path,
+    }));
+    try expect(!testing_support.exists(list));
+    // A build without a public key has nothing to check it with, and says so.
+    const unchecked = try publish.signDownloads(.{
+        .allocator = allocator,
+        .io = io,
+        .folder = folder,
+        .version = "1.2.0",
+        .key_path = key_path,
+        .public_key = "",
+    });
+    defer allocator.free(unchecked.path);
+    try expect(!unchecked.checked and testing_support.exists(list));
 }

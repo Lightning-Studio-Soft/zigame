@@ -101,6 +101,8 @@ pub const Signed = struct {
     kinds: std.EnumSet(Kind) = .empty,
     /// `<folder>/zigame-update.json`. Owned.
     path: []u8,
+    /// Its signature was checked with `SignOptions.public_key`.
+    checked: bool,
 };
 
 pub const SignOptions = struct {
@@ -113,6 +115,10 @@ pub const SignOptions = struct {
     notes: []const u8 = "",
     /// The secret file `newKey` wrote.
     key_path: []const u8,
+    /// The public half the list must verify with, or it is not written: the one
+    /// built into this zigame, and so into every copy of the release it signs.
+    /// Empty (a build without a key) checks nothing.
+    public_key: []const u8 = engine.public_key,
     /// Where the release's assets are served from; null is GitHub's
     /// `releases/download/v<version>/`.
     base_url: ?[]const u8 = null,
@@ -129,7 +135,8 @@ pub const default_valid_days: u32 = 180;
 
 /// **Sign a release's downloads**: hash every download the folder holds and
 /// write the signed `zigame-update.json` beside them. Kinds whose download is
-/// missing are left out of the list (those installs keep the notice).
+/// missing are left out of the list (those installs keep the notice). A key
+/// that is not the release's signs nothing: no installed copy would take it.
 pub fn signDownloads(options: SignOptions) !Signed {
     const allocator = options.allocator;
     const io = options.io;
@@ -163,10 +170,16 @@ pub fn signDownloads(options: SignOptions) !Signed {
     const now = options.now_seconds orelse std.Io.Timestamp.now(io, .real).toSeconds();
     const bytes = try renderList(allocator, options.version, options.notes, assets.items, key, now + @as(i64, options.valid_days) * std.time.s_per_day);
     defer allocator.free(bytes);
+    const checked = options.public_key.len > 0;
+    if (checked) {
+        var manifest = try update.parseManifest(allocator, bytes);
+        defer manifest.deinit();
+        if (update.checkSignature(&manifest, options.public_key) != .verified) return error.NotTheReleaseKey;
+    }
     const out = try std.fs.path.join(allocator, &.{ options.folder, engine.manifest_name });
     errdefer allocator.free(out);
     try Dir.cwd().writeFile(io, .{ .sub_path = out, .data = bytes });
-    return .{ .kinds = kinds, .path = out };
+    return .{ .kinds = kinds, .path = out, .checked = checked };
 }
 
 /// **Make the release key**: a new pair, the secret half written to

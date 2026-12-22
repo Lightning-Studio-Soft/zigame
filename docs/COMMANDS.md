@@ -181,7 +181,8 @@ zig-out/bin/zigame update new-key <secret-key-file>          # maintainers: make
                                                # the public half printed, for src/package/update_release_key.zig
 zig-out/bin/zigame update sign <downloads-dir> <version> <secret-key-file>   # maintainers: write the release's signed
                                                # zigame-update.json beside its downloads (size, SHA-256, URL of each); it expires
-                                               # 180 days after signing: sign a release that is still the newest again before then
+                                               # 180 days after signing: sign a release that is still the newest again before then.
+                                               # A key whose public half is not the one built into this zigame signs nothing
 zig-out/bin/zigame update finish-msi <install-dir> [start [<project-dir>]]   # started by zigame itself from a copy outside the install:
                                                # waits for its editors to close, checks the .msi against its signed list again,
                                                # runs msiexec /qn on it, keeps it for rollback, and opens the project again

@@ -118,15 +118,19 @@ if [ -n "$(step "Run it on an older CPU")" ]; then pass; else fail "release.yml 
 # `trial`, which names no release, and every step that writes to one asks `publish` first, in its
 # own `if:`, its job's, or its script.
 tag_step="$(awk '/- id: tag/ { found = 1 } found && /run: \|/ { body = 1; next } body && !/^          / { exit } body { print substr($0, 11) }' "$workflow")"
-says() { # <event> <output lines, space-separated>
+says() { # <event> <the ref it runs from> <output lines, space-separated>
     local got
-    got="$(EVENT="$1" TAG=v1.2.3 SHA=abc123 GITHUB_OUTPUT="$work/output" bash -c "$tag_step" 2>&1 | tr '\n' ' ')"
-    if [ "$got" = "$2 " ]; then pass; else fail "a $1 gives \"$2\" (it gave \"$got\")"; fi
+    got="$(EVENT="$1" REF="$2" TAG=v1.2.3 SHA=abc123 GITHUB_OUTPUT="$work/output" bash -c "$tag_step" 2>&1 | tr '\n' ' ')"
+    if [ "$got" = "$3 " ]; then pass; else fail "a $1 from $2 gives \"$3\" (it gave \"$got\")"; fi
 }
-says push "tag=v1.2.3 ref=v1.2.3 publish=true"
-says workflow_dispatch "tag=v1.2.3 ref=v1.2.3 publish=true"
-says schedule "tag=trial ref=abc123 publish=false"
-says pull_request "tag=trial ref=abc123 publish=false"
+says push refs/tags/v1.2.3 "tag=v1.2.3 ref=v1.2.3 publish=true from_tag=true"
+says workflow_dispatch refs/tags/v1.2.3 "tag=v1.2.3 ref=v1.2.3 publish=true from_tag=true"
+# Not the tag's own run: the environment that holds the signing secrets refuses it.
+says workflow_dispatch refs/heads/main "tag=v1.2.3 ref=v1.2.3 publish=true from_tag=false"
+says workflow_dispatch refs/heads/v1.2.3 "tag=v1.2.3 ref=v1.2.3 publish=true from_tag=false"
+says workflow_dispatch refs/tags/v1.2.2 "tag=v1.2.3 ref=v1.2.3 publish=true from_tag=false"
+says schedule refs/heads/main "tag=trial ref=abc123 publish=false from_tag=false"
+says pull_request refs/pull/7/merge "tag=trial ref=abc123 publish=false from_tag=false"
 unguarded="$(awk '
     function done_step() { if (writes && !(guarded || job_guarded)) print name }
     /^  [a-z_-]+:$/ { done_step(); writes = guarded = job_guarded = 0; name = $1; injob = 1 }
@@ -134,8 +138,8 @@ unguarded="$(awk '
     /^      - / { done_step(); writes = guarded = 0; name = $0 }
     /^        if: .*publish == .true./ { guarded = 1 }
     /^          \[ "\$PUBLISH" = true \] \|\| exit 0$/ { guarded = 1 }
-    /gh release (upload|create|edit|delete)/ && !/^ *#/ { writes = 1; steps++ }
-    END { done_step(); if (steps < 6) print "only " steps " steps that write to a release were found" }
+    /gh release (upload|create|edit|delete)|release_mac\.sh|release_list\.sh attach|channel_pre\.sh/ && !/^ *#/ { writes = 1; steps++ }
+    END { done_step(); if (steps < 9) print "only " steps " steps that write to a release were found" }
 ' "$workflow")"
 if [ -z "$unguarded" ]; then pass; else fail "a trial could publish: $unguarded"; fi
 

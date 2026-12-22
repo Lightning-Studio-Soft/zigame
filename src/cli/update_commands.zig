@@ -82,7 +82,10 @@ pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
                 .version = rest[1],
                 .key_path = rest[2],
             }) catch |err| {
-                try out.print("zigame: zigame-update.json was not written: {s}\n", .{@errorName(err)});
+                switch (err) {
+                    error.NotTheReleaseKey => try out.print("zigame: zigame-update.json was not written: the public half of {s} is not the one built into this zigame (src/package/update_release_key.zig), so no installed copy would take the list\n", .{rest[2]}),
+                    else => try out.print("zigame: zigame-update.json was not written: {s}\n", .{@errorName(err)}),
+                }
                 return exit_failure;
             };
             defer init.gpa.free(signed.path);
@@ -91,6 +94,10 @@ pub fn run(init: std.process.Init, invocation: Invocation, out: *Writer) !u8 {
                 if (signed.kinds.contains(kind)) try out.print(" {s}", .{kind.assetName()});
             }
             try out.writeAll("\nA kind whose download is missing from the folder keeps the Download link.\n");
+            try out.writeAll(if (signed.checked)
+                "The signature was checked with the public key built into this zigame.\n"
+            else
+                "This zigame has no public key built in, so the signature was not checked.\n");
             return if (signed.kinds.count() > 0) exit_ok else exit_failure;
         },
     }

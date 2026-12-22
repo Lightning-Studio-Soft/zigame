@@ -105,14 +105,14 @@ jobs:
           bash tools/ci/changes.sh < changed.txt | tee -a "$GITHUB_OUTPUT"
 
       # The scripts' own tests take half a minute, which every job waits for: they run when a script
-      # or a workflow changed. The five named here also read files outside tools/ and .github/ (a test
+      # or a workflow changed. The seven named here also read files outside tools/ and .github/ (a test
       # file's name, a fuzz target, the packaging page), so those run every time.
       - name: Test the scripts that pick and run the checks
         env:
           FULL: ${{ steps.pick.outputs.full }}
         run: |
-          tests=(tools/ci/{fuzz,gpu_windows_own,plan,release_flags,release_runtime}_test.sh)
-          if [ "$FULL" = true ] || grep -qE '^(tools|\.github)/' changed.txt; then tests=(tools/ci/*_test.sh); fi
+          tests=(tools/ci/{fuzz,gpu_windows_own,plan,release_flags,release_list,release_runtime,release_workflow}_test.sh)
+          if [ "$FULL" = true ] || grep -qE '^(tools|\.github)/' changed.txt; then tests=(tools/{ci,mac}/*_test.sh); fi
           printf '%s\n' "${tests[@]}" | xargs -P 4 -n 1 bash
 
       - name: Is main missing the cache pull requests use?

@@ -26,12 +26,23 @@ name: release
 # A pre-release tag (`v1.1.0-rc.1`) makes a GitHub pre-release that is never the
 # latest (tools/ci/release_flags.sh), so releases/latest keeps naming the newest
 # full release, and it has no MSI. A full release is made not the latest too, and a
-# person makes it the latest once every download is there, the signed Mac one included.
+# person makes it the latest once they have tried its downloads.
+#
+# Two jobs sign, and only they hold a secret: `mac` signs and notarizes the Mac's files, `update`
+# signs the list an installed zigame updates itself from. Their secrets are in the GitHub
+# environment `release`, which gives them to a version tag's own run and to nothing else: no pull
+# request, no branch, no nightly run. Neither job compiles anything. Without the secrets, as in a
+# fork, both say so in a notice and the release comes out unsigned (docs/PACKAGING.md -> "What
+# signs a release"; tools/ci/release_workflow_test.sh holds the jobs to this).
+#
+#   release -> web -> runtime (one a platform) -> mac -> pin -> update -> summary
+#                                              -> msi
 #
 # A trial builds, tests and packages all of it and publishes nothing: every night, and on a pull
-# request that changes this file, so a release's build fails before its tag does. Its tag is the
-# word `trial`, which names no release, and each step that writes to one asks `publish` first
-# (tools/ci/release_runtime_test.sh checks that they all do).
+# request that changes this file or a script that only runs here, so a release's build fails before
+# its tag does. Its tag is the word `trial`, which names no release, and each step that writes to
+# one asks `publish` first (tools/ci/release_runtime_test.sh checks that they all do). It signs
+# nothing; the `rehearsal` job tries the Mac's signing keychain with a certificate made on the spot.
 #
 # The build recipe is ci.yml's -- the pinned Zig from .zigversion, the package
 # cache, the FreeType mirror seed, the retry loop, windows-gnu on Windows -- plus
@@ -47,16 +58,22 @@ on:
     # Early, as GitHub starts it hours late (ci.yml's schedule says how late).
     - cron: "47 0 * * *"
   pull_request:
-    paths: [".github/workflows/release.yml"]
+    paths: [".github/workflows/release.yml", "tools/ci/defender.ps1", "tools/mac/*.sh"]
   workflow_dispatch:
     inputs:
       tag:
-        description: "An existing tag to (re)build the runtimes of"
+        description: "An existing tag to (re)build the release of. Only a run from the tag itself signs: gh workflow run release.yml --ref v1.2.3 -f tag=v1.2.3"
         required: true
+      defender:
+        description: "check: nothing of Windows is attached when Microsoft Defender takes a file for malware. skip: do not ask it, after a false alarm you have looked at"
+        type: choice
+        options: [check, skip]
+        default: check
 
-# A new push to a pull request cancels the trial of its old one; nothing else is ever cancelled.
+# A new push to a pull request cancels the trial of its old one; nothing else is ever cancelled. Two
+# runs for one tag take turns: they would replace each other's files.
 concurrency:
-  group: release-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: release-${{ github.event_name == 'pull_request' && github.ref || github.event.inputs.tag || github.ref_type == 'tag' && github.ref_name || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -72,17 +89,23 @@ jobs:
       tag: ${{ steps.tag.outputs.tag }}
       ref: ${{ steps.tag.outputs.ref }}
       publish: ${{ steps.tag.outputs.publish }}
+      from_tag: ${{ steps.tag.outputs.from_tag }}
     steps:
+      # `from_tag`: this run is the tag's own, so the environment `release` lets it in. One started by
+      # hand from a branch publishes too, but nothing in it can be signed.
       - id: tag
         shell: bash
         env:
           EVENT: ${{ github.event_name }}
           TAG: ${{ github.event.inputs.tag || github.ref_name }}
+          REF: ${{ github.ref }}
           SHA: ${{ github.sha }}
         run: |
           case "$EVENT" in
-            push | workflow_dispatch) printf '%s\n' "tag=$TAG" "ref=$TAG" publish=true ;;
-            *) printf '%s\n' tag=trial "ref=$SHA" publish=false ;;
+            push | workflow_dispatch)
+              if [ "$REF" = "refs/tags/$TAG" ]; then FROM_TAG=true; else FROM_TAG=false; fi
+              printf '%s\n' "tag=$TAG" "ref=$TAG" publish=true "from_tag=$FROM_TAG" ;;
+            *) printf '%s\n' tag=trial "ref=$SHA" publish=false from_tag=false ;;
           esac | tee -a "$GITHUB_OUTPUT"
 
       # The engine's version is written once, in src/version.zig,
@@ -123,14 +146,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.tag.outputs.tag }}
+          FROM_TAG: ${{ steps.tag.outputs.from_tag }}
         run: |
-          # The Mac download is signed on a Mac and put on the release by hand
-          # (tools/mac/sign_release.sh). Everything here uploads with --clobber, so a
-          # release that has it is finished: building again would swap the signed runtime
-          # and its digest for unsigned ones.
+          # Everything here uploads with --clobber, so a release that is finished is left alone. The
+          # signed update list comes last and names files by their digest: with other files under
+          # it, no installed zigame could update.
           assets="$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null || true)"
-          if grep -qx zigame-macos-aarch64.dmg <<< "$assets"; then
-            echo "::error::$TAG already has its signed Mac download: this release is finished"; exit 1
+          if grep -qx zigame-update.json <<< "$assets"; then
+            echo "::error::$TAG already has its signed update list: this release is finished"; exit 1
+          fi
+          if [ "$FROM_TAG" != true ]; then
+            # It would swap the signed runtime and its digest for unsigned ones.
+            if grep -qx zigame-macos-aarch64.dmg <<< "$assets"; then
+              echo "::error::$TAG already has its signed Mac download, and only the tag's own run can sign one: gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref $TAG -f tag=$TAG"; exit 1
+            fi
+            echo "::notice title=Nothing in this run is signed::It was started from another branch or tag, so $TAG gets an unsigned Mac runtime, no zigame-macos-aarch64.dmg and no zigame-update.json. The tag's own run signs them: gh workflow run release.yml --repo $GITHUB_REPOSITORY --ref $TAG -f tag=$TAG"
+          fi
+          # An earlier try's pin names files that this run is about to replace.
+          if grep -qx runtimes.json <<< "$assets"; then
+            gh release delete-asset "$TAG" runtimes.json --repo "$GITHUB_REPOSITORY" --yes
           fi
           # Never the latest from here, so every releases/latest/download/<asset> link keeps naming
           # a release that has all its files. A pre-release tag (v1.1.0-rc.1) makes a pre-release.
@@ -157,6 +191,12 @@ jobs:
     needs: [release, web]
     if: always() && needs.release.result == 'success'
     runs-on: ${{ matrix.os }}
+    outputs:
+      # The Mac's unsigned runtime and app, for the `mac` job. The other platforms leave it empty.
+      unsigned_mac: ${{ steps.unsigned_mac.outputs.artifact-id }}
+    env:
+      # On the Mac, the `mac` job attaches and pins the runtime, once it has signed it.
+      MAC_JOB_ATTACHES: ${{ matrix.target == 'macos-aarch64' && needs.release.outputs.from_tag == 'true' }}
     strategy:
       # One platform failing must not cancel the others: the pin simply names
       # fewer targets, and a build for the missing one says so.
@@ -306,8 +346,8 @@ jobs:
       # third-party notices and no launch file, so each opens the editor. Windows: a zip of
       # zigame/. Linux: a tarball of zigame/ and an AppImage, made by the appimagetool
       # src/package/linux.zig pins. macOS: zigame.app in a .dmg, made here as a check and kept
-      # as this run's artifact; the .dmg on the release is the one tools/mac/sign_release.sh
-      # signs, notarizes and staples on a Mac (Gatekeeper refuses an unsigned one).
+      # as this run's artifact; the .dmg on the release is the one the `mac` job makes from the
+      # signed zigame.app (Gatekeeper refuses an unsigned one).
       - name: Make the editor's download
         shell: bash
         run: |
@@ -371,6 +411,51 @@ jobs:
           esac
           ls -l "$OUT" "$RUNNER_TEMP/editor-unsigned" 2>/dev/null || true
 
+      # GitHub's Windows machines have Defender's live protection off. With it on, as on a person's PC:
+      # start the runtime and what is in the zip, scan them, and stop here when it takes one of them
+      # for malware. Nothing compiles after this, so the protection stays on.
+      - name: Have Microsoft Defender look at the Windows files
+        if: matrix.target == 'windows-x86_64'
+        shell: pwsh
+        timeout-minutes: 10
+        env:
+          DEFENDER: ${{ github.event.inputs.defender || 'check' }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          if ($env:DEFENDER -eq 'skip') { Write-Output '::warning title=Microsoft Defender did not look at the Windows files::This run was started with defender=skip.'; exit 0 }
+          # The script is the tag's own, and an older tag has none.
+          if (-not (Test-Path tools/ci/defender.ps1)) { Write-Output 'this tag is from before the check'; exit 0 }
+          ./tools/ci/defender.ps1 -Program "zig-out/bin/${{ matrix.binary }}" -Zip "$env:RUNNER_TEMP/editor/zigame-windows-x86_64.zip"
+
+      # What the `mac` job signs: the runtime, and the zigame.app it made of itself above. That job holds
+      # Apple's secrets, so it starts no program of ours, this one included. A tar keeps what an
+      # artifact loses, which files are programs. A trial packs it too and signs nothing.
+      - name: Pack the Mac's unsigned runtime and app for the job that signs them
+        if: matrix.target == 'macos-aarch64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          BIN="$PWD/zig-out/bin"
+          APP="$RUNNER_TEMP/downloads/zigame.app"
+          BACK="$RUNNER_TEMP/unsigned-check"
+          rm -rf "$BACK"
+          mkdir -p "$BACK"
+          COPYFILE_DISABLE=1 tar -cf "$RUNNER_TEMP/unsigned-macos-aarch64.tar" -C "$BIN" zigame -C "${APP%/*}" zigame.app
+          tar -xf "$RUNNER_TEMP/unsigned-macos-aarch64.tar" -C "$BACK"
+          cmp "$BIN/zigame" "$BACK/zigame"
+          cmp "$BIN/zigame" "$BACK/zigame.app/Contents/MacOS/zigame"
+          diff -r "$APP" "$BACK/zigame.app"
+          test -x "$BACK/zigame" && test -x "$BACK/zigame.app/Contents/MacOS/zigame"
+
+      - name: Hand them over
+        id: unsigned_mac
+        if: matrix.target == 'macos-aarch64'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned-macos-aarch64
+          path: ${{ runner.temp }}/unsigned-macos-aarch64.tar
+          if-no-files-found: error
+
       - name: Stage the asset and its pin entry
         shell: bash
         run: |
@@ -391,8 +476,19 @@ jobs:
             "${{ matrix.target }}" "${{ matrix.asset }}" "$SIZE" "$SHA" > "$RUNNER_TEMP/pin/${{ matrix.target }}.json"
           cat "$RUNNER_TEMP/pin/${{ matrix.target }}.json"
 
+      # The `update` job lists only files with these digests: what this run made, whatever a release
+      # holds by then. The names are relative, for the reason above.
+      - name: Write down the SHA-256 of what is attached
+        if: matrix.target != 'macos-aarch64'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/sums"
+          (cd "$RUNNER_TEMP" && sha256sum "${{ matrix.asset }}" && cd editor && sha256sum -- *) > "$RUNNER_TEMP/sums/sums-${{ matrix.target }}.txt"
+          cat "$RUNNER_TEMP/sums/sums-${{ matrix.target }}.txt"
+
       - name: Attach the runtime to the release
-        if: needs.release.outputs.publish == 'true'
+        if: needs.release.outputs.publish == 'true' && env.MAC_JOB_ATTACHES != 'true'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -400,7 +496,7 @@ jobs:
         run: gh release upload "$TAG" "$RUNNER_TEMP/${{ matrix.asset }}" --repo "$GITHUB_REPOSITORY" --clobber
 
       # Windows' zip, Linux's tarball and AppImage. macOS has nothing here: its .dmg is
-      # attached by a person once signed.
+      # attached by the `mac` job once signed.
       - name: Attach the editor's download to the release
         if: matrix.target != 'macos-aarch64' && needs.release.outputs.publish == 'true'
         shell: bash
@@ -417,9 +513,164 @@ jobs:
           path: ${{ runner.temp }}/editor-unsigned/zigame-macos-aarch64.dmg
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: env.MAC_JOB_ATTACHES != 'true'
         with:
           name: pin-${{ matrix.target }}
           path: ${{ runner.temp }}/pin/${{ matrix.target }}.json
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.target != 'macos-aarch64'
+        with:
+          name: sums-${{ matrix.target }}
+          path: ${{ runner.temp }}/sums/sums-${{ matrix.target }}.txt
+
+  # The Mac's files, signed and notarized: the only job that sees Apple's secrets, in one step of it.
+  # It compiles nothing and starts no program of ours: the runtime job, which has no secret, made the
+  # runtime and zigame.app, and tools/mac/sign_release.sh checks that they belong together. What
+  # it attaches is final, so runtimes.json names the signed runtime from the start.
+  #
+  # Without the secrets it says so and attaches the unsigned runtime, alone. When they are there and
+  # signing or notarizing fails, the job fails: the release has no Mac runtime then, runtimes.json
+  # names none, and no update list is signed.
+  mac:
+    name: sign the Mac's files
+    needs: [release, runtime]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
+      && needs.release.outputs.from_tag == 'true' && needs.runtime.outputs.unsigned_mac != '' }}
+    runs-on: macos-latest
+    environment: release
+    timeout-minutes: 90
+    outputs:
+      signed: ${{ steps.attach.outputs.signed }}
+    steps:
+      # The scripts of this very commit, which is the tag's.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-macos-aarch64
+          path: ${{ runner.temp }}
+
+      - name: Unpack the unsigned runtime and app
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/unsigned"
+          tar -xf "$RUNNER_TEMP/unsigned-macos-aarch64.tar" -C "$RUNNER_TEMP/unsigned"
+
+      - name: Make a keychain of this run's own from the secrets
+        id: keychain
+        shell: bash
+        env:
+          MACOS_CERT_P12: ${{ secrets.MACOS_CERT_P12 }}
+          MACOS_CERT_PASSWORD: ${{ secrets.MACOS_CERT_PASSWORD }}
+          APPLE_SIGN_IDENTITY: ${{ secrets.APPLE_SIGN_IDENTITY }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: tools/mac/ci_keychain.sh set-up
+
+      # Apple's notary is asked twice and mostly answers in minutes. The limit is below the job's, so
+      # that the keychain is removed after it too.
+      - name: Sign and notarize the runtime, zigame.app and the .dmg
+        if: steps.keychain.outputs.ready == 'true'
+        shell: bash
+        timeout-minutes: 75
+        env:
+          TAG: ${{ needs.release.outputs.tag }}
+        run: |
+          UNSIGNED_APP="$RUNNER_TEMP/unsigned/zigame.app" OUT_DIR="$RUNNER_TEMP/signed" \
+            tools/mac/sign_release.sh "$TAG" "$RUNNER_TEMP/unsigned/zigame"
+
+      - name: Remove the keychain
+        if: always()
+        shell: bash
+        run: tools/mac/ci_keychain.sh remove
+
+      - name: Attach the Mac's files to the release
+        id: attach
+        if: needs.release.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+          READY: ${{ steps.keychain.outputs.ready }}
+        run: |
+          if [ "$READY" = true ]; then
+            tools/ci/release_mac.sh "$TAG" signed "$RUNNER_TEMP/signed"
+          else
+            tools/ci/release_mac.sh "$TAG" unsigned "$RUNNER_TEMP/unsigned/zigame"
+          fi
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pin-macos-aarch64
+          path: ${{ runner.temp }}/pin/macos-aarch64.json
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sums-macos-aarch64
+          path: ${{ runner.temp }}/sums/sums-macos-aarch64.txt
+          if-no-files-found: error
+
+  # The signed download, used as a person uses it, on a Mac without a secret. A signature can stop a
+  # program that ran without one (the hardened runtime forbids what the entitlements do not name),
+  # and the update list would hand it to every installed zigame.
+  try-mac:
+    name: try the signed Mac download
+    needs: [release, mac]
+    if: ${{ !cancelled() && needs.mac.outputs.signed == 'true' }}
+    runs-on: macos-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Download the .dmg and the app
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: >-
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP"
+          --pattern zigame-macos-aarch64.dmg --pattern zigame-macos-aarch64.app.tar.gz
+
+      - name: Open the .dmg, start zigame from it, and make and play a game
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          hdiutil attach -nobrowse -readonly -mountpoint "$RUNNER_TEMP/dmg" zigame-macos-aarch64.dmg
+          ZIGAME="$RUNNER_TEMP/dmg/zigame.app/Contents/MacOS/zigame"
+          "$ZIGAME" --version
+          "$ZIGAME" new "$RUNNER_TEMP/smoke" --template platformer --name Smoke
+          "$ZIGAME" build "$RUNNER_TEMP/smoke" --out "$RUNNER_TEMP/smoke-dist"
+          "$RUNNER_TEMP/smoke-dist/Smoke/Smoke" --headless --seconds 2
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          # The app that an installed zigame replaces itself with.
+          tar -xzf zigame-macos-aarch64.app.tar.gz
+          spctl -a -vv -t exec zigame.app
+          zigame.app/Contents/MacOS/zigame --version
+
+  # A trial has no certificate and signs nothing, so this is where it shows that the signing keychain
+  # still works on GitHub's Macs: made from a certificate of the moment, used by codesign, removed.
+  rehearsal:
+    name: rehearse the Mac's signing keychain
+    needs: release
+    if: needs.release.outputs.publish != 'true'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.ref }}
+
+      - name: Make it, sign with it, remove it
+        shell: bash
+        run: tools/mac/ci_keychain_rehearsal.sh
 
   # The browser module (docs/WEB.md -> "The browser module in a release"):
   # `zigame build --web` ships it beside the page, and a downloaded editor has
@@ -525,7 +776,7 @@ jobs:
   msi:
     name: Windows installer
     needs: [release, runtime]
-    if: always() && needs.release.outputs.publish == 'true'
+    if: always() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -550,10 +801,18 @@ jobs:
           tools/release/make_msi.sh "$RUNNER_TEMP/zigame-windows-x86_64.zip" "$VERSION" "$RUNNER_TEMP/msi"
           tools/release/check_msi.sh "$RUNNER_TEMP/msi/zigame-windows-x86_64.msi" "$VERSION"
           gh release upload "$TAG" "$RUNNER_TEMP/msi/zigame-windows-x86_64.msi" --repo "$GITHUB_REPOSITORY" --clobber
+          (cd "$RUNNER_TEMP/msi" && sha256sum zigame-windows-x86_64.msi) > "$RUNNER_TEMP/sums-msi.txt"
+
+      # As the runtime job does for its files, for the update list.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sums-msi
+          path: ${{ runner.temp }}/sums-msi.txt
+          if-no-files-found: ignore
 
   pin:
     name: runtimes.json
-    needs: [release, runtime, web]
+    needs: [release, runtime, web, mac]
     # Whatever built: a platform that failed is simply not pinned.
     if: always() && needs.release.result == 'success'
     runs-on: ubuntu-latest
@@ -585,17 +844,29 @@ jobs:
           FRAGMENTS=(pin/*.json)
           # No platform built: an empty pin, never jq waiting on stdin.
           [ ${#FRAGMENTS[@]} -gt 0 ] || FRAGMENTS=(/dev/null)
+          # An entry is of a file on the release, byte for byte. A job that was run again can have
+          # replaced its file and then failed, and its entry from the first time is still here.
+          echo null > attached.json
+          if [ "$PUBLISH" = true ]; then
+            gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets -q '[.assets[] | {name, size, digest}]' > attached.json
+          fi
+          jq -n --slurpfile attached attached.json '
+            def there: . as $file | $attached[0] == null or any($attached[0][];
+              .name == $file.asset and .size == $file.size and (.digest == null or .digest == "sha256:" + $file.sha256));
+            [inputs] | { there: map(select(there)), gone: map(select(there | not) | .asset) }
+          ' "${FRAGMENTS[@]}" > entries.json
+          GONE="$(jq -r '.gone | join(", ")' entries.json)"
           # The browser module's fragment (target "web") and the engine archive's
           # ("web_archive") are top-level entries of those names, beside "targets"
           # (src/package/runtimes.zig).
-          jq -n --arg engine "$ENGINE" --arg release "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" --arg base "$BASE" '
-            [inputs] as $all
+          jq --arg engine "$ENGINE" --arg release "https://github.com/$GITHUB_REPOSITORY/releases/tag/$TAG" --arg base "$BASE" '
+            .there as $all
             | def entry: { url: ($base + "/" + .asset), size: .size, sha256: .sha256 };
               def top($key): [$all[] | select(.target == $key)] | if length > 0 then { ($key): (.[0] | entry) } else {} end;
               { zigame_runtimes: 1, engine: $engine, release: $release,
                 targets: (reduce ($all[] | select(.target != "web" and .target != "web_archive")) as $f ({}; .[$f.target] = ($f | entry))) }
             + top("web") + top("web_archive")
-          ' "${FRAGMENTS[@]}" > runtimes.json
+          ' entries.json > runtimes.json
           cat runtimes.json
           for target in windows-x86_64 linux-x86_64 macos-aarch64; do
             jq -e --arg t "$target" '.targets[$t]' runtimes.json >/dev/null \
@@ -608,3 +879,82 @@ jobs:
           # A trial has put the pin together; it attaches nothing.
           [ "$PUBLISH" = true ] || exit 0
           gh release upload "$TAG" runtimes.json --repo "$GITHUB_REPOSITORY" --clobber
+          if [ -n "$GONE" ]; then
+            echo "::error::$TAG does not have $GONE as this run made it, so runtimes.json leaves it out. Run what failed again: gh run rerun $GITHUB_RUN_ID --failed --repo $GITHUB_REPOSITORY"; exit 1
+          fi
+
+  # The list an installed zigame updates itself from, signed last, once everything it names is
+  # attached. This job sees one secret, the list's key, and never Apple's. The key is also the one
+  # secret that a program of ours sees: this release's own Linux zigame writes the list, after its
+  # SHA-256 was found to be the one runtimes.json pins (tools/ci/release_list.sh says what is
+  # checked, and why these are three steps). Without the key, one notice and no list.
+  update:
+    name: zigame-update.json
+    needs: [release, runtime, msi, mac, try-mac, pin]
+    if: >-
+      ${{ !cancelled() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
+      && needs.release.outputs.from_tag == 'true' && needs.pin.result == 'success'
+      && contains(fromJSON('["success", "skipped"]'), needs.try-mac.result) }}
+    # The machine that built this zigame, and has tried it.
+    runs-on: ubuntu-22.04
+    environment: release
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: sums-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/update/sums
+
+      - name: Gather the downloads the list names, and check each
+        id: gather
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+          HAS_KEY: ${{ secrets.ZIGAME_UPDATE_KEY != '' }}
+          MAC_SIGNED: ${{ needs.mac.outputs.signed }}
+        run: tools/ci/release_list.sh gather "$TAG"
+
+      - name: Let this release's zigame write and sign the list
+        if: steps.gather.outputs.ready == 'true'
+        shell: bash
+        env:
+          ZIGAME_UPDATE_KEY: ${{ secrets.ZIGAME_UPDATE_KEY }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: tools/ci/release_list.sh sign "$TAG"
+
+      - name: Attach the list, and point channel-pre at a pre-release
+        if: steps.gather.outputs.ready == 'true' && needs.release.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+        run: tools/ci/release_list.sh attach "$TAG"
+
+  # For the person who made the tag: what the release holds, what it lacks and why, and what is left
+  # to do by hand. On the run's page, whatever failed.
+  summary:
+    name: what is attached
+    needs: [release, web, runtime, mac, try-mac, msi, pin, update]
+    if: always() && needs.release.result == 'success' && needs.release.outputs.publish == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release.outputs.ref }}
+
+      - name: Say what is attached and what is left to do
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release.outputs.tag }}
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          # The script is the tag's own, and an older tag has none.
+          if [ -f tools/ci/release_summary.sh ]; then bash tools/ci/release_summary.sh "$TAG" | tee -a "$GITHUB_STEP_SUMMARY"; fi
