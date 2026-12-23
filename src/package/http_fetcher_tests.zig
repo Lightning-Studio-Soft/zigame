@@ -161,7 +161,8 @@ test "the list of versions has three seconds, however its bytes come" {
     const thread = try std.Thread.spawn(.{}, SlowServer.serve, .{&server});
     defer server.stop(thread);
     var buffer: [64]u8 = undefined;
-    var sink: std.Io.Writer.Discarding = .init(&.{});
+    var sink_buffer: [1024]u8 = undefined;
+    var sink: std.Io.Writer.Discarding = .init(&sink_buffer);
     try std.testing.expectError(error.Timeout, game.http.fetcher().fetch(try server.url(&buffer), &sink.writer));
     try std.testing.expectEqual(3_000, update.HttpFetcher.forGame(allocator, io).budget_ms);
 }

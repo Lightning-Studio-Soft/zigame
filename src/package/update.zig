@@ -628,7 +628,7 @@ pub const HttpFetcher = struct {
             .{ .override = std.fmt.bufPrint(&authorization_buffer, "Bearer {s}", .{token}) catch return FetchError.BadUrl }
         else
             .default;
-        const result = client.fetch(.{
+        const status = exchange(&client, .{
             .location = .{ .url = call.url },
             .method = call.method,
             .payload = call.body,
@@ -650,7 +650,44 @@ pub const HttpFetcher = struct {
                 return FetchError.FetchFailed;
             },
         };
-        return @backingInt(result.status);
+        return @backingInt(status);
+    }
+
+    /// What `std.http.Client.fetch` does with these `options`. That ends the
+    /// program when a body stops in the middle, given up here or cut off by the
+    /// line: it asks for the reason, and only a chunked body has one.
+    fn exchange(client: *std.http.Client, options: std.http.Client.FetchOptions) !std.http.Status {
+        const uri = try std.Uri.parse(options.location.url);
+        var call = try client.request(options.method.?, uri, .{
+            .redirect_behavior = options.redirect_behavior orelse if (options.payload == null) .init(3) else .unhandled,
+            .headers = options.headers,
+        });
+        defer call.deinit();
+        if (options.payload) |payload| {
+            call.transfer_encoding = .{ .content_length = payload.len };
+            var body = try call.sendBodyUnflushed(&.{});
+            try body.writer.writeAll(payload);
+            try body.end();
+            try call.connection.?.flush();
+        } else try call.sendBodiless();
+
+        var redirect_buffer: [8 * 1024]u8 = undefined;
+        var response = try call.receiveHead(&redirect_buffer);
+        const window = try client.allocator.alloc(u8, switch (response.head.content_encoding) {
+            .identity => 0,
+            .zstd => std.compress.zstd.default_window_len,
+            .deflate, .gzip => std.compress.flate.max_window_len,
+            .compress => return error.UnsupportedCompressionMethod,
+        });
+        defer client.allocator.free(window);
+        var transfer_buffer: [64]u8 = undefined;
+        var decompress: std.http.Decompress = undefined;
+        const body = response.readerDecompressing(&transfer_buffer, &decompress, window);
+        _ = body.streamRemaining(options.response_writer.?) catch |err| switch (err) {
+            error.ReadFailed => return response.bodyErr() orelse error.ReadFailed,
+            error.WriteFailed => return error.WriteFailed,
+        };
+        return response.head.status;
     }
 
     /// Which side of the budget race answered first.
@@ -711,7 +748,7 @@ pub const HttpFetcher = struct {
     fn request(self: *HttpFetcher, url: []const u8, sink: *std.Io.Writer) FetchError!void {
         var client: std.http.Client = .{ .allocator = self.allocator, .io = self.io };
         defer client.deinit();
-        const result = client.fetch(.{
+        const status = exchange(&client, .{
             .location = .{ .url = url },
             .method = .GET,
             .response_writer = sink,
@@ -724,15 +761,15 @@ pub const HttpFetcher = struct {
             error.OutOfMemory => return FetchError.OutOfMemory,
             error.WriteFailed => return FetchError.WriteFailed,
             // `UnexpectedUriComponent` existed on an older pin; this one's
-            // `std.http.Client.fetch` reaches a bad URL through these two.
+            // `std.Uri.parse` reaches a bad URL through these two.
             error.InvalidFormat, error.InvalidPort => return FetchError.BadUrl,
             else => {
                 log.warn("{s}: {s}", .{ url, @errorName(err) });
                 return FetchError.FetchFailed;
             },
         };
-        if (result.status != .ok) {
-            log.warn("{s}: HTTP {d}", .{ url, @backingInt(result.status) });
+        if (status != .ok) {
+            log.warn("{s}: HTTP {d}", .{ url, @backingInt(status) });
             return FetchError.FetchFailed;
         }
     }
