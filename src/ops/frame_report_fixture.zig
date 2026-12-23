@@ -65,6 +65,9 @@ pub const Card = struct {
     /// What the first pictures it draws take longer, one each: their shaders
     /// are made, their textures are sent, and the card was asleep.
     cold_ns: []const u64 = &.{},
+    /// What the first picture takes less than the ones after it: it has no
+    /// frames before it to be rebuilt from.
+    no_past_ns: u64 = 0,
     /// Other programs on the processor: how long making each picture stands in
     /// line for it, and how many share it with the game's Lua (that takes so
     /// many times as long). What that was so far, but for the Lua.
@@ -185,6 +188,7 @@ pub const Card = struct {
         main_ns *= slowed;
         if (self.others_ns.len != 0) main_ns += self.others_ns[self.pictures % self.others_ns.len];
         if (self.pictures <= self.cold_ns.len) main_ns += self.cold_ns[self.pictures - 1];
+        if (self.pictures == 1) main_ns -= self.no_past_ns;
         self.frame.add(.of("main"), main_ns, 0);
         total_ns += main_ns;
         for (0..self.small_passes) |index| {

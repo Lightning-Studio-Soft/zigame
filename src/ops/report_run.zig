@@ -176,7 +176,9 @@ pub const Run = struct {
 /// **The quickest of a few pictures of the moment a game is at.** The first
 /// are drawn cold: shaders are made for them, textures and models are sent,
 /// and the graphics card wakes up; and another program can only make one take
-/// longer. So they are drawn until they stop getting quicker. Null where the
+/// longer. So they are drawn until they stop getting quicker. The first does
+/// not count: a picture rebuilt from the frames before it (`rendering.resolution`)
+/// has none yet, and is quicker than any the window shows. Null where the
 /// graphics card times none.
 pub fn quickestPicture(session: *Session, renderer: ops_mod.Renderer, width: u32, height: u32) anyerror!?harness.gpu_timings.Frame {
     const clock = session.perfClock();
@@ -189,12 +191,12 @@ pub fn quickestPicture(session: *Session, renderer: ops_mod.Renderer, width: u32
         const stats = try renderer.renderFrame(session, width, height);
         drawn += 1;
         alike += 1;
-        if (stats.gpu) |frame| {
+        if (stats.gpu) |frame| if (drawn > 1) {
             const held_ns = if (quickest) |*held| held.span_ns orelse std.math.maxInt(u64) else std.math.maxInt(u64);
             const ns = frame.span_ns orelse std.math.maxInt(u64);
             if (ns < held_ns - held_ns / 20) alike = 0;
             if (quickest == null or ns < held_ns) quickest = frame.*;
-        }
+        };
         const spent = spanOf(began, clock.now());
         if (drawn < least_pictures) continue;
         if (stats.gpu == null or spent >= longest_ns) return quickest;

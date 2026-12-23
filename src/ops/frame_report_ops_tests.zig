@@ -510,6 +510,21 @@ test "asked once, right after the start, a fast game is fast: its first step and
     }
 }
 
+test "as it plays, the first picture timed is no measure of a game whose pictures are rebuilt from the frames before them" {
+    var fixture = try Fixture.init();
+    defer fixture.deinit();
+    const session = fixture.session;
+    _ = try fixture.spawn("Crate", "{\"Transform\":{},\"MeshRenderer\":{\"mesh\":\"cube\",\"material\":\"gold\"}}");
+    fixture.card.session = session;
+    fixture.card.no_past_ns = 300 * std.time.ns_per_us;
+    try session.ops().setPlayState(.playing);
+    try session.ops().step(30);
+    const answer = try session.ops().perfReport(allocator, .{});
+    defer answer.deinit();
+    // The crate, and the sun's one picture of its shadow.
+    try testing.expectApproxEqAbs(1.35, answer.report.gpu_ms.?, 0.001);
+}
+
 test "as it plays, one long frame is a stutter and does not make the game slow" {
     var fixture = try Fixture.init();
     defer fixture.deinit();
