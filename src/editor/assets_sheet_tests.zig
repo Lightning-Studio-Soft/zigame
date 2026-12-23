@@ -1,5 +1,11 @@
 const std = @import("std");
 const assets_sheet = @import("assets_sheet.zig");
+const preview_pane = @import("preview_pane.zig");
+const ops_mod = @import("../ops/ops.zig");
+const program_path = @import("../util/program_path.zig");
+
+const Project = ops_mod.Project;
+const Session = ops_mod.Session;
 
 const Row = assets_sheet.Row;
 
@@ -93,7 +99,6 @@ test "the sheet's filter text is what was typed, trimmed" {
 
 test "a row says where its file is named, and says maybe where a name is only put together" {
     const allocator = std.testing.allocator;
-    const ops_mod = @import("../ops/ops.zig");
     const ui_dump = @import("ui_dump.zig");
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
@@ -130,9 +135,81 @@ test "a row says where its file is named, and says maybe where a name is only pu
     }
 }
 
+/// A project with a sound in it that nothing plays, added since its last version.
+const Unused = struct {
+    tmp: std.testing.TmpDir,
+    root: []u8,
+    session: *Session,
+
+    const sound = "assets/sounds/hum.wav";
+    const bytes = "RIFF, more or less";
+
+    fn init(git: bool) !Unused {
+        const allocator = std.testing.allocator;
+        var tmp = std.testing.tmpDir(.{});
+        errdefer tmp.cleanup();
+        const dir = try tmp.dir.realPathFileAlloc(std.testing.io, ".", allocator);
+        defer allocator.free(dir);
+        const root = try std.fs.path.join(allocator, &.{ dir, "proj" });
+        errdefer allocator.free(root);
+        var project = try Project.createWithOptions(allocator, root, "empty", "proj", .{ .git = git });
+        project.deinit();
+        const session = try Session.open(allocator, std.testing.io, root);
+        errdefer session.deinit();
+        try session.loadDefaultScene();
+        const self: Unused = .{ .tmp = tmp, .root = root, .session = session };
+        try self.tmp.dir.createDirPath(std.testing.io, "proj/assets/sounds");
+        try self.tmp.dir.writeFile(std.testing.io, .{ .sub_path = "proj/" ++ sound, .data = bytes });
+        return self;
+    }
+
+    fn deinit(self: *Unused) void {
+        self.session.deinit();
+        std.testing.allocator.free(self.root);
+        self.tmp.cleanup();
+    }
+
+    fn has(self: *const Unused) bool {
+        self.tmp.dir.access(std.testing.io, "proj/" ++ sound, .{}) catch return false;
+        return true;
+    }
+};
+
+test "Delete unused saves a version first: a file that was in none is brought back by Undo" {
+    const allocator = std.testing.allocator;
+    if (try program_path.find(allocator, std.testing.io, "git")) |git| allocator.free(git) else return error.SkipZigTest;
+    var project: Unused = try .init(true);
+    defer project.deinit();
+    var sheet: assets_sheet.AssetsSheet = .{};
+    defer sheet.deinit();
+    sheet.show(project.session, allocator, "unused");
+    try std.testing.expectEqual(1, sheet.deleteUnused(project.session, allocator));
+    try std.testing.expect(!project.has());
+    // What the pane does with it.
+    preview_pane.commitDirectEdit(project.session, allocator, "Deleted 1 unused asset(s)");
+
+    const undone = try project.session.undoLastCheckpoint(allocator);
+    defer Session.freeUndoResult(allocator, undone);
+    try std.testing.expectEqualStrings("Deleted 1 unused asset(s)", undone.caption());
+    const back = try project.tmp.dir.readFileAlloc(std.testing.io, "proj/" ++ Unused.sound, allocator, .limited(1024));
+    defer allocator.free(back);
+    try std.testing.expectEqualStrings(Unused.bytes, back);
+}
+
+test "Delete unused deletes nothing where no version can be saved" {
+    const allocator = std.testing.allocator;
+    var project: Unused = try .init(false);
+    defer project.deinit();
+    var sheet: assets_sheet.AssetsSheet = .{};
+    defer sheet.deinit();
+    sheet.show(project.session, allocator, "unused");
+    try std.testing.expectEqual(0, sheet.deleteUnused(project.session, allocator));
+    try std.testing.expect(project.has());
+    try std.testing.expectEqualStrings("Nothing was deleted: no version could be saved first", sheet.notice_text());
+}
+
 test "Re-import is exactly what a hot reload does: the mixer rebuilds a sound playing the file too" {
     const allocator = std.testing.allocator;
-    const ops_mod = @import("../ops/ops.zig");
     var tmp = std.testing.tmpDir(.{});
     defer tmp.cleanup();
     var buffer: [std.Io.Dir.max_path_bytes]u8 = undefined;

@@ -1210,16 +1210,17 @@ tables in `data/` and of `assets/` itself (materials, state graphs, movesets), p
 `MeshRenderer.material`, the four `Material` texture slots, `Sprite.texture`,
 `Tilemap.tileset`, `Tilemap.map`, `AudioSource.clip`, a theme's font and any
 component added after it was written — with no list of field names to keep in step.
-Lua and the native code in `src/` are scanned as text: a script that mentions the
-path in a string counts as a user, which is what keeps `zigame asset rm` from
-deleting a sound the game plays. A file's whole name counts whatever a line puts beside
-it: `"loading " .. "assets/hop1.wav"`, a list of files joined with `";"`, an argument of
-`string.format`, a rich text's `<img src=assets/key.png>`; and in Lua's `[[…]]` as in quotes.
+The Lua of every folder and the native code in `src/` are scanned as text: a script
+that mentions the path in a string counts as a user, which is what keeps `zigame asset
+rm` from deleting a sound the game plays. A file's whole name counts whatever a line puts
+beside it: `"loading " .. "assets/hop1.wav"`, a list of files joined with `";"`, an argument
+of `string.format`, a rich text's `<img src=assets/key.png>`; and in Lua's `[[…]]` as in quotes.
 
 **A name put together fits every file it can be** (`assets/built_names.zig`):
-`"assets/hop" .. n .. ".wav"` fits `assets/hop1.wav` and `assets/hop2.wav`, and so does a
-table's `hop{n}` beside a script that adds the folder. Such a file is told as **"may be
-used"**, with the line that says so: a single `"assets/" .. file` fits every asset there is.
+`"assets/hop" .. n .. ".wav"` fits `assets/hop1.wav` and `assets/hop2.wav`, a table's
+`hop{n}` beside a script that adds the folder does too, and `path:gsub("%.png$", "_n.png")`
+fits every file with `_n.png` in its name. Such a file is told as **"may be used"**, with the
+line that says so: a single `"assets/" .. file` fits every asset there is.
 A text that a path is compared with or searched for, `path:sub(1, 7) == "assets/"` or
 `path:find("assets/")`, has no file in mind, and counts only when it is a whole name.
 
@@ -1227,7 +1228,8 @@ A text that a path is compared with or searched for, `path:sub(1, 7) == "assets/
 (`project/mentions.zig`): the keys of a table, `data/*.csv`, a list in a text file, a name in
 other capitals (the same file, on a disk that ignores them). A file whose whole name stands
 there may be used too, unless another folder is written before it. So may all that is left
-when a file or folder of the project cannot be read.
+when a file or folder of the project cannot be read, and a licence as long as a file is there
+that it can be about, in its folder or below.
 
 **A model's own files count too**: every `.gltf` and `.glb`
 under `assets/` is read for the buffers and images it names (a GLB's JSON chunk
@@ -1237,7 +1239,8 @@ GLB of the kit and by no scene, and `/assets` → Delete unused used to offer it
 
 A count of 0 is an unused asset. `zigame asset <dir> rm <path>` deletes it (and
 its sidecar). One that is used, or may be, it refuses, says where, and tells you to pass
-`--force`. `/assets` → Delete unused takes those with a count of 0 alone.
+`--force`. `/assets` → Delete unused takes those with a count of 0 alone. A name that is made
+in a way this cannot follow is still called unused.
 That is why the scan reports running out of memory instead of skipping the file
 it could not read into memory: a short count is a used file called unused
 (`src/assets/out_of_memory_tests.zig` fails every allocation of the scan, the
@@ -1480,8 +1483,9 @@ kind's icon, the file's name, its folder, its size, how many files use it, and a
 
 - **click a row** → select every entity that names that file and close. The scan
   is generic (every string field of every component), like the where-used count;
-- **Delete unused** → a confirmation card, then `ops.removeAsset` per unused
-  file. The op refuses a file that gained a user in between, and the sheet says
+- **Delete unused** → a confirmation card, then a version, then `ops.removeAsset`
+  per unused file, so Undo brings them back; where no version can be saved, nothing is
+  deleted. The op refuses a file that gained a user in between, and the sheet says
   how many it could not delete;
 - **Reveal** → the platform's file manager, on the current row;
 - **Re-import** → exactly what a hot reload does, through the same door
