@@ -155,6 +155,36 @@ test "upgrade compare: a scene the new engine cannot draw, a screen whose widget
     try expectEqual(upgrade.Kind.memory, report.differences[2].kind);
 }
 
+test "upgrade compare: a widget whose name the older engine had let go of is the same widget" {
+    var arena_state: std.heap.ArenaAllocator = .init(allocator);
+    defer arena_state.deinit();
+    const arena = arena_state.allocator();
+    // What 1.0.0 can answer for the value of a settings row: its name was read after its memory moved.
+    const lost: []const upgrade.Widget = &.{
+        .{ .entity = 7, .kind = "Button", .name = "\x00\x00\x00\x00\x00\x00.value", .x = 10, .y = 10, .width = 100, .height = 20, .text = "100%" },
+        .{ .entity = 8, .kind = "Button", .name = "\xaa\xaa\xaa.value", .x = 10, .y = 40, .width = 100, .height = 20 },
+    };
+    const right: []const upgrade.Widget = &.{
+        .{ .entity = 7, .kind = "Button", .name = "Master.value", .x = 10, .y = 10, .width = 100, .height = 20, .text = "100%" },
+        .{ .entity = 8, .kind = "Button", .name = "Music.value", .x = 10, .y = 40, .width = 100, .height = 20 },
+    };
+    const old: upgrade.Record = .{ .engine = "1.0.0", .screens = &.{.{ .name = "options", .widgets = lost }} };
+    const new: upgrade.Record = .{ .engine = "1.1.0", .screens = &.{.{ .name = "options", .widgets = right }} };
+    const same = try upgrade.compare(arena, io, "1.0.0", old, new, .{});
+    try expectEqual(1, same.compared.screens);
+    try expectEqual(0, same.differences.len);
+
+    // It is still looked at: where it stands, what it says and what it is. No zero byte reaches a person.
+    const moved: []const upgrade.Widget = &.{
+        .{ .entity = 7, .kind = "Button", .name = "Master.value", .x = 10, .y = 40, .width = 100, .height = 20, .text = "80%" },
+        .{ .entity = 8, .kind = "Text", .name = "Music.value", .x = 10, .y = 40, .width = 100, .height = 20 },
+    };
+    const other: upgrade.Record = .{ .engine = "1.1.0", .screens = &.{.{ .name = "options", .widgets = moved }} };
+    const report = try upgrade.compare(arena, io, "1.0.0", old, other, .{});
+    try expectEqual(1, report.differences.len);
+    try expectEqualStrings("1 widget moved or resized, Button the most, by 30 px; 1 gone; 1 new; Button reads differently", report.differences[0].what);
+}
+
 test "upgrade compare: one-sided, the new side's failures and a replay off its recording are still named" {
     var arena_state: std.heap.ArenaAllocator = .init(allocator);
     defer arena_state.deinit();

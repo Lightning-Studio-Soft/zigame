@@ -521,14 +521,23 @@ fn screenOf(screens: []const Screen, name: []const u8) ?Screen {
     return null;
 }
 
-/// The same widget on the other side: the same entity and name.
+/// The same widget on the other side: the same entity and name. An older engine can answer a name it
+/// had already let go of (1.0.0 does for the value of a settings row), and bytes that are no words say
+/// nothing: there the entity and what it is have to do.
 fn widgetOf(widgets: []const Widget, wanted: Widget) ?Widget {
-    for (widgets) |widget| if (widget.entity == wanted.entity and std.mem.eql(u8, widget.name, wanted.name)) return widget;
+    const named = isWords(wanted.name);
+    for (widgets) |widget| if (widget.entity == wanted.entity and std.mem.eql(u8, if (named) widget.name else widget.kind, if (named) wanted.name else wanted.kind)) return widget;
     return null;
 }
 
+/// Whether a name is characters a person could have typed.
+fn isWords(name: []const u8) bool {
+    for (name) |byte| if (std.ascii.isControl(byte)) return false;
+    return std.unicode.utf8ValidateSlice(name);
+}
+
 fn widgetLabel(widget: Widget) []const u8 {
-    if (widget.name.len > 0) return widget.name;
+    if (widget.name.len > 0 and isWords(widget.name)) return widget.name;
     if (widget.kind.len > 0) return widget.kind;
     return "a widget";
 }
