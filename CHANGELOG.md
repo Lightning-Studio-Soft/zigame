@@ -103,6 +103,20 @@ running on zigame 1.0.0 until you upgrade it.
 - A save made after a load reads back the same: a load matches a saved entity only by its own key. <!-- 8b7aa56 -->
 - An entity at a far id costs memory for its own page, not for every id below it. <!-- 7689e6a -->
 
+## [1.0.2] - 2026-12-23
+
+### Fixed
+
+- **"Delete unused" keeps the files your game uses:** `/assets` → Delete unused, and `zigame asset rm`, called a file unused when only a screen, a theme, a moveset, a state graph, a table in `data/`, a package or native code named it, or when a script puts its name together from parts, and deleted it. A file stays now when its name is anywhere in the project's files, when a script can put its name together, and when it is a Blender file, or the licence or README of files that are there. A name that is made in a way zigame can't follow is still called unused, so look through the list before you delete.
+- **"Delete unused" saves a version first:** it saved one only afterwards, so a file that was in no version yet was gone for good. Undo brings the files back now, and a file that no version holds, because `.gitignore` leaves it out, stays where it is. What 1.0.0 or 1.0.1 deleted is in the project's history when a version was saved while the file was there.
+- **A game that is a folder takes its updates:** one built with `--update` and without `--single-file` refused every new version, because of the licences beside it. If your players have the game as one file, go on building with `--single-file`: a copy made with 1.0.0 or 1.0.1 takes a folder too, and its `game/` replaces anything else of that name beside the copy.
+- **An update may take as long as it needs to download:** a game gave up after three seconds, however large the file was. It gives up now when nothing comes for 30 seconds, and has to stay open until the download is done. Copies of a game that you built with 1.0.0 or 1.0.1 still have the three seconds, for their next version too.
+- **An update that is stopped half-way is finished at the next start:** on Windows, a game that is a folder and was started a second time during its update got the new launcher and kept the old game. And a version that can't be put in place yet is no longer downloaded again at every start.
+- **The start that puts an update in place plays the new version with its own engine:** the old engine went on until the start after it. In copies of a game that you built with 1.0.0 or 1.0.1 it still does, for their next version.
+- **A Mac app no longer tries to update itself:** one made with `--mac-app` and `--update` would now have put the new version into the app, which ends its signature. A new version of an app is a new download, as `/publish` always made it. An app made with 1.0.0 or 1.0.1 still puts your next version into itself.
+- **`zigame.require` takes the longest name it allows:** a module's name of 117 to 120 letters wrote past the end of a buffer.
+- **A model reads only files in its own folder:** a file name encoded twice (`%252e%252e/x`) passed the check and opened a file one folder up.
+
 ## [1.0.1] - 2026-12-22
 
 ### Fixed
@@ -293,5 +307,6 @@ by area.
 [1.1.0-rc.3]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.2...v1.1.0-rc.3
 [1.1.0-rc.2]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.1.0-rc.1...v1.1.0-rc.2
 [1.1.0-rc.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.1.0-rc.1
+[1.0.2]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.1...v1.0.2
 [1.0.1]: https://github.com/Lightning-Studio-Soft/zigame/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Lightning-Studio-Soft/zigame/releases/tag/v1.0.0
