@@ -154,7 +154,8 @@ test "stop ends a stalled client's read through its socket, when no cancel reach
     defer harness.stop();
     var stalled = try StalledClient.open(harness.server.port());
     defer stalled.close();
-    waitActive(harness.server, 1, "the server to take the stalled client");
+    // Not only taken: a stop that comes before the read begins has nothing to end.
+    DeafGroup.waitHanging(StalledClient.half_request.len, "the server to wait for the rest of the stalled request");
 
     var stopping: Stopper = .{ .server = harness.server };
     try stopping.start();
@@ -291,11 +292,18 @@ const DeafGroup = struct {
     var group: ?*std.Io.Group = null;
     /// No cancel tells anybody, whatever group it is for.
     var every = false;
+    /// The server's reads from a socket that have not returned yet.
+    var reading: std.atomic.Value(u32) = .init(0);
+    /// The bytes those that returned have brought.
+    var brought: std.atomic.Value(usize) = .init(0);
 
     fn init() DeafGroup {
         const vtable = testing.allocator.create(std.Io.VTable) catch @panic("out of memory");
         vtable.* = io.vtable.*;
         vtable.groupCancel = cancelNobody;
+        vtable.operate = countReads;
+        reading.store(0, .release);
+        brought.store(0, .release);
         return .{ .vtable = vtable };
     }
 
@@ -312,6 +320,27 @@ const DeafGroup = struct {
     fn cancelNobody(userdata: ?*anyopaque, asked: *std.Io.Group, token: *anyopaque) void {
         if (asked != group and !every) return io.vtable.groupCancel(userdata, asked, token);
         io.vtable.groupAwait(userdata, asked, token) catch {};
+    }
+
+    fn countReads(userdata: ?*anyopaque, operation: std.Io.Operation) std.Io.Cancelable!std.Io.Operation.Result {
+        if (operation != .net_read) return io.vtable.operate(userdata, operation);
+        _ = reading.fetchAdd(1, .acq_rel);
+        const result = io.vtable.operate(userdata, operation);
+        // In this order, so that who sees the last bytes and then a read sees one that began after them.
+        _ = reading.fetchSub(1, .acq_rel);
+        if (result) |ended| {
+            if (ended.net_read) |bytes| _ = brought.fetchAdd(bytes, .acq_rel) else |_| {}
+        } else |_| {}
+        return result;
+    }
+
+    /// Waits until the server has read `bytes` and hangs in the read after them.
+    fn waitHanging(bytes: usize, what: []const u8) void {
+        var patience: Patience = .start(io, what);
+        while (brought.load(.acquire) < bytes or reading.load(.acquire) == 0) {
+            _ = patience.due();
+            sleepMs(5);
+        }
     }
 };
 
