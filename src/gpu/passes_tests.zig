@@ -2,7 +2,6 @@
 //! pass"): a benched frame names its passes, counts the pixels they shaded,
 //! and costs nothing to a renderer nobody times.
 const std = @import("std");
-const builtin = @import("builtin");
 const wgpu = @import("wgpu");
 const headless = @import("headless.zig");
 const passes = @import("passes.zig");
@@ -63,9 +62,9 @@ test "gpu passes: a rendered bench names each pass, its time and its pixels" {
         try std.testing.expect(pass.best_ms.? <= gpu.ms_per_frame.? * 1.01);
         if (index > 0) try std.testing.expect(gpu.passes[index - 1].ms_per_frame.? >= pass.ms_per_frame.?);
     }
-    // An Apple GPU works on one pass's vertices while it shades another's
-    // pixels, so there they add up to more.
-    if (!builtin.os.tag.isDarwin()) try std.testing.expect(sum <= gpu.ms_per_frame.? * 1.01);
+    // Also on an Apple GPU, which works on one pass's vertices while it shades
+    // another's pixels: what two passes share counts for one of them.
+    try std.testing.expect(sum <= gpu.ms_per_frame.? * 1.01);
 
     // A host's own frame reaches `get_perf` by the door its counts do.
     {
