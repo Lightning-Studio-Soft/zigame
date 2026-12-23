@@ -54,6 +54,9 @@
 //!     window between staging and the next start is somebody else's to write in;
 //!   * one staging run at a time (`.update/stage.lock`), so two copies of the
 //!     game started together cannot `deleteTree` each other's download;
+//!   * one start at a time swaps (`.update/swap.lock`): of two at the same
+//!     moment the second would take a file the first has just moved for a
+//!     refused one, and put the old version's back;
 //!   * everything is written under the executable's own `.update/` folder.
 //!
 //! Testing: everything reaches the network through the `Fetcher` vtable, so the
@@ -133,6 +136,11 @@ pub const staged_stem = "artefact";
 
 /// The in-progress marker inside `dir_name`: one staging run at a time.
 pub const stage_lock_name = "stage.lock";
+
+/// The file inside `dir_name` that a start keeps locked while it swaps. The
+/// file stays, the lock does not: the system lets go of it when a start is
+/// stopped.
+pub const swap_lock_name = "swap.lock";
 
 /// A `stage.lock` older than this was left by a copy that died mid-download;
 /// the next run takes it over rather than never updating again.
@@ -1516,8 +1524,16 @@ pub const Swap = struct {
 /// folder bundle `swapBundle`. Best-effort throughout: a failure logs, leaves
 /// a game that plays, and leaves the marker, so the next start tries again.
 /// Afterwards the process is still the old version's program: the caller starts
-/// the new one (`cli/launched_game.playSwapped`).
+/// the new one (`cli/launched_game.playSwapped`). So it is for a start that
+/// came while another one swapped: it waits, and finds the new version there.
 pub fn applyPendingIn(allocator: Allocator, io: std.Io, exe_dir: []const u8, exe_name: []const u8) Swap {
+    if (!hasMarker(allocator, io, exe_dir)) return .{};
+    const lock = lockSwap(allocator, io, exe_dir);
+    defer if (lock) |file| {
+        file.unlock(io);
+        file.close(io);
+    };
+    if (!hasMarker(allocator, io, exe_dir)) return .{ .swapped = true, .settled = true };
     var parsed = (readPending(allocator, io, exe_dir) catch return .{}) orelse return .{};
     defer parsed.deinit();
     const pending = parsed.value;
@@ -1788,6 +1804,20 @@ fn liesBeside(name: []const u8) bool {
         if (std.mem.eql(u8, name, file)) return true;
     }
     return false;
+}
+
+fn hasMarker(allocator: Allocator, io: std.Io, exe_dir: []const u8) bool {
+    const path = std.fs.path.join(allocator, &.{ exe_dir, dir_name, pending_name }) catch return false;
+    defer allocator.free(path);
+    return exists(io, path);
+}
+
+/// Wait for a start that is swapping, then keep others out. Null where a file
+/// cannot be locked: a game updates there all the same.
+fn lockSwap(allocator: Allocator, io: std.Io, exe_dir: []const u8) ?std.Io.File {
+    const path = std.fs.path.join(allocator, &.{ exe_dir, dir_name, swap_lock_name }) catch return null;
+    defer allocator.free(path);
+    return Dir.cwd().createFile(io, path, .{ .truncate = false, .lock = .exclusive }) catch null;
 }
 
 /// Whether there is no marker any more.
