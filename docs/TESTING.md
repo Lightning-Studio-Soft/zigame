@@ -1268,7 +1268,8 @@ GPU spent is measured apart, on the GPU's own clock, one time per pass:
   scene, and what the processor does before the next part is no work of the GPU's.
 - **On a Mac** a pass's time runs from its first vertex to its last pixel, and an Apple GPU starts
   a pass's vertices while the one before still shades. The time the two share is the earlier one's,
-  so the passes add up to the frame there too, and a small pass behind a big one reads as small.
+  so the passes add up to the frame there too, and a small pass behind a big one reads as small, or
+  as nothing at all.
 - **`best_ms`** is each pass's cheapest frame. ⚠ **A GPU time is only as good as the clock it
   ran at.** A GPU left idle between frames lowers its clock, and another program's load raises
   it again: on a Radeon 8060S the same frame, the same 19.85 M pixels, read 27.2 ms for one

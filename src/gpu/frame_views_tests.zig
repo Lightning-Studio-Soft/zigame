@@ -633,6 +633,8 @@ test "frame views: every kind of draw there is stands in every view, on the pixe
             const apart = if (in_any_order) drawnInOne(taken.numbers, smaller.numbers) else differing(taken.numbers, smaller.numbers);
             errdefer std.debug.print("{d} pixels have another number where the scene is drawn at half the size\n", .{apart});
             try expectEqual(@as(usize, 0), apart);
+            // How often a pixel of a crowd is drawn differs at a few of them.
+            if (in_any_order) try expect(differing(taken.numbers, smaller.numbers) <= drawn / 50);
             if (!there) {
                 try expectEqual(@as(usize, 0), drawn);
                 continue;
