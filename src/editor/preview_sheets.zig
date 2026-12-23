@@ -398,7 +398,10 @@ pub fn drawAssetsSheet(self: *PreviewPane, free: dvui.Rect, scene: ds.GlassScene
         .deleted => |count| {
             if (count == 0) return;
             var buffer: [notice_bytes]u8 = undefined;
-            self.recordDirectEdit(std.fmt.bufPrint(&buffer, "Deleted {d} unused asset(s)", .{count}) catch "Deleted the unused assets");
+            const caption = std.fmt.bufPrint(&buffer, "Deleted {d} unused asset(s)", .{count}) catch "Deleted the unused assets";
+            self.recordDirectEdit(caption);
+            // Stop does not bring files back, so this is a version while playing too.
+            if (self.scene.session.play_state != .stopped) self.checkpoint(caption);
         },
         .reimported => |path| {
             var buffer: [notice_bytes]u8 = undefined;

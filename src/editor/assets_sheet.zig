@@ -25,6 +25,7 @@ const api = @import("../ops/api.zig");
 const layout = @import("layout.zig");
 const theme_dvui = @import("theme_dvui.zig");
 const asset_thumbs = @import("asset_thumbs.zig");
+const history_thumbs = @import("history_thumbs.zig");
 const thumbnail = @import("thumbnail.zig");
 const Session = @import("../ops/ops.zig").Session;
 const blocking_io = @import("../util/blocking_io.zig");
@@ -216,8 +217,8 @@ pub fn kindIconName(kind: api.AssetKind) [:0]const u8 {
 }
 
 /// What the sheet asks the preview pane to do after a frame. The sheet owns no
-/// selection and makes no checkpoint; both belong to the pane, which is where
-/// every other direct edit is recorded.
+/// selection and makes no checkpoint of what it did; both belong to the pane,
+/// which is where every other direct edit is recorded.
 pub const Outcome = union(enum) {
     /// Nothing happened this frame.
     none,
@@ -323,8 +324,10 @@ pub const AssetsSheet = struct {
 
     /// **Delete every unused file**, through the same `removeAsset` op the CLI
     /// calls — which refuses a used one, so a file that gained a user between
-    /// the list and the click is kept and counted, not forced.
+    /// the list and the click is kept and counted, not forced. A version is
+    /// saved first, and without one nothing is deleted.
     pub fn deleteUnused(self: *AssetsSheet, session: *Session, allocator: Allocator) u32 {
+        if (unusedCount(self.visible()) != 0 and !self.saveVersion(session, allocator)) return 0;
         var deleted: u32 = 0;
         var refused: u32 = 0;
         // Over a COPY of the paths, because the op invalidates nothing here but
@@ -353,6 +356,22 @@ pub const AssetsSheet = struct {
             self.setNotice(std.fmt.bufPrint(&buffer, "Deleted {d} unused file(s)", .{deleted}) catch "Deleted them");
         }
         return deleted;
+    }
+
+    /// A file that was added since the last version is in none, and would be
+    /// gone for good.
+    fn saveVersion(self: *AssetsSheet, session: *Session, allocator: Allocator) bool {
+        const saved = session.ops().checkpoint(allocator, .{
+            .summary = "Before deleting the unused assets",
+            .kind = .direct_edit,
+        }) catch |err| {
+            log.warn("nothing is deleted without a version: {s}", .{@errorName(err)});
+            self.setNotice("Nothing was deleted: no version could be saved first");
+            return false;
+        };
+        defer Session.freeCheckpointResult(allocator, saved);
+        history_thumbs.capture(session, allocator, saved.commit);
+        return true;
     }
 
     /// **Re-import**: drop what the engine derived from this file — the
@@ -817,7 +836,7 @@ pub const AssetsSheet = struct {
         var question_buffer: [128]u8 = undefined;
         const question = std.fmt.bufPrint(
             &question_buffer,
-            "Delete {d} file(s) that nothing points at? The files leave the folder; Undo does not bring them back.",
+            "Delete {d} file(s) that nothing points at? A version is saved first, so Undo brings them back.",
             .{unused},
         ) catch "Delete the unused files?";
         dvui.labelNoFmt(@src(), question, .{}, .{

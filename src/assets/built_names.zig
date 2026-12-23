@@ -299,9 +299,19 @@ fn isSearch(before: []const u8) bool {
 fn callAt(before: []const u8) ?struct { name: []const u8, from: usize } {
     const skipped = before.len -| near_call;
     const near = before[skipped..];
-    var at = std.mem.trimEnd(u8, near, " \t").len;
-    // `path:find "assets/"` has no brackets.
-    if (at != 0 and !isNameByte(near[at - 1])) {
+    var at = near.len;
+    while (true) {
+        // `path:find "assets/"` has no brackets.
+        const end = std.mem.trimEnd(u8, near[0..at], " \t").len;
+        var start = end;
+        while (start != 0 and isNameByte(near[start - 1])) start -= 1;
+        const called = near[start..end];
+        const joins = for ([_][]const u8{ "and", "or", "not", "orelse", "else" }) |word| {
+            if (std.mem.eql(u8, called, word)) break true;
+        } else called.len == 0;
+        if (!joins) return .{ .name = called, .from = skipped + end };
+        // Out of the brackets it is in. Some are there for their own sake.
+        at = start;
         var closed: usize = 0;
         at = while (at != 0) {
             at -= 1;
@@ -314,10 +324,6 @@ fn callAt(before: []const u8) ?struct { name: []const u8, from: usize } {
             }
         } else return null;
     }
-    const end = std.mem.trimEnd(u8, near[0..at], " \t").len;
-    var start = end;
-    while (start != 0 and isNameByte(near[start - 1])) start -= 1;
-    return .{ .name = near[start..end], .from = skipped + end };
 }
 
 fn isNameByte(byte: u8) bool {

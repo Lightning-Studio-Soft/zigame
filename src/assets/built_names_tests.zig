@@ -91,6 +91,8 @@ test "built names: what a call puts in the place of another text can be a part o
         .{ .line = "path:gsub(\"(%.%a+)$\", \"_n%1\")", .patterns = &.{ null, "*_n*" } },
         .{ .line = "path:gsub(\"%w+\", { hero = \"boss\" })", .patterns = &.{ null, "*boss*" } },
         .{ .line = "path:gsub(\"hero\", (\"boss\" .. rank))", .patterns = &.{ null, "*boss*" } },
+        .{ .line = "path:gsub(\"hero\", last and \"boss\" or (\"foe\" .. rank))", .patterns = &.{ null, "*boss*", "*foe*" } },
+        .{ .line = "play(path:gsub(\"hero\", kind) or \"assets/a.wav\")", .patterns = &.{ null, null } },
         .{ .line = "string.gsub(path, \"diffuse\", \"normal\")", .patterns = &.{ "*diffuse*", "*normal*" } },
         .{ .line = "std.mem.replaceOwned(u8, gpa, path, \"diffuse\", \"normal\")", .patterns = &.{ "*diffuse*", "*normal*" } },
         // Those are in the name of every other file.
