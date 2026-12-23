@@ -2220,10 +2220,11 @@ about a picture does one of two things:
    A frame that comes to **the same draws another way** (kept, culled, hidden, not posed) is held to
    the bytes too, by `reference_picture.expectExact(device.repeats, one, other)`: there one draw a hair
    away is the fault looked for, and a Radeon, lavapipe and WARP draw the same draws to the same bytes
-   every time. An Apple GPU doesn't, so there it lets 96 pixels differ by 32 steps: in a small picture
-   of dense meshes a quarter of the frames an M5 drew twice had a few pixels off, 27 values at most and
-   by 24 at most, and with something hidden a few come out another shade every time, 58 values at most.
-   Never another surface.
+   every time. An Apple GPU doesn't, so there it lets 96 pixels differ by 32 steps, and one in 50 by 2:
+   in a small picture of dense meshes a quarter of the frames an M5 drew twice had a few pixels off, 27
+   values at most and by 24 at most, and with something hidden a few come out another shade every time,
+   58 values at most. A film with TAA takes each of them along, onto the pixels beside it and fainter
+   with every frame. Never another surface.
    Two *ways* of drawing one thing (a model's triangles in another order) go through
    `expectClose`, at the tolerance below: on the M5 1,422 to 1,441 of 230,400 pixels differ, by 19
    at most, and the count changes from run to run; on a Radeon none do.
