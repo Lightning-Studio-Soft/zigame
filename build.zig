@@ -712,6 +712,10 @@ pub fn build(b: *std.Build) void {
             .test_runner = sharding.testRunner(),
             .use_llvm = use_llvm,
         });
+        // Many of the editor's tests hand its panes on by value: half a megabyte, of which a
+        // Debug build keeps a copy for every way out of each function on the way. The usual
+        // 16 MB are too few for some (docs/TESTING.md → "The stack a call takes").
+        full_tests.stack_size = 32 * 1024 * 1024;
         const full_test_step = b.step("test:all", "Run all tests (requires GPU deps)");
         const engine_step = b.step("test:engine", "Run the whole engine's test binary (src/engine.zig) alone: `test:all` without the browser game's compile, which CI's GPU jobs split with -Dtest-part (docs/TESTING.md -> \"CI\")");
         sharding.addRuns(full_tests, "all", &.{ full_test_step, engine_step });

@@ -3,13 +3,13 @@
 //! what it took. In a Debug build every value that is handed on by value has a
 //! place of its own in each function it passes through, so a big struct made
 //! in one function and returned through three more takes its size many times
-//! over. The first thread of a program has 8 MB on Linux and on a Mac, and
-//! what else is on it depends on which test of the process came first: such an
-//! overflow comes by chance and takes the whole test program with it, where a
-//! number fails one test by name (docs/TESTING.md → "The stack a call takes").
+//! over. The first thread of a program has 16 MB (32 in the engine's tests),
+//! and what else is on it depends on which test of the process came first: such
+//! an overflow comes by chance and takes the whole test program with it, where
+//! a number fails one test by name (docs/TESTING.md → "The stack a call takes").
 //!
 //! ```
-//! const bytes = try stack_depth.of(4 * 1024 * 1024, session, struct {
+//! const bytes = try stack_depth.of(16 * 1024 * 1024, session, struct {
 //!     fn open(live: *Session) !void { ... }
 //! }.open);
 //! ```
@@ -17,7 +17,8 @@ const std = @import("std");
 
 /// The bytes of the stack that `work(context)` wrote into, from the caller
 /// down; `room` when it was that much or more. The caller's stack has to have
-/// `room` left.
+/// `room` left. Make the room deeper than anything the call can take: one that
+/// goes below it may leave the room's last words alone and counts for less.
 pub fn of(comptime room: usize, context: anytype, comptime work: anytype) !usize {
     // Counted from here: the painted area begins a little lower, below what
     // `paint` itself keeps on the stack, and how much that is depends on which

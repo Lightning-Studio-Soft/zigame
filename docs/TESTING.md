@@ -1595,23 +1595,25 @@ answering a question it cannot answer; re-record it with `--write-baseline`.
 In a Debug build a value that is handed on by value has a place of its own in every function on its
 way. A big one that is made in one function and returned through three more takes its size many
 times over: the editor's two panes are half a megabyte, and opening them took 12 MB. A program's
-first thread has 8 MB on Linux and 16 MB on Windows, and what else lies on it depends on which test
-of the process came first. So such an overflow comes by chance, and it ends the whole test program
-where a failure would name one test.
+first thread has 16 MB, and what else lies on it depends on which test of the process came first. So
+such an overflow comes by chance, and it ends the whole test program where a failure would name one
+test. The engine's tests get 32 MB (`build.zig`), because many of them still hand the panes on by
+value.
 
 What is big is therefore made where it stays, on the heap: `ui_dump.Scene.create`, `Shell.init` and
 `PreviewPane.initInPlace` fill their own place with `self.* = .{ … }`, where `self.* = try T.init(…)`
 makes the value on the stack first. A test holds the number:
 
 ```zig
-const bytes = try stack_depth.of(4 * 1024 * 1024, session, struct {
+const bytes = try stack_depth.of(16 * 1024 * 1024, session, struct {
     fn open(live: *Session) !void { … }
 }.open);
 ```
 
 `harness/stack_depth.zig` paints the stack below the caller, runs the call and answers how many bytes
-it wrote into. "The editor opens in a small part of a program's stack" (`src/editor/ui_dump_tests.zig`)
-holds the editor's panes, a sheet and the shell to 4 MB.
+it wrote into. The room it paints (16 MB here) has to be deeper than the call can go. "The editor
+opens in a small part of a program's stack" (`src/editor/ui_dump_tests.zig`) holds the editor's panes,
+a sheet and the shell to 4 MB.
 
 ### The perf monitor
 

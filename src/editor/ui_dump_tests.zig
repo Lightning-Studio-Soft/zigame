@@ -287,8 +287,8 @@ test "the dump carries each widget's margin rect and the text dvui saw it draw" 
     }
 }
 
-/// What opening the editor may take of a stack. A program's first thread has 8 MB
-/// on Linux, and a test's own frames and helpers lie on it as well.
+/// What opening the editor may take of a stack. A program's first thread has 16 MB,
+/// and what called it lies on it as well.
 const most_stack = 4 * 1024 * 1024;
 
 /// The editor, opened and closed again each way there is.
@@ -337,7 +337,9 @@ test "the editor opens in a small part of a program's stack: its panes, a sheet 
 
     const opened: Opened = .{ .session = session, .harness = &harness, .shell = shell };
     inline for (.{ "panes", "sheet", "editor" }) |way| {
-        const taken = try @import("../harness/stack_depth.zig").of(most_stack, opened, @field(Opened, way));
+        // A room deeper than the panes ever went (12 MB): what goes below its room can leave
+        // the room's last words as they were, and is then said to take less than the room.
+        const taken = try @import("../harness/stack_depth.zig").of(4 * most_stack, opened, @field(Opened, way));
         errdefer std.debug.print("{s}: {d} KB or more of the stack\n", .{ way, taken / 1024 });
         try expect(taken < most_stack);
     }
